@@ -2,7 +2,7 @@
 
 //! The models of the parts of a call as one model.
 
-use crate::model::{BlockId, DistItem, Expr, Model, ModelBuilder, Node};
+use crate::model::{BlockId, DistItem, Expr, Kind, Model, ModelBuilder, Node};
 use crate::request::{Link, Part};
 
 /// What joining the parts of a call gives. It depends only on the models and the links
@@ -120,20 +120,31 @@ impl ModelBuilder {
         let there = |expr: Expr| exprs[expr.index()];
         for (id, expr) in model.constraints() {
             let block = BlockId(first_block + model.block(id).index());
-            let soft = model.is_soft(id);
-            match model.dist(id) {
-                Some(dist) => {
+            match (model.kind(id), model.dist(id)) {
+                (Kind::Soft { .. }, Some(dist)) => {
                     let items: Vec<DistItem> =
                         dist.items.iter().map(|item| item.map(there)).collect();
-                    let (guard, expr) = (dist.guard.map(there), there(dist.expr));
-                    if soft {
-                        self.soft_dist(block, guard, expr, &items)
-                    } else {
-                        self.dist(block, guard, expr, &items)
-                    }
+                    let guard = dist.guard.map(there);
+                    self.soft_dist(block, guard, there(dist.expr), &items)
                 }
-                None if soft => self.soft(block, None, there(expr)),
-                None => self.constraint(block, there(expr)),
+                (_, Some(dist)) => {
+                    let items: Vec<DistItem> =
+                        dist.items.iter().map(|item| item.map(there)).collect();
+                    self.dist(block, dist.guard.map(there), there(dist.expr), &items)
+                }
+                (&Kind::Soft { guard, expr }, None) => {
+                    self.soft(block, guard.map(there), there(expr))
+                }
+                (
+                    Kind::DisableSoft {
+                        guard, variables, ..
+                    },
+                    None,
+                ) => {
+                    let variables: Vec<Expr> = variables.iter().map(|&v| there(v)).collect();
+                    self.disable_soft(block, guard.map(there), &variables)
+                }
+                (Kind::Hard, None) => self.constraint(block, there(expr)),
             };
         }
         variables

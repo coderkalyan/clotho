@@ -18,12 +18,75 @@
 mod tests;
 
 use crate::budget::{Budget, DRAW_LIMIT};
-use crate::model::{ConstraintId, Expr, Model};
+use crate::model::{ConstraintId, Expr, Kind, Model};
 use crate::prepare::{Component, Prepared, Ready, Scratch};
 use crate::random::{SplitMix64, Uniform};
-use crate::request::Request;
-use crate::settle::Open;
+use crate::request::{Request, Value};
+use crate::settle::{Open, evaluate_states};
 use crate::steps::{Drawing, Drawn};
+
+/// What the `disable soft`s in enabled blocks come to in a call (18.5.13.2).
+#[derive(Default)]
+pub(crate) struct Disabled {
+    /// For each constraint, whether the call leaves it out: a soft one that a
+    /// `disable soft` covers, with no condition or one that is true on state values,
+    /// and each `disable soft` without a condition, which requires nothing. Empty for
+    /// a model without any.
+    pub(crate) out: Vec<bool>,
+    /// The model in which the soft constraints that a random condition covers hold
+    /// where it is 1, if there are any.
+    pub(crate) relaxed: Option<Box<Model>>,
+}
+
+impl Disabled {
+    /// A soft constraint that is left out is not looked at, so an error in it does
+    /// not fail the call. Which variables are random in the call does not matter for
+    /// what a `disable soft` covers.
+    pub(crate) fn new(model: &Model, request: Request, states: &mut Vec<Value>) -> Disabled {
+        let enabled = |id: ConstraintId| request.enabled[model.block(id).index()];
+        let mut out = Vec::new();
+        let mut lifted = Vec::new();
+        let mut evaluated = false;
+        for (id, _) in model.constraints() {
+            let Kind::DisableSoft {
+                guard, ref covers, ..
+            } = *model.kind(id)
+            else {
+                continue;
+            };
+            if !enabled(id) {
+                continue;
+            }
+            out.resize(model.constraints().count(), false);
+            let Some(guard) = guard else {
+                out[id.index()] = true;
+                covers
+                    .iter()
+                    .for_each(|covered| out[covered.index()] = true);
+                continue;
+            };
+            if !std::mem::replace(&mut evaluated, true) {
+                states.resize(model.nodes().len().max(states.len()), Value::Random);
+                let all = (0..model.nodes().len()).map(|at| model.expression(at));
+                evaluate_states(model, request.values, all, states);
+            }
+            match states[guard.index()] {
+                Value::Known(1) => covers
+                    .iter()
+                    .for_each(|covered| out[covered.index()] = true),
+                Value::Random => {
+                    lifted.extend(covers.iter().map(|&covered| (covered, guard)));
+                }
+                // An error is one of the `disable soft`, which requires that the
+                // condition can be evaluated.
+                Value::Known(_) | Value::Error => {}
+            }
+        }
+        lifted.retain(|&(id, _)| enabled(id) && !out[id.index()]);
+        let relaxed = (!lifted.is_empty()).then(|| Box::new(model.relaxed(&lifted)));
+        Disabled { out, relaxed }
+    }
+}
 
 /// What a component with soft constraints comes to: as prepared with those of them
 /// that are kept.

@@ -481,6 +481,29 @@ void soft_constraints() {
     CHECK(solver.solve(values, without_last, random).values[0] == 2);
 }
 
+// rand bit [3:0] x;
+// constraint c { soft x == 2; if (on) disable soft x; }
+void disabling_soft() {
+    Builder    m;
+    const Expr x  = m.variable(4).expr;
+    const Expr on = m.variable(1).expr;
+    CHECK(m.soft(m.block(), std::nullopt, m.equal(x, m.constant(4, 2))).index == 0);
+    const Expr variables[] = { x };
+    CHECK(m.disable_soft(m.block(), on, variables).index == 1);
+    CHECK(m.error() == nullptr);
+    One                               solver = solver_for(m);
+    Random                            random;
+    const std::array<std::uint8_t, 2> both{ 1, 1 };
+    std::array<crv::Value, 2>         values{ crv::random_value, crv::known(0) };
+    CHECK(solver.solve(values, both, random).values[0] == 2);
+    values[1]   = crv::known(1);
+    bool others = false;
+    for (int call = 0; call < 20; ++call) {
+        others |= solver.solve(values, both, random).values[0] != 2;
+    }
+    CHECK(others);
+}
+
 int main() {
   model();
   example_and_statuses();
@@ -492,4 +515,5 @@ int main() {
   errors();
   distributions();
   soft_constraints();
+  disabling_soft();
 }

@@ -12,6 +12,7 @@ use crate::prepare::{Layout, Prepared, Scratch, prepare};
 use crate::random::{RandomSource, Uniform};
 use crate::request::{ModelId, Part, Request, Value};
 use crate::settle::Unsettled;
+use crate::soft::Disabled;
 use crate::steps::{Drawing, Drawn};
 
 /// Why [`Solver::solve`] has no answer.
@@ -221,7 +222,9 @@ fn solve_model(
     scratch: &mut Scratch,
     solution: &mut Vec<u64>,
 ) -> Result<bool, SolveError> {
-    let layout = Layout::new(model, request);
+    let disabled = Disabled::new(model, request, &mut scratch.states);
+    let model = disabled.relaxed.as_deref().unwrap_or(model);
+    let layout = Layout::new(model, request, &disabled.out);
     let prepared: Vec<Prepared> = (layout.components.iter())
         .map(|component| prepare(model, request, component, scratch))
         .collect();

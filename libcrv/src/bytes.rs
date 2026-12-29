@@ -14,14 +14,19 @@
 //! The bytes are only passed from the library to itself, so wrong ones are a mistake
 //! of the caller and reading them panics.
 
-use crate::model::{BinaryOperator, DistItem, Expr, Model, ModelBuilder, Node, UnaryOperator};
+use crate::model::{
+    BinaryOperator, DistItem, Expr, Kind, Model, ModelBuilder, Node, UnaryOperator,
+};
 use crate::set::Range;
 use crate::width::Width;
 
 /// The number of the format, which changes whenever the meaning of the bytes does.
-const FORMAT: u32 = 3;
-/// The flag of a soft constraint in the byte that says what kind one is.
+const FORMAT: u32 = 4;
+/// The flags of a soft constraint and a `disable soft` in the byte that says what
+/// kind a constraint is. The other bits say 0 for an expression, 1 for a
+/// distribution and 2 for one under a condition.
 const SOFT: u8 = 4;
+const DISABLE_SOFT: u8 = 8;
 
 // What the first byte of an expression says it is. Its width is the second.
 const VARIABLE: u8 = 0;
@@ -115,8 +120,27 @@ impl Model {
             put_u32(&mut out, self.block(id).index() as u32);
             let soft = if self.is_soft(id) { SOFT } else { 0 };
             let Some(dist) = self.dist(id) else {
-                out.push(soft);
-                put_expr(&mut out, expr);
+                match *self.kind(id) {
+                    Kind::Hard => {
+                        out.push(0);
+                        put_expr(&mut out, expr);
+                    }
+                    Kind::Soft { guard, expr } => {
+                        out.push(SOFT);
+                        put_optional(&mut out, guard);
+                        put_expr(&mut out, expr);
+                    }
+                    Kind::DisableSoft {
+                        guard,
+                        ref variables,
+                        ..
+                    } => {
+                        out.push(DISABLE_SOFT);
+                        put_optional(&mut out, guard);
+                        put_length(&mut out, variables.len());
+                        variables.iter().for_each(|&v| put_expr(&mut out, v));
+                    }
+                }
                 continue;
             };
             // What `dist` was given; it makes the constraint from that.
@@ -173,16 +197,26 @@ impl Model {
         for _ in 0..input.u32() {
             let block = builder.block_id(input.u32()).expect(NOT_A_MODEL);
             let kind = input.u8();
-            let (soft, kind) = (kind & SOFT != 0, kind & !SOFT);
-            if kind == 0 {
+            if kind == SOFT {
+                let guard = input.optional(&builder);
                 let expr = input.operand(&builder);
-                if soft {
-                    builder.soft(block, None, expr);
-                } else {
-                    builder.constraint(block, expr);
-                }
+                builder.soft(block, guard, expr);
                 continue;
             }
+            if kind == DISABLE_SOFT {
+                let guard = input.optional(&builder);
+                let variables: Vec<_> = input.list(|input| input.operand(&builder));
+                let nodes = builder.model().nodes().len();
+                builder.disable_soft(block, guard, &variables);
+                require(builder.model().nodes().len() == nodes);
+                continue;
+            }
+            if kind == 0 {
+                let expr = input.operand(&builder);
+                builder.constraint(block, expr);
+                continue;
+            }
+            let (soft, kind) = (kind & SOFT != 0, kind & !SOFT);
             require(kind <= 2);
             let guard = (kind == 2).then(|| input.operand(&builder));
             let expr = input.operand(&builder);
@@ -214,6 +248,12 @@ fn put_length(out: &mut Vec<u8>, length: usize) {
         out,
         u32::try_from(length).expect("a list too long to store"),
     );
+}
+
+/// Whether there is an expression, and then the expression.
+fn put_optional(out: &mut Vec<u8>, expr: Option<Expr>) {
+    out.push(u8::from(expr.is_some()));
+    expr.into_iter().for_each(|expr| put_expr(out, expr));
 }
 
 fn put_expr(out: &mut Vec<u8>, expr: Expr) {
@@ -278,6 +318,13 @@ impl Reader<'_> {
     /// An expression that the builder already has.
     fn operand(&mut self, builder: &ModelBuilder) -> Expr {
         builder.expression(self.u32()).expect(NOT_A_MODEL)
+    }
+
+    /// What [`put_optional`] wrote.
+    fn optional(&mut self, builder: &ModelBuilder) -> Option<Expr> {
+        let present = self.u8();
+        require(present <= 1);
+        (present == 1).then(|| self.operand(builder))
     }
 
     /// An item of a distribution.

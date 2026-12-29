@@ -405,6 +405,7 @@ fn random_problem(seed: u64) -> (Model, Vec<Value>) {
     let mut m = ModelBuilder::new();
     let x: Vec<Expr> = (0..3).map(|_| m.variable(width(3)).expr()).collect();
     let s = m.variable(width(3)).expr();
+    let c = m.variable(width(1)).expr();
     let constraint = |m: &mut ModelBuilder, below: &mut dyn FnMut(u64) -> u64| {
         let a = x[below(3) as usize];
         let b = x[below(3) as usize];
@@ -436,6 +437,8 @@ fn random_problem(seed: u64) -> (Model, Vec<Value>) {
     let with_dist = below(3) == 0;
     let count = 1 + below(6);
     let dist_at = below(count);
+    // Its own stream, so that the problems without stay what they are.
+    let mut disabling = SplitMix64(!seed);
     for number in 0..count {
         if with_dist && number == dist_at {
             let target = x[below(3) as usize];
@@ -443,13 +446,31 @@ fn random_problem(seed: u64) -> (Model, Vec<Value>) {
             dist(&mut m, target, &values, below(2) == 0);
         }
         let expr = constraint(&mut m, &mut below);
-        soft(&mut m, expr);
+        if disabling.next().is_multiple_of(4) {
+            let block = m.block();
+            m.soft(block, Some(c), expr);
+        } else {
+            soft(&mut m, expr);
+        }
+        if disabling.next().is_multiple_of(4) {
+            let variable = x[(disabling.next() % 3) as usize];
+            match disabling.next() % 3 {
+                0 => disable(&mut m, &[variable]),
+                1 => disable_if(&mut m, c, &[variable]),
+                _ => {
+                    let other = x[(disabling.next() % 3) as usize];
+                    let condition = m.less(other, s);
+                    disable_if(&mut m, condition, &[variable]);
+                }
+            }
+        }
     }
     let values = vec![
         Value::Random,
         Value::Random,
         Value::Random,
         Value::Known(below(8)),
+        Value::Random,
     ];
     (m.finish(), values)
 }
@@ -470,4 +491,302 @@ fn random_problems_have_the_probabilities_of_the_reference() {
         assert_distribution(&format!("problem {seed}"), model, &values, &expected, draws);
     }
     assert!(unsolvable < 300, "{unsolvable} without a solution");
+}
+
+/// `disable soft` of `variables` in a block of its own.
+fn disable(m: &mut ModelBuilder, variables: &[Expr]) {
+    let block = m.block();
+    m.disable_soft(block, None, variables);
+}
+
+/// `soft x == 3; disable soft x; soft x inside {1, 2};` of 18.5.13.2: only what was
+/// made before is left out.
+#[test]
+fn disable_soft_leaves_out_the_lower_ones() {
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(2)).expr();
+    let three = is(&mut m, x, 3);
+    soft(&mut m, three);
+    disable(&mut m, &[x]);
+    let range = 1..=2;
+    let few = m.inside(x, std::slice::from_ref(&range));
+    soft(&mut m, few);
+    assert_eq!(taken(m.finish(), 0), [1, 2]);
+}
+
+/// `soft x == 5; disable soft x; soft x dist {5, 8};` of 18.5.13.2 gives 5 and 8
+/// alike.
+#[test]
+fn disable_soft_before_a_soft_distribution() {
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(8)).expr();
+    let five = is(&mut m, x, 5);
+    soft(&mut m, five);
+    disable(&mut m, &[x]);
+    dist(&mut m, x, &[(5, 1), (8, 1)], true);
+    let expected = [(vec![5], 0.5), (vec![8], 0.5)];
+    assert_distribution("clause", m.finish(), &[Value::Random], &expected, 2000);
+}
+
+/// The third example of 18.5.13.2: only a soft constraint in which the variable
+/// appears is left out, and its condition does not count.
+#[test]
+fn disable_soft_does_not_look_at_conditions() {
+    // `p -> soft q; soft !p || q;` and then `disable soft` of `disabled`.
+    let model = |disabled: usize| {
+        let mut m = ModelBuilder::new();
+        let [p, q] = [(); 2].map(|()| m.variable(width(1)).expr());
+        let block = m.block();
+        m.soft(block, Some(p), q);
+        let not = m.not(p);
+        let implied = m.or(not, q);
+        soft(&mut m, implied);
+        // Says with `q == 0` what of the two is left.
+        let no = is(&mut m, q, 0);
+        require(&mut m, no);
+        disable(&mut m, &[[p, q][disabled]]);
+        m.finish()
+    };
+    // Without `soft !p || q`, `p -> soft q` still says that `q` is 0 only with
+    // `p` 0.
+    assert_eq!(taken(model(0), 0), [0]);
+    // Without both, `p` is free.
+    assert_eq!(taken(model(1), 0), [0, 1]);
+}
+
+#[test]
+fn disable_soft_of_a_disabled_block_does_nothing() {
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(8)).expr();
+    let one = is(&mut m, x, 1);
+    soft(&mut m, one);
+    disable(&mut m, &[x]);
+    let mut solver = One::new(m.finish());
+    let values = [Value::Random];
+    for (enabled, expected) in [([true, false], true), ([true, true], false)] {
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        let mut random = SplitMix64(1);
+        let all_one = (0..50).all(|_| {
+            let solved = solver.solve(request, &mut random);
+            solved.expect("no limit").expect("a solution")[0] == 1
+        });
+        assert_eq!(all_one, expected, "{enabled:?}");
+    }
+}
+
+/// What is left out is not looked at, so that an error in it does not fail the call.
+#[test]
+fn a_constraint_that_is_left_out_has_no_error() {
+    let mut m = ModelBuilder::new();
+    let [x, s] = [(); 2].map(|()| m.variable(width(8)).expr());
+    let same = m.equal(x, s);
+    soft(&mut m, same);
+    disable(&mut m, &[x]);
+    let mut solver = One::new(m.finish());
+    let request = Request {
+        values: &[Value::Random, Value::Error],
+        enabled: &[true, true],
+    };
+    let solved = solver.solve(request, &mut SplitMix64(1));
+    assert!(solved.expect("no limit").is_some());
+}
+
+/// A `disable soft` of a later part covers what earlier parts say of a linked
+/// variable.
+#[test]
+fn disable_soft_of_a_later_part() {
+    let mut solver = Solver::new();
+    let first = {
+        let mut m = ModelBuilder::new();
+        let x = m.variable(width(8)).expr();
+        let one = is(&mut m, x, 1);
+        soft(&mut m, one);
+        solver.add(m.finish())
+    };
+    let second = {
+        let mut m = ModelBuilder::new();
+        let x = m.variable(width(8)).expr();
+        disable(&mut m, &[x]);
+        solver.add(m.finish())
+    };
+    let links = [Link {
+        variable: 0,
+        part: 0,
+        other: 0,
+    }];
+    let values = [Value::Random];
+    let parts = [
+        Part {
+            model: first,
+            values: &values,
+            enabled: &[true],
+            links: &[],
+        },
+        Part {
+            model: second,
+            values: &values,
+            enabled: &[true],
+            links: &links,
+        },
+    ];
+    let mut random = SplitMix64(1);
+    let others = (0..20).any(|_| {
+        let solved = solver.solve(&parts, &mut random);
+        solved.expect("no limit").expect("a solution")[0] != 1
+    });
+    assert!(others);
+}
+
+#[test]
+fn a_model_with_disable_soft_round_trips() {
+    let mut m = ModelBuilder::new();
+    let [c, x] = [1, 4].map(|bits| m.variable(width(bits)).expr());
+    let one = is(&mut m, x, 1);
+    soft(&mut m, one);
+    disable(&mut m, &[x, c]);
+    let block = m.block();
+    m.disable_soft(block, Some(c), &[x]);
+    let model = m.finish();
+    let bytes = model.to_bytes();
+    assert_eq!(Model::from_bytes(&bytes).to_bytes(), bytes);
+}
+
+/// `disable soft` of `variables` under `guard`, in a block of its own.
+fn disable_if(m: &mut ModelBuilder, guard: Expr, variables: &[Expr]) {
+    let block = m.block();
+    m.disable_soft(block, Some(guard), variables);
+}
+
+/// The class of the ruling on a random condition: `soft x == 1; if (c) disable soft
+/// x;` is `soft (c || x == 1)`, and with `c == 0 -> x != 1` that soft constraint is
+/// kept by making `c` 1.
+#[test]
+fn disable_soft_under_a_random_condition() {
+    for forbidden in [false, true] {
+        let mut m = ModelBuilder::new();
+        let c = m.variable(width(1)).expr();
+        let x = m.variable(width(2)).expr();
+        let one = is(&mut m, x, 1);
+        soft(&mut m, one);
+        disable_if(&mut m, c, &[x]);
+        if forbidden {
+            let not = m.not(one);
+            let held = m.or(c, not);
+            require(&mut m, held);
+        }
+        let expected: &[(&[u64], f64)] = if forbidden {
+            &[
+                (&[1, 0], 0.25),
+                (&[1, 1], 0.25),
+                (&[1, 2], 0.25),
+                (&[1, 3], 0.25),
+            ]
+        } else {
+            &[
+                (&[0, 1], 0.2),
+                (&[1, 0], 0.2),
+                (&[1, 1], 0.2),
+                (&[1, 2], 0.2),
+                (&[1, 3], 0.2),
+            ]
+        };
+        let expected: Vec<_> = expected.iter().map(|&(v, p)| (v.to_vec(), p)).collect();
+        assert_distribution("guarded", m.finish(), &[Value::Random; 2], &expected, 3000);
+    }
+}
+
+/// On state values a condition is true, false, or an error of the call.
+#[test]
+fn disable_soft_under_a_state_condition() {
+    let mut m = ModelBuilder::new();
+    let c = m.variable(width(1)).expr();
+    let x = m.variable(width(8)).expr();
+    let one = is(&mut m, x, 1);
+    soft(&mut m, one);
+    disable_if(&mut m, c, &[x]);
+    let mut solver = One::new(m.finish());
+    let mut solve = |c: Value| {
+        let values = [c, Value::Random];
+        let request = Request {
+            values: &values,
+            enabled: &[true, true],
+        };
+        let mut random = SplitMix64(1);
+        let mut all_one = true;
+        for _ in 0..50 {
+            all_one &= solver.solve(request, &mut random)?.expect("a solution")[1] == 1;
+        }
+        Ok::<bool, SolveError>(all_one)
+    };
+    assert_eq!(solve(Value::Known(0)), Ok(true));
+    assert_eq!(solve(Value::Known(1)), Ok(false));
+    assert!(matches!(
+        solve(Value::Error),
+        Err(SolveError::InvalidConstraint { .. })
+    ));
+}
+
+/// The variable may be one that the call has as known: what reads it is left out all
+/// the same.
+#[test]
+fn disable_soft_of_a_known_variable() {
+    let mut m = ModelBuilder::new();
+    let [x, y] = [(); 2].map(|()| m.variable(width(2)).expr());
+    let same = m.equal(y, x);
+    soft(&mut m, same);
+    disable(&mut m, &[x]);
+    let model = m.finish();
+    let expected: Vec<_> = (0..4).map(|y| (vec![2, y], 0.25)).collect();
+    let values = [Value::Known(2), Value::Random];
+    assert_distribution("known", model, &values, &expected, 2000);
+}
+
+/// `if (a / b == 1) disable soft x;`: no value of `b` for which the condition cannot
+/// be evaluated.
+#[test]
+fn a_condition_that_cannot_be_evaluated_is_not_chosen() {
+    let mut m = ModelBuilder::new();
+    let [x, a, b] = [(); 3].map(|()| m.variable(width(2)).expr());
+    let one = is(&mut m, x, 1);
+    soft(&mut m, one);
+    let quotient = m.divide_unsigned(a, b);
+    let condition = is(&mut m, quotient, 1);
+    disable_if(&mut m, condition, &[x]);
+    let model = m.finish();
+    let values = [Value::Random; 3];
+    let enabled = vec![true; model.blocks()];
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let expected = weighted(&model, request);
+    // 4 pairs with `a / b == 1` and any `x`, and 8 others with `x == 1`.
+    assert_eq!(expected.len(), 24);
+    assert_distribution("undefined", model, &values, &expected, 4000);
+}
+
+/// A soft distribution under a `disable soft` with a random condition weighs only
+/// where the condition is 0.
+#[test]
+fn a_distribution_under_a_random_condition_of_disable_soft() {
+    let mut m = ModelBuilder::new();
+    let c = m.variable(width(1)).expr();
+    let x = m.variable(width(2)).expr();
+    dist(&mut m, x, &[(1, 1), (2, 3)], true);
+    disable_if(&mut m, c, &[x]);
+    let model = m.finish();
+    let values = [Value::Random; 2];
+    // `c == 0` in 2 of the 6 solutions, weighed 1 to 3, and `c == 1` with any `x`.
+    let expected = [
+        (vec![0, 1], 1.0 / 3.0 / 4.0),
+        (vec![0, 2], 1.0 / 3.0 * 3.0 / 4.0),
+        (vec![1, 0], 1.0 / 6.0),
+        (vec![1, 1], 1.0 / 6.0),
+        (vec![1, 2], 1.0 / 6.0),
+        (vec![1, 3], 1.0 / 6.0),
+    ];
+    assert_distribution("lifted", model, &values, &expected, 6000);
 }

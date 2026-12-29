@@ -398,8 +398,28 @@ impl DistItem {
 struct Constraint {
     expr: Expr,
     block: BlockId,
-    soft: bool,
+    kind: Kind,
     dist: Option<Box<Distribution>>,
+}
+
+/// What a constraint is beside what it requires.
+#[derive(Clone, Debug)]
+pub(crate) enum Kind {
+    Hard,
+    /// Soft (18.5.13): `guard -> expr`, as the constraint has it, or the
+    /// distribution on `expr` under `guard`.
+    Soft {
+        guard: Option<Expr>,
+        expr: Expr,
+    },
+    /// A `disable soft` (18.5.13.2), which requires only that its condition can be
+    /// evaluated. `covers` are the earlier soft constraints that read one of the
+    /// `variables`, ascending.
+    DisableSoft {
+        guard: Option<Expr>,
+        variables: Box<[Expr]>,
+        covers: Box<[ConstraintId]>,
+    },
 }
 
 /// The variables and constraints of a problem. It does not change and says nothing
@@ -466,7 +486,12 @@ impl Model {
 
     /// Whether a constraint is soft.
     pub(crate) fn is_soft(&self, constraint: ConstraintId) -> bool {
-        self.constraints[constraint.0].soft
+        matches!(self.kind(constraint), Kind::Soft { .. })
+    }
+
+    /// What a constraint is beside what it requires.
+    pub(crate) fn kind(&self, constraint: ConstraintId) -> &Kind {
+        &self.constraints[constraint.0].kind
     }
 
     /// The distribution of a constraint that [`ModelBuilder::dist`] made.
@@ -502,8 +527,42 @@ impl Model {
         }
         self.constraints
             .iter()
-            .filter(|constraint| !constraint.soft)
+            .filter(|constraint| !matches!(constraint.kind, Kind::Soft { .. }))
             .all(|constraint| results[constraint.expr.index()] == Some(1))
+    }
+}
+
+impl Model {
+    /// This model in which each soft constraint listed in `lifted` also holds where
+    /// the condition listed with it is 1, and a distribution of one weighs only where
+    /// it is not: `soft (condition || constraint)`, which is what a `disable soft`
+    /// under a random condition makes of the constraints it covers (18.5.13.2). A
+    /// constraint can be listed more than once.
+    pub(crate) fn relaxed(&self, lifted: &[(ConstraintId, Expr)]) -> Model {
+        let nodes = self.nodes.iter().enumerate();
+        // There are fewer than 2^32 expressions.
+        let shared = nodes.map(|(number, node)| (node.clone(), Expr(number as u32)));
+        let mut builder = ModelBuilder {
+            model: self.clone(),
+            shared: shared.collect(),
+        };
+        for &(id, condition) in lifted {
+            let required = builder.model.constraints[id.0].expr;
+            builder.model.constraints[id.0].expr = builder.logical_or(condition, required);
+            let Some(dist) = &builder.model.constraints[id.0].dist else {
+                continue;
+            };
+            let guard = dist.guard;
+            let outside = builder.logical_not(condition);
+            let guard = match guard {
+                Some(guard) => builder.logical_and(guard, outside),
+                None => outside,
+            };
+            if let Some(dist) = &mut builder.model.constraints[id.0].dist {
+                dist.guard = Some(guard);
+            }
+        }
+        builder.model
     }
 }
 
@@ -686,7 +745,7 @@ impl ModelBuilder {
         self.model.constraints.push(Constraint {
             expr,
             block,
-            soft: false,
+            kind: Kind::Hard,
             dist: None,
         });
         ConstraintId(self.model.constraints.len() - 1)
@@ -703,12 +762,12 @@ impl ModelBuilder {
     #[track_caller]
     pub fn soft(&mut self, block: BlockId, guard: Option<Expr>, expr: Expr) -> ConstraintId {
         self.require("soft", 0, expr, Width::BOOLEAN);
-        let expr = match guard {
+        let implied = match guard {
             Some(guard) => self.implies(guard, expr),
             None => expr,
         };
-        let constraint = self.constraint(block, expr);
-        self.model.constraints[constraint.0].soft = true;
+        let constraint = self.constraint(block, implied);
+        self.model.constraints[constraint.0].kind = Kind::Soft { guard, expr };
         constraint
     }
 
@@ -725,7 +784,66 @@ impl ModelBuilder {
         items: &[DistItem],
     ) -> ConstraintId {
         let constraint = self.dist(block, guard, expr, items);
-        self.model.constraints[constraint.0].soft = true;
+        self.model.constraints[constraint.0].kind = Kind::Soft { guard, expr };
+        constraint
+    }
+
+    /// `disable soft` (18.5.13.2) for each of the `variables`: while `block` is
+    /// enabled and `guard`, if there is one, is 1, the soft constraints made before
+    /// this one, and those of earlier parts of a call, that read one of them are left
+    /// out. What the condition of a soft constraint reads does not count.
+    ///
+    /// Panics if the guard is not a Boolean, one of `variables` is not a variable or
+    /// the builder does not have the block.
+    #[track_caller]
+    pub fn disable_soft(
+        &mut self,
+        block: BlockId,
+        guard: Option<Expr>,
+        variables: &[Expr],
+    ) -> ConstraintId {
+        // Whether each expression reads one of the variables.
+        let mut reads = vec![false; self.model.nodes.len()];
+        for (position, &variable) in variables.iter().enumerate() {
+            let is_variable = matches!(self.model.node(variable), Node::Variable(_));
+            assert!(
+                is_variable,
+                "`disable_soft`, operand {position}: not a variable"
+            );
+            reads[variable.index()] = true;
+        }
+        for (at, (node, _)) in self.model.nodes.iter().enumerate() {
+            reads[at] |= node.operands().any(|operand| reads[operand.index()]);
+        }
+        let constraints = self.model.constraints.iter().enumerate();
+        let covers = constraints
+            .filter_map(|(number, constraint)| {
+                let Kind::Soft { expr, .. } = constraint.kind else {
+                    return None;
+                };
+                let items = constraint.dist.iter().flat_map(|dist| {
+                    let numbers = dist.items.iter().flat_map(DistItem::numbers);
+                    dist.matches.iter().copied().chain(numbers)
+                });
+                let mut read = std::iter::once(expr).chain(items);
+                read.any(|expr| reads[expr.index()])
+                    .then_some(ConstraintId(number))
+            })
+            .collect();
+        let required = match guard {
+            Some(guard) => {
+                self.require("disable_soft", 0, guard, Width::BOOLEAN);
+                // Fails only where the guard cannot be evaluated.
+                self.equal(guard, guard)
+            }
+            None => self.constant(Width::BOOLEAN, 1),
+        };
+        let constraint = self.constraint(block, required);
+        self.model.constraints[constraint.0].kind = Kind::DisableSoft {
+            guard,
+            variables: variables.into(),
+            covers,
+        };
         constraint
     }
 

@@ -440,6 +440,42 @@ pub unsafe extern "C" fn crv_builder_constraint(
     }
 }
 
+/// `disable soft` for each of the `count` variables: while the block is enabled and
+/// `guard`, unless null, is 1, the soft constraints made before this one, and those
+/// of earlier parts of a call, that read one of them are left out (18.5.13.2).
+/// Returns the number of the constraint.
+///
+/// # Safety
+///
+/// `builder` is null or from crv_builder_new, not yet freed and not in use. `guard`
+/// is null or points to an expression, and `variables` points to `count`
+/// expressions.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_disable_soft(
+    builder: *mut CrvBuilder,
+    block: u32,
+    guard: *const CrvExpr,
+    variables: *const CrvExpr,
+    count: usize,
+) -> u32 {
+    // SAFETY: the caller's guarantee about the builder, the guard and the array.
+    unsafe {
+        let guard = guard.as_ref().copied();
+        build(builder, |m| {
+            let variables = array(variables, count).iter().enumerate();
+            let variables: Vec<Expr> = variables
+                .map(|(position, &number)| expr(m, "disable_soft", position, number))
+                .collect();
+            let guard = guard.map(|guard| expr(m, "disable_soft", 0, guard));
+            let block = m
+                .block_id(block)
+                .unwrap_or_else(|| panic!("`disable_soft`: no block has the number {block}"));
+            let constraint = m.disable_soft(block, guard, &variables).index();
+            u32::try_from(constraint).expect("too many constraints")
+        })
+    }
+}
+
 /// A crv_builder_constraint that is soft (18.5.13): while the block is enabled,
 /// `condition` holds where `guard` is null or 1, unless that contradicts the hard
 /// constraints or soft ones made later, or in later parts of a call. Returns the

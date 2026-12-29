@@ -36,9 +36,10 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    pub(crate) fn new(model: &Model, request: Request) -> Layout {
+    /// Without the constraints that `left_out` marks, if it has any marks.
+    pub(crate) fn new(model: &Model, request: Request, left_out: &[bool]) -> Layout {
         Layout {
-            components: Connections::find(model, request).components(model),
+            components: Connections::find(model, request, left_out).components(model),
         }
     }
 }
@@ -57,10 +58,12 @@ struct Connections {
 }
 
 impl Connections {
-    fn find(model: &Model, request: Request) -> Connections {
+    fn find(model: &Model, request: Request, left_out: &[bool]) -> Connections {
         let constraints: Vec<(ConstraintId, Expr)> = model
             .constraints()
-            .filter(|&(id, _)| request.enabled[model.block(id).index()])
+            .filter(|&(id, _)| {
+                request.enabled[model.block(id).index()] && left_out.get(id.index()) != Some(&true)
+            })
             .collect();
         let declared: Vec<(usize, Expr)> = (model.declared().iter())
             .filter(|&&(number, _)| request.values[number] == Value::Random)

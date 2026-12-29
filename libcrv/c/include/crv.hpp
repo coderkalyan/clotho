@@ -156,6 +156,13 @@ public:
   ConstraintId soft(BlockId block, std::optional<Expr> guard, Expr condition) {
     return {crv_builder_soft(get(), block.index, guard ? &*guard : nullptr, condition)};
   }
+  // `disable soft` for each of `variables`: leaves out the soft constraints made before,
+  // and those of earlier parts, that read one of them.
+  ConstraintId disable_soft(BlockId block, std::optional<Expr> guard,
+                            std::span<const Expr> variables) {
+    return {crv_builder_disable_soft(get(), block.index, guard ? &*guard : nullptr,
+                                     variables.data(), variables.size())};
+  }
   // `value dist { items }` while the block is enabled and `guard`, if given, holds.
   ConstraintId dist(BlockId block, std::optional<Expr> guard, Expr value,
                     std::span<const DistItem> items) {

@@ -4823,4 +4823,15 @@ Ruled by the LRM judges (Inferred).
 - Where neither a solution nor a proof that there is none is found, the call ends at its limit of
   work: no soft constraint is left out without proof. This is the implementation's choice.
 
-Code: `libcrv/src/soft.rs`, `libcrv/src/settle.rs`. Tests: `libcrv/src/soft/tests.rs`.
+- `disable soft x` covers the earlier soft constraints that read `x` also where `x` is not random in
+  the call. Against it, 18.5.13.2 defines the constraint "on a random variable", and an inactive one
+  is a state variable (18.8), so that the soft constraints on others would stay (Open).
+- A condition of a `disable soft` that depends on random variables is not chosen where it cannot be
+  evaluated. Against it, a `disable soft` cannot be violated, so that 18.5.5 would leave such values
+  in, with nothing left out (Open).
+- Under a condition that depends on random variables, a covered soft constraint is
+  `soft (condition || constraint)`, and a covered `soft dist` weighs only where the condition is 0
+  (18.5.13.2, 18.5.6).
+
+Code: `libcrv/src/soft.rs`, `libcrv/src/settle.rs`, `libcrv/src/model.rs` (`disable_soft`,
+`relaxed`). Tests: `libcrv/src/soft/tests.rs`.

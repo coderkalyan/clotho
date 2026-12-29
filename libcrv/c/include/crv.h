@@ -582,6 +582,24 @@ uint32_t crv_builder_constraint(struct crv_builder *builder,
                                 struct crv_expr condition);
 
 /**
+ * `disable soft` for each of the `count` variables: while the block is enabled and
+ * `guard`, unless null, is 1, the soft constraints made before this one, and those
+ * of earlier parts of a call, that read one of them are left out (18.5.13.2).
+ * Returns the number of the constraint.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use. `guard`
+ * is null or points to an expression, and `variables` points to `count`
+ * expressions.
+ */
+uint32_t crv_builder_disable_soft(struct crv_builder *builder,
+                                  uint32_t block,
+                                  const struct crv_expr *guard,
+                                  const struct crv_expr *variables,
+                                  size_t count);
+
+/**
  * A crv_builder_constraint that is soft (18.5.13): while the block is enabled,
  * `condition` holds where `guard` is null or 1, unless that contradicts the hard
  * constraints or soft ones made later, or in later parts of a call. Returns the
