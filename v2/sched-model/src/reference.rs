@@ -70,7 +70,8 @@ impl Choose for Seeded {
 /// # Panics
 ///
 /// If `design` is malformed ([`Design::validate`]) or a run leaves its node's
-/// facts: an undeclared event or schedule, a control not in `may_wait`, or an
+/// facts: an undeclared event or schedule, a control not in `may_wait`, more or
+/// fewer spawns at a target than its [`crate::Spawns`] allows, or an
 /// [`crate::Exit`] that disagrees with the run's schedules.
 pub fn simulate<C: Compute>(
     design: &Design,
