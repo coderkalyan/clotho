@@ -274,8 +274,9 @@ pub struct Node {
     pub may_schedule: Few<(NodeId, Region, Delay)>,
     /// Event controls a run may end waiting at.
     pub may_wait: Few<ControlId>,
-    /// Nodes a run may start a new instance at ([`Effects::spawn`]).
-    pub may_spawn: Few<NodeId>,
+    /// Nodes a run may start a new instance at ([`Effects::spawn`]), each
+    /// with how many one run may start there.
+    pub may_spawn: Few<(NodeId, Spawns)>,
     /// Nodes a run may move another instance to ([`Effects::interrupt`]).
     pub may_interrupt: Few<NodeId>,
     /// Templates whose instances a run may end ([`Effects::interrupt`]
@@ -286,6 +287,18 @@ pub struct Node {
     pub may_end: bool,
     /// Whether a run may call `$finish` ([`Effects::finish`]).
     pub may_finish: bool,
+}
+
+/// How many instances one run may start at a spawn target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Spawns {
+    /// Exactly one in every run that does not finish: `fork ... join_none`
+    /// on every path through the segment.
+    Always,
+    /// At most one: `fork ... join_none` reached at most once per run.
+    Once,
+    /// Any number: a fork in a loop with no timing control in its body.
+    Many,
 }
 
 /// An event control (9.4.2): the process resumes once, at `resume`, on the
@@ -307,8 +320,11 @@ impl Design {
     /// Reactive, a template with more than one initial node, an event a node
     /// may report without `ANY` (every report has it), a node scheduling
     /// another template's node, a spawn or interrupt target of no template, a
-    /// control resuming another template, a Preponed or Pre-Active schedule in
-    /// the current slot, or a final procedure that is a process segment.
+    /// spawn target listed twice, a control resuming another template, a
+    /// Preponed or Pre-Active schedule in the current slot, or a final
+    /// procedure that is a process segment or may spawn (9.2.3: its
+    /// statements are those allowed in a function, and 13.4.4 makes
+    /// `fork ... join_none` there an error).
     pub fn validate(&self) {
         let node = |n: NodeId| {
             self.nodes
@@ -355,10 +371,17 @@ impl Design {
                     "node {i} may schedule {target:?} into the current slot's {region:?}"
                 );
             }
-            for &target in n.may_spawn.iter().chain(&n.may_interrupt) {
+            let spawns = n.may_spawn.iter().map(|&(m, _)| m);
+            for target in spawns.clone().chain(n.may_interrupt.iter().copied()) {
                 assert!(
                     node(target).process.is_some(),
                     "node {i} may start or move an instance at {target:?} of no process"
+                );
+            }
+            for (j, target) in spawns.enumerate() {
+                assert!(
+                    n.may_spawn[..j].iter().all(|&(m, _)| m != target),
+                    "node {i} lists spawn target {target:?} twice"
                 );
             }
             for &k in &n.may_wait {
@@ -377,6 +400,7 @@ impl Design {
                 node(n).process.is_none(),
                 "final {n:?} is a process segment"
             );
+            assert!(node(n).may_spawn.is_empty(), "final {n:?} may spawn");
         }
     }
 }
