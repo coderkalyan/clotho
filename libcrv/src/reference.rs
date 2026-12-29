@@ -385,7 +385,10 @@ impl Table {
                 if own.items.is_empty() {
                     continue 'solutions;
                 }
-                applies.push(Some(own));
+                // On a state expression it only constrains, so what it reads splits
+                // no solutions from others.
+                let weighs = state_value(model, request.values, dist.expr) == Value::Random;
+                applies.push(weighs.then_some(own));
             }
             let number = table.solutions.len();
             let mut ways = vec![Vec::new()];
@@ -462,26 +465,16 @@ impl Table {
         for &dist in dists {
             for class in self.classes(dist) {
                 let items = self.by_item(dist, &class);
-                let total: f64 = items.values().map(|&(weight, _)| weight).sum();
-                for (weight, ways) in items.values() {
-                    let mut row = vec![0.0; count];
-                    for &way in &class {
-                        row[cell_of[way]] = -weight / total;
-                    }
-                    for &way in ways {
-                        row[cell_of[way]] = 1.0 - weight / total;
-                    }
-                    equal.push(row);
-                }
+                equal.extend(ratios(&items, count, |way| cell_of[way]));
             }
         }
-        let mut solutions = vec![vec![0.0; count]; self.solutions.len()];
+        let mut solutions = vec![vec![0; count]; self.solutions.len()];
         for (way, &cell) in self.ways.iter().zip(&cell_of) {
-            solutions[way.solution][cell] = 1.0;
+            solutions[way.solution][cell] = 1;
         }
-        solutions.sort_by(|a, b| a.partial_cmp(b).expect("0 or 1"));
+        solutions.sort_unstable();
         solutions.dedup();
-        largest_least(&equal, &solutions) > 1e-9
+        possible(&equal, &solutions)
     }
 
     /// The distributions in some smallest set that cannot all be met.
@@ -556,27 +549,16 @@ impl Table {
             })
             .collect();
         // A way of a solution that matches several items can have to get nothing for
-        // the ratios to hold, which scaling comes to only slowly.
-        let mut equal = Vec::new();
-        for items in classes.iter().flatten() {
-            let total: f64 = items.values().map(|&(weight, _)| weight).sum();
-            for (weight, ways) in items.values() {
-                let mut row = vec![0.0; self.ways.len()];
-                for (_, others) in items.values() {
-                    others.iter().for_each(|&way| row[way] = -weight / total);
-                }
-                ways.iter().for_each(|&way| row[way] = 1.0 - weight / total);
-                equal.push(row);
-            }
-        }
-        let counts: Vec<usize> = (self.ways.iter())
-            .map(|way| {
-                self.ways
-                    .iter()
-                    .filter(|w| w.solution == way.solution)
-                    .count()
-            })
+        // the ratios to hold, which scaling comes to only slowly. Each set of inputs
+        // keeps its share.
+        let columns = self.ways.len();
+        let equal: Vec<_> = (classes.iter().flatten())
+            .flat_map(|items| ratios(items, columns, |way| way))
             .collect();
+        let mut ways_of = vec![0; self.solutions.len()];
+        for way in &self.ways {
+            ways_of[way.solution] += 1;
+        }
         let shares = |mass: &[f64]| {
             let mut shares: BTreeMap<Inputs, f64> = BTreeMap::new();
             for (way, &mass) in self.ways.iter().zip(mass) {
@@ -585,11 +567,11 @@ impl Table {
             shares
         };
         let before = shares(&mass);
-        for way in (0..self.ways.len()).filter(|&way| counts[way] > 1) {
-            let mut alone = vec![0.0; self.ways.len()];
-            alone[way] = 1.0;
-            if largest_least(&equal, &[alone]) <= 1e-9 {
-                mass[way] = 0.0;
+        for (number, way) in self.ways.iter().enumerate() {
+            let mut alone = vec![0; columns];
+            alone[number] = 1;
+            if ways_of[way.solution] > 1 && !possible(&equal, &[alone]) {
+                mass[number] = 0.0;
             }
         }
         let after = shares(&mass);
@@ -630,92 +612,106 @@ fn items_mass(mass: &[f64], ways: &[usize]) -> f64 {
     ways.iter().map(|&way| mass[way]).sum()
 }
 
-/// The largest `t` for which some `x`, none below 0 and of sum 1, gives each row of
-/// `equal` the value 0 and each row of `least` a value of `t` or more; 0 if there is
-/// no such `x`. By the simplex method with Bland's rule.
-fn largest_least(equal: &[Vec<f64>], least: &[Vec<f64>]) -> f64 {
-    const EPSILON: f64 = 1e-9;
+/// What says that each item of a class has its share of it, in whole numbers, over
+/// `columns` of which `column` gives the one of a way.
+fn ratios(
+    items: &BTreeMap<usize, (f64, Vec<usize>)>,
+    columns: usize,
+    column: impl Fn(usize) -> usize,
+) -> Vec<Vec<i128>> {
+    // Weights are whole numbers, and small enough for `f64` to hold them.
+    let total: i128 = items.values().map(|&(weight, _)| weight as i128).sum();
+    let ways = || items.values().flat_map(|(_, ways)| ways);
+    items
+        .values()
+        .map(|(weight, own)| {
+            let mut row = vec![0; columns];
+            for &way in ways() {
+                row[column(way)] = -(*weight as i128);
+            }
+            for &way in own {
+                row[column(way)] = total - *weight as i128;
+            }
+            row
+        })
+        .collect()
+}
+
+/// Whether some `x`, none below 0, gives each row of `equal` the value 0 and each row
+/// of `least` a value of 1 or more. So there is one with all of the latter above 0.
+/// By the simplex method with Bland's rule, in whole numbers, so that no
+/// probability is too small to tell from 0.
+fn possible(equal: &[Vec<i128>], least: &[Vec<i128>]) -> bool {
     let count = equal.first().or(least.first()).map_or(0, Vec::len);
-    // Columns: `x`, then `t`, then a slack for each row of `least`, then an
-    // artificial variable for each row of `equal` and for the sum.
-    let t = count;
-    let artificial = count + 1 + least.len();
-    let columns = artificial + equal.len() + 1;
+    // Columns: `x`, what each row of `least` has beyond 1, an artificial variable
+    // for each row, and the right side. A row stands for an equation, with any
+    // positive factor.
+    let artificial = count + least.len();
+    let columns = artificial + least.len() + equal.len() + 1;
     let mut rows = Vec::new();
     let mut basis = Vec::new();
-    for (number, row) in least.iter().enumerate() {
-        // `t - row x + slack = 0`.
-        let mut full = vec![0.0; columns + 1];
-        for (full, &entry) in full.iter_mut().zip(row) {
-            *full = -entry;
-        }
-        full[t] = 1.0;
-        full[t + 1 + number] = 1.0;
-        rows.push(full);
-        basis.push(t + 1 + number);
-    }
-    let sum = vec![1.0; count];
-    for (number, row) in equal.iter().chain([&sum]).enumerate() {
-        let mut full = vec![0.0; columns + 1];
+    for (number, row) in least.iter().chain(equal).enumerate() {
+        let mut full = vec![0; columns];
         full[..count].copy_from_slice(row);
-        full[artificial + number] = 1.0;
+        if number < least.len() {
+            full[count + number] = -1;
+            full[columns - 1] = 1;
+        }
+        full[artificial + number] = 1;
         rows.push(full);
         basis.push(artificial + number);
     }
-    rows.last_mut().expect("the sum")[columns] = 1.0;
-    // First away with the artificial variables, then as large a `t` as there is.
-    for phase in 0..2 {
-        loop {
-            let cost = |column: usize| match phase {
-                0 if column >= artificial => -1.0,
-                1 if column == t => 1.0,
-                _ => 0.0,
-            };
-            let gains = |column: usize| {
-                let rows = rows.iter().zip(&basis);
-                let paid: f64 = rows.map(|(row, &basic)| cost(basic) * row[column]).sum();
-                cost(column) - paid > EPSILON
-            };
-            let Some(enter) = (0..artificial).find(|&column| gains(column)) else {
-                break;
-            };
-            // An artificial variable that is left at 0 stays there.
-            let stuck = (0..rows.len()).find(|&row| {
-                phase == 1 && basis[row] >= artificial && rows[row][enter].abs() > EPSILON
-            });
-            let leave = stuck.unwrap_or_else(|| {
-                let ratios = (0..rows.len()).filter(|&row| rows[row][enter] > EPSILON);
-                ratios
-                    .map(|row| (rows[row][columns] / rows[row][enter], basis[row], row))
-                    .min_by(|a, b| a.partial_cmp(b).expect("finite"))
-                    .expect("the sum bounds every variable")
-                    .2
-            });
-            let pivot = rows[leave][enter];
-            rows[leave].iter_mut().for_each(|entry| *entry /= pivot);
-            let chosen = rows[leave].clone();
-            for (number, row) in rows.iter_mut().enumerate() {
-                let factor = row[enter];
-                if number != leave && factor != 0.0 {
-                    for (entry, &from) in row.iter_mut().zip(&chosen) {
-                        *entry -= factor * from;
-                    }
-                }
-            }
-            basis[leave] = enter;
-        }
-        let left = rows.iter().zip(&basis);
-        if phase == 0
-            && left
-                .clone()
-                .any(|(row, &basic)| basic >= artificial && row[columns] > 1e-7)
-        {
-            return 0.0;
+    // What each column takes off the sum of the artificial variables.
+    let mut gain = vec![0; columns];
+    for row in &rows {
+        for column in (0..artificial).chain([columns - 1]) {
+            gain[column] += row[column];
         }
     }
-    let rows = rows.iter().zip(&basis);
-    let mut values = rows.filter(|&(_, &basic)| basic == t);
-    values.next().map_or(0.0, |(row, _)| row[columns])
+    while let Some(enter) = (0..artificial).find(|&column| gain[column] > 0) {
+        // The row with the least right side per unit of the entering column.
+        let leave = (0..rows.len())
+            .filter(|&row| rows[row][enter] > 0)
+            .min_by(|&a, &b| {
+                let across = |a: usize, b: usize| times(rows[a][columns - 1], rows[b][enter]);
+                across(a, b)
+                    .cmp(&across(b, a))
+                    .then(basis[a].cmp(&basis[b]))
+            })
+            .expect("the sum of the artificial variables is bounded");
+        let chosen = rows[leave].clone();
+        let pivot = chosen[enter];
+        let eliminate = |row: &mut Vec<i128>| {
+            let factor = row[enter];
+            if factor == 0 {
+                return;
+            }
+            for (entry, &from) in row.iter_mut().zip(&chosen) {
+                *entry = times(*entry, pivot) - times(factor, from);
+            }
+            let divisor = row.iter().fold(0, |a, &b| gcd(a, b));
+            if divisor > 1 {
+                row.iter_mut().for_each(|entry| *entry /= divisor);
+            }
+        };
+        for (number, row) in rows.iter_mut().enumerate() {
+            if number != leave {
+                eliminate(row);
+            }
+        }
+        eliminate(&mut gain);
+        basis[leave] = enter;
+    }
+    // Feasible if nothing is left of the artificial variables.
+    gain[columns - 1] == 0
+}
+
+fn times(a: i128, b: i128) -> i128 {
+    a.checked_mul(b).expect("a linear program within 128 bits")
+}
+
+fn gcd(a: i128, b: i128) -> i128 {
+    if b == 0 { a.abs() } else { gcd(b, a % b) }
 }
 
 /// The only value of an expression, if its domain has one and it is defined.
