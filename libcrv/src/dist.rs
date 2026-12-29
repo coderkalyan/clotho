@@ -317,7 +317,7 @@ pub(crate) fn weighted(
                 each,
                 ..
             } => (weight, each.then_some(bounds)),
-            DistItem::Default { weight } => (weight, None),
+            DistItem::Default { weight, .. } => (weight, None),
         };
         // Unsigned at the width of the weight, whatever its type was.
         let weight = u128::from(value(weight));

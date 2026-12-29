@@ -77,7 +77,9 @@ pub enum CrvDistKind {
     /// A range with `:=`: each value from `low` to `high` weighs `weight`, and
     /// `matches` holds for them.
     EachOf,
-    /// `default :/ weight`; only `weight` is read.
+    /// `default :/ weight`: the values that no other item matches and for which
+    /// `matches` holds, so that it says which values the default may stand for.
+    /// `low` and `high` are not read.
     Default,
 }
 
@@ -86,7 +88,8 @@ pub enum CrvDistKind {
 pub struct CrvDistItem {
     /// A crv_dist_kind.
     pub kind: u32,
-    /// Whether the expression matches the item, a Boolean.
+    /// Whether the expression matches the item, a Boolean; for the default, whether
+    /// it may stand for the value of the expression.
     pub matches: CrvExpr,
     /// The weight, read as unsigned.
     pub weight: CrvExpr,
@@ -294,7 +297,10 @@ fn dist_item(model: &ModelBuilder, position: usize, item: &CrvDistItem) -> DistI
     match item.kind {
         MATCHING => matching(false),
         EACH_OF => matching(true),
-        DEFAULT => DistItem::Default { weight },
+        DEFAULT => DistItem::Default {
+            weight,
+            within: read(item.matches),
+        },
         other => panic!("`dist`: no item has the kind {other}"),
     }
 }

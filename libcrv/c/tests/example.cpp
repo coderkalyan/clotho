@@ -428,7 +428,7 @@ void distributions() {
     };
     CHECK(m.dist(m.block(), on, x, items).index == 0);
     // The same with a default, and a weight that connects it to the first.
-    const crv::DistItem weighted[] = { crv::matching(m.equal(w, one), x, one), crv::default_item(one) };
+    const crv::DistItem weighted[] = { crv::matching(m.equal(w, one), x, one), crv::default_item(m.constant(1, 1), one) };
     CHECK(m.dist(m.block(), std::nullopt, w, weighted).index == 1);
     CHECK(m.error() == nullptr);
     One                               solver = solver_for(m);

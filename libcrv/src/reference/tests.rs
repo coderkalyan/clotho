@@ -401,7 +401,13 @@ fn a_distribution_on_a_state_changes_no_shares() {
         let block = m.block();
         m.dist(block, None, x, &items);
         let weight = m.constant(width(32), 1);
-        let items = [item_of(m, s, y, weight), DistItem::Default { weight }];
+        let items = [
+            item_of(m, s, y, weight),
+            DistItem::Default {
+                weight,
+                within: m.constant(width(1), 1),
+            },
+        ];
         let block = m.block();
         m.dist(block, None, s, &items);
     });

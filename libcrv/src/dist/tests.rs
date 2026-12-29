@@ -65,7 +65,18 @@ impl Items<'_> {
 
     fn otherwise(mut self, weight: u64) -> Self {
         let weight = self.weight(weight);
-        self.items.push(DistItem::Default { weight });
+        let within = self.m.constant(width(1), 1);
+        self.items.push(DistItem::Default { weight, within });
+        self
+    }
+
+    /// `default :/ weight`, standing for values from `low` to `high` only.
+    fn otherwise_within(mut self, low: u64, high: u64, weight: u64) -> Self {
+        let weight = self.weight(weight);
+        let within = self
+            .m
+            .inside(self.expr, std::slice::from_ref(&(low..=high)));
+        self.items.push(DistItem::Default { weight, within });
         self
     }
 
@@ -1064,7 +1075,17 @@ fn random_problem(seed: u64) -> (Model, Vec<Value>, String) {
     if below(3) == 0 {
         let weight = below(4);
         let (weight, weighs) = number(&mut m, &mut below, weight);
-        items.push(DistItem::Default { weight });
+        // What the default may stand for: everything, or the values up to a
+        // bound.
+        let within = match below(2) {
+            0 => m.constant(width(1), 1),
+            _ => {
+                let bound = m.constant(word, below(top));
+                text += &format!("; within {bound:?}");
+                m.less_equal(expr, bound)
+            }
+        };
+        items.push(DistItem::Default { weight, within });
         text += &format!("; default {weighs}");
     }
     let guard = (below(6) == 0).then(|| {
@@ -1879,4 +1900,20 @@ fn alike_distributions_have_the_probabilities_of_the_reference() {
         let text = format!("problem {problem}: {count}, unique {unique}, {weights:?}, {ends:?}");
         assert_distribution(&text, model, &values, &expected, draws);
     }
+}
+
+/// `default` stands only for what it may (18.5.3): the listed value has half the
+/// weight, the others that `within` allows share the other half, and the rest
+/// never come out.
+#[test]
+fn a_default_stands_only_for_its_values() {
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(3)).expr();
+    dist(&mut m, x)
+        .value(0, 1)
+        .otherwise_within(0, 3, 1)
+        .require();
+    let sixth = 1.0 / 6.0;
+    let expected = table(&[(&[0], 0.5), (&[1], sixth), (&[2], sixth), (&[3], sixth)]);
+    assert_distribution("within", m.finish(), &[Value::Random], &expected, 6000);
 }
