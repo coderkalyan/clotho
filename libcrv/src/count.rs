@@ -53,6 +53,34 @@ pub(crate) fn group(
     Some(found as f64)
 }
 
+/// Whether a constraint of a group is unchanged by exchanging variables that have
+/// the same values: distinct values, or a bound on a sum that each takes part in
+/// once.
+pub(crate) fn symmetric(model: &Model, narrowed: &Narrowed, group: &Group, only: Expr) -> bool {
+    let whole = |operands: &[Expr]| {
+        let mut seen: SmallVec<[Expr; 16]> = SmallVec::new();
+        for &operand in operands {
+            match term(model, group, operand) {
+                Some(variable) if !seen.contains(&variable) => seen.push(variable),
+                Some(_) => return false,
+                None => {
+                    if narrowed.domain(operand).values.as_single().is_none() {
+                        return false;
+                    }
+                }
+            }
+        }
+        seen.len() == group.variables.len()
+    };
+    match model.node(only) {
+        Node::Unique(operands) => operands[..] == group.variables[..],
+        _ => bounded_sum(model, narrowed, only).is_some_and(|(sum, _)| match model.node(sum) {
+            Node::Sum(operands) => whole(operands),
+            _ => false,
+        }),
+    }
+}
+
 /// Distinct values for variables whose sets of values are equal or share none: each
 /// set gives the variables that have it its values in turn.
 fn distinct(narrowed: &Narrowed, group: &Group, operands: &[Expr]) -> Option<f64> {
