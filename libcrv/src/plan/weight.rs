@@ -22,6 +22,11 @@ impl Weight {
     };
 
     /// The number as a floating point one, rounded.
+    /// The number itself, if it is below 2^64, where nothing was rounded.
+    pub(crate) fn exact(self) -> Option<u64> {
+        (self.exponent == 0).then_some(self.mantissa)
+    }
+
     pub(crate) fn value(self) -> f64 {
         self.mantissa as f64 * f64::from(2u32).powi(self.exponent as i32)
     }

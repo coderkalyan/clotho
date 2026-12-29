@@ -10,7 +10,7 @@ use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
 use crate::count;
 use crate::dist::{self, Pending, Stage, Weighing};
 use crate::linked::{self, Choice, Row, Table};
-use crate::model::{ConstraintId, DistItem, Expr, Model};
+use crate::model::{ConstraintId, Expr, Model};
 use crate::narrow::Narrowed;
 use crate::plan::Plan;
 use crate::plan::split::Split;
@@ -144,6 +144,11 @@ impl<C: Choose> Drawing<'_, C> {
         let Some(first) = &pending.first else {
             return self.weighed(&pending.narrowed, &pending.dists, &pending.variables);
         };
+        // Past the values of the inputs that a table is made over, only stages
+        // that keep the ratios are left.
+        if !first.exact {
+            return Drawn::OutOfWork;
+        }
         // Those that can weigh, in the order of their constraints.
         let waiting = |at| first.stages.iter().any(|stage| stage.dists.contains(&at));
         let mut known: SmallVec<[(usize, Weighing); 2]> = pending
@@ -469,48 +474,17 @@ impl<C: Choose> Drawing<'_, C> {
         let model = self.model;
         let (narrowed, variables) = (&pending.narrowed, &pending.variables);
         let first = &pending.dists[0];
-        // Each on a variable of its own, with the same items.
+        // Each on a variable of its own, and each the same as the first but for
+        // that.
         let mut exprs = Vec::with_capacity(pending.dists.len());
         for weighing in &pending.dists {
             let dist = model.dist(weighing.constraint).expect("a distribution");
+            let other = model.dist(first.constraint).expect("a distribution");
             let states = &self.scratch.states;
             if dist
                 .guard
                 .is_some_and(|g| states[g.index()] != Value::Known(1))
-            {
-                return None;
-            }
-            let other = model.dist(first.constraint).expect("a distribution");
-            let same = |(a, b): (&DistItem, &DistItem)| match (a, b) {
-                (
-                    &DistItem::Matching { bounds, each, .. },
-                    &DistItem::Matching {
-                        bounds: theirs,
-                        each: per,
-                        ..
-                    },
-                ) => {
-                    let value = |e: Expr| states[e.index()];
-                    let ends = [bounds.0, bounds.1].map(value);
-                    each == per
-                        && ends == [theirs.0, theirs.1].map(value)
-                        && !ends.contains(&Value::Random)
-                }
-                (DistItem::Default { .. }, DistItem::Default { .. }) => true,
-                _ => false,
-            };
-            let weights = weighing.items.iter().map(|&(_, weight)| weight);
-            // An item has to be the same values of each variable.
-            let states = &self.scratch.states;
-            let matched = dist
-                .matches
-                .iter()
-                .zip(&other.matches)
-                .all(|(&a, &b)| model.same_of(a, b, (dist.expr, other.expr), states));
-            if !matched
-                || dist.items.len() != other.items.len()
-                || !dist.items.iter().zip(&other.items).all(same)
-                || !weights.eq(first.items.iter().map(|&(_, weight)| weight))
+                || !dist.alike(model, other, states)
             {
                 return None;
             }
@@ -653,7 +627,9 @@ impl<C: Choose> Drawing<'_, C> {
         inputs.sort_unstable_by_key(|input| input.index());
         inputs.dedup();
         inputs.iter().try_fold(1u64, |size, &input| {
-            let count = u64::try_from(narrowed.domain(input).values.count()).ok()?;
+            let domain = narrowed.domain(input);
+            let count = u64::try_from(domain.values.count()).ok()?;
+            let count = count.checked_add(u64::from(domain.may_be_undefined))?;
             size.checked_mul(count)
                 .filter(|&size| size <= linked::VALUATIONS)
         })?;
@@ -666,10 +642,15 @@ impl<C: Choose> Drawing<'_, C> {
         made.left = made.left.checked_sub(1)?;
         if let Some(&input) = made.inputs.get(next) {
             let width = self.model.width(input);
-            let values = narrowed.domain(input).values.clone();
-            // At most `VALUATIONS`, as the product of all of them is.
-            for number in 0..values.count() as u64 {
-                let only = Domain::only(width, Some(values.nth(number)));
+            let domain = narrowed.domain(input);
+            let undefined = domain.may_be_undefined;
+            let values = domain.values.clone();
+            // At most `VALUATIONS`, as the product of all of them is. A value that
+            // is undefined is one too: a distribution under a false condition does
+            // not read it.
+            let defined = (0..values.count() as u64).map(|number| Some(values.nth(number)));
+            for value in defined.chain(undefined.then_some(None)) {
+                let only = Domain::only(width, value);
                 if let Some(fixed) = self.fix(narrowed, input, &only, false) {
                     self.valuations(&fixed, next + 1, made)?;
                 }
@@ -677,20 +658,27 @@ impl<C: Choose> Drawing<'_, C> {
             return Some(());
         }
         let states = &self.scratch.states;
+        // `None`: undefined.
         let value = |expr: Expr| match states[expr.index()] {
-            Value::Known(value) => value,
-            _ => narrowed
-                .decided(expr)
-                .flatten()
-                .expect("an input has its value"),
+            Value::Known(value) => Some(value),
+            _ => narrowed.decided(expr).expect("an input has its value"),
         };
         let mut open: Vec<Option<Open>> = Vec::new();
         for (at, &id) in made.dists.iter().enumerate() {
             let dist = self.model.dist(id).expect("a distribution");
-            if dist.guard.is_some_and(|guard| value(guard) == 0) {
-                open.push(None);
-                continue;
+            match dist.guard.map(value) {
+                Some(Some(0)) => {
+                    open.push(None);
+                    continue;
+                }
+                // Undefined, which is no solution (18.3).
+                Some(None) => return Some(()),
+                _ => {}
             }
+            if dist.inputs().any(|input| value(input).is_none()) {
+                return Some(());
+            }
+            let value = |expr: Expr| value(expr).expect("defined");
             let items = dist::weighted(self.model, dist, value);
             if items.is_empty() {
                 return Some(());
@@ -737,7 +725,7 @@ impl<C: Choose> Drawing<'_, C> {
                             Some(Choice {
                                 class: *class,
                                 item,
-                                weight: items[item].1.value(),
+                                weight: items[item].1,
                             })
                         })
                         .collect(),

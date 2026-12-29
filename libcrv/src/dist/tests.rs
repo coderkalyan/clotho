@@ -2012,3 +2012,133 @@ fn a_distribution_on_each_bit_is_drawn() {
     // 6400 bits, 3/4 of them ones, to within 6 standard deviations.
     assert!(ones.abs_diff(4800) < 210, "{ones}");
 }
+
+/// Compares the draws of `model`, every variable random, with the reference.
+fn matches_reference(name: &str, model: Model, draws: u32) {
+    let values = vec![Value::Random; model.variables().len()];
+    let enabled = vec![true; model.blocks()];
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let expected = weighted(&model, request);
+    assert_distribution(name, model, &values, &expected, draws);
+}
+
+/// A distribution whose condition is false is not read, so random values that leave
+/// its weight undefined are solutions (18.3), also where connected distributions are
+/// drawn from a table.
+#[test]
+fn an_undefined_weight_under_a_false_condition_excludes_nothing() {
+    let mut m = ModelBuilder::new();
+    let g = m.variable(width(1)).expr();
+    let d = m.variable(width(2)).expr();
+    let x = m.variable(width(1)).expr();
+    let y = m.variable(width(1)).expr();
+    let same = m.equal(x, y);
+    require(&mut m, same);
+    let three = m.constant(width(2), 3);
+    let weight = m.divide_unsigned(three, d);
+    let weight = m.zero_extend(weight, width(32));
+    let one = m.constant(width(32), 1);
+    weigh_values(&mut m, Some(g), x, &[(0, weight), (1, one)]);
+    weigh_values(&mut m, None, y, &[(0, one), (1, one)]);
+    matches_reference("undefined under false", m.finish(), 40_000);
+}
+
+/// `x == y[0]; y dist {lower half :/ 1, upper half :/ 3}; x dist {0 := y >> 1, 1 :=
+/// 1}` over `bits` bits of `y`.
+fn fed_by_its_link(bits: u32) -> Model {
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(1)).expr();
+    let y = m.variable(width(bits)).expr();
+    let low = m.truncate(y, width(1));
+    let same = m.equal(x, low);
+    require(&mut m, same);
+    let top = (1 << bits) - 1;
+    let half = top / 2;
+    dist(&mut m, y)
+        .range(0, half, 1, false)
+        .range(half + 1, top, 3, false)
+        .require();
+    let one = m.constant(width(32), 1);
+    let by = m.constant(width(bits), 1);
+    let shifted = m.shift_right(y, by);
+    let weight = m.zero_extend(shifted, width(32));
+    weigh_values(&mut m, None, x, &[(0, weight), (1, one)]);
+    m.finish()
+}
+
+/// The draws of `calls` in which the first variable is 0.
+fn zeros_of_x(model: Model, values: &[Value], calls: u32) -> u32 {
+    let enabled = vec![true; model.blocks()];
+    let request = Request {
+        values,
+        enabled: &enabled,
+    };
+    let mut solver = One::new(model);
+    let mut source = SplitMix64(3);
+    let mut random = move || source.next();
+    let drawn = (0..calls).filter(|_| {
+        let drawn = solver.solve(request, &mut random);
+        drawn.expect("no limit").expect("a solution")[0] == 0
+    });
+    drawn.count() as u32
+}
+
+/// Past the number of values of the inputs that a table is made over, the call ends
+/// in the limit: it never leaves weights out.
+#[test]
+fn inputs_past_a_table_reach_the_limit() {
+    // With 64 values of the weight, `x == 0` as often as `w / (w + 1)` is on average
+    // over `w = y >> 1`.
+    let values = [Value::Random; 2];
+    let zeros = zeros_of_x(fed_by_its_link(7), &values, 2000);
+    assert!(zeros > 1850, "{zeros} of 2000");
+    let solved = call(fed_by_its_link(8), &values);
+    assert!(
+        matches!(solved, Err(SolveError::LimitReached { .. })),
+        "{solved:?}"
+    );
+}
+
+/// Distributions with the same items but for weights of 0 in different places are
+/// not alike.
+#[test]
+fn weights_of_zero_make_distributions_differ() {
+    let mut m = ModelBuilder::new();
+    let [x, y] = [(); 2].map(|()| m.variable(width(2)).expr());
+    let c = m.unique(&[x, y]);
+    require(&mut m, c);
+    for (variable, weights) in [(x, [1, 3, 0, 0]), (y, [0, 0, 1, 3])] {
+        dist(&mut m, variable)
+            .range(0, 1, weights[0], true)
+            .range(2, 3, weights[1], true)
+            .range(0, 2, weights[2], true)
+            .range(3, 3, weights[3], true)
+            .require();
+    }
+    matches_reference("weights of zero", m.finish(), 40_000);
+}
+
+/// A large ratio of weights is no conflict: `x dist {0 := 1, v := 2, 0 := 1}; x dist
+/// {0 := K, 1 := 3}` can be met for every `K` above 3.
+#[test]
+fn a_large_ratio_of_weights_releases_nothing() {
+    for k in [1000, 100_000, 10_000_000, 4_000_000_000] {
+        let mut m = ModelBuilder::new();
+        let v = m.variable(width(1)).expr();
+        let x = m.variable(width(1)).expr();
+        let [one, two, three, k_weight] = [1, 2, 3, k].map(|w| m.constant(width(32), w));
+        let zero = m.constant(width(1), 0);
+        let items = [
+            weighing(&mut m, x, zero, one),
+            weighing(&mut m, x, v, two),
+            weighing(&mut m, x, zero, one),
+        ];
+        let block = m.block();
+        m.dist(block, None, x, &items);
+        weigh_values(&mut m, None, x, &[(0, k_weight), (1, three)]);
+        matches_reference(&format!("K {k}"), m.finish(), 40_000);
+    }
+}

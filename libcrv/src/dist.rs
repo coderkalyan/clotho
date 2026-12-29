@@ -74,6 +74,8 @@ fn random_below(model: &Model, roots: impl Iterator<Item = Expr>, states: &[Valu
 /// of a distribution change neither how often its own condition holds nor how likely
 /// its own weights are.
 pub(crate) struct First {
+    /// Whether drawing by the stages gives the distributions their ratios.
+    pub(crate) exact: bool,
     /// The draw without any distribution, for where none can weigh the first stage.
     pub(crate) ready: Ready,
     pub(crate) stages: Vec<Stage>,
@@ -96,7 +98,7 @@ impl Pending {
     /// `stages` that [`stages`] gives for them. `None`: there is no solution.
     pub(crate) fn new(
         model: &Model,
-        (constraints, stages): (&[ConstraintId], Vec<Stage>),
+        (constraints, (stages, exact)): (&[ConstraintId], (Vec<Stage>, bool)),
         narrowed: Narrowed,
         variables: Vec<Expr>,
         scratch: &mut Scratch,
@@ -151,7 +153,11 @@ impl Pending {
             let mut splitting = Budget::new(SPLIT_LIMIT);
             let (narrowed, variables) = (&pending.narrowed, &pending.variables);
             let ready = Ready::of(model, narrowed, variables, &mut splitting, scratch)?;
-            pending.first = Some(Box::new(First { ready, stages }));
+            pending.first = Some(Box::new(First {
+                exact,
+                ready,
+                stages,
+            }));
         }
         Some(pending)
     }
@@ -168,7 +174,7 @@ pub(crate) fn stages(
     constraints: &[ConstraintId],
     hard: &[Expr],
     states: &[Value],
-) -> Option<Vec<Stage>> {
+) -> Option<(Vec<Stage>, bool)> {
     let dists: SmallVec<[&Distribution; 2]> = constraints
         .iter()
         .map(|&id| model.dist(id).expect("a distribution"))
@@ -178,7 +184,7 @@ pub(crate) fn stages(
         inputs.any(|e| states[e.index()] == Value::Random)
     };
     if !dists.iter().any(waits) {
-        return Some(Vec::new());
+        return Some((Vec::new(), true));
     }
     let numbers = |roots: &mut dyn Iterator<Item = Expr>| {
         let below = random_below(model, roots, states).into_iter();
@@ -255,7 +261,83 @@ pub(crate) fn stages(
             cone,
         });
     }
-    Some(stages)
+    let exact = stages_are_exact(model, &dists, &stages, &hard, &read, &written);
+    Some((stages, exact))
+}
+
+/// Whether drawing stage by stage gives the distributions their ratios: each draw
+/// weighs some of them with the others left out, and keeps what is drawn. That is
+/// right where no constraint ties one of them to one of another draw, and none to
+/// an input of one that is fixed by then and is not its own. `hard` has the
+/// variables of each constraint, `read` and `written` those of each distribution's
+/// inputs and expression.
+fn stages_are_exact(
+    model: &Model,
+    dists: &[&Distribution],
+    stages: &[Stage],
+    hard: &[Vec<usize>],
+    read: &[Vec<usize>],
+    written: &[Vec<usize>],
+) -> bool {
+    // A variable that is an input as it is has its value before what reads it is
+    // drawn, so it ties nothing.
+    let fixed: BTreeSet<usize> = (dists.iter())
+        .flat_map(|dist| dist.inputs())
+        .filter_map(|input| match *model.node(input) {
+            Node::Variable(number) => Some(number),
+            _ => None,
+        })
+        .collect();
+    let mut sets = DisjointSets::new(model.variables().len());
+    for variables in hard {
+        let mut free = variables.iter().filter(|&v| !fixed.contains(v));
+        if let Some(&first) = free.next() {
+            free.for_each(|&other| sets.join(first, other));
+        }
+    }
+    // For each distribution, the sets of its expression, and the fixed variables
+    // that constraints tie to them.
+    let own: Vec<BTreeSet<usize>> = (written.iter())
+        .map(|variables| variables.iter().map(|&v| sets.find(v)).collect())
+        .collect();
+    let touched: Vec<BTreeSet<usize>> = (own.iter())
+        .map(|own| {
+            let tied = hard.iter().filter(|variables| {
+                (variables.iter()).any(|&v| !fixed.contains(&v) && own.contains(&sets.find(v)))
+            });
+            tied.flatten()
+                .copied()
+                .filter(|v| fixed.contains(v))
+                .collect()
+        })
+        .collect();
+    // The draw that first weighs each.
+    let step: Vec<usize> = (0..dists.len())
+        .map(|at| {
+            let first = stages.iter().position(|stage| stage.read.contains(&at));
+            first.unwrap_or(stages.len())
+        })
+        .collect();
+    (0..dists.len()).all(|at| {
+        let apart = (0..dists.len())
+            .filter(|&other| step[other] != step[at])
+            .all(|other| {
+                let shared = own[at].intersection(&own[other]).next().is_some();
+                // A constraint may tie it to an input of its own that was drawn
+                // before.
+                let reached = written[other].iter().any(|v| {
+                    touched[at].contains(v) && !(step[other] < step[at] && read[at].contains(v))
+                });
+                !shared && !reached
+            });
+        let inputs = stages[..step[at]].iter().flat_map(|stage| &stage.dists);
+        let foreign = inputs.flat_map(|&other| &read[other]).any(|v| {
+            !read[at].contains(v)
+                && (touched[at].contains(v)
+                    || (!fixed.contains(v) && own[at].contains(&sets.find(*v))))
+        });
+        apart && !foreign
+    })
 }
 
 /// Requires the expression of `dist` to have a value that some item allows, for
