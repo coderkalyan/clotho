@@ -1437,3 +1437,15 @@ fn a_final_procedure_that_spawns_is_malformed() {
     tb.design.finals.push(f);
     tb.run(&mut Fifo);
 }
+
+/// 4.4.2.4: a nonblocking assignment's update is what a nonblocking
+/// assignment region holds; a process never continues there.
+#[test]
+#[should_panic(expected = "continues its process")]
+fn a_process_continuing_in_a_nonblocking_assignment_region_is_refused() {
+    let mut tb = Tb::default();
+    let [p0, p1] = tb.segments(Region::Active);
+    tb.def(p0, &[Sched(p1, 1, Region::Nba, None)], Exit::Yield);
+    tb.def(p1, &[], Exit::End);
+    tb.design.validate();
+}

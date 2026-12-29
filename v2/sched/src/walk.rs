@@ -49,8 +49,7 @@ pub(crate) struct Start<'a> {
     /// Nodes that may be in the log the pass promoted, if it promoted one;
     /// made pending outside the pass too.
     pub(crate) log: Option<&'a [NodeId]>,
-    /// Whether an instance may be waiting at a control at the start, or once
-    /// the log has run.
+    /// Whether an instance may be waiting at a control at the start.
     pub(crate) waiting: &'a dyn Fn(ControlId) -> bool,
 }
 

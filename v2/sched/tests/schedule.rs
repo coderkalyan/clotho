@@ -494,67 +494,6 @@ fn a_node_dominated_through_an_event_runs_after_its_waker() {
     assert_eq!((run.result, run.time), (Ok(End::Quiescent), 2));
 }
 
-/// A process whose segment runs in the nonblocking assignment region, as
-/// sched-model lets a continuation, schedules a store to e and waits on e.
-/// 4.4.2.4: the region's events run before what they make pending in Active,
-/// so the store finds the process waiting and resumes it (9.4.2).
-#[test]
-fn a_wait_made_from_the_log_is_woken_in_the_pass() {
-    let mut tb = Tb::default();
-    let e = tb.event();
-    let u = tb.node(None);
-    tb.def(u, &[Act::Store(e, 1)], Exit::End, &[]);
-    let [p0, p1, p2] = tb.process();
-    let on_e = tb.control(e, EdgeSet::ANY, p2);
-    tb.def(
-        p0,
-        &[Act::Sched(p1, 0, Region::Nba, None)],
-        Exit::Yield,
-        &[],
-    );
-    tb.def(
-        p1,
-        &[Act::Sched(u, 0, Region::Active, None)],
-        Exit::Wait(on_e),
-        &[],
-    );
-    tb.def(p2, &[Act::Log("woken")], Exit::End, &[]);
-    let run = replayed(&tb, &explore(&tb, &WIDE));
-    assert_eq!(run.compute.log, [("woken", 0)]);
-    assert_eq!((run.result, run.time), (Ok(End::Quiescent), 0));
-}
-
-/// Two timelines in one nonblocking assignment pass. In the one a dynamic 0
-/// starts, a segment of p schedules a store to f and waits on e; the root's
-/// update, created later, writes e. 4.6 b: the updates run in creation order
-/// across timelines, so p resumes in the root, where it waits on f, before
-/// the store to f runs in the first: it wakes p (9.4.2), whose wait it did
-/// not see made.
-#[test]
-fn a_wait_made_elsewhere_between_the_log_and_the_walk_is_woken() {
-    let mut tb = Tb::default();
-    let (e, f) = (tb.event(), tb.event());
-    let u = tb.node(None);
-    tb.def(u, &[Act::Store(e, 1)], Exit::End, &[]);
-    let w = tb.node(None);
-    tb.def(w, &[Act::Store(f, 1)], Exit::End, &[]);
-    let into = |n, region| [Act::Sched(n, 0, region, None)];
-    let [r0, r1] = tb.process();
-    tb.def(r0, &into(r1, Region::Inactive), Exit::Yield, &[]);
-    tb.def(r1, &into(u, Region::Nba), Exit::End, &[]);
-    let [p0, p1, p2, p3, p4] = tb.process();
-    let on_e = tb.control(e, EdgeSet::ANY, p3);
-    let on_f = tb.control(f, EdgeSet::ANY, p4);
-    tb.def(p0, &into(p1, Region::Active), Exit::Yield, &[p1]);
-    tb.def(p1, &into(p2, Region::Nba), Exit::Yield, &[]);
-    tb.def(p2, &into(w, Region::Active), Exit::Wait(on_e), &[]);
-    tb.def(p3, &[], Exit::Wait(on_f), &[]);
-    tb.def(p4, &[Act::Log("woken")], Exit::End, &[]);
-    let run = replayed(&tb, &explore(&tb, &WIDE));
-    assert_eq!(run.compute.log, [("woken", 0)]);
-    assert_eq!((run.result, run.time), (Ok(End::Quiescent), 0));
-}
-
 /// `initial begin if (c) #5; else if (d) @(a); else @(b or a); $display("w");
 /// end` with c = d = 0, `initial begin if (c) x <= 1; #1 b = 1; #1 a = 1; end`
 /// and `initial @(x) $display("x");`. 9.4.2.1: b's change resumes the process,
@@ -604,33 +543,6 @@ fn what_a_run_may_do_and_does_not_is_not_claimed() {
     assert_eq!((run.result, run.time), (Ok(End::Quiescent), 2));
 }
 
-/// A segment of p in the nonblocking assignment region waits on e, before an
-/// update there that writes e, which comes first in node order. 4.6 b: the
-/// events run in creation order, so the update resumes p (9.4.2), which then
-/// displays after a further `#1`.
-#[test]
-fn an_update_wakes_a_wait_made_before_it_in_the_log() {
-    let mut tb = Tb::default();
-    let e = tb.event();
-    let u = tb.node(None);
-    tb.def(u, &[Act::Store(e, 1)], Exit::End, &[]);
-    let [p0, p1, p2, p3] = tb.process();
-    let on_e = tb.control(e, EdgeSet::ANY, p2);
-    let into = |n, delay, region| Act::Sched(n, delay, region, None);
-    tb.def(
-        p0,
-        &[into(p1, 0, Region::Nba), into(u, 0, Region::Nba)],
-        Exit::Yield,
-        &[],
-    );
-    tb.def(p1, &[], Exit::Wait(on_e), &[]);
-    tb.def(p2, &[into(p3, 1, Region::Active)], Exit::Yield, &[]);
-    tb.def(p3, &[Act::Log("p")], Exit::End, &[]);
-    let run = replayed(&tb, &explore(&tb, &WIDE));
-    assert_eq!(run.compute.log, [("p", 1)]);
-    assert_eq!((run.result, run.time), (Ok(End::Quiescent), 1));
-}
-
 /// An event that toggles e and schedules itself again in its region, three
 /// times in all, and `initial begin @(e); #1 $display("p"); end`. With a loop
 /// that repeats once in a wave, the second toggle comes in a second wave,
@@ -665,33 +577,6 @@ fn a_loop_wakes_in_a_later_wave_what_waits_after_it() {
         assert_eq!(run.compute.log, [("p", 1)]);
         assert_eq!((run.result, run.time), (Ok(End::Quiescent), 1));
     }
-}
-
-/// p: `initial begin #0 : a0 $display("a0"); <a1 in the nonblocking assignment
-/// region> $display("a1"); end`, as sched-model lets a continuation, and a
-/// segment of q in that region that moves p back to a0. 4.6 b: the region's
-/// events run in creation order, so q's runs first; p's own is then stale, and
-/// p runs a0 again. In node order p's event runs first.
-#[test]
-fn an_instance_is_moved_from_the_log_before_its_own_event_there() {
-    let mut tb = Tb::default();
-    let [z, a0, a1] = tb.process();
-    let p = tb.design.nodes[z.0 as usize].process.expect("a process");
-    let into = |n, region| [Act::Sched(n, 0, region, None)];
-    tb.def(z, &into(a0, Region::Inactive), Exit::Yield, &[]);
-    tb.def(
-        a0,
-        &[Act::Log("a0"), Act::Sched(a1, 0, Region::Nba, None)],
-        Exit::Yield,
-        &[],
-    );
-    tb.def(a1, &[Act::Log("a1")], Exit::End, &[]);
-    let [q0, q1] = tb.process();
-    tb.def(q0, &into(q1, Region::Nba), Exit::Yield, &[]);
-    tb.def(q1, &[Act::Move(p, a0)], Exit::End, &[]);
-    let run = replayed(&tb, &explore(&tb, &WIDE));
-    assert_eq!(run.compute.labels(), ["a0", "a0", "a1"]);
-    assert_eq!((run.result, run.time), (Ok(End::Quiescent), 0));
 }
 
 /// `always a = ~a;`: a process that continues with zero delay in its own
@@ -1329,50 +1214,6 @@ fn a_fork_whose_run_may_not_happen_starts_nothing_for_sure() {
     assert_eq!((run.result, run.time), (Ok(End::Quiescent), 1));
 }
 
-/// A process whose continuation at 2 is in the nonblocking assignment region
-/// (created at 1) and forks a displaying process into the reactive region,
-/// and an update into the same region at 2 (created at 0) that kills it, as
-/// sched-model lets a node of no process. 4.6 b: the log runs in creation
-/// order, so the update kills the process first (9.7: a killed process's
-/// pending event never runs) and nothing displays. The fork's run comes
-/// first in node order, so a run from the log is never sure.
-#[test]
-fn a_run_from_the_log_is_never_sure() {
-    let mut tb = Tb::default();
-    let [c0] = tb.template();
-    let c = tb.design.nodes[c0.0 as usize].process.expect("a template");
-    tb.design.process_regions[c.0 as usize] = Region::Reactive;
-    tb.def(c0, &[Act::Log("c")], Exit::End, &[]);
-    let [p0, p1, p2] = tb.process();
-    let p = tb.design.nodes[p0.0 as usize].process.expect("a process");
-    tb.def(
-        p0,
-        &[Act::Sched(p1, 1, Region::Active, None)],
-        Exit::Yield,
-        &[],
-    );
-    tb.def(
-        p1,
-        &[Act::Sched(p2, 1, Region::Nba, None)],
-        Exit::Yield,
-        &[],
-    );
-    tb.def(p2, &[Act::Spawn(c0)], Exit::End, &[]);
-    let update = tb.node(None);
-    tb.def(update, &[Act::Kill(p)], Exit::End, &[]);
-    let [q0] = tb.process();
-    tb.def(
-        q0,
-        &[Act::Sched(update, 2, Region::Nba, Some(0))],
-        Exit::End,
-        &[],
-    );
-    assert!(p2.0 < update.0, "the fork's run comes first in node order");
-    let run = replayed(&tb, &explore(&tb, &WIDE));
-    assert!(run.compute.log.is_empty());
-    assert_eq!((run.result, run.time), (Ok(End::Quiescent), 2));
-}
-
 /// A program block's `initial begin #1 fork forever #5 $display("tick");
 /// join_none end` (the reactive region), a module's
 /// `initial begin #(d) kill <it>; end` with d = 1 not known statically, and
@@ -1573,61 +1414,6 @@ fn a_fork_beside_instances_that_wake_each_other_is_not_sure() {
         }
         assert_eq!(run.result, Ok(End::Quiescent));
     }
-}
-
-/// Three events in the nonblocking assignment region: a segment of b that
-/// waits on e, an update that writes e, and a segment of y that continues in
-/// Active, where y forks a displaying process into the reactive region.
-/// b, once resumed, kills y. 4.6 b: the log runs in creation order, so the
-/// update finds b waiting. If b resumes before y continues, y is killed and
-/// nothing displays (4.7 leaves it open; b's declared write of f, on which a
-/// control resumes y, puts b first here). The update comes first in node order, so
-/// that y may not fork shows only in another order of the log.
-#[test]
-fn a_fork_after_the_log_is_sure_only_in_every_order_of_the_log() {
-    let mut tb = Tb::default();
-    let (e, f) = (tb.event(), tb.event());
-    let [c0] = tb.template();
-    let c = tb.design.nodes[c0.0 as usize].process.expect("a template");
-    tb.design.process_regions[c.0 as usize] = Region::Reactive;
-    tb.def(c0, &[Act::Log("c")], Exit::End, &[]);
-    let u = tb.node(None);
-    tb.def(u, &[Act::Store(e, 1)], Exit::End, &[]);
-    let [b0, b1, b2] = tb.process();
-    let [y0, y1, y2] = tb.process();
-    let on_e = tb.control(e, EdgeSet::ANY, b2);
-    tb.control(f, EdgeSet::ANY, y2);
-    let y = tb.design.nodes[y0.0 as usize].process.expect("a process");
-    tb.def(
-        b0,
-        &[
-            Act::Sched(b1, 0, Region::Nba, None),
-            Act::Sched(u, 0, Region::Nba, None),
-        ],
-        Exit::Yield,
-        &[],
-    );
-    tb.def(b1, &[], Exit::Wait(on_e), &[]);
-    tb.def(b2, &[Act::Kill(y)], Exit::End, &[]);
-    tb.design.nodes[b2.0 as usize]
-        .may_events
-        .push((f, EdgeSet::ANY));
-    tb.def(
-        y0,
-        &[Act::Sched(y1, 0, Region::Nba, None)],
-        Exit::Yield,
-        &[],
-    );
-    tb.def(
-        y1,
-        &[Act::Sched(y2, 0, Region::Active, None)],
-        Exit::Yield,
-        &[],
-    );
-    tb.def(y2, &[Act::Spawn(c0)], Exit::End, &[]);
-    let run = replayed(&tb, &explore(&tb, &WIDE));
-    assert!(run.compute.log.is_empty());
-    assert_eq!((run.result, run.time), (Ok(End::Quiescent), 0));
 }
 
 /// `initial begin : p begin : b #1; #0 $display("timeout"); disable p; end

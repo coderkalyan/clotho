@@ -317,14 +317,15 @@ impl Design {
     /// # Panics
     ///
     /// On an identifier out of range, a process region other than Active or
-    /// Reactive, a template with more than one initial node, an event a node
-    /// may report without `ANY` (every report has it), a node scheduling
-    /// another template's node, a spawn or interrupt target of no template, a
-    /// spawn target listed twice, a control resuming another template, a
-    /// Preponed or Pre-Active schedule in the current slot, or a final
-    /// procedure that is a process segment or may spawn (9.2.3: its
-    /// statements are those allowed in a function, and 13.4.4 makes
-    /// `fork ... join_none` there an error).
+    /// Reactive, a template with more than one initial node, an event a node may
+    /// report without `ANY` (every report has it), a node scheduling another
+    /// template's node, a process segment scheduled into a nonblocking assignment
+    /// region (it holds only updates, 4.4.2.4), a spawn or interrupt target of no
+    /// template, a spawn target listed twice, a control resuming another template,
+    /// a Preponed or Pre-Active schedule in the current slot, or a final procedure
+    /// that is a process segment or may spawn (9.2.3: its statements are those
+    /// allowed in a function, and 13.4.4 makes `fork ... join_none` there an
+    /// error).
     pub fn validate(&self) {
         let node = |n: NodeId| {
             self.nodes
@@ -365,6 +366,10 @@ impl Design {
                 assert!(
                     t.process.is_none() || t.process == n.process,
                     "node {i} schedules {target:?} of another process"
+                );
+                assert!(
+                    t.process.is_none() || !region.is_nba(),
+                    "node {i} continues its process at {target:?} in {region:?}"
                 );
                 assert!(
                     !matches!(region, Region::Preponed | Region::PreActive) || !delay.may_be_zero(),

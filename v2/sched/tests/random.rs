@@ -529,8 +529,7 @@ fn anything(rng: &mut Rng) -> Design {
                         ReInactive
                     };
                     let into = if b.rng.percent(astray) {
-                        b.rng
-                            .pick(&[Nba, Nba, ReNba, Observed, PrePostponed, Postponed])
+                        b.rng.pick(&[PostNba, Observed, PrePostponed, Postponed])
                     } else {
                         b.rng.pick(&[region, region, inactive])
                     };
@@ -590,7 +589,7 @@ fn a_sure_fork_beside_what_may_stop_it(rng: &mut Rng) -> Design {
     // On to `m`, in the same slot or, from the first segment, at 1.
     let go = |b: &mut Build, n: NodeId, m: NodeId, at_1: bool| {
         let region = if b.rng.percent(astray) {
-            Nba
+            PostNba
         } else {
             b.rng.pick(&[Active, Active, Active, Active, Inactive])
         };
