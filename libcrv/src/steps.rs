@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use smallvec::SmallVec;
 
 use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
+use crate::count;
 use crate::dist::{self, Pending, Stage, Weighing};
 use crate::linked::{self, Choice, Row, Table};
 use crate::model::{ConstraintId, Expr, Model};
@@ -557,19 +558,8 @@ impl<C: Choose> Drawing<'_, C> {
         let (_, groups) = narrowed.remaining(self.model, variables);
         let mut total = 1.0;
         for group in &groups {
-            if group.unsettled.is_empty() {
-                for &variable in &group.variables {
-                    total *= narrowed.domain(variable).values.count() as f64;
-                }
-                continue;
-            }
-            let size = dist::combinations(narrowed, group, *left)?;
-            *left -= size;
             let buffer = &mut self.scratch.buffer;
-            let work = &mut Budget::new(u64::MAX);
-            let all = (size, u64::MAX);
-            let found = dist::solutions(self.model, narrowed, group, all, buffer, work);
-            total *= found as f64;
+            total *= count::group(self.model, narrowed, group, left, buffer)?;
         }
         Some(total)
     }

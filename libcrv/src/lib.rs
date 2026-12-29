@@ -86,6 +86,7 @@
 
 mod budget;
 mod bytes;
+mod count;
 mod dist;
 mod evaluate;
 mod join;
