@@ -11,11 +11,12 @@
 //! 4.5's loop, relative to its current slot:
 //!
 //! - the keys (Δ, region, node) where an event of a node of no process, or of
-//!   a spawned instance, may be pending;
-//! - for each template with an initial node, the positions its one instance
-//!   may be at: pending at a key, pending in another timeline, waiting at a
-//!   control, or ended;
-//! - the controls spawned instances may wait at.
+//!   an instance of a spawned class, may be pending;
+//! - for each source ([`crate::sources`]), the positions its one instance may
+//!   be at: pending at a key, pending in another timeline, waiting at a
+//!   control, ended, or, for a site's, not yet started; and, in a timeline a
+//!   forking schedule starts, the forker's positions;
+//! - the controls instances of spawned classes may wait at.
 //!
 //! A pass's successor follows the facts of the nodes its walk can run, in the
 //! walk's order. A cell holds an event for sure when the instance's only
@@ -41,6 +42,7 @@ use sched_model::engine::{Fx, Phase, State as EngineState};
 use sched_model::slot::{At, after, order};
 use sched_model::{
     ControlId, Delay, Design, EdgeSet, Effects, EventId, InstanceId, NodeId, ProcessId, Region,
+    Spawns,
 };
 
 use crate::ir::{
@@ -48,6 +50,7 @@ use crate::ir::{
     StateId, Step, Walk, WalkId, lands,
 };
 use crate::plan::Plan;
+use crate::sources::{Origin, Sources};
 use crate::walk::{self, Start};
 
 /// Settings for [`Schedule::new`].
@@ -68,7 +71,15 @@ pub struct Settings {
     /// are is merged into it, and once it has twice as many, every new state
     /// into the first of its kind. A graph so holds at most twice the cap,
     /// plus one state per kind, and what it merged is tested at run time.
+    /// Each set of forking delays is explored first precisely, with spawn
+    /// sites as sources; if a graph reaches the cap, again without.
     pub cap: usize,
+    /// Sources a precise exploration tracks beyond the initial nodes: a spawn
+    /// site whose node runs at most once per instance tells the instance it
+    /// starts apart, and takes one source for each source of the instance
+    /// that runs it. What a site starts past the limit joins its target's
+    /// spawned class.
+    pub sources: usize,
 }
 
 /// Where an event may be pending, relative to the timeline's current slot.
@@ -98,17 +109,27 @@ enum Pos {
     Away,
     Waiting(ControlId),
     Ended,
+    /// A site's instance before its site runs: not live, and its birth is
+    /// still to come.
+    Unborn,
 }
 
 /// What the facts say about one timeline.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 struct Abs {
-    /// Keys where an event of a node of no process or of a spawned instance
-    /// may be pending.
+    /// Keys where an event of a node of no process or of an instance of a
+    /// spawned class may be pending.
     events: BTreeSet<Key>,
-    /// Indexed by tracked template: its instance's positions.
+    /// Indexed by slot: its instance's positions. Slot `s` below the number
+    /// of sources is source `s`'s instance; the last is the forker's.
     tracked: Vec<BTreeSet<Pos>>,
-    /// Controls a spawned instance may wait at.
+    /// The template of the forker: in a timeline a schedule of an instance of
+    /// a template with several sources or a spawned class started, that
+    /// instance, whichever it is; it is its own slot, as which source or
+    /// class it is in is fixed for the fork but not for the graph, which
+    /// every such fork shares.
+    forker: Option<ProcessId>,
+    /// Controls an instance of a spawned class may wait at.
     spawned_wait: BTreeSet<ControlId>,
 }
 
@@ -195,8 +216,11 @@ struct Interference {
     waits: Vec<BTreeSet<ControlId>>,
     /// Indexed by template: whether an instance of it running there may end.
     ends: Vec<bool>,
-    /// Every control an instance running there may wait at.
+    /// Every control an instance of a spawned class running there may wait
+    /// at.
     any_wait: BTreeSet<ControlId>,
+    /// Indexed by source: whether its instance may start there.
+    born: Vec<bool>,
 }
 
 /// The kind of state: a pass of the events of a region, or the slot's end.
@@ -261,10 +285,8 @@ struct Explorer<'a> {
     cap: usize,
     /// Constant delays this long or longer start a timeline.
     far: Option<NonZeroU64>,
-    /// Indexed by template: its index among tracked templates.
-    tracked: Vec<Option<usize>>,
-    /// Indexed by template: whether it may have spawned instances.
-    spawnable: Vec<bool>,
+    /// The instances tracked apart, and the templates with a spawned class.
+    sources: Sources,
     /// For the root timeline's graph and for every other one.
     interference: [Option<Interference>; 2],
     graphs: Vec<Building>,
@@ -283,20 +305,38 @@ impl Schedule {
     pub fn new(design: &Design, plan: &Plan, settings: &Settings) -> Self {
         assert!(settings.settle >= 1, "a loop runs at least once");
         assert!(settings.cap >= 1, "a graph holds a state");
-        if let Some(schedule) = Explorer::explore(design, plan, settings, false, None) {
+        // Precisely first; without sources if that reaches the cap, unless
+        // it had none.
+        let exact = |far: Option<NonZeroU64>| match Explorer::explore(
+            design, plan, settings, true, false, far,
+        ) {
+            Ok(schedule) => Some(schedule),
+            Err(Capped { refined: true }) => {
+                Explorer::explore(design, plan, settings, false, false, far).ok()
+            }
+            Err(Capped { refined: false }) => None,
+        };
+        if let Some(schedule) = exact(None) {
             return schedule;
         }
         // Fork only as many of the longest delays as exact exploration
         // needs; merge only if forking all `far` allows is not enough.
         let far = far(design, settings.cap);
         for &from in &far {
-            if let Some(schedule) = Explorer::explore(design, plan, settings, false, Some(from)) {
+            if let Some(schedule) = exact(Some(from)) {
                 return schedule;
             }
         }
-        Explorer::explore(design, plan, settings, true, far.last().copied())
+        Explorer::explore(design, plan, settings, true, true, far.last().copied())
+            .ok()
             .expect("a merging exploration ends")
     }
+}
+
+/// An exploration that stopped at the cap.
+struct Capped {
+    /// Whether it tracked a spawn site as a source: one without is the same.
+    refined: bool,
 }
 
 /// The constant delays that may start a timeline of their own, longest
@@ -335,38 +375,26 @@ fn gcd(a: u64, b: u64) -> u64 {
 }
 
 impl<'a> Explorer<'a> {
-    /// Explores every graph. Unless `merge`, stops with `None` once a graph
-    /// reaches the cap; constant delays of `far` or longer start a timeline.
+    /// Explores every graph. Unless `merge`, stops once a graph reaches the
+    /// cap; constant delays of `far` or longer start a timeline. Unless
+    /// `precise`, every spawned instance is of its target's spawned class.
     fn explore(
         design: &'a Design,
         plan: &'a Plan,
         settings: &Settings,
+        precise: bool,
         merge: bool,
         far: Option<NonZeroU64>,
-    ) -> Option<Schedule> {
-        let templates = design.process_regions.len();
-        let mut tracked = vec![None; templates];
-        let mut count = 0;
-        for &n in &design.initial {
-            let p = design.nodes[n.0 as usize].process.expect("validated");
-            tracked[p.0 as usize] = Some(count);
-            count += 1;
-        }
-        let mut spawnable = vec![false; templates];
-        for facts in &design.nodes {
-            for &(m, _) in &facts.may_spawn {
-                let p = design.nodes[m.0 as usize].process.expect("validated");
-                spawnable[p.0 as usize] = true;
-            }
-        }
+    ) -> Result<Schedule, Capped> {
+        let sites = if precise { settings.sources } else { 0 };
+        let sources = Sources::new(design, sites);
         let mut x = Explorer {
             design,
             plan,
             settle: settings.settle,
             cap: settings.cap,
             far,
-            tracked,
-            spawnable,
+            sources,
             interference: [None, None],
             graphs: Vec::new(),
             by_start: HashMap::new(),
@@ -375,19 +403,26 @@ impl<'a> Explorer<'a> {
         };
         x.interference = x.interference();
 
-        let mut root = Abs {
-            tracked: vec![BTreeSet::new(); count],
+        // Initial instances are pending at their initial node; a site's has
+        // not started, and the root has no forker.
+        let tracked = x
+            .sources
+            .list
+            .iter()
+            .map(|s| match s.origin {
+                Origin::Initial(n) => BTreeSet::from([Pos::Pending(Key {
+                    delta: 0,
+                    region: design.process_regions[s.template.0 as usize],
+                    node: n,
+                })]),
+                Origin::Site { .. } => BTreeSet::from([Pos::Unborn]),
+            })
+            .chain([BTreeSet::from([Pos::Ended])])
+            .collect();
+        let root = Abs {
+            tracked,
             ..Abs::default()
         };
-        for &n in &design.initial {
-            let p = design.nodes[n.0 as usize].process.expect("validated");
-            let key = Key {
-                delta: 0,
-                region: design.process_regions[p.0 as usize],
-                node: n,
-            };
-            root.tracked[x.tracked[p.0 as usize].expect("tracked")].insert(Pos::Pending(key));
-        }
         x.graph(root, true);
         let mut dynamic = Vec::new();
         let targets: BTreeSet<(NodeId, Region)> = design
@@ -409,7 +444,8 @@ impl<'a> Explorer<'a> {
             // A graph that merges states may join one position per cycle of
             // a long delay: stop, and explore again with far delays forking.
             if !merge && x.graphs[g.0 as usize].states.len() >= x.cap {
-                return None;
+                let sites = x.sources.list.len() > design.initial.len();
+                return Err(Capped { refined: sites });
             }
             x.queued.remove(&(g, s));
             x.process(g, s);
@@ -428,7 +464,7 @@ impl<'a> Explorer<'a> {
                 start: b.start.expect("started"),
             })
             .collect();
-        Some(Schedule {
+        Ok(Schedule {
             graphs,
             dynamic,
             far,
@@ -452,11 +488,6 @@ impl Explorer<'_> {
 
     fn region_of(&self, p: ProcessId) -> Region {
         self.design.process_regions[p.0 as usize]
-    }
-
-    /// The tracked instance that runs node `n`, if `n`'s template has one.
-    fn tracked_of(&self, n: NodeId) -> Option<usize> {
-        self.template(n).and_then(|p| self.tracked[p.0 as usize])
     }
 
     /// The controls `n`'s events may satisfy.
@@ -519,6 +550,12 @@ impl Explorer<'_> {
             moves: vec![false; templates],
             waits: vec![BTreeSet::new(); templates],
             ends: vec![false; templates],
+            born: self
+                .sources
+                .list
+                .iter()
+                .map(|s| matches!(s.origin, Origin::Site { node, .. } if nodes.contains(&node)))
+                .collect(),
             ..Interference::default()
         };
         for &n in nodes {
@@ -530,8 +567,10 @@ impl Explorer<'_> {
                 i.moves[self.template(m).expect("validated").0 as usize] = true;
             }
             i.wakes.extend(self.satisfies(n).map(|(k, _, _)| k));
-            i.any_wait.extend(f.may_wait.iter().copied());
             if let Some(p) = f.process {
+                if self.sources.class[p.0 as usize] {
+                    i.any_wait.extend(f.may_wait.iter().copied());
+                }
                 i.waits[p.0 as usize].extend(f.may_wait.iter().copied());
                 i.ends[p.0 as usize] |= f.may_end;
             }
@@ -545,12 +584,22 @@ impl Explorer<'_> {
             return;
         };
         abs.spawned_wait.extend(i.any_wait.iter().copied());
-        for (p, slot) in self.tracked.iter().enumerate() {
-            let Some(t) = *slot else { continue };
-            let positions = &mut abs.tracked[t];
+        let (sources, forker) = (self.sources.list.len(), abs.forker);
+        for (s, positions) in abs.tracked.iter_mut().enumerate() {
+            let Some(p) = self.slot_template(forker, s) else {
+                continue;
+            };
+            let p = p.0 as usize;
+            // Born there, while it may be unborn: unborn is not live, so a
+            // move's rule would miss it.
+            if s < sources && i.born[s] && positions.contains(&Pos::Unborn) {
+                positions.insert(Pos::Away);
+            }
             loop {
                 let before = positions.len();
-                let live = positions.iter().any(|&p| p != Pos::Ended);
+                let live = positions
+                    .iter()
+                    .any(|&p| !matches!(p, Pos::Ended | Pos::Unborn));
                 if live && i.kill[p] {
                     positions.insert(Pos::Ended);
                 }
@@ -576,31 +625,50 @@ impl Explorer<'_> {
         }
     }
 
-    /// The state of a timeline a forking schedule of `m` into `r` starts.
+    /// The state of a timeline a forking schedule of `m` into `r` starts:
+    /// every tracked instance, unborn ones too, is elsewhere but the forker,
+    /// here.
     fn forked(&self, m: NodeId, r: Region) -> Abs {
-        let tracked = self.tracked.iter().flatten().count();
+        let slots = self.sources.list.len() + 1;
         let mut abs = Abs {
-            tracked: vec![BTreeSet::from([Pos::Away]); tracked],
+            tracked: vec![BTreeSet::from([Pos::Away]); slots],
             ..Abs::default()
         };
+        abs.tracked[slots - 1] = BTreeSet::from([Pos::Ended]);
         let key = Key {
             delta: 0,
             region: r,
             node: m,
         };
-        match (self.template(m), self.tracked_of(m)) {
-            (Some(p), Some(t)) if !self.spawnable[p.0 as usize] => {
-                abs.tracked[t] = BTreeSet::from([Pos::Pending(key)]);
+        let Some(p) = self.template(m) else {
+            abs.events.insert(key);
+            return abs;
+        };
+        let sources = &self.sources.of[p.0 as usize];
+        let forker = match (&sources[..], self.sources.class[p.0 as usize]) {
+            ([s], false) => *s,
+            _ => {
+                abs.forker = Some(p);
+                slots - 1
             }
-            (_, Some(t)) => {
-                abs.tracked[t].insert(Pos::Pending(key));
-                abs.events.insert(key);
-            }
-            (_, None) => {
-                abs.events.insert(key);
-            }
-        }
+        };
+        abs.tracked[forker] = BTreeSet::from([Pos::Pending(key)]);
         abs
+    }
+
+    /// The template of slot `s`'s instance, if it has one.
+    fn slot_template(&self, forker: Option<ProcessId>, s: usize) -> Option<ProcessId> {
+        match self.sources.list.get(s) {
+            Some(source) => Some(source.template),
+            None => forker,
+        }
+    }
+
+    /// The slots of template `p`'s instances: its sources', and the
+    /// forker's if it is one of them.
+    fn slots(&self, forker: Option<ProcessId>, p: ProcessId) -> impl Iterator<Item = usize> + '_ {
+        let of = self.sources.of[p.0 as usize].iter().copied();
+        of.chain((forker == Some(p)).then_some(self.sources.list.len()))
     }
 
     /// The graph a timeline starting at `abs` runs in.
@@ -844,7 +912,7 @@ impl Explorer<'_> {
         if let Some(log) = &log {
             to_fixpoint(&mut abs, |abs| {
                 for &n in log {
-                    self.run(abs, n, from);
+                    self.run(abs, n, from, false);
                 }
                 self.interfere(abs, root);
             });
@@ -859,9 +927,21 @@ impl Explorer<'_> {
         }
         let waiting: Vec<ControlId> = waiting.into_iter().collect();
         let walk = self.walk(g, run, entries, log, waiting);
-        // Joined with where the pass began, and repeated until nothing grows:
-        // more waves need that, and it takes a process through all the waits
-        // one event may end, in sequence, without a state for each.
+        // In order, once: a run sure to happen starts what it always starts,
+        // and where that instance was before is no longer so. Nothing else
+        // takes away a position that is not due in the pass.
+        let mut next = abs.clone();
+        self.transfer(g, walk, &mut next, from);
+        for (before, after) in abs.tracked.iter_mut().zip(&next.tracked) {
+            let due = |p: &Pos| matches!(*p, Pos::Pending(k) if k.delta == 0 && k.region == run);
+            if before.iter().any(|p| !due(p) && !after.contains(p)) {
+                *before = after.clone();
+            }
+        }
+        // Then joined with where the pass began, and repeated until nothing
+        // grows. More waves need that, and it takes a process through all the
+        // waits one event may end, in sequence, without a state for each.
+        abs.join(&next);
         to_fixpoint(&mut abs, |abs| self.transfer(g, walk, abs, from));
         // The pass empties its region; what it scheduled into `from` again
         // waits for the next promotion. What a region may not make pending
@@ -920,7 +1000,8 @@ impl Explorer<'_> {
 
     /// The effects of a wave of walk `w` on `abs`: its items in order, each
     /// run as code of `from`. Nothing makes an item's cell hold an event again
-    /// once it ran, but for a loop's. The log's events have run.
+    /// once it ran, but for a loop's, so what the state says when an item
+    /// starts is what may be so when it runs. The log's events have run.
     fn transfer(&self, g: GraphId, w: WalkId, abs: &mut Abs, from: Region) {
         let b = &self.graphs[g.0 as usize];
         let node = |c: CellId| b.cells[c.0 as usize].node.expect("a node's cell");
@@ -929,10 +1010,10 @@ impl Explorer<'_> {
                 Item::Log(_) => {}
                 Item::Run(c) => {
                     let n = node(c);
-                    self.run(abs, n, from);
+                    self.run_in_order(abs, n, from);
                     self.empty(abs, n, from);
                 }
-                // As often as anything changes.
+                // The first time in order, then as often as anything changes.
                 // Its events stay in the state: it may leave any.
                 Item::Loop { walk, .. } => {
                     let members: Vec<NodeId> = b.walks[walk.0 as usize]
@@ -944,12 +1025,27 @@ impl Explorer<'_> {
                             }
                         })
                         .collect();
+                    for &n in &members {
+                        self.run_in_order(abs, n, from);
+                    }
                     while members
                         .iter()
-                        .fold(false, |grew, &n| self.run(abs, n, from) | grew)
-                    {}
+                        .fold(false, |grew, &n| self.run(abs, n, from, false) | grew)
+                    {
+                    }
                 }
             }
+        }
+    }
+
+    /// The effects of running `n` when all that may run before it in the pass
+    /// has. Several instances run in any order, so one acts on what another's
+    /// run left. Only a wait changes what the same effects do, so twice is
+    /// enough.
+    fn run_in_order(&self, abs: &mut Abs, n: NodeId, from: Region) {
+        self.run(abs, n, from, true);
+        if self.several(abs, n, from) {
+            self.run(abs, n, from, false);
         }
     }
 
@@ -962,30 +1058,51 @@ impl Explorer<'_> {
         }
     }
 
+    /// Whether several instances may be pending at `n` in a pass of `from`.
+    fn several(&self, abs: &Abs, n: NodeId, from: Region) -> bool {
+        let key = Self::due(n, from);
+        let Some(p) = self.template(n) else {
+            return false;
+        };
+        let at = |&s: &usize| abs.tracked[s].contains(&Pos::Pending(key));
+        abs.events.contains(&key) || self.slots(abs.forker, p).filter(at).nth(1).is_some()
+    }
+
     /// Drops the events of `n` due in a pass of `from`: they ran.
     fn empty(&self, abs: &mut Abs, n: NodeId, from: Region) {
         let key = Self::due(n, from);
         abs.events.remove(&key);
-        if let Some(t) = self.tracked_of(n) {
-            abs.tracked[t].remove(&Pos::Pending(key));
+        if let Some(p) = self.template(n) {
+            for s in self.slots(abs.forker, p) {
+                abs.tracked[s].remove(&Pos::Pending(key));
+            }
         }
     }
 
     /// Adds the effects of running `n` in a pass of `from`, for each instance
-    /// that may be pending there: the tracked one of its template, and spawned
-    /// ones or, for a node of no process, its events. The events stay. Returns
-    /// whether anything was added.
-    fn run(&self, abs: &mut Abs, n: NodeId, from: Region) -> bool {
+    /// that may be pending there: each slot of its template, and its spawned
+    /// class or, for a node of no process, its events. The events stay.
+    /// Returns whether anything was added. If the run is `in_order`, all that
+    /// may run before it in the pass has, so an instance whose only position
+    /// is here runs, and what it always starts is started. (Of several in one
+    /// cell, one may stop another first; what they start is alike, so one
+    /// that runs stands for one that does not.)
+    fn run(&self, abs: &mut Abs, n: NodeId, from: Region, in_order: bool) -> bool {
         let facts = &self.design.nodes[n.0 as usize];
         let key = Self::due(n, from);
+        let forker = abs.forker;
         let mut grew = false;
-        if let Some(t) = self
-            .tracked_of(n)
-            .filter(|&t| abs.tracked[t].contains(&Pos::Pending(key)))
+        for s in self
+            .template(n)
+            .into_iter()
+            .flat_map(|p| self.slots(forker, p))
         {
-            let p = self.template(n).expect("a tracked node's template");
-            grew |= self.effects(abs, n, from, Some(tracked_id(p)));
-            let positions = &mut abs.tracked[t];
+            if !abs.tracked[s].contains(&Pos::Pending(key)) {
+                continue;
+            }
+            let sure = in_order && abs.tracked[s].len() == 1;
+            grew |= self.effects(abs, n, from, Some(slot_id(s)), sure);
+            let positions = &mut abs.tracked[s];
             for &k in &facts.may_wait {
                 grew |= positions.insert(Pos::Waiting(k));
             }
@@ -995,7 +1112,7 @@ impl Explorer<'_> {
         }
         if abs.events.contains(&key) {
             let running = self.template(n).map(|p| self.running_id(p));
-            grew |= self.effects(abs, n, from, running);
+            grew |= self.effects(abs, n, from, running, false);
             if running.is_some() {
                 for &k in &facts.may_wait {
                     grew |= abs.spawned_wait.insert(k);
@@ -1007,19 +1124,24 @@ impl Explorer<'_> {
 
     /// Calls every effect `n`'s facts declare, for `instance`, through the
     /// reference's [`Fx`]: what its checks and region rules forbid is left
-    /// out, and the rest lands where the reference puts it. Returns whether
-    /// anything was added.
+    /// out, and the rest lands where the reference puts it. `sure`: the run is
+    /// sure to happen. Returns whether anything was added.
     fn effects(
         &self,
         abs: &mut Abs,
         n: NodeId,
         from: Region,
         instance: Option<InstanceId>,
+        sure: bool,
     ) -> bool {
         let facts = &self.design.nodes[n.0 as usize];
+        let forker = abs.forker;
         let mut state = AbsState {
             x: self,
             abs,
+            node: n,
+            running: instance,
+            sure,
             grew: false,
         };
         let mut fx = Fx::new(&mut state, self.design, n, instance, Phase::Slot(from));
@@ -1042,12 +1164,12 @@ impl Explorer<'_> {
         }
         for &m in &facts.may_interrupt {
             let p = self.template(m).expect("validated");
-            for target in self.others(p, instance) {
+            for target in self.others(forker, p, instance) {
                 fx.interrupt(target, Some(m));
             }
         }
         for &p in &facts.may_kill {
-            for target in self.others(p, instance) {
+            for target in self.others(forker, p, instance) {
                 fx.interrupt(target, None);
             }
         }
@@ -1056,78 +1178,85 @@ impl Explorer<'_> {
     }
 
     /// The instances of template `p` a run for `running` may interrupt: its
-    /// tracked one, and spawned ones.
+    /// slots' but the running one, and its spawned class.
     fn others(
         &self,
+        forker: Option<ProcessId>,
         p: ProcessId,
         running: Option<InstanceId>,
-    ) -> impl Iterator<Item = InstanceId> {
-        let tracked = self.tracked[p.0 as usize]
-            .is_some()
-            .then(|| tracked_id(p))
-            .filter(|&i| Some(i) != running);
-        let spawned = self.spawnable[p.0 as usize].then(|| self.spawned_id(p));
-        tracked.into_iter().chain(spawned)
+    ) -> impl Iterator<Item = InstanceId> + '_ {
+        let slots = self
+            .slots(forker, p)
+            .map(slot_id)
+            .filter(move |&i| Some(i) != running);
+        let class = self.sources.class[p.0 as usize].then(|| self.class_id(p));
+        slots.chain(class)
     }
 
-    /// The id the explorer gives spawned instances of `p`.
-    fn spawned_id(&self, p: ProcessId) -> InstanceId {
-        InstanceId(self.templates() + u64::from(p.0))
+    /// The id the explorer gives the spawned class of `p`.
+    fn class_id(&self, p: ProcessId) -> InstanceId {
+        InstanceId(self.sources.list.len() as u64 + 1 + u64::from(p.0))
     }
 
-    /// The id the explorer gives a spawned instance of `p` that is running,
-    /// told apart from the others so `Fx` sees it interrupt them.
+    /// The id the explorer gives a running instance of the spawned class of
+    /// `p`, told apart from the others so `Fx` sees it interrupt them.
     fn running_id(&self, p: ProcessId) -> InstanceId {
-        InstanceId(2 * self.templates() + u64::from(p.0))
+        let templates = self.design.process_regions.len() as u64;
+        InstanceId(self.sources.list.len() as u64 + 1 + templates + u64::from(p.0))
     }
 
-    fn templates(&self) -> u64 {
-        self.design.process_regions.len() as u64
-    }
-
-    /// The template and class an explorer instance id stands for.
+    /// What an explorer instance id stands for.
     fn class(&self, id: InstanceId) -> Class {
-        let t = self.templates();
+        let slots = self.sources.list.len() as u64 + 1;
+        let templates = self.design.process_regions.len() as u64;
         match id.0 {
-            i if i < t => Class::Tracked(ProcessId(i as u32)),
-            i if i < 3 * t => Class::Spawned(ProcessId((i % t) as u32)),
+            i if i < slots => Class::Slot(i as usize),
+            i if i < slots + 2 * templates => {
+                Class::Spawned(ProcessId(((i - slots) % templates) as u32))
+            }
             _ => Class::Fresh,
         }
     }
 }
 
-/// The id the explorer gives the tracked instance of `p`: the reference's.
-fn tracked_id(p: ProcessId) -> InstanceId {
-    InstanceId(u64::from(p.0))
+/// The id the explorer gives the instance of slot `s`.
+fn slot_id(s: usize) -> InstanceId {
+    InstanceId(s as u64)
 }
 
 /// What an explorer instance id stands for.
 enum Class {
-    /// The tracked instance of the template.
-    Tracked(ProcessId),
-    /// A spawned instance of the template.
+    /// The instance of a slot: a source's, or the forker.
+    Slot(usize),
+    /// An instance of the template's spawned class.
     Spawned(ProcessId),
     /// One a spawn just made, before it starts.
     Fresh,
 }
 
 /// The reference's state as the facts describe it: every effect is one a run
-/// may make, so each adds a position or a key and none removes one.
+/// may make, so each adds a position or a key and none removes one, but for a
+/// sure start.
 struct AbsState<'x, 'a> {
     x: &'x Explorer<'a>,
     abs: &'x mut Abs,
+    /// The node running.
+    node: NodeId,
+    /// The instance it runs for.
+    running: Option<InstanceId>,
+    /// Whether the run is sure to happen.
+    sure: bool,
     /// Whether an effect added anything.
     grew: bool,
 }
 
 impl AbsState<'_, '_> {
-    /// `p`'s tracked instance may be at `at`.
-    fn place(&mut self, p: ProcessId, at: Pos) {
-        let t = self.x.tracked[p.0 as usize].expect("a tracked template");
-        self.grew |= self.abs.tracked[t].insert(at);
+    /// Slot `s`'s instance may be at `p`.
+    fn place(&mut self, s: usize, p: Pos) {
+        self.grew |= self.abs.tracked[s].insert(p);
     }
 
-    /// An event of no tracked instance may be pending at `key`.
+    /// An event of no slot's instance may be pending at `key`.
     fn hold(&mut self, key: Key) {
         self.grew |= self.abs.events.insert(key);
     }
@@ -1141,12 +1270,13 @@ impl EngineState<()> for AbsState<'_, '_> {
 
     fn template(&self, instance: InstanceId) -> Option<ProcessId> {
         match self.x.class(instance) {
-            Class::Tracked(p) => {
-                let t = self.x.tracked[p.0 as usize].expect("a tracked template");
-                self.abs.tracked[t]
+            Class::Slot(s) => {
+                let tracked = &self.abs.tracked[s];
+                let live = tracked
                     .iter()
-                    .any(|&q| q != Pos::Ended)
-                    .then_some(p)
+                    .any(|&q| !matches!(q, Pos::Ended | Pos::Unborn));
+                live.then(|| self.x.slot_template(self.abs.forker, s))
+                    .flatten()
             }
             Class::Spawned(p) => Some(p),
             Class::Fresh => None,
@@ -1156,19 +1286,20 @@ impl EngineState<()> for AbsState<'_, '_> {
     /// An instance waiting at a satisfied control may resume, in this
     /// timeline, where its template resumes.
     fn wake(&mut self, id: EventId, edges: EdgeSet) {
-        for w in self.x.plan.wakes(id) {
+        let x = self.x;
+        for w in x.plan.wakes(id) {
             if !w.accepts.intersects(edges) {
                 continue;
             }
             let woken = Key {
                 delta: 0,
-                region: self.x.region_of(w.process),
-                node: self.x.plan.node[w.resume as usize],
+                region: x.region_of(w.process),
+                node: x.plan.node[w.resume as usize],
             };
-            if let Some(t) = self.x.tracked[w.process.0 as usize]
-                && self.abs.tracked[t].contains(&Pos::Waiting(w.control))
-            {
-                self.place(w.process, Pos::Pending(woken));
+            for s in x.slots(self.abs.forker, w.process) {
+                if self.abs.tracked[s].contains(&Pos::Waiting(w.control)) {
+                    self.place(s, Pos::Pending(woken));
+                }
             }
             if self.abs.spawned_wait.contains(&w.control) {
                 self.hold(woken);
@@ -1194,8 +1325,8 @@ impl EngineState<()> for AbsState<'_, '_> {
             None => Pos::Away,
         };
         match (own.map(|i| self.x.class(i)), pos) {
-            (Some(Class::Tracked(p)), pos) => {
-                self.place(p, pos);
+            (Some(Class::Slot(s)), pos) => {
+                self.place(s, pos);
             }
             (_, Pos::Pending(key)) => {
                 self.hold(key);
@@ -1208,13 +1339,51 @@ impl EngineState<()> for AbsState<'_, '_> {
         InstanceId(u64::MAX)
     }
 
-    fn start(&mut self, _: InstanceId, node: NodeId) {
-        let p = self.x.template(node).expect("validated");
-        self.hold(Key {
+    /// The instance the site's source starts, for each source the running
+    /// instance may be; one of the target's spawned class for any other. A
+    /// sure run of a source that always spawns there starts it for sure: the
+    /// site runs once per instance of the source, so it had not started.
+    fn start(&mut self, _: InstanceId, target: NodeId) {
+        let x = self.x;
+        let p = x.template(target).expect("validated");
+        let key = Key {
             delta: 0,
-            region: self.x.region_of(p),
-            node,
-        });
+            region: x.region_of(p),
+            node: target,
+        };
+        let sources = x.sources.list.len();
+        let one;
+        let (parents, mut class): (&[usize], bool) = match self.running.map(|i| x.class(i)) {
+            Some(Class::Slot(s)) if s < sources => {
+                one = [s];
+                (&one, false)
+            }
+            Some(Class::Slot(_)) => {
+                let q = self.abs.forker.expect("a forker slot runs").0 as usize;
+                (&x.sources.of[q], x.sources.class[q])
+            }
+            _ => (&[], true),
+        };
+        let (mut children, mut last) = (0, 0);
+        for &parent in parents {
+            match x.sources.child.get(&(parent, self.node, target)) {
+                Some(&c) => {
+                    self.place(c, Pos::Pending(key));
+                    (children, last) = (children + 1, c);
+                }
+                None => class = true,
+            }
+        }
+        let always = x.design.nodes[self.node.0 as usize]
+            .may_spawn
+            .contains(&(target, Spawns::Always));
+        // Started for sure: it is here, and not unborn.
+        if self.sure && always && children == 1 && !class {
+            self.abs.tracked[last] = BTreeSet::from([Pos::Pending(key)]);
+        }
+        if class {
+            self.hold(key);
+        }
     }
 
     fn interrupt(&mut self, instance: InstanceId, then: Option<NodeId>) {
@@ -1227,11 +1396,11 @@ impl EngineState<()> for AbsState<'_, '_> {
             node,
         });
         match (self.x.class(instance), moved) {
-            (Class::Tracked(_), Some(key)) => {
-                self.place(p, Pos::Pending(key));
+            (Class::Slot(s), Some(key)) => {
+                self.place(s, Pos::Pending(key));
             }
-            (Class::Tracked(_), None) => {
-                self.place(p, Pos::Ended);
+            (Class::Slot(s), None) => {
+                self.place(s, Pos::Ended);
             }
             (_, Some(key)) => {
                 self.hold(key);

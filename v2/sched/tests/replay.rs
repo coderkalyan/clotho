@@ -235,6 +235,7 @@ fn random_designs_replay_through_the_reference() {
         let settings = Settings {
             settle: 1 + rng.below(3) as u32,
             cap: rng.pick(&[2, 8, 1 << 16]),
+            sources: rng.pick(&[0, 2, 64]),
         };
         let schedule = Schedule::new(&tb.design, &Plan::new(&tb.design), &settings);
         replayed(&tb, &schedule);
