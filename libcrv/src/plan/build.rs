@@ -342,7 +342,12 @@ impl<'a> Builder<'a> {
                     ..
                 }
             );
-            scaled && self.narrowed.decided(expr).is_none()
+            // A try draws a drawn node as a defined value, so one that can be
+            // undefined is not drawn: a requirement below it can leave it few values
+            // and say nothing of its other operands.
+            scaled
+                && self.narrowed.decided(expr).is_none()
+                && !self.narrowed.domain(expr).may_be_undefined
         });
         let starts: Vec<Expr> = decided.chain(drawable).collect();
         // The bit length of the number of values of a variable.
@@ -631,10 +636,8 @@ impl<'a> Builder<'a> {
                 let from = computation.path[0].0;
                 let at = self.item(from).expect("an evaluated node");
                 let domain = self.narrowed.domain(from);
-                // A try would lose the solutions in which the node is undefined. A
-                // drawn node has fewer values than the variable that is computed
-                // from it, which only a requirement on it does, and that also says
-                // that it is defined.
+                // A try would lose the solutions in which the node is undefined,
+                // and only nodes that have to be defined are started from.
                 assert!(!domain.may_be_undefined, "a drawn node is defined");
                 self.choices[at] = Some(parts(&domain.values, None));
             }
