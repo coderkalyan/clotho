@@ -2173,3 +2173,35 @@ fn an_input_of_several_variables_ties_them() {
         "{solved:?}"
     );
 }
+
+/// `y dist {[0:y] := 1}; x dist {0 := y & 3, 1 := 1}`: the first reads `y` itself,
+/// which no stage may fix before the second, whose ratios are among solutions with
+/// the same `y & 3` only.
+#[test]
+fn an_input_that_is_more_than_anothers_ties_them() {
+    let mut m = ModelBuilder::new();
+    let y = m.variable(width(8)).expr();
+    let x = m.variable(width(1)).expr();
+    let one = m.constant(width(32), 1);
+    let zero = m.constant(width(8), 0);
+    let below = m.less_equal(zero, y);
+    let items = [DistItem::Matching {
+        matches: below,
+        weight: one,
+        bounds: (zero, y),
+        each: false,
+    }];
+    let block = m.block();
+    m.dist(block, None, y, &items);
+    let low = m.truncate(y, width(2));
+    let weight = m.zero_extend(low, width(32));
+    let bit = m.truncate(y, width(1));
+    let tied = m.equal(x, bit);
+    require(&mut m, tied);
+    weigh_values(&mut m, None, x, &[(0, weight), (1, one)]);
+    let solved = call(m.finish(), &[Value::Random; 2]);
+    assert!(
+        matches!(solved, Err(SolveError::LimitReached { .. })),
+        "{solved:?}"
+    );
+}

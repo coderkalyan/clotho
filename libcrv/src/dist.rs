@@ -263,35 +263,38 @@ pub(crate) fn stages(
     }
     // With the value of an input fixed, the variables that it reads are no longer
     // independent of each other.
-    let inputs = dists.iter().flat_map(|dist| dist.inputs());
-    let inputs = inputs.map(|input| numbers(&mut std::iter::once(input)));
-    let tied: Vec<Vec<usize>> = hard.iter().cloned().chain(inputs).collect();
-    let exact = stages_are_exact(model, &dists, &stages, &tied, &read, &written);
+    let inputs: BTreeMap<usize, Vec<usize>> = (dists.iter())
+        .flat_map(|dist| dist.inputs())
+        .map(|input| (input.index(), numbers(&mut std::iter::once(input))))
+        .collect();
+    let tied: Vec<Vec<usize>> = hard.iter().chain(inputs.values()).cloned().collect();
+    let exact = stages_are_exact(model, &dists, &stages, &tied, &inputs, &written);
     Some((stages, exact))
 }
 
 /// Whether drawing stage by stage gives the distributions their ratios: each draw
 /// weighs some of them with the others left out, and keeps what is drawn. That is
 /// right where nothing ties one of them to one of another draw, and nothing to an
-/// input of one that is fixed by then and is not its own. `tied` has the variables
-/// of each constraint and input, `read` and `written` those of each distribution's
-/// inputs and expression.
+/// input fixed by then that is not its own. `tied` has the variables of each
+/// constraint and input, `inputs` those of each input by its expression, `written`
+/// those of each distribution's expression.
 fn stages_are_exact(
     model: &Model,
     dists: &[&Distribution],
     stages: &[Stage],
     tied: &[Vec<usize>],
-    read: &[Vec<usize>],
+    inputs: &BTreeMap<usize, Vec<usize>>,
     written: &[Vec<usize>],
 ) -> bool {
+    let variable = |input: Expr| match *model.node(input) {
+        Node::Variable(number) => Some(number),
+        _ => None,
+    };
     // A variable that is an input as it is has its value before what reads it is
     // drawn, so it ties nothing.
     let fixed: BTreeSet<usize> = (dists.iter())
         .flat_map(|dist| dist.inputs())
-        .filter_map(|input| match *model.node(input) {
-            Node::Variable(number) => Some(number),
-            _ => None,
-        })
+        .filter_map(variable)
         .collect();
     let mut sets = DisjointSets::new(model.variables().len());
     for variables in tied {
@@ -301,7 +304,7 @@ fn stages_are_exact(
         }
     }
     // For each distribution, the sets of its expression, and the fixed variables
-    // that constraints tie to them.
+    // that are tied to them.
     let own: Vec<BTreeSet<usize>> = (written.iter())
         .map(|variables| variables.iter().map(|&v| sets.find(v)).collect())
         .collect();
@@ -317,6 +320,9 @@ fn stages_are_exact(
                 .collect()
         })
         .collect();
+    let owns: Vec<BTreeSet<usize>> = (dists.iter())
+        .map(|dist| dist.inputs().map(Expr::index).collect())
+        .collect();
     // The draw that first weighs each.
     let step: Vec<usize> = (0..dists.len())
         .map(|at| {
@@ -325,23 +331,27 @@ fn stages_are_exact(
         })
         .collect();
     (0..dists.len()).all(|at| {
+        // Whether a variable bears on the solutions of its expression.
+        let mut bears = |v: usize| {
+            touched[at].contains(&v) || (!fixed.contains(&v) && own[at].contains(&sets.find(v)))
+        };
         let apart = (0..dists.len())
             .filter(|&other| step[other] != step[at])
             .all(|other| {
                 let shared = own[at].intersection(&own[other]).next().is_some();
                 // A constraint may tie it to an input of its own that was drawn
                 // before.
-                let reached = written[other].iter().any(|v| {
-                    touched[at].contains(v) && !(step[other] < step[at] && read[at].contains(v))
+                let reached = written[other].iter().any(|&v| {
+                    let own_input = (dists[at].inputs()).any(|input| variable(input) == Some(v));
+                    touched[at].contains(&v) && !(step[other] < step[at] && own_input)
                 });
                 !shared && !reached
             });
-        let inputs = stages[..step[at]].iter().flat_map(|stage| &stage.dists);
-        let foreign = inputs.flat_map(|&other| &read[other]).any(|v| {
-            !read[at].contains(v)
-                && (touched[at].contains(v)
-                    || (!fixed.contains(v) && own[at].contains(&sets.find(*v))))
-        });
+        let before = stages[..step[at]].iter().flat_map(|stage| &stage.dists);
+        let foreign = before
+            .flat_map(|&other| dists[other].inputs())
+            .filter(|input| !owns[at].contains(&input.index()))
+            .any(|input| inputs[&input.index()].iter().any(|&v| bears(v)));
         apart && !foreign
     })
 }
