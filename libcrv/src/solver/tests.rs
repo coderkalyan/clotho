@@ -9,7 +9,7 @@ use super::*;
 use crate::budget::{SPLIT_LIMIT, with_limits_divided};
 use crate::model::{Expr, Model, ModelBuilder};
 use crate::plan::split::tests::values_below;
-use crate::plan::tests::Chains;
+use crate::plan::tests::{Chains, draws_from_a_selector};
 use crate::prepare::GroupPlan;
 use crate::random::{Choose, Uniform};
 use crate::reference::{Answer, One, Problem, SplitMix64, answer, require};
@@ -97,7 +97,7 @@ fn the_same_seed_gives_the_same_values() {
 
 /// Draws from a model with every variable random, at least 100 times per solution, and
 /// tests with Pearson's chi-square that the solutions are equally likely.
-fn assert_uniform(model: Model, name: &str) {
+fn assert_uniform(model: Model, name: &str) -> f64 {
     let values = vec![Value::Random; model.variables().len()];
     let enabled = vec![true; model.blocks()];
     let request = Request {
@@ -120,11 +120,12 @@ fn assert_uniform(model: Model, name: &str) {
         let count = counts.get_mut(drawn);
         *count.unwrap_or_else(|| panic!("{name}: {drawn:?} is no solution")) += 1;
     }
-    assert_even(&counts, draws, name);
+    assert_even(&counts, draws, name)
 }
 
-/// Tests with Pearson's chi-square that the `draws` counted are spread evenly.
-fn assert_even(counts: &BTreeMap<Vec<u64>, u32>, draws: usize, name: &str) {
+/// Tests with Pearson's chi-square that the `draws` counted are spread evenly, and
+/// returns the standard normal value that the statistic corresponds to.
+fn assert_even(counts: &BTreeMap<Vec<u64>, u32>, draws: usize, name: &str) -> f64 {
     let expected = draws as f64 / counts.len() as f64;
     let statistic: f64 = counts
         .values()
@@ -137,6 +138,7 @@ fn assert_even(counts: &BTreeMap<Vec<u64>, u32>, draws: usize, name: &str) {
     let spread = 2.0 / (9.0 * freedom);
     let limit = freedom * (1.0 - spread + 4.753 * spread.sqrt()).powi(3);
     assert!(statistic < limit, "{name}: {statistic} exceeds {limit}");
+    ((statistic / freedom).cbrt() - (1.0 - spread)) / spread.sqrt()
 }
 
 fn width(bits: u32) -> Width {
@@ -1805,12 +1807,16 @@ fn an_undefined_product_is_not_factored() {
     );
 }
 
-/// The random chains of the plans, with splitting, drawn often.
+/// Random chains whose plans draw from a selector, with parts that are not understood
+/// under `!` and before an `else`, against the enumeration of their solutions.
 #[test]
 fn chains_of_conditions_are_drawn_evenly() {
-    let mut checked = 0;
-    for seed in 0..200 {
+    let (mut checked, mut largest) = (0, f64::MIN);
+    for seed in 0..1000 {
         let model = Chains::model(seed);
+        if !draws_from_a_selector(&model) {
+            continue;
+        }
         let (values, enabled) = all_random(&model);
         let request = Request {
             values: &values,
@@ -1820,13 +1826,14 @@ fn chains_of_conditions_are_drawn_evenly() {
         let Answer::Solutions(solutions) = answer(&model, request) else {
             continue;
         };
-        if solutions.len() < 2 || solutions.len() > 64 {
+        if !(2..=64).contains(&solutions.len()) {
             continue;
         }
         checked += 1;
-        assert_uniform(model, &format!("chain {seed}"));
+        largest = assert_uniform(model, &format!("chain {seed}")).max(largest);
     }
-    assert!(checked > 20, "{checked}");
+    println!("{checked} chains, largest z {largest:.2}");
+    assert!(checked > 100, "{checked}");
 }
 
 /// Where the chain of `opcodes` gets its values of `x` from.
@@ -1957,6 +1964,18 @@ fn long_chains_over_an_opcode_are_solved() {
             };
             let mut solver = One::new(model.clone());
             let mut random = seeded(1);
+            // With `op` from state, the chain is the arm of that opcode.
+            let mut state = values.clone();
+            state[0] = Value::Known(7);
+            let request_of_state = Request {
+                values: &state,
+                enabled: &enabled,
+            };
+            let drawn = solver.solve(request_of_state, &mut random);
+            let drawn = drawn
+                .expect("within the limit")
+                .expect("there are solutions");
+            assert!(model.accepts(drawn), "{shape:?}, {arms}: {drawn:?}");
             for call in 0..200 {
                 let drawn = solver.solve(request, &mut random);
                 let drawn = drawn.unwrap_or_else(|error| {

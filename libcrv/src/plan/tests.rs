@@ -2731,7 +2731,10 @@ impl Chains {
         let [op, x, ..] = self.v;
         match self.below(3) {
             0 => {
-                let chain = self.chain(2);
+                let mut chain = self.chain(2);
+                if self.below(3) == 0 {
+                    chain = self.m.not(chain);
+                }
                 require(&mut self.m, chain);
             }
             // One constraint for each value of `op`.
@@ -2757,6 +2760,23 @@ impl Chains {
             require(&mut self.m, constraint);
         }
     }
+}
+
+/// Whether the plan of a group of `model`, with every variable random, draws from a
+/// selector.
+pub(crate) fn draws_from_a_selector(model: &Model) -> bool {
+    let values = vec![Value::Random; model.variables().len()];
+    let enabled = vec![true; model.blocks()];
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    narrow(model, request).is_some_and(|narrowed| {
+        narrowed
+            .groups(model)
+            .iter()
+            .any(|group| Plan::new(model, &narrowed, group).is_some_and(|plan| plan.cased()))
+    })
 }
 
 /// Checks every try of the plans of the groups of `model`, and returns how many of
