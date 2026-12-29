@@ -453,7 +453,15 @@ impl<C: Choose> Drawing<'_, C> {
                 _ => false,
             };
             let weights = weighing.items.iter().map(|&(_, weight)| weight);
-            if dist.items.len() != other.items.len()
+            // An item has to be the same values of each variable.
+            let states = &self.scratch.states;
+            let matched = dist
+                .matches
+                .iter()
+                .zip(&other.matches)
+                .all(|(&a, &b)| model.same_of(a, b, (dist.expr, other.expr), states));
+            if !matched
+                || dist.items.len() != other.items.len()
                 || !dist.items.iter().zip(&other.items).all(same)
                 || !weights.eq(first.items.iter().map(|&(_, weight)| weight))
             {
