@@ -4923,7 +4923,9 @@ Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`, `src/runtime/Constra
   solved first. Among the solutions in which a `dist` applies and these have given values, its items
   occur in the ratio of its weights. So one `dist` leaves them as likely as their solutions are:
   with 2-bit `x` and `y`, `x dist {y := 3, 0 := 1}` gives y == 0 with probability 1/7, as one of the
-  seven pairs has it (ruled Open).
+  seven pairs has it (ruled Open). A condition on the size of an array is one: with `pay.size()
+  inside {[1:3]}`, 2-bit `x` and `if (pay.size() == 1) x dist {0 := 9, 1 := 1}`, the sizes occur in the
+  ratio 1 : 2 : 2 (ruled Open).
 - Several `dist`s are all met so wherever every solution keeps a probability above 0. Those in a
   smallest set that cannot be are released, their items chosen independently by their weights.
   Otherwise solutions are as close to uniform as that allows. `dist`s may read each other.
