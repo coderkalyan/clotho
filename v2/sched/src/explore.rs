@@ -52,7 +52,7 @@ use crate::ir::{
     Advance, Cell, CellId, Dynamic, Graph, GraphId, Item, Next, Pass, Presence, Schedule, State,
     StateId, Step, Walk, WalkId, lands,
 };
-use crate::plan::{Plan, Wake, starts};
+use crate::plan::{Plan, starts};
 use crate::sources::{Origin, Sources};
 use crate::walk::{self, Start};
 
@@ -513,14 +513,6 @@ impl Explorer<'_> {
         self.design.process_regions[p.0 as usize]
     }
 
-    /// The controls `n`'s events may satisfy.
-    fn satisfies(&self, n: NodeId) -> impl Iterator<Item = &Wake> {
-        self.design.nodes[n.0 as usize]
-            .may_events
-            .iter()
-            .flat_map(|&(e, kinds)| self.plan.wakes(e, kinds))
-    }
-
     /// The interference on the root's graph and on every other graph.
     fn interference(&self) -> [Option<Interference>; 2] {
         let d = self.design;
@@ -538,7 +530,10 @@ impl Explorer<'_> {
         let mut root = seeds.clone();
         let mut work: Vec<NodeId> = seeds.into_iter().collect();
         while let Some(n) = work.pop() {
-            let woken = self.satisfies(n).map(|w| self.plan.node[w.resume as usize]);
+            let woken = self
+                .plan
+                .woken(d, n)
+                .map(|w| self.plan.node[w.resume as usize]);
             for m in starts(d, n).map(|(m, _, _)| m).chain(woken) {
                 if root.insert(m) {
                     work.push(m);
@@ -575,7 +570,8 @@ impl Explorer<'_> {
             for &m in &f.may_interrupt {
                 i.moves[self.template(m).expect("validated").0 as usize] = true;
             }
-            i.wakes.extend(self.satisfies(n).map(|w| w.control));
+            i.wakes
+                .extend(self.plan.woken(self.design, n).map(|w| w.control));
             if let Some(p) = f.process {
                 if self.sources.class[p.0 as usize] {
                     i.any_wait.extend(f.may_wait.iter().copied());

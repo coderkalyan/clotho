@@ -64,12 +64,9 @@ fn targets(
     waiting: &dyn Fn(ControlId) -> bool,
     out: &mut Vec<NodeId>,
 ) {
-    let facts = &design.nodes[n.0 as usize];
-    for &(e, kinds) in &facts.may_events {
-        for w in plan.wakes(e, kinds) {
-            if design.process_regions[w.process.0 as usize] == region && waiting(w.control) {
-                out.push(plan.node[w.resume as usize]);
-            }
+    for w in plan.woken(design, n) {
+        if design.process_regions[w.process.0 as usize] == region && waiting(w.control) {
+            out.push(plan.node[w.resume as usize]);
         }
     }
     for (m, r, d) in starts(design, n) {

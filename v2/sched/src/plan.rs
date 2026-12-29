@@ -56,7 +56,7 @@ pub struct Plan {
     /// order: a component before every component it reaches.
     pub components: Vec<Component>,
     /// Indexed by [`EventId`]: the event controls an occurrence may end.
-    pub wakes: Vec<Few<Wake>>,
+    wakes: Vec<Few<Wake>>,
 }
 
 /// A strongly connected component of nodes: one node, or a loop.
@@ -231,7 +231,7 @@ impl Graph {
 /// What a run of `n` may make pending by itself: the target, the region and
 /// the delay. A spawn, or an interrupt that moves an instance, is a delay-0
 /// schedule into the region its target's template resumes in. The processes
-/// its events wake are [`Plan::wakes`].
+/// its events wake are [`Plan::woken`].
 pub(crate) fn starts(
     design: &Design,
     n: NodeId,
@@ -659,6 +659,12 @@ impl Plan {
     pub fn wakes(&self, id: EventId, kinds: EdgeSet) -> impl Iterator<Item = &Wake> {
         let controls = self.wakes.get(id.0 as usize).into_iter().flatten();
         controls.filter(move |w| w.accepts.intersects(kinds))
+    }
+
+    /// The controls the events of a run of `n` may wake.
+    pub(crate) fn woken(&self, design: &Design, n: NodeId) -> impl Iterator<Item = &Wake> {
+        let events = &design.nodes[n.0 as usize].may_events;
+        events.iter().flat_map(|&(e, kinds)| self.wakes(e, kinds))
     }
 
     /// The dominator of `n`'s component.
