@@ -49,8 +49,8 @@ use sched_model::{
 };
 
 use crate::ir::{
-    Advance, Cell, CellId, Dynamic, Graph, GraphId, Item, Next, Pass, Precision, Presence,
-    Schedule, State, StateId, Step, Walk, WalkId, lands,
+    Advance, Cell, CellId, Dynamic, Graph, GraphId, Item, Next, Pass, Presence, Reached, Schedule,
+    State, StateId, Step, Walk, WalkId, lands,
 };
 use crate::plan::Plan;
 use crate::sources::{Origin, Sources};
@@ -89,7 +89,9 @@ pub struct Settings {
 impl Settings {
     /// The default for [`Settings::sources`] with `settle` and `cap`: enough
     /// for the forks of a testbench, and a bound where sites multiply, as each
-    /// takes a source for each source of the instance that runs it.
+    /// takes a source for each source of the instance that runs it. A state
+    /// holds a position for each, so exploring takes memory in proportion to
+    /// the states times the sources.
     pub const fn new(settle: u32, cap: usize) -> Self {
         Self {
             settle,
@@ -489,10 +491,10 @@ impl<'a> Explorer<'a> {
             x.queued.remove(&(g, s));
             x.process(g, s);
         }
-        let precision = match (x.merged, precise && !x.sources.full) {
-            (true, _) => Precision::Merged,
-            (false, true) => Precision::Full,
-            (false, false) => Precision::Grouped,
+        let reached = Reached {
+            sources: precise && x.sources.dropped,
+            untracked: !precise,
+            merged: x.merged,
         };
         let graphs = x
             .graphs
@@ -512,7 +514,7 @@ impl<'a> Explorer<'a> {
             graphs,
             dynamic,
             far,
-            precision,
+            reached,
         })
     }
 }

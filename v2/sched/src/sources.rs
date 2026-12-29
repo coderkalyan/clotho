@@ -61,7 +61,7 @@ pub(crate) struct Sources {
     /// The source a site starts, by (parent source, spawning node, target).
     pub(crate) child: HashMap<(usize, NodeId, NodeId), usize>,
     /// Whether a site is no source only because `sites` others are.
-    pub(crate) full: bool,
+    pub(crate) dropped: bool,
 }
 
 impl Sources {
@@ -89,7 +89,7 @@ impl Sources {
             of: vec![Vec::new(); templates],
             class: vec![false; templates],
             child: HashMap::new(),
-            full: false,
+            dropped: false,
         };
         for &n in &design.initial {
             let p = template(n).expect("validated");
@@ -111,7 +111,7 @@ impl Sources {
                     let p = template(m).expect("validated");
                     let source = count != Spawns::Many && !s.descends(parent, p);
                     let full = s.list.len() - initial >= sites;
-                    s.full |= source && full;
+                    s.dropped |= source && full;
                     if !source || full {
                         s.class[p.0 as usize] = true;
                         continue;

@@ -24,24 +24,24 @@ pub struct Schedule {
     /// graph's Δ grows with the design's longest delay. `None` unless
     /// exploration reached its cap and needed it.
     pub far: Option<NonZeroU64>,
-    /// How closely the graphs follow what the facts say.
-    pub precision: Precision,
+    /// What else exploration gave up.
+    pub reached: Reached,
 }
 
-/// How closely a schedule follows what the facts say, the closest first. Each
-/// gives a right schedule; a later one tests more at run time.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Precision {
-    /// Every instance the facts tell apart is followed on its own.
-    #[default]
-    Full,
-    /// Some or all spawned instances are followed as a group: there were more
-    /// than [`crate::Settings::sources`], or following them, or testing where
-    /// an instance is, reached [`crate::Settings::cap`].
-    Grouped,
-    /// Different states were merged into one, as no other way stayed below
+/// What exploration gave up to stay within its [`crate::Settings`], besides
+/// the delays of [`Schedule::far`]. The schedule is right whatever it says;
+/// raising the setting may give one that tests less at run time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reached {
+    /// Some spawn sites were not followed as sources because of
+    /// [`crate::Settings::sources`].
+    pub sources: bool,
+    /// No spawn site was followed, and no test was added to fix where an
+    /// instance is, because either took a graph to [`crate::Settings::cap`].
+    pub untracked: bool,
+    /// States that differ were merged into one because of
     /// [`crate::Settings::cap`].
-    Merged,
+    pub merged: bool,
 }
 
 /// Where a schedule of `node` into `region` after `delay`, by a node whose

@@ -14,7 +14,7 @@ use std::num::NonZeroU64;
 
 use common::{Act, LIMITS, Tb, replayed};
 use sched::{
-    Advance, Cell, CellId, Graph, GraphId, Item, Next, Pass, Precision, Presence, Schedule, State,
+    Advance, Cell, CellId, Graph, GraphId, Item, Next, Pass, Presence, Reached, Schedule, State,
     StateId, Step, WalkId, execute,
 };
 use sched_model::{EdgeSet, End, Exit, NodeId, Region};
@@ -214,7 +214,7 @@ fn nonblocking_updates_merge_across_timelines_in_creation_order() {
             },
         ],
         far: None,
-        precision: Precision::Full,
+        reached: Reached::default(),
     };
     let run = replayed(&tb, &schedule);
     assert_eq!(run.compute.vals[x.0 as usize], 3);

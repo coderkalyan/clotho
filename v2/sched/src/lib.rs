@@ -90,7 +90,7 @@ mod walk;
 pub use explore::Settings;
 pub use interp::execute;
 pub use ir::{
-    Advance, Cell, CellId, Dynamic, Graph, GraphId, Item, Next, Pass, Precision, Presence,
-    Schedule, State, StateId, Step, Walk, WalkId, lands,
+    Advance, Cell, CellId, Dynamic, Graph, GraphId, Item, Next, Pass, Presence, Reached, Schedule,
+    State, StateId, Step, Walk, WalkId, lands,
 };
 pub use plan::{Component, Dominator, Plan, Root, Wake};
