@@ -1722,7 +1722,7 @@ struct ValueSweep {
                 case Inst::Tag::StreamOp:
                 case Inst::Tag::StreamPut:
                 case Inst::Tag::StreamLength:
-                case Inst::Tag::StreamView:
+                case Inst::Tag::StreamUndo:
                 case Inst::Tag::StrAppendByte:
                 case Inst::Tag::StrAtoi:
                 case Inst::Tag::StrAtohex:

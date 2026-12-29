@@ -997,8 +997,9 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::StreamGet:
             lower_stream_get(i);
             return;
-        case Inst::Tag::StreamView:
-            b_.CreateCall(RUNTIME_FN(rt_stream_view), { must_of(p.op_imm.op), b_.getInt32(p.op_imm.imm) });
+        case Inst::Tag::StreamUndo:
+            b_.CreateCall(RUNTIME_FN(rt_stream_undo),
+                          { must_of(p.op_imm.op), b_.getInt32(p.op_imm.imm), alloc_site_global(loc_text(i), "stream") });
             return;
         case Inst::Tag::StreamFill:
             lower_stream_fill(i);

@@ -4790,20 +4790,20 @@ Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tes
 ## 270. How unpack sizes its operands (11.4.14, 11.4.14.3, 11.4.14.4, 6.24.3)
 
 ```
-{<<byte{len, payload with [0 +: len], crc}} = q;  // C1 22 11 02 EE: len 2, payload 11 22, crc C1
+{<<byte{len, payload with [0 +: len], crc}} = q;  // C1 22 11 02: len 2, payload 11 22, crc C1
 {>>{b, n, a with [0 +: n]}} = 32'h05060107;       // b 05 06, n 1, a 07
 {>>{n, a with [0 +: n]}} <= 24'h021122;           // the new n, 2
 {>>{h, p}} = 32'h01020304;                        // byte h, shortint p[$]: an error
 ```
 
-- **`<<` with a count from the stream itself.** The stream is the whole source if the operands,
-  unpacked from it, fill it exactly, and otherwise the shortest prefix that they fill. `EE` above is
-  not used. 11.4.14.3 takes the bits "from its left (most significant) end". The first rule
-  recovers a packed value, and the second the first of several packets in a queue, as in the
-  example of 11.4.14.4. A prefix inside the first packet can fit by chance. Against it, the LRM
-  describes no search. A source with no such prefix is a run-time error. The range is evaluated for
-  each length tried, although 11.4.14.4 speaks of one evaluation "immediately before" the array is
-  unpacked. With an operand that grows, the whole source is the stream.
+- **`<<` with a count from the stream itself.** The stream is the whole source, and bits left over
+  are a run-time error. The count is read from reversed bits, so how many bits to reverse would have
+  to be known before it, and several lengths can agree with the counts in them. This departs from
+  11.4.14.3, which lets a source have "more bits than are needed" and takes them "from its left (most
+  significant) end", and from the receiver in the example of 11.4.14.4, which works here only while
+  the queue holds one packet. Where no range reads its number of elements from the stream, the size
+  is known and the leftmost bits are taken, also if a range reads its position. A count from an
+  imported C function is taken to come from the stream.
 - **An operand with a range is not greedy**, before or after one without a range, since 11.4.14.4
   has the range "explicitly specify the extent". Where a range after the greedy operand depends on
   its size, the largest size that fits is taken. Against it, the array is still the first

@@ -252,8 +252,7 @@ public:
     Index stream_fill_run(Place array, Index pos, Index first, Index count, bool two_state, SourceLoc loc);
     Index stream_fill_string(Place string, Index pos, Index count, SourceLoc loc);
     Index stream_reorder(uint32_t slice, SourceLoc loc);
-    Index stream_view(Index length, uint32_t slice, SourceLoc loc);
-    Index stream_settle(SourceLoc loc);
+    Index stream_undo(Index length, uint32_t slice, SourceLoc loc);
     Index stream_trial_begin(SourceLoc loc);
     Index stream_trial_end(SourceLoc loc);
     Index stream_length(SourceLoc loc);

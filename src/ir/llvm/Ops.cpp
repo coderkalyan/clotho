@@ -1680,9 +1680,6 @@ void BodyEmitter::lower_stream_op(Index i) {
         case stream_step::reorder:
             b_.CreateCall(RUNTIME_FN(rt_stream_reorder), { b_.getInt32(imm >> stream_step::kind_bits), site() });
             return;
-        case stream_step::settle:
-            b_.CreateCall(RUNTIME_FN(rt_stream_settle), { site() });
-            return;
         case stream_step::trial_begin:
             assert(!in_trial_ && "a trial holds no other");
             in_trial_      = true;
