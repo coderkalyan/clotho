@@ -105,25 +105,38 @@ std::vector<size_t> Lowerer::by_priority(const slang::ast::ClassType& clt, std::
     return order;
 }
 
-// Whether a constraint of `c` is soft.
-bool has_soft(const slang::ast::Constraint& c) {
+// Calls `f` for each expression constraint of `c`, in the order of the source.
+template<typename F>
+void for_each_leaf(const slang::ast::Constraint& c, F&& f) {
     using slang::ast::ConstraintKind;
     switch (c.kind) {
         case ConstraintKind::List:
-            return std::ranges::any_of(c.as<slang::ast::ConstraintList>().list,
-                                       [](const slang::ast::Constraint* item) { return has_soft(*item); });
+            for (const slang::ast::Constraint* item : c.as<slang::ast::ConstraintList>().list) {
+                for_each_leaf(*item, f);
+            }
+            return;
         case ConstraintKind::Expression:
-            return c.as<slang::ast::ExpressionConstraint>().isSoft;
+            f(c.as<slang::ast::ExpressionConstraint>());
+            return;
         case ConstraintKind::Implication:
-            return has_soft(c.as<slang::ast::ImplicationConstraint>().body);
+            for_each_leaf(c.as<slang::ast::ImplicationConstraint>().body, f);
+            return;
         case ConstraintKind::Conditional: {
             const auto& item = c.as<slang::ast::ConditionalConstraint>();
-            return has_soft(item.ifBody) || (item.elseBody != nullptr && has_soft(*item.elseBody));
+            for_each_leaf(item.ifBody, f);
+            if (item.elseBody != nullptr) {
+                for_each_leaf(*item.elseBody, f);
+            }
+            return;
         }
         case ConstraintKind::Foreach:
-            return has_soft(c.as<slang::ast::ForeachConstraint>().body);
-        default:
-            return false;
+            for_each_leaf(c.as<slang::ast::ForeachConstraint>().body, f);
+            return;
+        case ConstraintKind::Uniqueness:
+        case ConstraintKind::DisableSoft:
+        case ConstraintKind::SolveBefore:
+        case ConstraintKind::Invalid:
+            return;
     }
 }
 
@@ -598,16 +611,19 @@ private:
         // input serves.
         const auto [at, first] = inputs_.try_emplace({ &e, source_ });
         if (!first) {
-            return at->second;
+            note_read(at->second.second);
+            return at->second.first;
         }
-        const Term          t = at->second = new_variable(width);
-        const uint32_t      number = variables_ - 1;
-        const ir::SourceLoc l      = l_.loc(e);
+        const Term     t      = new_variable(width);
+        const uint32_t number = variables_ - 1;
+        at->second            = { t, number };
+        note_read(number);
+        const ir::SourceLoc l = l_.loc(e);
         counted_.clear();
         when_on(l, [&] {
             const ir::Index fault =
               attempt(l, [&] { l_.give_value(out_, word(number, l), l_.lower_expr(e, out_), l); });
-            note_missing(fault, l);
+            note_missing(fault, number, l);
         });
         depends_on_counted(number);
         return t;
@@ -883,10 +899,17 @@ private:
         return t.expr;
     }
 
-    // Tells the runtime where `fault`, of an attempt that gives the model a value, is a null handle or
-    // an invalid index: a soft constraint that cannot be evaluated then stops the run (see failed in
-    // runtime/Constraints.cpp).
-    void note_missing(ir::Index fault, ir::SourceLoc l) {
+    // Records that the soft constraint being translated, if one is, reads `variable`.
+    void note_read(uint32_t variable) {
+        if (reads_ != nullptr) {
+            reads_->push_back(variable);
+        }
+    }
+
+    // Tells the runtime where `fault`, of the attempt that gives `variable` its value, is a null handle
+    // or an invalid index: a soft constraint that reads it and cannot be evaluated then stops the run
+    // (see failed in runtime/Constraints.cpp).
+    void note_missing(ir::Index fault, uint32_t variable, ir::SourceLoc l) {
         if (!soft_) {
             return;
         }
@@ -897,7 +920,8 @@ private:
         const ir::Index missing =
           out_.binary(hir::Inst::Tag::Bor, is(ir::FaultKind::NullHandle), is(ir::FaultKind::Index), l);
         out_.open_region();
-        out_.rand_ctl(ir::RandOp::CrvMissing, {}, l);
+        const std::array<ir::Operand, 1> args{ word(variable, l) };
+        out_.rand_ctl(ir::RandOp::CrvMissing, args, l);
         const ir::ExtraSlice then_region = out_.close_region();
         out_.open_region();
         const ir::ExtraSlice else_region = out_.close_region();
@@ -943,12 +967,13 @@ private:
         // does not fail it. A call is folded as a whole when its arguments are constant (`$countones`), so
         // a call that holds an error in its arguments fails here, not at the node of the error.
         if (constant_error(e, true) || (e.kind == slang::ast::ExpressionKind::Call && holds_constant_error(e))) {
-            const bool select =
-              e.kind == slang::ast::ExpressionKind::ElementSelect || e.kind == slang::ast::ExpressionKind::RangeSelect;
+            const auto* select  = e.as_if<slang::ast::ElementSelectExpression>();
+            const bool  missing = select != nullptr && select->value().type->isUnpackedArray() &&
+                                  index_error(select->value().type->getCanonicalType(), select->selector());
             require(b,
                     b.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 1), l_.loc(e)),
                     e,
-                    select ? ir::FaultKind::Index : ir::FaultKind::ConstraintInput);
+                    missing ? ir::FaultKind::Index : ir::FaultKind::ConstraintInput);
             return;
         }
         if (!e.type->isIntegral() || !e.type->isFourState() || !b.type_of(v).four_state) {
@@ -1903,11 +1928,13 @@ private:
           (ref.selects.empty() ? props_[ref.prop].sym->getType() : *ref.selects.back()->type).getCanonicalType();
         for (const auto& [other, var] : random_) {
             if (same(other, ref)) {
+                note_read(var.index);
                 return { var.expr, static_cast<uint32_t>(ty.getBitWidth()) };
             }
         }
         const crv::Variable var = new_random(ty, at);
         random_.emplace_back(ref, var);
+        note_read(var.index);
         name(ref, var.index, l_.loc(at));
         return { var.expr, static_cast<uint32_t>(ty.getBitWidth()) };
     }
@@ -1954,7 +1981,7 @@ private:
             }
             naming_.name(ref.prop, variable, element.number, false, element.held);
         });
-        note_missing(fault, l);
+        note_missing(fault, variable, l);
         if (sizes_ != nullptr) {
             depends_on_counted(variable);
         }
@@ -2249,6 +2276,65 @@ private:
             kind_ = &kind;
             constrain(c);
         }
+        add_softs(c);
+    }
+
+    // A soft constraint as translated, to add to the model.
+    struct Soft {
+        const slang::ast::Constraint* leaf;
+        std::optional<crv::Expr>      guard;
+        crv::Expr                     value;
+        std::vector<crv::DistItem>    items; // of a `soft dist`
+        slang::SourceRange            range;
+        std::vector<uint32_t>         reads; // the variables its expression reads
+    };
+
+    // Translates the soft constraint `item` (LRM 18.5.13), at `range`. It is added to the model
+    // here, or, in a class that uses a size, once every kind of its item is translated (add_softs).
+    void soft(const slang::ast::ExpressionConstraint& item, slang::SourceRange range) {
+        check_soft(item.expr, range);
+        Soft s{ &item, guard(), {}, {}, range, {} };
+        {
+            const Lowerer::Restore<std::vector<uint32_t>*> reads(reads_, &s.reads);
+            if (const auto* d = item.expr.as_if<slang::ast::DistExpression>()) {
+                std::tie(s.value, s.items) = dist(*d);
+            } else {
+                s.value = predicate(item.expr);
+            }
+        }
+        if (sizes_ == nullptr) {
+            add(s);
+        } else {
+            softs_.push_back(std::move(s));
+        }
+    }
+
+    // Adds the soft constraints of `item`, translated kind by kind, in the order of the source: the
+    // order in which the model gets them is their priority (LRM 18.5.13.1).
+    void add_softs(const slang::ast::Constraint& item) {
+        if (softs_.empty()) {
+            return;
+        }
+        ankerl::unordered_dense::map<const slang::ast::Constraint*, size_t> at;
+        for_each_leaf(item, [&](const slang::ast::ExpressionConstraint& leaf) { at.emplace(&leaf, at.size()); });
+        std::ranges::stable_sort(softs_, {}, [&](const Soft& s) { return at.at(s.leaf); });
+        for (const Soft& s : softs_) {
+            add(s);
+        }
+        softs_.clear();
+    }
+
+    void add(const Soft& s) {
+        const crv::BlockId block = blocks_[unit()];
+        (void)(s.items.empty() ? model_.soft(block, s.guard, s.value)
+                               : model_.soft_dist(block, s.guard, s.value, s.items));
+        const auto          number = static_cast<uint32_t>(constraints_.size());
+        const ir::SourceLoc l      = to_source_loc(s.range.start());
+        constraints_.push_back({ to_source_span(s.range), symbol_->name });
+        for (const uint32_t variable : s.reads) {
+            const std::array<ir::Operand, 2> args{ word(number, l), word(variable, l) };
+            out_.rand_ctl(ir::RandOp::CrvSoftRead, args, l);
+        }
     }
 
     // Whether `c` has parts, and none of them is of the kind being translated: nothing of it
@@ -2332,10 +2418,9 @@ private:
         return term(weight);
     }
 
-    // Adds `value dist { items }` (LRM 18.5.3), at `range_at`, to the model as a constraint of
-    // its own, under the guards around it, and `soft` one if it is one. Each item's values are those that `inside`
-    // would take for it.
-    void dist(const slang::ast::DistExpression& d, slang::SourceRange range_at, bool soft) {
+    // The value and the items of `d` (LRM 18.5.3). Each item's values are those that `inside` would
+    // take for it.
+    std::pair<crv::Expr, std::vector<crv::DistItem>> dist(const slang::ast::DistExpression& d) {
         const Expression& left = d.left().unwrapImplicitConversions();
         check(left);
         const Term              value = term(left);
@@ -2372,10 +2457,7 @@ private:
                                                       : model_.constant(1, 1);
             items.push_back(crv::default_item(own, dist_weight(*rest->expr).expr));
         }
-        const crv::BlockId block = blocks_[unit()];
-        (void)(soft ? model_.soft_dist(block, guard(), value.expr, items)
-                    : model_.dist(block, guard(), value.expr, items));
-        constraints_.push_back({ to_source_span(range_at), symbol_->name, soft });
+        return { value.expr, std::move(items) };
     }
 
     // Enters `guard`: it reads a random variable (returned) or is a condition.
@@ -2437,16 +2519,13 @@ private:
             case ConstraintKind::Expression: {
                 const auto& item = c.as<slang::ast::ExpressionConstraint>();
                 if (item.isSoft) {
-                    check_soft(item.expr, range_of(c));
-                }
-                if (const auto* d = item.expr.as_if<slang::ast::DistExpression>()) {
-                    dist(*d, range_of(c), item.isSoft);
+                    soft(item, range_of(c));
                     return model_.constant(1, 1);
                 }
-                if (item.isSoft) {
-                    const crv::Expr wanted = predicate(item.expr);
-                    (void)model_.soft(blocks_[unit()], guard(), wanted);
-                    constraints_.push_back({ to_source_span(range_of(c)), symbol_->name, true });
+                if (const auto* d = item.expr.as_if<slang::ast::DistExpression>()) {
+                    const auto [value, items] = dist(*d);
+                    (void)model_.dist(blocks_[unit()], guard(), value, items);
+                    constraints_.push_back({ to_source_span(range_of(c)), symbol_->name });
                     return model_.constant(1, 1);
                 }
                 return predicate(item.expr);
@@ -2514,6 +2593,10 @@ private:
     const Sizes*                                                      sizes_;
     // Whether the class has a soft constraint.
     bool soft_;
+    // The reads of the soft constraint being translated (note_read), and those translated kind by kind
+    // that are still to be added.
+    std::vector<uint32_t>* reads_ = nullptr;
+    std::vector<Soft>      softs_;
     // Whether the constraints translated are the body of a `foreach`.
     bool in_body_ = false;
     // The variables of the model that are sizes, by property.
@@ -2563,7 +2646,8 @@ private:
     const slang::ast::Symbol* this_ = nullptr;
     uint32_t                                                 variables_ = 0;
     // The input of each state expression of each source block.
-    ankerl::unordered_dense::map<std::pair<const Expression*, size_t>, Term> inputs_;
+    // Each input by the expression it is the value of and its source block, with its variable's number.
+    ankerl::unordered_dense::map<std::pair<const Expression*, size_t>, std::pair<Term, uint32_t>> inputs_;
 };
 
 // One solve of the constraints of `clt` for the object in `body`: describe the parts of this
@@ -2582,7 +2666,11 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
     const std::vector<size_t> priority = by_priority(clt, rd.blocks);
     const bool                soft     = std::ranges::any_of(rd.blocks, [](const Lowerer::RandBlock& rb) {
         const slang::ast::Constraint& body = rb.symbol->getConstraints();
-        return !body.bad() && has_soft(body);
+        bool                          found = false;
+        if (!body.bad()) {
+            for_each_leaf(body, [&](const slang::ast::ExpressionConstraint& leaf) { found |= leaf.isSoft; });
+        }
+        return found;
     });
     for (const Lowerer::RandBlock& rb : rd.blocks) {
         if (rb.symbol->thisVar != nullptr) {
@@ -2774,7 +2862,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
                                .range = loop.node->arrayRef.sourceRange,
                                .loc   = this->loc(loop.node->arrayRef),
                                .body  = [&](hir::Builder&) {
-                            ConstraintBuilder               sheet(*this, rd.props, b, naming, size_uses, soft);
+                            ConstraintBuilder               sheet(*this, rd.props, b, naming, size_uses);
                             const Restore<ConstraintScope*> scope(constraint_scope_, &sheet);
                             sheet.body(loop);
                             const ir::Index at = b.load(count.lv(b, l), l);

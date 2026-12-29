@@ -173,8 +173,10 @@ std::vector<Use>  g_needs;
 std::vector<Use>  g_sets;
 std::vector<Wait> g_waits;
 bool              g_walked = false;
-// Whether a value of the call could not be read for a null handle or an invalid index.
-bool g_missing = false;
+// The variables of the class's part that a null handle or an invalid index left without a value, and
+// which variables each soft constraint of it reads, as (constraint, variable).
+std::vector<uint32_t>                      g_missing;
+std::vector<std::pair<uint32_t, uint32_t>> g_soft_reads;
 
 // Storage of a walk, kept from one to the next.
 std::vector<crv::Value> g_walk_values; // of the variables of one part
@@ -345,7 +347,12 @@ uint64_t failed(const crv::SolveResult& result) {
             // constraint is dropped without a word.
             const rt_crv_model* const part = g_parts[result.part].model;
             const rt_crv_constraint&  c    = part->constraints[result.constraint.index];
-            if (c.soft != 0 && g_missing) {
+            // Only the class's part has soft constraints.
+            const bool names_missing =
+              result.part == 0 && std::ranges::any_of(g_soft_reads, [&](const auto& read) {
+                  return read.first == result.constraint.index && std::ranges::contains(g_missing, read.second);
+              });
+            if (names_missing) {
                 fatal_report({ .kind     = ReportKind::Fatal,
                                .headline = fmt::format("randomize() of class {}: a soft constraint of block '{}' "
                                                        "names a missing element or goes through a null handle",
@@ -673,7 +680,8 @@ extern "C" void rt_crv_begin(uint32_t first) {
     g_waits.clear();
     g_deps.clear();
     g_walked  = false;
-    g_missing = false;
+    g_missing.clear();
+    g_soft_reads.clear();
     g_values.clear();
     g_links.clear();
     g_names.clear();
@@ -681,8 +689,12 @@ extern "C" void rt_crv_begin(uint32_t first) {
     g_block_bits.clear();
 }
 
-extern "C" void rt_crv_missing() {
-    g_missing = true;
+extern "C" void rt_crv_missing(uint32_t variable) {
+    g_missing.push_back(variable);
+}
+
+extern "C" void rt_crv_soft_read(uint32_t constraint, uint32_t variable) {
+    g_soft_reads.emplace_back(constraint, variable);
 }
 
 extern "C" void rt_crv_put(uint32_t variable, uint64_t value) {
