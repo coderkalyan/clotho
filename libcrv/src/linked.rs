@@ -25,6 +25,8 @@ use std::collections::BTreeMap;
 
 use smallvec::SmallVec;
 
+use crate::plan::weight::Weight;
+
 /// The most rows of a table.
 pub(crate) const ROWS: usize = 256;
 /// The most sets of values of the random inputs that a table is made over.
@@ -55,7 +57,7 @@ pub(crate) struct Choice {
     /// Which values of its own inputs the row has.
     pub(crate) class: usize,
     pub(crate) item: usize,
-    pub(crate) weight: f64,
+    pub(crate) weight: Weight,
 }
 
 pub(crate) struct Row {
@@ -79,6 +81,8 @@ pub(crate) enum Table {
 struct Item {
     /// Its weight as a part of the weights of the items that the class has.
     share: f64,
+    /// Its weight as written, if it is below 2^64.
+    weight: Option<u64>,
     rows: Vec<usize>,
 }
 
@@ -91,7 +95,8 @@ fn classes(rows: &[Row], dists: usize) -> Vec<Vec<Vec<Item>>> {
                 if let Some(choice) = row.choices[dist] {
                     let class = classes.entry(choice.class).or_default();
                     let item = class.entry(choice.item).or_insert(Item {
-                        share: choice.weight,
+                        share: choice.weight.value(),
+                        weight: choice.weight.exact(),
                         rows: Vec::new(),
                     });
                     item.rows.push(number);
@@ -131,6 +136,131 @@ fn ratios(columns: usize, class: &[Item]) -> impl Iterator<Item = Vec<f64>> {
     })
 }
 
+/// [`ratios`] in whole numbers; `None` if a weight does not fit.
+fn exact_ratios(columns: usize, class: &[Item]) -> Option<Vec<Vec<i128>>> {
+    let weights: Option<Vec<i128>> = (class.iter())
+        .map(|item| item.weight.map(i128::from))
+        .collect();
+    let weights = weights?;
+    let common = weights.iter().fold(0, |a, &b| gcd(a, b)).max(1);
+    let total: i128 = weights.iter().map(|weight| weight / common).sum();
+    let ratio = |(item, weight): (&Item, i128)| {
+        let mut row = vec![0; columns];
+        let less = -(weight / common);
+        class
+            .iter()
+            .flat_map(|other| &other.rows)
+            .for_each(|&at| row[at] = less);
+        item.rows.iter().for_each(|&at| row[at] = total + less);
+        row
+    };
+    Some(class.iter().zip(weights).map(ratio).collect())
+}
+
+/// Whether some probabilities of the `columns` rows of a table meet `equations` and
+/// give every cell something. Rounding is trusted only when it finds some: that
+/// there are none, which releases distributions and leaves rows out, is decided by
+/// `exact`, the equations in whole numbers. `None`: not decided.
+fn all_met(
+    equations: Vec<Vec<f64>>,
+    exact: impl FnOnce() -> Option<Vec<Vec<i128>>>,
+    cells: &[Vec<usize>],
+    columns: usize,
+) -> Option<bool> {
+    if Program::new(equations, cells, columns).all_possible() == Some(true) {
+        return Some(true);
+    }
+    possible(&exact()?, cells, columns)
+}
+
+/// Whether some `x`, none below 0, gives each row of `equal` the value 0 and the
+/// columns of each cell 1 or more together. So there is one with every cell above 0.
+/// By the simplex method with Bland's rule, in whole numbers, so that nothing is
+/// rounded. `None`: a number passes 128 bits, or the pivots run out.
+fn possible(equal: &[Vec<i128>], cells: &[Vec<usize>], columns: usize) -> Option<bool> {
+    // Columns: `x`, what each cell has beyond 1, an artificial variable for each
+    // row, and the right side. A row stands for an equation, with any positive
+    // factor.
+    let artificial = columns + cells.len();
+    let width = artificial + cells.len() + equal.len() + 1;
+    let mut rows = Vec::new();
+    let mut basis = Vec::new();
+    for (number, cell) in cells.iter().enumerate() {
+        let mut row = vec![0i128; width];
+        cell.iter().for_each(|&column| row[column] = 1);
+        row[columns + number] = -1;
+        row[width - 1] = 1;
+        rows.push(row);
+    }
+    for equation in equal {
+        let mut row = vec![0; width];
+        row[..columns].copy_from_slice(equation);
+        rows.push(row);
+    }
+    for (number, row) in rows.iter_mut().enumerate() {
+        row[artificial + number] = 1;
+        basis.push(artificial + number);
+    }
+    // What each column takes off the sum of the artificial variables.
+    let mut gain = vec![0i128; width];
+    for row in &rows {
+        for column in (0..artificial).chain([width - 1]) {
+            gain[column] = gain[column].checked_add(row[column])?;
+        }
+    }
+    for _ in 0..PIVOTS {
+        let Some(enter) = (0..artificial).find(|&column| gain[column] > 0) else {
+            // Feasible if nothing is left of the artificial variables.
+            return Some(gain[width - 1] == 0);
+        };
+        // The row with the least right side per unit of the entering column.
+        let mut leave: Option<usize> = None;
+        for row in (0..rows.len()).filter(|&row| rows[row][enter] > 0) {
+            let better = match leave {
+                None => true,
+                Some(best) => {
+                    let here = rows[row][width - 1].checked_mul(rows[best][enter])?;
+                    let there = rows[best][width - 1].checked_mul(rows[row][enter])?;
+                    (here, basis[row]) < (there, basis[best])
+                }
+            };
+            if better {
+                leave = Some(row);
+            }
+        }
+        let leave = leave?;
+        let chosen = rows[leave].clone();
+        let pivot = chosen[enter];
+        let eliminate = |row: &mut Vec<i128>| -> Option<()> {
+            let factor = row[enter];
+            if factor == 0 {
+                return Some(());
+            }
+            for (entry, &from) in row.iter_mut().zip(&chosen) {
+                let kept = entry.checked_mul(pivot)?;
+                *entry = kept.checked_sub(factor.checked_mul(from)?)?;
+            }
+            let divisor = row.iter().fold(0, |a, &b| gcd(a, b));
+            if divisor > 1 {
+                row.iter_mut().for_each(|entry| *entry /= divisor);
+            }
+            Some(())
+        };
+        for (number, row) in rows.iter_mut().enumerate() {
+            if number != leave {
+                eliminate(row)?;
+            }
+        }
+        eliminate(&mut gain)?;
+        basis[leave] = enter;
+    }
+    None
+}
+
+fn gcd(a: i128, b: i128) -> i128 {
+    if b == 0 { a.abs() } else { gcd(b, a % b) }
+}
+
 /// The table of the `rows`, `counts` having the solutions of the cell of each.
 pub(crate) fn fit(rows: &[Row], counts: Option<&[f64]>) -> Table {
     let dists = rows.first().map_or(0, |row| row.choices.len());
@@ -163,7 +293,7 @@ pub(crate) fn fit(rows: &[Row], counts: Option<&[f64]>) -> Table {
         let choices = rows[group[0]].choices.iter().zip(&released);
         let chosen = choices.filter(|&(_, &released)| released);
         chosen
-            .filter_map(|(choice, _)| choice.map(|choice| choice.weight))
+            .filter_map(|(choice, _)| choice.map(|choice| choice.weight.value()))
             .product::<f64>()
     };
     if counts.is_none() {
@@ -231,8 +361,12 @@ pub(crate) fn fit(rows: &[Row], counts: Option<&[f64]>) -> Table {
     let before = share(&mass);
     for row in own.iter().filter(|rows| rows.len() > 1).flatten() {
         let equations = met.iter().flat_map(|class| ratios(rows.len(), class));
+        let exact = || {
+            let each = met.iter().map(|class| exact_ratios(rows.len(), class));
+            each.collect::<Option<Vec<_>>>().map(|all| all.concat())
+        };
         let alone = [vec![*row]];
-        match Program::new(equations.collect(), &alone, rows.len()).all_possible() {
+        match all_met(equations.collect(), exact, &alone, rows.len()) {
             Some(true) => {}
             Some(false) => mass[*row] = 0.0,
             None => return Table::NotFound,
@@ -258,7 +392,14 @@ pub(crate) fn fit(rows: &[Row], counts: Option<&[f64]>) -> Table {
             }
         }
         if moved <= TOLERANCE {
-            return Table::Fitted(mass, any);
+            // Rows that all got nothing, or a part that is no number, are no
+            // table; the maximum above passes over such a factor.
+            let total: f64 = mass.iter().sum();
+            return if total.is_finite() && total > 0.0 {
+                Table::Fitted(mass, any)
+            } else {
+                Table::NotFound
+            };
         }
     }
     Table::NotFound
@@ -308,7 +449,26 @@ pub(crate) fn fit_alike(
         each.collect::<Vec<f64>>()
     });
     let cells: Vec<Vec<usize>> = (0..rows).map(|row| vec![row]).collect();
-    let met = Program::new(equations.collect(), &cells, rows).all_possible();
+    // The same in whole numbers: `numbers[row][item] / count - share`, times
+    // `count` and the sum of the weights.
+    let exact = || {
+        let whole: Option<Vec<i128>> = (items.iter())
+            .map(|&(item, _)| {
+                let weight = weights[item];
+                (weight < (1u64 << 53) as f64).then_some(weight as i128)
+            })
+            .collect();
+        let whole = whole?;
+        let total: i128 = whole.iter().sum();
+        let each = items.iter().zip(&whole).map(|(&(item, _), &weight)| {
+            let row = numbers
+                .iter()
+                .map(|row| i128::from(row[item]) * total - i128::from(count) * weight);
+            row.collect::<Vec<i128>>()
+        });
+        Some(each.collect())
+    };
+    let met = all_met(equations.collect(), exact, &cells, rows);
     let product = |row: usize, factors: &[f64]| {
         let mut product = 1.0;
         for (&(item, _), &factor) in items.iter().zip(factors) {
@@ -398,18 +558,30 @@ pub(crate) fn fit_alike(
 /// possible. `None`: not decided.
 fn released(columns: usize, classes: &[Vec<Vec<Item>>], cells: &[Vec<usize>]) -> Option<Vec<bool>> {
     let dists = classes.len();
-    let met = |set: u32| {
-        let chosen = classes.iter().enumerate();
-        let chosen = chosen.filter(|&(dist, _)| set >> dist & 1 == 1);
-        let equations = chosen.flat_map(|(_, classes)| classes);
-        let equations = equations.flat_map(|class| ratios(columns, class));
-        Program::new(equations.collect(), cells, columns).all_possible()
+    // Whether the ratios of the distributions that `chosen` says can all be met.
+    let met = |chosen: &dyn Fn(usize) -> bool| {
+        let classes = || {
+            let each = classes.iter().enumerate();
+            let each = each.filter(|&(dist, _)| chosen(dist));
+            each.flat_map(|(_, classes)| classes)
+        };
+        let equations = classes().flat_map(|class| ratios(columns, class));
+        let exact = || {
+            let each = classes().map(|class| exact_ratios(columns, class));
+            each.collect::<Option<Vec<_>>>().map(|all| all.concat())
+        };
+        all_met(equations.collect(), exact, cells, columns)
     };
     let mut released = vec![false; dists];
-    if dists > DISTRIBUTIONS {
-        return met(u32::MAX)?.then_some(released);
+    // A single distribution conflicts with nothing: its items in a class have rows
+    // of their own.
+    if dists == 1 {
+        return Some(released);
     }
-    if met((1 << dists) - 1)? {
+    if dists > DISTRIBUTIONS {
+        return met(&|_| true)?.then_some(released);
+    }
+    if met(&|_| true)? {
         return Some(released);
     }
     let mut sets: Vec<u32> = (1..1 << dists).collect();
@@ -419,7 +591,7 @@ fn released(columns: usize, classes: &[Vec<Vec<Item>>], cells: &[Vec<usize>]) ->
         if conflicts.iter().any(|&smaller| set & smaller == smaller) {
             continue;
         }
-        if !met(set)? {
+        if !met(&|dist| set >> dist & 1 == 1)? {
             conflicts.push(set);
             for (dist, released) in released.iter_mut().enumerate() {
                 *released |= set >> dist & 1 == 1;
