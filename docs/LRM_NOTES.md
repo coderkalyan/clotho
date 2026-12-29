@@ -4779,14 +4779,17 @@ Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tes
 ## 275. How libcrv draws a `dist` (18.5.3, 18.3)
 
 - A call first chooses an item, in proportion to its weight, among those that some solution matches.
-  Then it chooses a value of the expression among those of the item, all equally likely, and then the
-  other variables. So an item keeps its weight while one of its values is possible, and a value that
-  two items match has the shares of both.
+  Then it chooses among the solutions that match the item, all equally likely (18.5.9). So a `dist`
+  sets the probability of each item only: with `x < y; x dist {[0:99] := 1}` every pair (x, y) is
+  equally likely, and small values of x, which have more values of y above them, are more frequent.
+  A value that two items match has the shares of both.
 - `:=` on a range gives the weight to each value between the bounds as written, also to the values
   that other constraints exclude. A range with its bounds reversed matches nothing.
 - A weight is read as unsigned. When the expression depends on no random variable, a `dist` only
   tests membership, where a value of total weight 0 fails.
-- A condition, weight or value of an item that depends on random variables is not solved first. A
+- A condition, weight, range bound or value of an item that depends on random variables is not
+  solved first: with 2-bit `x` and `y`, `x dist {y := 3, 0 := 1}` gives y == 0 with probability 1/7,
+  as one of the seven pairs has it (ruled Open). A
   call takes it from a solution in which only the `dist`s whose expressions have a part in it weigh,
   and weighs with that. So the weights of a `dist` change neither how often its condition holds nor
   how likely its weights are, and a `dist` that another one reads keeps its own.
@@ -4809,7 +4812,8 @@ Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tes
   where no solution of a combination that is given a probability is found, and above 256
   combinations, the call ends at its limit of work.
 
-Ruled by the LRM judges (Inferred), but for the last three, which are this implementation's choice,
+Ruled by the LRM judges: Inferred, but for what happens within an item (Open) and for the last three,
+which are this implementation's choice,
 and `dist`s that read each other: the judges rule that the class is legal and that their weights
 shall be met where they can, which libcrv does not do yet.
 
@@ -4826,7 +4830,7 @@ Tests: `libcrv/src/dist/tests.rs`, `libcrv/src/linked/tests.rs`.
 - An x or z bit in a soft constraint is an error of the call, also where it would be left out.
   Against it, 18.5.13 treats a discarded constraint as 1.
 
-Ruled by the LRM judges (Inferred).
+Ruled by the LRM judges: Inferred, but for what happens within an item (Open).
 
 - Where neither a solution nor a proof that there is none is found, the call ends at its limit of
   work: no soft constraint is left out without proof. This is the implementation's choice.
