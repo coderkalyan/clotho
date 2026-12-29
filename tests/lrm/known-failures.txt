@@ -1905,7 +1905,6 @@ refused "query_functions/bits_local_property_illegal" TODO: Non-integral leaf or
 refused "query_functions/bits_null_handle" TODO: Non-integral leaf or element in a streamed aggregate or container
 refused "query_functions/bits_this" TODO: Non-integral leaf or element in a streamed aggregate or container
 refused "compiler_directives/default_nettype_trireg" TODO: trireg nets
-refused "compiler_directives/keywords_current" TODO: Constraint blocks
 refused "compiler_directives/unconnected_drive_port_types" #75 an undriven input of another kind
 refused "compiler_directives/unconnected_drive_real" #75 an undriven input of another kind
 refused "compiler_directives/unconnected_drive" #75 an undriven input of another kind
@@ -1931,7 +1930,6 @@ refused "constraint_mode/member_object" TODO: Random variables in constraints
 refused "constraint_mode/off_disable_soft" TODO: Constraint blocks
 refused "constraint_mode/off_function_order" TODO: Constraint blocks
 refused "constraint_mode/off_randc" TODO: Random variables in constraints
-refused "constraint_mode/off_soft" TODO: Constraint blocks
 refused "constraint_mode/unnamed_member_object" TODO: Random variables in constraints
 refused "constraint_weights/dist_function_weight" TODO: Constraint blocks
 refused "constraint_weights/dist_randc_weight" TODO: Random variables in constraints
@@ -1942,3 +1940,22 @@ refused "constraint_weights/dist_wide_weight" TODO: Random variables in constrai
 bug "constraint_weights/dist_randc_mixed" #383 a legal dist over randc and rand variables is rejected
 refused "constraint_weights/dist_soft" TODO: Constraint blocks
 refused "constraint_weights/dist_tolerance_range" TODO: Constraint blocks
+refused "constraint_blocks/function_soft_argument" TODO: Constraint blocks
+refused "constraint_blocks/function_soft_later" TODO: Constraint blocks
+refused "constraint_weights/soft_solve_before" TODO: Constraint blocks
+refused "constraint_weights/soft_solve_before_priority" TODO: Constraint blocks
+refused "constraint_blocks/object_soft_array" TODO: Random variables in constraints
+refused "constraint_blocks/object_soft_container" TODO: Random variables in constraints
+refused "constraint_blocks/object_soft_container_base" TODO: Random variables in constraints
+refused "constraint_blocks/object_soft_depth" TODO: Random variables in constraints
+refused "constraint_blocks/object_soft_derived_item" TODO: Random variables in constraints
+refused "constraint_blocks/object_soft_handle_order" TODO: Random variables in constraints
+refused "constraint_blocks/object_soft_hard_inside" TODO: Random variables in constraints
+refused "constraint_blocks/object_soft_inactive_handle" TODO: Random variables in constraints
+refused "constraint_blocks/object_soft_inherited_handle" TODO: Random variables in constraints
+refused "constraint_blocks/object_soft_many" TODO: Random variables in constraints
+refused "constraint_blocks/object_soft_mode" TODO: Random variables in constraints
+refused "constraint_blocks/object_soft_nested" TODO: Random variables in constraints
+refused "constraint_blocks/object_soft_shared" TODO: Random variables in constraints
+refused "constraint_blocks/object_soft_shared_nested" TODO: Random variables in constraints
+refused "constraint_weights/soft_randc_condition" TODO: Random variables in constraints

@@ -570,7 +570,7 @@ TEST_CASE("an unsupported constraint of a base class is refused when only a deri
     const LowerResult r = lower_text(R"(module m;
         class B;
           rand bit [3:0] x;
-          constraint k { soft x == 1; }
+          constraint k { disable soft x; }
         endclass
         class D extends B;
         endclass
@@ -579,7 +579,7 @@ TEST_CASE("an unsupported constraint of a base class is refused when only a deri
         end
     endmodule
     )");
-    const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Unsupported, "soft constraints are not supported");
+    const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Unsupported, "disable soft is not supported");
     CHECK(d.code == "E0405");
 }
 
@@ -631,7 +631,7 @@ endmodule
 // inherits it: each class lowers the base's constraint, and each lowering records the refusal.
 TEST_CASE("an unsupported constraint of a base class is reported once across its derived classes") {
     const LowerResult r = lower_text(R"(module t;
-  class P; rand bit [7:0] s; constraint c { soft s == 1; } endclass
+  class P; rand bit [7:0] s; constraint c { disable soft s; } endclass
   class D1 extends P; endclass
   class D2 extends P; endclass
   class D3 extends P; endclass
@@ -639,9 +639,9 @@ TEST_CASE("an unsupported constraint of a base class is reported once across its
   initial begin void'(d1.randomize()); void'(d2.randomize()); void'(d3.randomize()); end
 endmodule
 )");
-    clotho::test::check_error(r, ErrorReason::Unsupported, "soft constraints are not supported");
+    clotho::test::check_error(r, ErrorReason::Unsupported, "disable soft is not supported");
     CHECK(std::ranges::count_if(r.diagnostics, [](const Diagnostic& d) {
-              return d.message.find("soft constraints are not supported") != std::string::npos;
+              return d.message.find("disable soft is not supported") != std::string::npos;
           }) == 1);
 }
 
@@ -663,7 +663,7 @@ module t2; k::M m = new; initial $display("b"); endmodule
 // Refusals of different constraints, each in its own class, are all reported: the dedupe is by place.
 TEST_CASE("refusals of different constraints in different classes are each reported once") {
     const LowerResult r = lower_text(R"(module t;
-  class P; rand bit [7:0] s; constraint c { soft s == 1; } endclass
+  class P; rand bit [7:0] s; constraint c { disable soft s; } endclass
   class Q; rand bit [7:0] s, t; constraint c { unique { s, t }; } endclass
   class D extends P; endclass
   class E extends Q; endclass
@@ -671,7 +671,7 @@ TEST_CASE("refusals of different constraints in different classes are each repor
   initial begin void'(d.randomize()); void'(e.randomize()); end
 endmodule
 )");
-    for (const std::string_view needle : { std::string_view{ "soft constraints are not supported" },
+    for (const std::string_view needle : { std::string_view{ "disable soft is not supported" },
                                            std::string_view{ "unique constraints are not supported" } }) {
         CAPTURE(needle);
         clotho::test::check_error(r, ErrorReason::Unsupported, needle);
@@ -684,7 +684,7 @@ endmodule
 TEST_CASE("refusals of two constraint blocks of one class are each reported once") {
     const LowerResult r = lower_text(R"(module t;
   class P; rand bit [7:0] s, t;
-    constraint a { soft s == 1; }
+    constraint a { disable soft s; }
     constraint b { unique { s, t }; }
   endclass
   class D extends P; endclass
@@ -692,7 +692,7 @@ TEST_CASE("refusals of two constraint blocks of one class are each reported once
   initial void'(d.randomize());
 endmodule
 )");
-    for (const std::string_view needle : { std::string_view{ "soft constraints are not supported" },
+    for (const std::string_view needle : { std::string_view{ "disable soft is not supported" },
                                            std::string_view{ "unique constraints are not supported" } }) {
         CAPTURE(needle);
         clotho::test::check_error(r, ErrorReason::Unsupported, needle);
@@ -896,6 +896,39 @@ TEST_CASE("a remainder by a random zero is not a solution and does not fail the 
     )") == "failed: 0\nab: 01 02 03 12 13 23\n");
 }
 
+// A soft constraint that names a missing element or goes through a null handle stops the run: whether
+// 18.5.13 discards it is open. A guard that is false removes it, and an x bit fails the call.
+TEST_CASE("a soft constraint over a missing element or a null handle stops the run") {
+    const auto design = [](std::string_view constraint) {
+        return std::string(R"(module t;
+  class Item; int v = 3; endclass
+  class C;
+    rand bit [3:0] x; int d[]; int f[4]; int i = 10; Item h; logic [3:0] s;
+    constraint k { )") +
+               std::string(constraint) + R"( }
+  endclass
+  C c = new;
+  initial $display("returned %0d", c.randomize());
+endmodule
+)";
+    };
+    for (const std::string_view stops : { std::string_view{ "soft x == d[3];" },
+                                          std::string_view{ "soft x == h.v;" },
+                                          std::string_view{ "soft x == f[i];" },
+                                          std::string_view{ "soft x == f[10];" },
+                                          std::string_view{ "soft x dist {h.v := 1, 2 := 1};" } }) {
+        CAPTURE(stops);
+        const clotho::test::DesignRun r = clotho::test::run_design_captured(design(stops));
+        CHECK(r.err.find("a soft constraint of block 'k' names a missing element or goes through a null handle") !=
+              std::string::npos);
+        CHECK(r.out.find("returned") == std::string::npos);
+    }
+    CHECK(run_capture(design("if (h != null) soft x == h.v;")) == "returned 1\n");
+    CHECK(run_capture(design("soft (i < 4) -> x == f[i];")) == "returned 1\n");
+    CHECK(run_capture(design("soft x == s;")) == "returned 0\n");
+    CHECK(run_capture(design("x == d[3]; soft x == 1;")) == "returned 0\n");
+}
+
 // -- 7. The refusal surface --------------------------------------------------
 
 // Each construct that the solver does not support is a compile error at its own line,
@@ -922,9 +955,9 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
         CHECK(d.code == code);
         CHECK(d.rendered.find(":7:") != std::string::npos);
     };
-    refused("soft x == 1;", "soft constraints are not supported", "E0405");
+    refused("foreach (a[i]) soft a[i] == 1;", "a soft constraint in a foreach constraint is not supported", "E0405");
     refused("x dist {[5 +/- 1] := 1};", "a tolerance range in a constraint is not supported", "E0405");
-    refused("soft x dist {1 := 1};", "soft constraints are not supported", "E0405");
+    refused("soft dyn.size() == 2;", "a soft constraint over the size of an array is not supported", "E0405");
     refused("solve x before y; x < y;", "solve ... before is not supported", "E0405");
     refused("disable soft x;", "disable soft is not supported", "E0405");
     refused("x inside {st};", "inside over an array, queue or string is not supported in a constraint", "E0405");
@@ -937,7 +970,8 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("(kk ? 4'd5 : 4'd9) inside {[4'd8 +/- 4'd1]};", "a tolerance range in a constraint is not supported", "E0405");
     refused(
       "(kk ? 5 : 9) inside {st};", "inside over an array, queue or string is not supported in a constraint", "E0405");
-    refused("x == 1 -> soft y == 2;", "soft constraints are not supported", "E0405");
+    refused(
+      "if (dyn.size() > 2) soft y == 2;", "a soft constraint over the size of an array is not supported", "E0405");
     refused("if (x == 1) { unique {x, y}; }", "unique constraints are not supported", "E0405");
     refused("if (x == 1) y == 2; else x inside {st};",
             "inside over an array, queue or string is not supported in a constraint",
@@ -960,7 +994,7 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("y inside {[0 : (x inside {[4 +/- 1]})]};", "a tolerance range in a constraint is not supported", "E0405");
     refused(
       "if (x == 1) x inside {[4 +/- 1]}; else y == 2;", "a tolerance range in a constraint is not supported", "E0405");
-    refused("foreach (st[i]) soft x == 1;", "soft constraints are not supported", "E0405");
+    refused("foreach (st[i]) soft x == 1;", "a soft constraint in a foreach constraint is not supported", "E0405");
     refused("unique { x, y };", "unique constraints are not supported", "E0405");
     refused("x == (y ** 2);", "** in a constraint is not supported", "E0406");
     refused("x == f();", "a function call in a constraint is not supported", "E0407");
@@ -1709,7 +1743,7 @@ TEST_CASE("a refused constraint reached inside a virtual method is an error at t
         module m;
             class C;
                 rand bit [3:0] x;
-                constraint k { soft x > 4; }
+                constraint k { disable soft x; }
             endclass
             class A;
                 virtual function void f();
@@ -1720,7 +1754,7 @@ TEST_CASE("a refused constraint reached inside a virtual method is an error at t
             initial begin automatic A a = new(); end
         endmodule
     )");
-    const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Unsupported, "soft constraints are not supported");
+    const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Unsupported, "disable soft is not supported");
     CHECK(d.code == "E0405");
     CHECK(d.rendered.find(":5:") != std::string::npos);
     CHECK(r.diagnostic_text().find("fatal stub") == std::string::npos);
