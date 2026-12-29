@@ -927,6 +927,9 @@ endmodule
     CHECK(run_capture(design("soft (i < 4) -> x == f[i];")) == "returned 1\n");
     CHECK(run_capture(design("soft x == s;")) == "returned 0\n");
     CHECK(run_capture(design("x == d[3]; soft x == 1;")) == "returned 0\n");
+    // A guard is not what the soft constraint names, and neither is what another constraint reads.
+    CHECK(run_capture(design("if (h.v == 3) { soft x == 1; }")) == "returned 0\n");
+    CHECK(run_capture(design("if (h != null) x == h.v; soft x == s;")) == "returned 0\n");
 }
 
 // -- 7. The refusal surface --------------------------------------------------

@@ -1,5 +1,5 @@
 // A soft dist is discarded if only values outside its set or of weight 0 are left. Its weights
-// then have no effect (18.5.13, 18.5.3; request: ruling on soft dist).
+// then have no effect (18.5.13, 18.5.3).
 module t;
   class C;
     rand bit [1:0] x;

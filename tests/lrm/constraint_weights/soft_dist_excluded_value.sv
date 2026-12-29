@@ -1,5 +1,5 @@
 // A soft dist is not discarded if a hard constraint excludes one of its values: the others keep
-// the ratio of their weights (18.5.13, 18.5.3; request: ruling on soft dist).
+// the ratio of their weights (18.5.13, 18.5.3).
 module t;
   class C;
     rand bit [1:0] x;

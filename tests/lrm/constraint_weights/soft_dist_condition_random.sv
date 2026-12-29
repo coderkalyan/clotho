@@ -19,7 +19,10 @@ module t;
     return n > expected - 200 && n < expected + 200;
   endfunction
 
-  // g is 1 in a third of the calls, so about 12000 calls give the 4000 that are counted.
+  // The loop runs until g has been 1 in 4000 calls. g is 1 in two of the six solutions, so that takes
+  // about 12000 calls. The limit of 40000 ends the loop if g is 1 in fewer than a tenth of the calls.
+  // With g at 1 in a third of them, 40000 calls give 13333 on average, and by the Hoeffding bound
+  // fewer than 4000 with probability below exp(-4000).
   initial begin
     c = new;
     while (trues < 4000 && calls < 40000) begin
