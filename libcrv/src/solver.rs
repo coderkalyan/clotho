@@ -265,6 +265,7 @@ fn draw(
         work: Budget::default(),
         scratch,
         solution,
+        guarded: Default::default(),
     };
     // A proof that there is no solution counts before a component that the work ran
     // out for. Only drawing one with a distribution can still find such a proof.

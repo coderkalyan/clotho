@@ -5,9 +5,9 @@
 use smallvec::SmallVec;
 
 use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
-use crate::dist::{self, First, Pending, Weighing};
+use crate::dist::{self, Pending, Stage, Weighing};
 use crate::linked::{self, Table, Tuple};
-use crate::model::{Expr, Model};
+use crate::model::{ConstraintId, Expr, Model};
 use crate::narrow::Narrowed;
 use crate::plan::Plan;
 use crate::plan::split::Split;
@@ -36,6 +36,9 @@ pub(crate) struct Drawing<'a, C> {
     pub(crate) scratch: &'a mut Scratch,
     /// One value per variable of the model, which drawing writes.
     pub(crate) solution: &'a mut [u64],
+    /// The distributions of the variables being drawn that are under a random
+    /// condition.
+    pub(crate) guarded: SmallVec<[ConstraintId; 2]>,
 }
 
 impl<C: Choose> Drawing<'_, C> {
@@ -66,21 +69,114 @@ impl<C: Choose> Drawing<'_, C> {
 
     /// The draw of the variables of a cluster of distributions.
     fn distributed(&mut self, pending: &Pending) -> Drawn {
-        let drawn = match &pending.first {
-            Some(first) => match self.first(pending, first) {
-                Ok(drawn) => Some(drawn),
-                Err(end) => return end,
-            },
-            None => None,
+        // Those under a condition that the draw may come to decide.
+        let model = self.model;
+        self.guarded = pending
+            .dists
+            .iter()
+            .map(|weighing| weighing.constraint)
+            .filter(|&constraint| {
+                let dist = model.dist(constraint).expect("a distribution");
+                dist.guard
+                    .is_some_and(|guard| self.scratch.states[guard.index()] == Value::Random)
+            })
+            .collect();
+        let Some(first) = &pending.first else {
+            return self.weighed(&pending.narrowed, &pending.dists, &pending.variables);
         };
-        let (narrowed, dists) = match &drawn {
-            Some((narrowed, dists)) => (narrowed, dists.as_slice()),
-            None => (&pending.narrowed, pending.dists.as_slice()),
-        };
-        match dists {
-            [only] => self.weigh(narrowed, only, &pending.variables),
-            _ => self.linked(narrowed, dists, &pending.variables),
+        // Those that can weigh, in the order of their constraints.
+        let waiting = |at| first.stages.iter().any(|stage| stage.dists.contains(&at));
+        let mut known: SmallVec<[(usize, Weighing); 2]> = pending
+            .dists
+            .iter()
+            .enumerate()
+            .filter(|&(at, _)| !waiting(at))
+            .map(|(at, weighing)| (at, weighing.clone()))
+            .collect();
+        let mut narrowed = pending.narrowed.clone();
+        for (number, stage) in first.stages.iter().enumerate() {
+            let read = known.iter().filter(|(at, _)| stage.read.contains(at));
+            let weighing: SmallVec<[Weighing; 2]> =
+                read.map(|(_, weighing)| weighing.clone()).collect();
+            let drawn = if weighing.is_empty() && number == 0 {
+                self.component(&first.ready)
+            } else {
+                self.weighed(&narrowed, &weighing, &pending.variables)
+            };
+            if drawn != Drawn::Done {
+                return drawn;
+            }
+            narrowed = match self.stage(pending, stage, &narrowed, &mut known) {
+                Some(narrowed) => narrowed,
+                None => return Drawn::OutOfWork,
+            };
         }
+        // With no condition holding, there is nothing to weigh and the last draw is
+        // the call's.
+        if known.is_empty() {
+            return Drawn::Done;
+        }
+        let weighing: SmallVec<[Weighing; 2]> =
+            known.into_iter().map(|(_, weighing)| weighing).collect();
+        self.weighed(&narrowed, &weighing, &pending.variables)
+    }
+
+    /// The draw of `variables` with these distributions weighing.
+    fn weighed(&mut self, narrowed: &Narrowed, dists: &[Weighing], variables: &[Expr]) -> Drawn {
+        match dists {
+            [] => {
+                let mut splitting = Budget::new(SPLIT_LIMIT);
+                match self.proved(narrowed, variables, &mut splitting) {
+                    Some(ready) => self.component(&ready),
+                    None => Drawn::OutOfWork,
+                }
+            }
+            [only] => self.weigh(narrowed, only, variables),
+            _ => self.linked(narrowed, dists, variables),
+        }
+    }
+
+    /// Takes from the solution just drawn what the distributions of `stage` read:
+    /// adds those whose condition holds to `known`, and gives `narrowed` with what
+    /// they read fixed. `None`: the limit of work ran out.
+    fn stage(
+        &mut self,
+        pending: &Pending,
+        stage: &Stage,
+        narrowed: &Narrowed,
+        known: &mut SmallVec<[(usize, Weighing); 2]>,
+    ) -> Option<Narrowed> {
+        let buffer = &mut self.scratch.buffer;
+        stage.evaluate(self.model, &self.scratch.states, self.solution, buffer);
+        let value = |expr: Expr| match self.scratch.states[expr.index()] {
+            Value::Known(value) => value,
+            _ => self.scratch.buffer[expr.index()].expect("a solution defines it"),
+        };
+        let mut drawn: SmallVec<[(Expr, u64); 8]> = SmallVec::new();
+        for &at in &stage.dists {
+            let constraint = pending.dists[at].constraint;
+            let dist = self.model.dist(constraint).expect("a distribution");
+            let random = |input: &Expr| stage.cone.contains(input);
+            if let Some(guard) = dist.guard.filter(|&guard| value(guard) == 0) {
+                if random(&guard) {
+                    drawn.push((guard, 0));
+                }
+                continue;
+            }
+            drawn.extend(dist.inputs().filter(random).map(|e| (e, value(e))));
+            let items = dist::weighted(self.model, dist, value);
+            let weighing = Weighing { constraint, items };
+            let place = known.partition_point(|&(other, _)| other < at);
+            known.insert(place, (at, weighing));
+        }
+        let mut next = narrowed.clone();
+        for (input, value) in drawn {
+            let only = Domain::only(self.model.width(input), Some(value));
+            // The solution just drawn has these values, so only the limit of work
+            // can stop this.
+            next = self.fix(&next, input, &only, false)?;
+        }
+        Some(next)
     }
 
     /// The draw with one distribution: an item, then a value of the expression in it,
@@ -169,6 +265,7 @@ impl<C: Choose> Drawing<'_, C> {
             .collect();
         let mut splitting = Budget::new(SPLIT_LIMIT);
         let mut tuples = Vec::new();
+        let mut plans = Vec::new();
         let mut values = SmallVec::new();
         let mut left = linked::TRIED;
         let found = self.combinations(
@@ -176,7 +273,7 @@ impl<C: Choose> Drawing<'_, C> {
             (&exprs, dists, variables),
             (&mut splitting, &mut left),
             &mut values,
-            &mut tuples,
+            (&mut tuples, &mut plans),
         );
         if found.is_none() {
             return Drawn::OutOfWork;
@@ -185,9 +282,9 @@ impl<C: Choose> Drawing<'_, C> {
             .iter()
             .map(|w| w.items.iter().map(|&(_, weight)| weight.value()).collect())
             .collect();
-        // Whether all of the tuples are known to have a solution, each by a draw.
-        let mut shown = false;
-        loop {
+        // Whether each of the tuples is known to have a solution, by a draw of one.
+        let mut shown = vec![false; tuples.len()];
+        let table = loop {
             if tuples.is_empty() {
                 return Drawn::NoSolution;
             }
@@ -196,56 +293,64 @@ impl<C: Choose> Drawing<'_, C> {
                 Table::Unmet(table) => (table, true),
                 Table::NotFound => return Drawn::OutOfWork,
             };
-            // A tuple without a solution that nothing has shown to be one can make
-            // weights look unmet that could be met.
-            let at = if unmet && !shown {
-                None
-            } else {
-                // Units of 2^-62 of the whole, at least one for what has a part.
-                let units = table
-                    .iter()
-                    .map(|&p| (p * (1u64 << 62) as f64).ceil() as u128);
-                let mut end = 0;
-                let ends: Vec<u128> = units
-                    .map(|units| {
-                        end += units;
-                        end
-                    })
-                    .collect();
-                let unit = self.choose.below_wide(end);
-                Some(ends.partition_point(|&end| end <= unit))
-            };
-            let tried = match at {
-                Some(at) => at..at + 1,
-                None => 0..tuples.len(),
-            };
-            let mut without = None;
-            for number in tried {
-                let ready = self.tuple(
-                    narrowed,
-                    &exprs,
-                    &tuples[number].values,
-                    variables,
-                    &mut splitting,
-                );
-                let Some(ready) = ready else {
-                    without = Some(number);
-                    break;
-                };
-                match self.component(&ready) {
-                    Drawn::Done => {}
-                    _ => return Drawn::OutOfWork,
+            // Every tuple that the table gives a part has to have a solution. So has
+            // every one for weights to be unmet, as a tuple without a solution can
+            // make them look so.
+            let proved = tuples.len();
+            for number in (0..proved).rev() {
+                if shown[number] || !(unmet || table[number] > 0.0) {
+                    continue;
                 }
-            }
-            match without {
-                // Proved only now.
-                Some(number) => {
-                    tuples.remove(number);
-                    shown = false;
+                // A few tries of the plan that the combination was found with.
+                // Those of all combinations take about the work of one component.
+                let quick = DRAW_LIMIT / linked::COMBINATIONS as u64 + 4 * narrowed.len() as u64;
+                let work = std::mem::replace(&mut self.work, Budget::new(quick));
+                let mut drawn = self.component(&plans[number]);
+                self.work = work;
+                if drawn != Drawn::Done {
+                    // That plan was made with what was left of one share of splitting
+                    // for all combinations.
+                    let mut own = Budget::new(SPLIT_LIMIT);
+                    let values = &tuples[number].values;
+                    match self.tuple(narrowed, &exprs, values, variables, &mut own) {
+                        Some(ready) => drawn = self.component(&ready),
+                        None => {
+                            tuples.remove(number);
+                            plans.remove(number);
+                            shown.remove(number);
+                            continue;
+                        }
+                    }
                 }
-                None if at.is_some() => return Drawn::Done,
-                None => shown = true,
+                if drawn != Drawn::Done {
+                    return Drawn::OutOfWork;
+                }
+                shown[number] = true;
             }
+            if tuples.len() == proved {
+                break table;
+            }
+        };
+        // Units of 2^-62 of the whole, at least one for what has a part.
+        let units = table
+            .iter()
+            .map(|&p| (p * (1u64 << 62) as f64).ceil() as u128);
+        let mut end = 0;
+        let ends: Vec<u128> = units
+            .map(|units| {
+                end += units;
+                end
+            })
+            .collect();
+        let unit = self.choose.below_wide(end);
+        let at = ends.partition_point(|&end| end <= unit);
+        let mut own = Budget::new(SPLIT_LIMIT);
+        let values = &tuples[at].values;
+        // A table fitted again after a choice would give the choices other parts, so
+        // there is none: whatever stops this ends the call.
+        match self.tuple(narrowed, &exprs, values, variables, &mut own) {
+            Some(ready) => self.component(&ready),
+            None => Drawn::OutOfWork,
         }
     }
 
@@ -275,7 +380,7 @@ impl<C: Choose> Drawing<'_, C> {
         of: (&[Expr], &[Weighing], &[Expr]),
         (splitting, left): (&mut Budget, &mut u32),
         values: &mut SmallVec<[u64; 2]>,
-        tuples: &mut Vec<Tuple>,
+        (tuples, plans): (&mut Vec<Tuple>, &mut Vec<Ready>),
     ) -> Option<()> {
         let (exprs, dists, variables) = of;
         let Some(&expr) = exprs.get(values.len()) else {
@@ -289,9 +394,11 @@ impl<C: Choose> Drawing<'_, C> {
                 })
                 .collect();
             let listed = items.iter().all(|items| !items.is_empty());
-            if listed && self.proved(narrowed, variables, splitting).is_some() {
+            let plan = listed.then(|| self.proved(narrowed, variables, splitting));
+            if let Some(plan) = plan.flatten() {
                 let values = values.clone();
                 tuples.push(Tuple { values, items });
+                plans.push(plan);
             }
             return (tuples.len() <= linked::COMBINATIONS).then_some(());
         };
@@ -300,65 +407,21 @@ impl<C: Choose> Drawing<'_, C> {
         for index in 0..set.count() as u64 {
             let value = set.nth(index);
             let only = Domain::only(self.model.width(expr), Some(value));
-            if let Some(next) = self.fix(narrowed, expr, &only, false) {
+            let next = self.fix(narrowed, expr, &only, true);
+            // The narrowing that finds the combinations is part of the component's
+            // work.
+            if self.work.is_spent() {
+                return None;
+            }
+            if let Some(next) = next {
                 values.push(value);
-                let found = self.combinations(&next, of, (splitting, left), values, tuples);
+                let found =
+                    self.combinations(&next, of, (splitting, left), values, (tuples, plans));
                 values.pop();
                 found?;
             }
         }
         Some(())
-    }
-
-    /// Draws the variables without their distributions, and gives what these then
-    /// weigh on: the narrowed state with the conditions, weights and bounds fixed as
-    /// drawn, and the distributions whose condition holds. `Err` if the draw ended
-    /// otherwise, or if it is the call's: with no condition holding there is nothing
-    /// to weigh.
-    fn first(
-        &mut self,
-        pending: &Pending,
-        first: &First,
-    ) -> Result<(Narrowed, SmallVec<[Weighing; 1]>), Drawn> {
-        match self.component(&first.ready) {
-            Drawn::Done => {}
-            end => return Err(end),
-        }
-        let buffer = &mut self.scratch.buffer;
-        first.evaluate(self.model, &self.scratch.states, self.solution, buffer);
-        let value = |expr: Expr| match self.scratch.states[expr.index()] {
-            Value::Known(value) => value,
-            _ => self.scratch.buffer[expr.index()].expect("a solution defines it"),
-        };
-        let mut active = SmallVec::new();
-        let mut drawn: SmallVec<[(Expr, u64); 8]> = SmallVec::new();
-        for weighing in &pending.dists {
-            let constraint = weighing.constraint;
-            let dist = self.model.dist(constraint).expect("a distribution");
-            let random = |input: &Expr| first.cone.contains(input);
-            if let Some(guard) = dist.guard.filter(|&guard| value(guard) == 0) {
-                if random(&guard) {
-                    drawn.push((guard, 0));
-                }
-                continue;
-            }
-            drawn.extend(dist.inputs().filter(random).map(|e| (e, value(e))));
-            let items = dist::weighted(self.model, dist, value);
-            active.push(Weighing { constraint, items });
-        }
-        if active.is_empty() {
-            return Err(Drawn::Done);
-        }
-        let mut narrowed = pending.narrowed.clone();
-        for (input, value) in drawn {
-            let only = Domain::only(self.model.width(input), Some(value));
-            // The solution just drawn has these values, so only the limit of work
-            // can stop this.
-            narrowed = self
-                .fix(&narrowed, input, &only, false)
-                .ok_or(Drawn::OutOfWork)?;
-        }
-        Ok((narrowed, active))
     }
 
     /// The plans for `variables` in `narrowed`; `None` if there is proof that it has
@@ -397,6 +460,16 @@ impl<C: Choose> Drawing<'_, C> {
         };
         let mut next = narrowed.clone();
         next.require(self.model, expr, allowed, work)?;
+        // A condition of a distribution that this decides brings with it that the
+        // expression matches an item, which narrowing does not turn into a set of
+        // values.
+        for &constraint in &self.guarded {
+            let dist = self.model.dist(constraint).expect("a distribution");
+            let guard = dist.guard.expect("a condition");
+            if narrowed.decided(guard) != Some(Some(1)) && next.decided(guard) == Some(Some(1)) {
+                dist::require_some_item(self.model, dist, &mut next, work)?;
+            }
+        }
         Some(next)
     }
 

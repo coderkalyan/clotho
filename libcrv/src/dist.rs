@@ -30,6 +30,7 @@ use crate::width::Width;
 
 /// What weighs the value of an expression: for each item with a weight above 0, what
 /// says that the expression matches it, and what it weighs.
+#[derive(Clone)]
 pub(crate) struct Weighing {
     pub(crate) constraint: ConstraintId,
     pub(crate) items: Vec<(Expr, Weight)>,
@@ -41,8 +42,8 @@ pub(crate) struct Pending {
     pub(crate) narrowed: Narrowed,
     /// The random variables, ascending.
     pub(crate) variables: Vec<Expr>,
-    /// The distributions on them, in the order of their constraints. The items are
-    /// there unless it takes drawing `first` to have them.
+    /// The distributions on them, in the order of their constraints. Those in a stage
+    /// of `first` have their items only once that stage is drawn.
     pub(crate) dists: SmallVec<[Weighing; 1]>,
     /// What to draw before the distributions can weigh: set if a condition, a weight
     /// or a bound depends on random variables.
@@ -63,21 +64,35 @@ fn random_below(model: &Model, roots: impl Iterator<Item = Expr>, states: &[Valu
     below.into_iter().map(|at| model.expression(at)).collect()
 }
 
-/// The draw without the distribution, from which it takes what it reads. So weights
-/// change neither how often a condition holds nor how likely a weight is.
+/// What is drawn before the distributions with a condition, weight or bound that
+/// depends on random variables can weigh. A draw takes these from a solution in which
+/// only the distributions whose expressions have a part in them weigh. So the weights
+/// of a distribution change neither how often its own condition holds nor how likely
+/// its own weights are.
 pub(crate) struct First {
+    /// The draw without any distribution, for where none can weigh the first stage.
     pub(crate) ready: Ready,
-    /// The random expressions that the condition, weights and bounds are computed
-    /// from, themselves included, ascending.
+    pub(crate) stages: Vec<Stage>,
+}
+
+/// The distributions whose conditions, weights and bounds are drawn together.
+pub(crate) struct Stage {
+    /// Their places in [`Pending::dists`].
+    pub(crate) dists: SmallVec<[usize; 1]>,
+    /// The places of those whose weights the draw applies: each has a part in what
+    /// these read, or in what one of those reads.
+    pub(crate) read: SmallVec<[usize; 1]>,
+    /// The random expressions that these are computed from, themselves included,
+    /// ascending.
     pub(crate) cone: Vec<Expr>,
 }
 
 impl Pending {
-    /// The distributions of `constraints` on `variables` in `narrowed`. `None`: there
-    /// is no solution.
+    /// The distributions of `constraints` on `variables` in `narrowed`, `hard` being
+    /// the constraints that are not distributions. `None`: there is no solution.
     pub(crate) fn new(
         model: &Model,
-        constraints: &[ConstraintId],
+        (constraints, hard): (&[ConstraintId], &[Expr]),
         narrowed: Narrowed,
         variables: Vec<Expr>,
         scratch: &mut Scratch,
@@ -87,8 +102,11 @@ impl Pending {
             each.map(|dist| dist.expect("a distribution"))
         };
         let states = &scratch.states;
-        let random = dists().flat_map(|dist| dist.inputs());
-        let drawn = { random }.any(|e| states[e.index()] == Value::Random);
+        let waits = |dist: &Distribution| {
+            let mut inputs = dist.inputs();
+            inputs.any(|e| states[e.index()] == Value::Random)
+        };
+        let drawn = dists().any(waits);
         let weighing = constraints.iter().zip(dists());
         let weighing = weighing.map(|(&constraint, dist)| {
             let known = |expr: Expr| {
@@ -97,7 +115,7 @@ impl Pending {
                 };
                 value
             };
-            let items = if drawn {
+            let items = if waits(dist) {
                 Vec::new()
             } else {
                 weighted(model, dist, known)
@@ -110,24 +128,94 @@ impl Pending {
             dists: weighing.collect(),
             first: None,
         };
-        if drawn {
-            let cone = random_below(model, dists().flat_map(|dist| dist.inputs()), states);
+        // Narrowing does not turn what the items allow into a set of values, which
+        // the first draw and the values that distributions try together need.
+        if drawn || constraints.len() > 1 {
             for dist in dists() {
                 let applies = dist.guard.is_none_or(|guard| {
                     states[guard.index()] != Value::Random
                         || pending.narrowed.decided(guard) == Some(Some(1))
                 });
                 if applies {
-                    require_some_item(model, dist, &mut pending.narrowed)?;
+                    let mut work = Budget::new(DRAW_LIMIT);
+                    require_some_item(model, dist, &mut pending.narrowed, &mut work)?;
                 }
             }
+        }
+        if drawn {
+            let dists: SmallVec<[&Distribution; 2]> = dists().collect();
+            let stages = stages(model, &dists, hard, states);
             let mut splitting = Budget::new(SPLIT_LIMIT);
             let (narrowed, variables) = (&pending.narrowed, &pending.variables);
             let ready = Ready::of(model, narrowed, variables, &mut splitting, scratch)?;
-            pending.first = Some(Box::new(First { ready, cone }));
+            pending.first = Some(Box::new(First { ready, stages }));
         }
         Some(pending)
     }
+}
+
+/// The stages in which the conditions, weights and bounds of `dists` that depend on
+/// random variables are drawn: those of a distribution after those of every one whose
+/// expression has a part in them, being a variable they read or connected to one by
+/// the `hard` constraints. Distributions that have a part in each other that way are
+/// drawn together.
+fn stages(model: &Model, dists: &[&Distribution], hard: &[Expr], states: &[Value]) -> Vec<Stage> {
+    let numbers = |roots: &mut dyn Iterator<Item = Expr>| {
+        let below = random_below(model, roots, states).into_iter();
+        let numbers = below.filter_map(|expr| match *model.node(expr) {
+            Node::Variable(number) => Some(number),
+            _ => None,
+        });
+        numbers.collect::<Vec<usize>>()
+    };
+    let mut connected = DisjointSets::new(model.variables().len());
+    for &expr in hard {
+        let variables = numbers(&mut std::iter::once(expr));
+        if let Some((&first, rest)) = variables.split_first() {
+            rest.iter().for_each(|&other| connected.join(first, other));
+        }
+    }
+    let mut sets = |variables: Vec<usize>| {
+        let sets = variables.into_iter().map(|number| connected.find(number));
+        sets.collect::<BTreeSet<usize>>()
+    };
+    let read: Vec<_> = (dists.iter())
+        .map(|dist| sets(numbers(&mut dist.inputs())))
+        .collect();
+    let written: Vec<_> = (dists.iter())
+        .map(|dist| sets(numbers(&mut std::iter::once(dist.expr))))
+        .collect();
+    let reads = |at: usize, other: usize| at != other && !read[at].is_disjoint(&written[other]);
+    let mut left: Vec<usize> = (0..dists.len())
+        .filter(|&at| !read[at].is_empty())
+        .collect();
+    let mut stages = Vec::new();
+    while !left.is_empty() {
+        let free = |&at: &usize| !left.iter().any(|&other| reads(at, other));
+        let mut next: SmallVec<[usize; 1]> = left.iter().copied().filter(free).collect();
+        if next.is_empty() {
+            next.extend_from_slice(&left);
+        }
+        left.retain(|at| !next.contains(at));
+        let inputs = next.iter().flat_map(|&at| dists[at].inputs());
+        let cone = random_below(model, inputs, states);
+        let mut before: SmallVec<[usize; 1]> = SmallVec::new();
+        let mut pending: Vec<usize> = next.to_vec();
+        while let Some(at) = pending.pop() {
+            for other in 0..dists.len() {
+                if reads(at, other) && !before.contains(&other) {
+                    before.push(other);
+                    pending.push(other);
+                }
+            }
+        }
+        stages.push(Stage {
+            dists: next,
+            read: before,
+            cone,
+        });
+    }
+    stages
 }
 
 /// Requires the expression of `dist` to have a value that some item allows, for
@@ -135,21 +223,25 @@ impl Pending {
 /// hit that it matches one, a disjunction that narrowing does not turn into a set of
 /// values, and a plan would hardly hit a few values among all. `None`: there is no
 /// solution.
-fn require_some_item(model: &Model, dist: &Distribution, narrowed: &mut Narrowed) -> Option<()> {
-    let mut work = Budget::new(DRAW_LIMIT);
+pub(crate) fn require_some_item(
+    model: &Model,
+    dist: &Distribution,
+    narrowed: &mut Narrowed,
+    work: &mut Budget,
+) -> Option<()> {
     let holds = Domain::only(Width::BOOLEAN, Some(1));
     let mut ranges = Vec::new();
     for &matches in &dist.matches {
         let mut item = narrowed.clone();
-        if item.require(model, matches, &holds, &mut work).is_some() {
+        if item.require(model, matches, &holds, work).is_some() {
             ranges.extend_from_slice(item.domain(dist.expr).values.ranges());
         }
     }
     let union = Set::from_ranges(model.width(dist.expr), ranges);
-    narrowed.require(model, dist.expr, &Domain::defined(union), &mut work)
+    narrowed.require(model, dist.expr, &Domain::defined(union), work)
 }
 
-impl First {
+impl Stage {
     /// Writes into `buffer` the value of each expression of the cone for the random
     /// variables as `solution` has them, `states` having the others.
     pub(crate) fn evaluate(
