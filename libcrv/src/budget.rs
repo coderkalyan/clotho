@@ -91,8 +91,9 @@ impl Budget {
         self.limit.min(self.used + 4 * size + 64)
     }
 
-    /// `stop`, of [`stop`](Self::stop), `units` later and still within the limit.
-    pub(crate) fn later(&self, stop: u64, units: u64) -> u64 {
-        self.limit.min(stop.saturating_add(units))
+    /// The latest that a narrowing that is to stop at `stop` can move on to: a quarter
+    /// of the limit further, so that what comes after it keeps the rest.
+    pub(crate) fn latest(&self, stop: u64) -> u64 {
+        self.limit.min(stop.saturating_add(self.limit / 4))
     }
 }

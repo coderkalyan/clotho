@@ -1559,3 +1559,49 @@ fn a_bound_of_the_operand_holds_for_the_drawn_bits() {
     assert_eq!(counts.len(), 256);
     assert_even(&counts, draws, "a bounded operand");
 }
+
+/// Every product leaves its factor 64 values apart, in one set of connected
+/// variables. Narrowing may go on for the ranges that this adds, but not so long that
+/// no work is left to draw with.
+#[test]
+fn many_sets_of_many_ranges_leave_work_for_the_draws() {
+    let mut m = ModelBuilder::new();
+    let mut x = Vec::new();
+    let mut b = Vec::new();
+    for _ in 0..400 {
+        x.push(m.variable(width(32)).expr());
+        b.push(m.variable(width(6)).expr());
+    }
+    for (&x, &b) in x.iter().zip(&b) {
+        let factor = m.constant(width(32), 447036550);
+        let product = m.multiply(x, factor);
+        let extended = m.zero_extend(b, width(32));
+        let equal = m.equal(product, extended);
+        require(&mut m, equal);
+    }
+    let apart = m.constant(width(32), 12345);
+    for two in x.windows(2) {
+        let sum = m.add(two[0], two[1]);
+        let differ = m.not_equal(sum, apart);
+        require(&mut m, differ);
+    }
+    let mixed = m.xor(b[0], b[1]);
+    let eight = m.constant(width(6), 8);
+    let below = m.less(mixed, eight);
+    require(&mut m, below);
+    let model = m.finish();
+    let values = vec![Value::Random; model.variables().len()];
+    let enabled = vec![true; model.blocks()];
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let mut solver = One::new(model);
+    let mut random = seeded(1);
+    for call in 0..10 {
+        let drawn = solver
+            .solve(request, &mut random)
+            .expect("within the limit");
+        assert!(drawn.is_some(), "call {call}");
+    }
+}
