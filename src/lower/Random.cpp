@@ -2467,10 +2467,6 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                 const ir::Index token = session();
                 // In a design with inline constraints the step that only describes the class's
                 // parts, for a solve that the call site runs, neither begins a solve nor solves.
-                const auto begin = [&](ir::Index first) {
-                    const std::array<ir::Operand, 1> args{ first };
-                    b.rand_ctl(ir::RandOp::CrvBegin, args, l);
-                };
                 const auto crv_solve = [&] {
                     const std::array<ir::Operand, 2> args{
                         token, b.member_select(b.handle_deref(self, class_ref, l), rd.rng_field, class_ref, l)
@@ -2496,21 +2492,8 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                   [&](const RandProp& p) { return active(p, random); },
                   b,
                   /*call=*/nullptr,
-                  [&](bool may_repeat, slang::function_ref<void()> describe) {
-                      return solve_until_done(
-                        may_repeat,
-                        [&](ir::Index first) {
-                            if (inlines) {
-                                when(b.unary(hir::Inst::Tag::Lnot, describing, l), [&] { begin(first); });
-                            } else {
-                                begin(first);
-                            }
-                            describe();
-                        },
-                        solve_here,
-                        b,
-                        l);
-                  });
+                  inlines ? std::optional(describing) : std::nullopt,
+                  solve_here);
                 swap_call_rng();
                 named   = std::move(solve.named);
                 sized   = std::move(solve.sized);
@@ -3328,19 +3311,8 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
           [&](const RandProp& p) { return inline_call.active(*p.sym); },
           b,
           &inline_call,
-          [&](bool may_repeat, slang::function_ref<void()> describe) {
-              const ir::SourceLoc at = to_source_loc(clt.location); // of the class's constraints
-              return solve_until_done(
-                may_repeat,
-                [&](ir::Index first) {
-                    const std::array<ir::Operand, 1> args{ first };
-                    b.rand_ctl(ir::RandOp::CrvBegin, args, at);
-                    describe();
-                },
-                inline_call.solve,
-                b,
-                at);
-          });
+          std::nullopt,
+          inline_call.solve);
 
         const TempCell result = make_temp_cell(i32, "rand_solved");
         b.assign(result.lv(b, l), b.constant(module_.pool.put_int(i32, 0), l), l);

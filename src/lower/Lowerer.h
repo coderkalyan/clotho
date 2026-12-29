@@ -2189,9 +2189,6 @@ private:
         // Asks the call's objects which of their variables is at `place` (RandOp::Alias).
         std::function<void(ir::Place place)> find;
     };
-    // Emits one solve: `describe` emits the description of its parts, once, and
-    // `may_repeat` says that a solve may take only the sizes, for another to follow.
-    using SolveRun = slang::function_ref<ir::Index(bool may_repeat, slang::function_ref<void()> describe)>;
     ConstraintSolve emit_constraint_solve(const slang::ast::ClassType&                     clt,
                                           const ClassRand&                                 rd,
                                           ir::Index                                        self,
@@ -2199,20 +2196,31 @@ private:
                                           const std::function<ir::Index(const RandProp&)>& active,
                                           hir::Builder&                                    b,
                                           const InlineCall*                                call,
-                                          SolveRun                                         run);
+                                          std::optional<ir::Index>                         describing,
+                                          slang::function_ref<ir::Index()>                 solve_step);
     struct ConstraintParts;
-    void describe_parts(const ConstraintParts& of, ConstraintSolve& solve, hir::Builder& b);
+    // What the description of the parts of a solve names, for each variable: anywhere, and,
+    // for a scalar, outside every foreach.
+    struct NamedVariables {
+        std::vector<bool> anywhere;
+        std::vector<bool> certain;
+    };
+    NamedVariables describe_parts(const ConstraintParts& of, hir::Builder& b);
     // Runs `emit`, reporting what it refuses at the constraint block `block`, if there is one.
     void in_constraint_block(const slang::ast::ConstraintBlockSymbol* block,
                              hir::Builder&                            b,
                              slang::function_ref<void()>              emit);
     // Describes and solves until a solve takes every constraint, returning what the last
-    // `solve` returned. `describe` is given 1 in the first solve of the call.
-    ir::Index        solve_until_done(bool                                       may_repeat,
-                                      slang::function_ref<void(ir::Index first)> describe,
-                                      slang::function_ref<ir::Index()>           solve,
-                                      hir::Builder&                              b,
-                                      ir::SourceLoc                              l);
+    // `solve` returned. `describe` emits the description of the parts, once; `may_repeat`
+    // says that a solve may take only the sizes, for another to follow. Each solve begins
+    // anew (RandOp::CrvBegin), save where `describing` holds: the code then only describes
+    // its parts, for a solve that the call site runs.
+    ir::Index        solve_until_done(bool                             may_repeat,
+                                      std::optional<ir::Index>         describing,
+                                      slang::function_ref<void()>      describe,
+                                      slang::function_ref<ir::Index()> solve,
+                                      hir::Builder&                    b,
+                                      ir::SourceLoc                    l);
     ConstraintScope* constraint_scope_ = nullptr;
     friend class ConstraintBuilder;
     friend void collect_constraint_props(const slang::ast::Constraint&,
