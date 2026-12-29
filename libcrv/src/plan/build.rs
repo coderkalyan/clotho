@@ -7,9 +7,11 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::rc::Rc;
 
 use smallvec::SmallVec;
 
+use super::cases::Cases;
 use super::computed::{self, Computation, Needs};
 use super::direct::{Chain, Cuts, Unique};
 use super::graph::Graph;
@@ -174,6 +176,43 @@ impl<'a> Builder<'a> {
         self.operands += 2 * at.len();
         at.iter().for_each(|&at| self.claimed[at] = true);
         self.direct.push((at.to_vec(), Step::Cuts(cuts.clone())));
+    }
+
+    /// The values of each variable of the group.
+    pub(super) fn choices(&self) -> Vec<Parts> {
+        let variables = self.group.variables.iter();
+        variables
+            .map(|&v| {
+                let at = self.item(v).expect("a variable");
+                self.choices[at].clone().expect("a variable")
+            })
+            .collect()
+    }
+
+    /// Has `cases` draw its variables.
+    pub(super) fn cases(&mut self, cases: Rc<Cases>) {
+        let variables = cases.variables().iter();
+        let at: Vec<usize> = variables
+            .map(|&v| self.item(v).expect("a variable"))
+            .collect();
+        self.operands += at.len();
+        at.iter().for_each(|&at| self.claimed[at] = true);
+        self.direct.push((at, Step::Cases(cases)));
+    }
+
+    /// The plan, with chains, computations and `unique`s for the variables that no
+    /// step has claimed, and whether the plan without chains can differ in what it
+    /// computes or what `unique` draws. `None`: a variable has no value left.
+    pub(super) fn finish(mut self, chains: bool, lossy: bool) -> Option<(Plan, bool)> {
+        let uniques = self.unique_operands();
+        let pairs = self.unequal_pairs(&uniques);
+        let paths = if chains { self.paths() } else { Vec::new() };
+        let (computations, reordered) = self.computations(&uniques, &paths, lossy);
+        let others =
+            !uniques.is_empty() || !pairs.is_empty() || computations.iter().any(Option::is_some);
+        let chained = self.chains(paths, &computations)?;
+        self.uniques(uniques, pairs, &computations)?;
+        Some((self.order(computations), others && (chained || reordered)))
     }
 
     /// The items of the variables of each `unique` that has to hold.
