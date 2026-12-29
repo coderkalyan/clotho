@@ -179,6 +179,41 @@ TEST_CASE("arguments of std::randomize that are one variable are one variable of
     CHECK(run_capture(src) == "1 1\n0 7\n1 1\n1 6 5\n1 1\n");
 }
 
+// Storage decides, however it is named: a hierarchical name, a field of a packed struct
+// reached through a `ref`, a union member of the same type, or `ref` ports on one variable.
+TEST_CASE("the block of std::randomize reads an argument's storage under any name") {
+    constexpr std::string_view src = R"(
+        typedef struct packed { bit [3:0] kind; bit [3:0] len; } hdr_t;
+        module sub(ref int r, ref int s);
+            initial begin
+                bit ok;
+                #1;
+                ok = std::randomize(r) with { s == 6; }; $display("%0d %0d", ok, r);
+                ok = std::randomize(r, s) with { r != s; }; $display("%0d", ok);
+            end
+        endmodule
+        module m;
+            int g, v, shared;
+            hdr_t h;
+            bit [3:0] n;
+            union { int a; int b; } u;
+            bit ok;
+            sub ports(shared, shared);
+            function automatic bit field(ref hdr_t r, ref bit [3:0] s);
+                return std::randomize(r, s) with { r.kind == 3; s == r.kind + 1; };
+            endfunction
+            initial begin
+                g = 0; ok = std::randomize(g) with { m.g > 0; m.g < 2; }; $display("%0d %0d", ok, g);
+                ok = std::randomize(g, v) with { m.g > 3; m.g < v; v < 6; }; $display("%0d %0d %0d", ok, g, v);
+                ok = std::randomize(g) with { m.g inside {[7:7]}; $countones(m.g) == 3; }; $display("%0d %0d", ok, g);
+                ok = field(h, n); $display("%0d %0d %0d", ok, h.kind, n);
+                ok = std::randomize(u.a) with { u.b == 7; }; $display("%0d %0d", ok, u.a);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 1\n1 4 5\n1 7\n1 3 4\n1 7\n1 6\n0\n");
+}
+
 // Each shape of argument is solved element by element, and keeps its size; a `ref` to an
 // array argument is that array.
 TEST_CASE("the block of std::randomize constrains arrays, members and enums") {
@@ -204,11 +239,12 @@ TEST_CASE("the block of std::randomize constrains arrays, members and enums") {
                 $display("%0d %s %h", ok, col.name(), pk);
                 ok = std::randomize(v) with { foreach (st[i]) v > st[i]; v < 5; }; $display("%0d %0d", ok, v);
                 ok = by_ref(d); $display("%0d %p", ok, d);
+                ok = std::randomize(mt[1]) with { foreach (mt[1][j]) mt[1][j] == 7 + j; }; $display("%0d %p", ok, mt[1]);
             end
         endmodule
     )";
     CHECK(run_capture(src) == "1 '{'{0, 1, 2}, '{10, 11, 12}}\n1 3 0\n1 '{5, 6, 7, 8}\n1 1 2 3\n1 GREEN 34\n"
-                              "1 4\n1 '{0, 1, 2, 3}\n");
+                              "1 4\n1 '{0, 1, 2, 3}\n1 '{7, 8, 9}\n");
 }
 
 // The call writes its arguments, so a block that names one waits only for the state it reads.
@@ -1181,6 +1217,13 @@ endmodule
     has(scope("randomize(d) with { d.size() == 3; }"), "size() of an array argument");
     has(scope("randomize(d) with { $size(d) == 3; }"), "size() of an array argument");
     has(scope("randomize(v[3]) with { v > 4; }"), "with a part of a packed value as argument");
+    const auto block = [](std::string_view body) {
+        return reject(fmt::format("module m;\n  int a[2], b[2], aa[int]; int k; struct {{ int f; int g; }} s, t;\n"
+                                  "  initial void'(std::{});\nendmodule\n",
+                                  body));
+    };
+    has(block("randomize(s.f) with { s == t; }"), "reads a whole array or struct that may hold an argument");
+    has(block("randomize(a[1]) with { a == b; }"), "reads a whole array or struct that may hold an argument");
 }
 
 // LRM 18.6.1 and 18.6.3: a randomize() call assigns the variables, also when a

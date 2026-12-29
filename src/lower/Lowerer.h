@@ -2178,8 +2178,7 @@ private:
     // The variables of such a call.
     struct ScopeCall {
         std::vector<ScopeArgument> arguments;
-        // A name can reach a variable of the call other than the argument it is written as,
-        // so every name is looked up by its address.
+        // Two arguments may be one variable, so every name is looked up by its address.
         bool by_address = false;
     };
     // A variable as an expression reaches it: from `root` through `steps`, each a member of
@@ -2200,8 +2199,6 @@ private:
     // Where `path` is certainly `whole` or an element of it, the number of its selects
     // below `whole`.
     std::optional<size_t> element_below(const Expression& whole, const VariablePath& path);
-    // Whether `a` and `b` can be one variable.
-    bool may_alias(const Expression& a, const Expression& b);
     // A call with constraints of its own: one with inline constraints (LRM 18.7), which the
     // site solves with those of the object's class, or std::randomize with a block
     // (LRM 18.12.1), which has `scope` and no object.

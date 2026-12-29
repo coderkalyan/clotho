@@ -3362,10 +3362,9 @@ ir::Index Lowerer::emit_scope_block(std::span<const std::pair<const Expression*,
     for (const auto& [target, bound] : values) {
         scope.arguments.push_back({ target, std::get<ir::Place>(bound.storage) });
     }
-    // Two arguments may be one variable.
     for (size_t k = 1; k < scope.arguments.size() && !scope.by_address; ++k) {
         for (size_t j = 0; j < k && !scope.by_address; ++j) {
-            scope.by_address = may_alias(*scope.arguments[j].expr, *scope.arguments[k].expr);
+            scope.by_address = may_share_storage(*scope.arguments[j].expr, *scope.arguments[k].expr);
         }
     }
     const std::array<ir::Operand, 1> seed{ b.convert(b.urandom(l), u64, false, l) };

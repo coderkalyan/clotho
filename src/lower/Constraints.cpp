@@ -387,6 +387,7 @@ public:
         };
         auto scan = slang::ast::makeVisitor(
           [&](auto&, const slang::ast::NamedValueExpression& n) { found |= maybe(n); },
+          [&](auto&, const slang::ast::HierarchicalValueExpression& n) { found |= maybe(n); },
           [&](auto& v, const slang::ast::MemberAccessExpression& n) {
               found |= maybe(n);
               v.visitDefault(n);
@@ -1193,44 +1194,74 @@ private:
         return call_ != nullptr ? call_->scope : nullptr;
     }
 
-    // resolve in a block of std::randomize (LRM 18.12.1). A name that says which argument it
-    // is, the argument or an element of it, is that one. Where it can be a variable of the
-    // call only by being at the same address, the call looks it up. All else is state.
-    std::optional<RandRef> resolve_scope(const Expression& e) {
-        Selects           selects;
-        const Expression* at = &e;
-        while (const auto* select = at->as_if<slang::ast::ElementSelectExpression>()) {
-            if (!select->value().type->isUnpackedArray()) {
+    // The variable or member that `e` reads as storage: none where `e` is a value, a
+    // constant or a part of a packed value, which reads what it is a part of.
+    static const slang::ast::ValueSymbol* storage_read(const Expression& e) {
+        if (const auto* select = e.as_if<slang::ast::ElementSelectExpression>()) {
+            return select->value().type->isUnpackedArray() ? storage_read(select->value()) : nullptr;
+        }
+        if (const auto* member = e.as_if<slang::ast::MemberAccessExpression>()) {
+            return member->value().type->isIntegral() ? nullptr : member->member.as_if<slang::ast::ValueSymbol>();
+        }
+        if (!slang::ast::ValueExpressionBase::isKind(e.kind)) {
+            return nullptr;
+        }
+        const slang::ast::ValueSymbol& symbol = e.as<slang::ast::ValueExpressionBase>().symbol;
+        return Lowerer::is_elaboration_constant(symbol) || symbol.kind == slang::ast::SymbolKind::Iterator ? nullptr
+                                                                                                           : &symbol;
+    }
+
+    // The element selects along the chain of `e`, the outermost dimension's first.
+    static Selects chain_selects(const Expression& e) {
+        Selects selects;
+        for (const Expression* at = &e;;) {
+            if (const auto* select = at->as_if<slang::ast::ElementSelectExpression>();
+                select != nullptr && select->value().type->isUnpackedArray()) {
+                selects.push_back(select);
+                at = &select->value();
+            } else if (const auto* member = at->as_if<slang::ast::MemberAccessExpression>()) {
+                at = &member->value();
+            } else {
                 break;
             }
-            selects.push_back(select);
-            at = &select->value();
         }
         std::ranges::reverse(selects);
-        const auto path = l_.variable_path(e);
-        if (!path || (!selects.empty() && e.type->isUnpackedArray())) {
+        return selects;
+    }
+
+    // Whether the storage `e` reads can be that of some argument that `of` accepts.
+    template<typename Of>
+    bool shares_argument(const Expression& e, Of&& of) {
+        return storage_read(e) != nullptr &&
+               std::ranges::any_of(scope()->arguments, [&](const Lowerer::ScopeArgument& argument) {
+                   return of(argument) && l_.may_share_storage(e, *argument.expr);
+               });
+    }
+
+    // resolve in a block of std::randomize (LRM 18.12.1), for every read of storage. One that
+    // is certainly an argument, or an element of one, is that argument. One that can reach no
+    // argument's storage is state. Any other is looked up by its address in the call.
+    std::optional<RandRef> resolve_scope(const Expression& e) {
+        const slang::ast::ValueSymbol* symbol  = storage_read(e);
+        Selects                        selects = chain_selects(e);
+        // A part of an array that is an array itself is no variable.
+        if (symbol == nullptr || (!selects.empty() && e.type->isUnpackedArray())) {
             return std::nullopt;
         }
-        const Lowerer::ScopeCall&      call    = *scope();
-        const auto*                    base    = at->as_if<slang::ast::MemberAccessExpression>();
-        const slang::ast::ValueSymbol& symbol  = base != nullptr ? base->member.as<slang::ast::ValueSymbol>()
-                                                                 : at->as<slang::ast::ValueExpressionBase>().symbol;
-        bool                           reaches = false;
-        for (uint32_t k = 0; k < call.arguments.size(); ++k) {
-            const Expression& argument = *call.arguments[k].expr;
-            if (!call.by_address) {
-                if (const std::optional<size_t> below = l_.element_below(argument, *path)) {
+        const Lowerer::ScopeCall& call = *scope();
+        if (const auto path = l_.variable_path(e); path && !call.by_address) {
+            for (uint32_t k = 0; k < call.arguments.size(); ++k) {
+                if (const std::optional<size_t> below = l_.element_below(*call.arguments[k].expr, *path)) {
                     return RandRef{ .holder  = RandRef::Own{ k },
                                     .whole   = &e,
                                     .selects = Selects(selects.end() - static_cast<ptrdiff_t>(*below), selects.end()) };
                 }
             }
-            reaches = reaches || l_.may_alias(e, argument);
         }
-        if (!reaches) {
+        if (!shares_argument(e, [](const Lowerer::ScopeArgument&) { return true; })) {
             return std::nullopt;
         }
-        return RandRef{ .holder = RandRef::Formal{ &symbol }, .whole = &e, .selects = std::move(selects) };
+        return RandRef{ .holder = RandRef::Formal{ symbol }, .whole = &e, .selects = std::move(selects) };
     }
 
     // The random variable of the object that `e` names as a whole, by a name of its own.
@@ -1386,10 +1417,6 @@ private:
                 !Lowerer::rand_shape(ref.symbol().getType()).dynamic() && !(values && ref.formal())) {
                 return;
             }
-            // std::randomize keeps the size of an argument, which a foreach reads.
-            if (scope() != nullptr && ref.whole == &e && e.type->isUnpackedArray()) {
-                return;
-            }
             const ir::SourceLoc l     = l_.loc(*ref.whole);
             const InCall        found = find_in_call(ref, l);
             const auto          is    = [&](uint64_t which) {
@@ -1407,38 +1434,56 @@ private:
                         "as a member of the object");
         };
         bool declared = false; // within a query, which reads no value (LRM 20.6.2, 20.7)
-        auto scan = slang::ast::makeVisitor(
-          [&](auto&, const slang::ast::NamedValueExpression& n) {
-              if (const std::optional<RandRef> ref = caller_ref(n)) {
-                  // A whole array that is all of `e` is a foreach asking that it is there.
-                  require_state(*ref, !declared && &n != &e);
-              }
-          },
-          [&](auto& v, const slang::ast::MemberAccessExpression& n) {
-              if (const std::optional<RandRef> ref = caller_ref(n)) {
-                  require_state(*ref);
-              }
-              v.visitDefault(n);
-          },
-          [&](auto& v, const slang::ast::ElementSelectExpression& n) {
-              const std::optional<RandRef> ref = caller_ref(n);
-              if (!ref) {
-                  v.visitDefault(n);
-                  return;
-              }
-              require_state(*ref);
-              for (const slang::ast::ElementSelectExpression* select : ref->selects) {
-                  select->selector().visit(v);
-              }
-          },
-          [&](auto& v, const slang::ast::CallExpression& n) {
-              if (const std::optional<RandRef> ref = caller_count(n)) {
-                  require_state(*ref);
-                  return;
-              }
-              const Lowerer::Restore<bool> query(declared, declared || is_query_call(n));
-              v.visitDefault(n);
-          });
+        // A whole array that is all of `e` is a foreach asking that it is there.
+        const auto value_read = [&](const Expression& n) {
+            if (const std::optional<RandRef> ref = caller_ref(n)) {
+                require_state(*ref, !declared && &n != &e);
+            }
+        };
+        auto scan =
+          slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& n) { value_read(n); },
+                                  [&](auto&, const slang::ast::HierarchicalValueExpression& n) { value_read(n); },
+                                  [&](auto& v, const slang::ast::MemberAccessExpression& n) {
+                                      if (const std::optional<RandRef> ref = caller_ref(n)) {
+                                          require_state(*ref);
+                                          // In a block of std::randomize the member is the whole read: what it is a
+                                          // member of is read only as far as that.
+                                          if (scope() != nullptr) {
+                                              for (const slang::ast::ElementSelectExpression* select : ref->selects) {
+                                                  select->selector().visit(v);
+                                              }
+                                              return;
+                                          }
+                                      }
+                                      v.visitDefault(n);
+                                  },
+                                  [&](auto& v, const slang::ast::ElementSelectExpression& n) {
+                                      const std::optional<RandRef> ref = caller_ref(n);
+                                      if (!ref) {
+                                          v.visitDefault(n);
+                                          return;
+                                      }
+                                      require_state(*ref);
+                                      for (const slang::ast::ElementSelectExpression* select : ref->selects) {
+                                          select->selector().visit(v);
+                                      }
+                                  },
+                                  [&](auto& v, const slang::ast::CallExpression& n) {
+                                      if (const std::optional<RandRef> ref = caller_count(n)) {
+                                          require_state(*ref);
+                                          return;
+                                      }
+                                      const Lowerer::Restore<bool> query(declared, declared || is_query_call(n));
+                                      v.visitDefault(n);
+                                  });
+        // In a block of std::randomize an array is read as a whole only by a foreach over it
+        // (check refuses other reads), which reads its size: the call keeps that.
+        if (scope() != nullptr && e.type->isUnpackedArray()) {
+            for (const slang::ast::ElementSelectExpression* select : chain_selects(e)) {
+                check_caller_state(select->selector());
+            }
+            return;
+        }
         e.visit(scan);
     }
 
@@ -1955,6 +2000,9 @@ private:
           },
           [&](auto&, const slang::ast::DistExpression& n) { refuse(E(405), n, "dist constraints are not supported"); },
           [&](auto& v, const slang::ast::ElementSelectExpression& n) {
+              if (scope() != nullptr && check_scope_read(v, n)) {
+                  return;
+              }
               if (const std::optional<RandRef> ref = caller_ref(n)) {
                   for (const slang::ast::ElementSelectExpression* select : ref->selects) {
                       if (index_reads_random(select->selector())) {
@@ -2004,20 +2052,25 @@ private:
           },
           [&](auto& v, const slang::ast::NamedValueExpression& n) {
               if (scope() != nullptr) {
-                  if (property_of(n)) {
-                      check_caller_whole(n);
-                  }
-              } else if (const std::optional<RandRef> ref = caller_ref(n); ref && ref->caller()) {
+                  check_scope_read(v, n);
+                  return;
+              }
+              if (const std::optional<RandRef> ref = caller_ref(n); ref && ref->caller()) {
                   check_caller_whole(n);
               } else {
                   check_own_variable(n, n.symbol);
               }
               v.visitDefault(n);
           },
+          [&](auto& v, const slang::ast::HierarchicalValueExpression& n) {
+              if (scope() != nullptr) {
+                  check_scope_read(v, n);
+              }
+          },
           [&](auto& v, const slang::ast::MemberAccessExpression& n) {
               if (scope() != nullptr) {
-                  if (caller_ref(n) || property_of(n)) {
-                      check_caller_whole(n);
+                  if (check_scope_read(v, n)) {
+                      return;
                   }
               } else if (caller_ref(n)) {
                   check_caller_whole(n);
@@ -2080,7 +2133,91 @@ private:
               }
               v.visitDefault(n);
           });
+        if (scope() != nullptr) {
+            refuse_unknown_nodes(e);
+        }
         e.visit(scan);
+    }
+
+    // A read of storage in a block of std::randomize: what the call cannot decide is refused.
+    // False where `e` can reach no argument, for the walk to go on into it.
+    template<typename Visitor>
+    bool check_scope_read(Visitor& v, const Expression& e) {
+        const std::optional<RandRef> ref = resolve(e);
+        if (ref && ref->own() && ref->selects.empty()) {
+            check_caller_whole(e);
+            return true;
+        }
+        const slang::ast::Type& type = e.type->getCanonicalType();
+        if ((type.isUnpackedArray() || type.isUnpackedStruct() || type.isUnpackedUnion()) &&
+            shares_argument(e, [](const Lowerer::ScopeArgument&) { return true; })) {
+            refuse(E(222),
+                   e,
+                   "a block of std::randomize() that reads a whole array or struct that may hold an argument is not "
+                   "supported");
+        }
+        if (!ref) {
+            return false;
+        }
+        check_indexes(v, ref->selects);
+        return true;
+    }
+
+    template<typename Visitor>
+    void check_indexes(Visitor& v, const Selects& selects) {
+        for (const slang::ast::ElementSelectExpression* select : selects) {
+            if (index_reads_random(select->selector())) {
+                refuse(E(412), *select, "a random index in a constraint is not supported");
+            }
+            if (holds_inside(select->selector())) {
+                refuse(E(415), select->selector(), "this expression is not supported in a constraint");
+            }
+            select->selector().visit(v);
+        }
+    }
+
+    // In a block of std::randomize every read of storage goes through resolve_scope, so a
+    // node whose reads are not known here is refused.
+    void refuse_unknown_nodes(const Expression& e) {
+        auto walk = slang::ast::makeVisitor([&](auto& v, const auto& n) {
+            if constexpr (std::is_base_of_v<Expression, std::remove_cvref_t<decltype(n)>>) {
+                using K = ExpressionKind;
+                static constexpr std::array known{ K::IntegerLiteral,
+                                                   K::UnbasedUnsizedIntegerLiteral,
+                                                   K::RealLiteral,
+                                                   K::TimeLiteral,
+                                                   K::StringLiteral,
+                                                   K::NullLiteral,
+                                                   K::UnboundedLiteral,
+                                                   K::NamedValue,
+                                                   K::HierarchicalValue,
+                                                   K::ElementSelect,
+                                                   K::RangeSelect,
+                                                   K::MemberAccess,
+                                                   K::UnaryOp,
+                                                   K::BinaryOp,
+                                                   K::ConditionalOp,
+                                                   K::Inside,
+                                                   K::ValueRange,
+                                                   K::Dist,
+                                                   K::Concatenation,
+                                                   K::Replication,
+                                                   K::Conversion,
+                                                   K::Call,
+                                                   K::DataType,
+                                                   K::MinTypMax,
+                                                   K::EmptyArgument,
+                                                   K::SimpleAssignmentPattern,
+                                                   K::StructuredAssignmentPattern,
+                                                   K::ReplicatedAssignmentPattern,
+                                                   K::TaggedUnion };
+                if (std::ranges::find(known, n.kind) == known.end()) {
+                    refuse(E(222), n, "this expression in a block of std::randomize() is not supported");
+                }
+            }
+            v.visitDefault(n);
+        });
+        e.visit(walk);
     }
 
     // Whether `call` reads how many elements a dynamic array or queue argument has, by the
@@ -2851,6 +2988,12 @@ private:
                     if (ref->caller()->handle != nullptr) {
                         check(*ref->caller()->handle);
                     }
+                } else if (scope() != nullptr) {
+                    // The loop reads the size, which std::randomize keeps, and what selects
+                    // the array.
+                    for (const slang::ast::ElementSelectExpression* select : chain_selects(item.arrayRef)) {
+                        check(select->selector());
+                    }
                 } else {
                     check(item.arrayRef);
                 }
@@ -3040,7 +3183,9 @@ std::optional<Lowerer::VariablePath> Lowerer::variable_path(const Expression& e)
             return VariablePath{ .root     = &member->member,
                                  .indirect = named == nullptr || named->symbol.name != "this" };
         }
-        std::optional<VariablePath> path = variable_path(member->value());
+        // A part of a packed value is no variable of its own.
+        std::optional<VariablePath> path =
+          member->value().type->isIntegral() ? std::nullopt : variable_path(member->value());
         if (path) {
             path->steps.push_back({ .member = &member->member });
         }
@@ -3075,30 +3220,6 @@ std::optional<size_t> Lowerer::element_below(const Expression& whole, const Vari
     return path.steps.size() - of->steps.size();
 }
 
-bool Lowerer::may_alias(const Expression& a, const Expression& b) {
-    const std::optional<VariablePath> x = variable_path(a);
-    const std::optional<VariablePath> y = variable_path(b);
-    // One variable has one type, and a reference takes no other (LRM 13.5.2).
-    if (!x || !y || !rand_shape(*a.type).leaf->isEquivalent(*rand_shape(*b.type).leaf)) {
-        return false;
-    }
-    if (x->indirect || y->indirect) {
-        return true;
-    }
-    if (x->root != y->root) {
-        return false;
-    }
-    for (size_t k = 0; k < std::min(x->steps.size(), y->steps.size()); ++k) {
-        const VariablePath::Step& p = x->steps[k];
-        const VariablePath::Step& q = y->steps[k];
-        // An index computed in the run can be any element.
-        if (p.member != q.member || (p.index && q.index && p.index != q.index)) {
-            return false;
-        }
-    }
-    return true;
-}
-
 Lowerer::ConstraintSolve Lowerer::emit_scope_solve(const InlineCall& call, hir::Builder& b, ir::SourceLoc l) {
     const ScopeCall&                scope = *call.scope;
     const ir::Ref                   u64   = make_int_type(64, false);
@@ -3107,7 +3228,8 @@ Lowerer::ConstraintSolve Lowerer::emit_scope_solve(const InlineCall& call, hir::
     variables.reserve(scope.arguments.size());
     for (uint32_t k = 0; k < scope.arguments.size(); ++k) {
         const Expression& e = *scope.arguments[k].expr;
-        variables.push_back({ .type = e.type, .name = variable_path(e)->root->name, .key = k });
+        const slang::ast::Symbol* named = e.getSymbolReference();
+        variables.push_back({ .type = e.type, .name = named != nullptr ? named->name : "argument", .key = k });
     }
     const std::vector<ConstraintSource> sources{ { "with", call.constraints, nullptr, nullptr } };
     ConstraintSolve                     solve;

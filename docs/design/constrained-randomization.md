@@ -307,12 +307,12 @@ where they name the same object, property and element.
   share a name and carry no class pointer) by slang binding scope-randomize
   arguments inside a throwaway `AssignmentExpression`.
 - A call with a `with` block solves the block alone, over its arguments, with that
-  generator (`emit_scope_block`). A name that is written as an argument, or as an
-  element of one, is that variable. A name that can reach an argument only by address
-  (a `ref`, `this`, an index computed in the run, two arguments that may be one variable)
-  is looked up among the arguments' addresses, as a `ref` in an inline block is. All else
-  is state. An argument that the solve holds takes its value, any other is drawn, and
-  none is assigned where the block cannot be met.
+  generator (`emit_scope_block`). Every read of storage in the block is classified by
+  one rule (`resolve_scope`): one that is certainly an argument, or an element of one,
+  is that variable; one that `may_share_storage` rules out for every argument is state;
+  any other is looked up in the run. An argument
+  that the solve holds takes its value, any other is drawn, and none is assigned where
+  the block cannot be met.
 
 ## Refusal surface
 
