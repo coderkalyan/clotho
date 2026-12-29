@@ -24,6 +24,24 @@ pub struct Schedule {
     /// graph's Δ grows with the design's longest delay. `None` unless
     /// exploration reached its cap and needed it.
     pub far: Option<NonZeroU64>,
+    /// What else exploration gave up.
+    pub reached: Reached,
+}
+
+/// What exploration gave up to stay within its [`crate::Settings`], besides
+/// the delays of [`Schedule::far`]. The schedule is right whatever it says;
+/// raising the setting may give one that tests less at run time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reached {
+    /// Some spawn sites were not followed as sources because of
+    /// [`crate::Settings::sources`].
+    pub sources: bool,
+    /// No spawn site was followed, and no test was added to fix where an
+    /// instance is, because either took a graph to [`crate::Settings::cap`].
+    pub untracked: bool,
+    /// States that differ were merged into one because of
+    /// [`crate::Settings::cap`].
+    pub merged: bool,
 }
 
 /// Where a schedule of `node` into `region` after `delay`, by a node whose
