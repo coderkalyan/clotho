@@ -88,11 +88,11 @@ pub(crate) struct Stage {
 }
 
 impl Pending {
-    /// The distributions of `constraints` on `variables` in `narrowed`, `hard` being
-    /// the constraints that are not distributions. `None`: there is no solution.
+    /// The distributions of `constraints` on `variables` in `narrowed`, with the
+    /// `stages` that [`stages`] gives for them. `None`: there is no solution.
     pub(crate) fn new(
         model: &Model,
-        (constraints, hard): (&[ConstraintId], &[Expr]),
+        (constraints, stages): (&[ConstraintId], Vec<Stage>),
         narrowed: Narrowed,
         variables: Vec<Expr>,
         scratch: &mut Scratch,
@@ -106,7 +106,7 @@ impl Pending {
             let mut inputs = dist.inputs();
             inputs.any(|e| states[e.index()] == Value::Random)
         };
-        let drawn = dists().any(waits);
+        let drawn = !stages.is_empty();
         let weighing = constraints.iter().zip(dists());
         let weighing = weighing.map(|(&constraint, dist)| {
             let known = |expr: Expr| {
@@ -143,8 +143,6 @@ impl Pending {
             }
         }
         if drawn {
-            let dists: SmallVec<[&Distribution; 2]> = dists().collect();
-            let stages = stages(model, &dists, hard, states);
             let mut splitting = Budget::new(SPLIT_LIMIT);
             let (narrowed, variables) = (&pending.narrowed, &pending.variables);
             let ready = Ready::of(model, narrowed, variables, &mut splitting, scratch)?;
@@ -154,12 +152,29 @@ impl Pending {
     }
 }
 
-/// The stages in which the conditions, weights and bounds of `dists` that depend on
-/// random variables are drawn: those of a distribution after those of every one whose
-/// expression has a part in them, being a variable they read or connected to one by
-/// the `hard` constraints. Distributions that have a part in each other that way are
-/// drawn together.
-fn stages(model: &Model, dists: &[&Distribution], hard: &[Expr], states: &[Value]) -> Vec<Stage> {
+/// The stages in which the conditions, weights and bounds that depend on random
+/// variables are drawn, for the distributions of `constraints`: those of one after
+/// those of every other that it reads. It reads another whose expression has a part
+/// in them: a variable of it is one of theirs, or is connected to one by the `hard`
+/// constraints and not through its own expression. `Err`: distributions read each
+/// other, and this is one of them.
+pub(crate) fn stages(
+    model: &Model,
+    constraints: &[ConstraintId],
+    hard: &[Expr],
+    states: &[Value],
+) -> Result<Vec<Stage>, ConstraintId> {
+    let dists: SmallVec<[&Distribution; 2]> = constraints
+        .iter()
+        .map(|&id| model.dist(id).expect("a distribution"))
+        .collect();
+    let waits = |dist: &&Distribution| {
+        let mut inputs = dist.inputs();
+        inputs.any(|e| states[e.index()] == Value::Random)
+    };
+    if !dists.iter().any(waits) {
+        return Ok(Vec::new());
+    }
     let numbers = |roots: &mut dyn Iterator<Item = Expr>| {
         let below = random_below(model, roots, states).into_iter();
         let numbers = below.filter_map(|expr| match *model.node(expr) {
@@ -168,33 +183,49 @@ fn stages(model: &Model, dists: &[&Distribution], hard: &[Expr], states: &[Value
         });
         numbers.collect::<Vec<usize>>()
     };
-    let mut connected = DisjointSets::new(model.variables().len());
-    for &expr in hard {
-        let variables = numbers(&mut std::iter::once(expr));
-        if let Some((&first, rest)) = variables.split_first() {
-            rest.iter().for_each(|&other| connected.join(first, other));
-        }
-    }
-    let mut sets = |variables: Vec<usize>| {
-        let sets = variables.into_iter().map(|number| connected.find(number));
-        sets.collect::<BTreeSet<usize>>()
-    };
-    let read: Vec<_> = (dists.iter())
-        .map(|dist| sets(numbers(&mut dist.inputs())))
+    let hard: Vec<Vec<usize>> = (hard.iter())
+        .map(|&expr| numbers(&mut std::iter::once(expr)))
         .collect();
-    let written: Vec<_> = (dists.iter())
-        .map(|dist| sets(numbers(&mut std::iter::once(dist.expr))))
+    let read: Vec<Vec<usize>> = (dists.iter())
+        .map(|dist| numbers(&mut dist.inputs()))
         .collect();
-    let reads = |at: usize, other: usize| at != other && !read[at].is_disjoint(&written[other]);
-    let mut left: Vec<usize> = (0..dists.len())
-        .filter(|&at| !read[at].is_empty())
+    let written: Vec<Vec<usize>> = (dists.iter())
+        .map(|dist| numbers(&mut std::iter::once(dist.expr)))
         .collect();
+    // For each, whether it reads each of the others.
+    let reading: Vec<Vec<bool>> = (read.iter().zip(&written))
+        .map(|(read, own)| {
+            // What is connected to what it reads without the variables of its own
+            // expression.
+            let mut connected = DisjointSets::new(model.variables().len());
+            for variables in &hard {
+                let mut others = variables.iter().filter(|&v| !own.contains(v));
+                if let Some(&first) = others.next() {
+                    others.for_each(|&other| connected.join(first, other));
+                }
+            }
+            let mut sets = BTreeSet::new();
+            for &variable in read.iter().filter(|&v| !own.contains(v)) {
+                sets.insert(connected.find(variable));
+            }
+            written
+                .iter()
+                .map(|other| {
+                    let mut beyond = other.iter().filter(|&v| !own.contains(v));
+                    other.iter().any(|v| read.contains(v))
+                        || beyond.any(|&v| sets.contains(&connected.find(v)))
+                })
+                .collect()
+        })
+        .collect();
+    let reads = |at: usize, other: usize| at != other && reading[at][other];
+    let mut left: Vec<usize> = (0..dists.len()).filter(|&at| waits(&dists[at])).collect();
     let mut stages = Vec::new();
     while !left.is_empty() {
         let free = |&at: &usize| !left.iter().any(|&other| reads(at, other));
-        let mut next: SmallVec<[usize; 1]> = left.iter().copied().filter(free).collect();
+        let next: SmallVec<[usize; 1]> = left.iter().copied().filter(free).collect();
         if next.is_empty() {
-            next.extend_from_slice(&left);
+            return Err(constraints[in_cycle(&left, reads)]);
         }
         left.retain(|at| !next.contains(at));
         let inputs = next.iter().flat_map(|&at| dists[at].inputs());
@@ -215,7 +246,22 @@ fn stages(model: &Model, dists: &[&Distribution], hard: &[Expr], states: &[Value
             cone,
         });
     }
-    stages
+    Ok(stages)
+}
+
+/// The first of the places in a cycle of `reads` among those of `left`, each of
+/// which reads another of them.
+fn in_cycle(left: &[usize], reads: impl Fn(usize, usize) -> bool) -> usize {
+    let mut path = vec![left[0]];
+    loop {
+        let at = path[path.len() - 1];
+        let next = left.iter().copied().find(|&other| reads(at, other));
+        let next = next.expect("each of them reads another");
+        if let Some(start) = path.iter().position(|&each| each == next) {
+            return path[start..].iter().copied().min().expect("a cycle");
+        }
+        path.push(next);
+    }
 }
 
 /// Requires the expression of `dist` to have a value that some item allows, for

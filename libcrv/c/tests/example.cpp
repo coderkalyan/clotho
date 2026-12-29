@@ -448,6 +448,24 @@ void distributions() {
     const std::array<std::uint8_t, 2> both{ 1, 1 };
     CHECK(solver.solve(values, both, random).status == Status::Solved);
 
+    // `p dist {0 := q, 1 := 1}; q dist {0 := p, 1 := 2}` read each other.
+    Builder             cycle;
+    const Expr          p = cycle.variable(1).expr;
+    const Expr          q = cycle.variable(1).expr;
+    const Expr          zero = cycle.constant(1, 0);
+    const Expr          unit = cycle.constant(1, 1);
+    const Expr          two  = cycle.constant(2, 2);
+    const crv::DistItem items_p[] = { crv::matching(cycle.equal(p, zero), q, zero),
+                                     crv::matching(cycle.equal(p, unit), unit, unit) };
+    const crv::DistItem items_q[] = { crv::matching(cycle.equal(q, zero), p, zero),
+                                     crv::matching(cycle.equal(q, unit), two, unit) };
+    CHECK(cycle.dist(cycle.block(), std::nullopt, p, items_p).index == 0);
+    CHECK(cycle.dist(cycle.block(), std::nullopt, q, items_q).index == 1);
+    One                               refused = solver_for(cycle);
+    const std::array<crv::Value, 2>   both_random{ crv::random_value, crv::random_value };
+    const crv::SolveResult            answer = refused.solve(both_random, both, random);
+    CHECK(answer.status == Status::Unsupported && answer.constraint.index == 0);
+
     Builder             wrong;
     const Expr          y = wrong.variable(4).expr;
     const crv::DistItem item{ 7, y, y, y, y };

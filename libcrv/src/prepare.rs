@@ -313,9 +313,16 @@ impl Ready {
             .filter(|&&(id, _)| model.dist(id).is_none())
             .map(|&(_, expr)| expr)
             .collect();
-        let dists = clusters
-            .into_iter()
-            .map(|(ids, own)| Pending::new(model, (&ids, &hard), narrowed.clone(), own, scratch));
+        let mut staged = Vec::with_capacity(clusters.len());
+        for (ids, own) in clusters {
+            match dist::stages(model, &ids, &hard, states) {
+                Ok(stages) => staged.push((ids, own, stages)),
+                Err(constraint) => return Prepared::Failed(Unsettled::Unsupported(constraint)),
+            }
+        }
+        let dists = staged.into_iter().map(|(ids, own, stages)| {
+            Pending::new(model, (&ids, stages), narrowed.clone(), own, scratch)
+        });
         let Some(dists) = dists.collect::<Option<Vec<Pending>>>() else {
             return Prepared::Unsatisfiable;
         };

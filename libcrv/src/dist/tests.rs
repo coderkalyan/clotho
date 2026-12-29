@@ -1533,3 +1533,80 @@ fn a_combination_without_a_solution_found_has_no_part() {
     }
     assert_eq!(solved(m.finish(), &[Value::Random; 3], 20), (0, 20));
 }
+
+/// Distributions that read each other are refused, whatever the call draws: the
+/// examples of the ruling, by weights and by conditions, through constraints, and
+/// three in a ring.
+#[test]
+fn distributions_that_read_each_other_are_refused() {
+    for number in 0..4 {
+        let mut m = ModelBuilder::new();
+        let [x, y, z, w] = [(); 4].map(|()| m.variable(width(1)).expr());
+        let [one, two] = [1, 2].map(|v| m.constant(width(32), v));
+        let [wide_x, wide_y, wide_z, wide_w] = [x, y, z, w].map(|v| m.zero_extend(v, width(32)));
+        match number {
+            // `x dist {0 := y, 1 := 1}; y dist {0 := x, 1 := 2}`
+            0 => {
+                weigh_values(&mut m, None, x, &[(0, wide_y), (1, one)]);
+                weigh_values(&mut m, None, y, &[(0, wide_x), (1, two)]);
+            }
+            // `if (y) x dist {..}; if (x) y dist {..}`
+            1 => {
+                weigh_values(&mut m, Some(y), x, &[(0, one), (1, two)]);
+                weigh_values(&mut m, Some(x), y, &[(0, one), (1, two)]);
+            }
+            // `w == y; z == x; x dist {0 := w, ..}; y dist {0 := z, ..}`
+            2 => {
+                let first = m.equal(w, y);
+                require(&mut m, first);
+                let second = m.equal(z, x);
+                require(&mut m, second);
+                weigh_values(&mut m, None, x, &[(0, wide_w), (1, one)]);
+                weigh_values(&mut m, None, y, &[(0, wide_z), (1, two)]);
+            }
+            _ => {
+                weigh_values(&mut m, None, x, &[(0, wide_z), (1, one)]);
+                weigh_values(&mut m, None, y, &[(0, wide_x), (1, one)]);
+                weigh_values(&mut m, None, z, &[(0, wide_y), (1, one)]);
+            }
+        }
+        let model = m.finish();
+        let first = model
+            .constraints()
+            .find(|&(id, _)| model.dist(id).is_some())
+            .expect("a distribution")
+            .0;
+        let values = [Value::Random; 4];
+        let enabled = vec![true; model.blocks()];
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        let solved = One::new(model)
+            .solve(request, &mut SplitMix64(1))
+            .map(|_| ());
+        let expected = SolveError::Unsupported {
+            part: 0,
+            constraint: first,
+        };
+        assert_eq!(solved, Err(expected), "{number}");
+    }
+}
+
+/// `x <= y; w <= x; v <= y` with `w` a weight of `x` and `v` one of `y`: what each
+/// reads is connected to the other only through its own expression.
+#[test]
+fn own_weights_on_linked_variables_are_no_cycle() {
+    let mut m = ModelBuilder::new();
+    let [x, y, w, v] = [(); 4].map(|()| m.variable(width(2)).expr());
+    for (low, high) in [(x, y), (w, x), (v, y)] {
+        let ordered = m.less_equal(low, high);
+        require(&mut m, ordered);
+    }
+    let one = m.constant(width(32), 1);
+    for (expr, weight) in [(x, w), (y, v)] {
+        let weight = m.zero_extend(weight, width(32));
+        weigh_values(&mut m, None, expr, &[(2, weight), (3, one)]);
+    }
+    assert_eq!(solved(m.finish(), &[Value::Random; 4], 40), (40, 0));
+}
