@@ -1982,9 +1982,8 @@ private:
         return all;
     }
 
-    // Whether `e` is a constant that holds, which leaves nothing to draw.
-    bool holds_always(const Expression& e) {
-        const slang::ConstantValue folded = constant_of(e);
+    // Whether a comparison that folded to `folded` holds, which leaves nothing to draw.
+    static bool holds_always(const slang::ConstantValue& folded) {
         return folded.isInteger() && !folded.integer().hasUnknown() && folded.isTrue();
     }
 
@@ -2007,8 +2006,8 @@ private:
             }
             // A comparison of constants holds or does not; one that holds leaves nothing to draw. One that
             // does not, or has an unknown bit, is left to the comparisons of the member.
-            if (constant_of(*bin).isInteger()) {
-                return holds_always(*bin);
+            if (const slang::ConstantValue folded = constant_of(*bin); folded.isInteger()) {
+                return holds_always(folded);
             }
             const Term bound   = term(bin->right());
             const Term subject = term(bin->left());
@@ -2027,7 +2026,7 @@ private:
             return true;
         };
         if (!take(member.equality, point) || !take(member.low.comparison, low) || !take(member.high.comparison, high) ||
-            (member.nonEmpty && !holds_always(**member.nonEmpty))) {
+            (member.nonEmpty && !holds_always(constant_of(**member.nonEmpty)))) {
             return false;
         }
         if (!value || (point && (low || high))) {
