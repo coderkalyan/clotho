@@ -30,7 +30,7 @@ mod computed;
 mod direct;
 mod graph;
 pub(crate) mod split;
-mod weight;
+pub(crate) mod weight;
 
 use smallvec::{SmallVec, smallvec};
 
@@ -413,7 +413,7 @@ impl Plan {
 }
 
 /// The number of a variable of the model.
-fn number(model: &Model, variable: Expr) -> usize {
+pub(crate) fn number(model: &Model, variable: Expr) -> usize {
     let Node::Variable(number) = *model.node(variable) else {
         unreachable!("a group holds variables");
     };

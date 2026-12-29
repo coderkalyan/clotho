@@ -38,8 +38,8 @@ use std::rc::Rc;
 
 use smallvec::SmallVec;
 
-use super::weight::{Weight, product, round};
-use super::{Plan, number};
+use super::Plan;
+use super::weight::{Branch, Weight, branches, draw, product};
 use crate::budget::{Budget, SPLIT_LIMIT};
 use crate::model::{Expr, Model};
 use crate::narrow::{Group, Narrowed};
@@ -73,15 +73,6 @@ pub(crate) enum Outcome {
     Split(Split),
     /// Proved: the group has no solution.
     NoSolution,
-}
-
-/// A child of an or node with a weight above 0.
-#[derive(Clone, Copy, Debug)]
-struct Branch {
-    node: usize,
-    /// The sum of the units of this child and those before it, of which the child has
-    /// its weight divided by the largest exponent among the children, rounded up.
-    end: u128,
 }
 
 enum Kind {
@@ -221,14 +212,9 @@ impl Split {
                     }
                     plan.write(model, buffer, solution);
                 }
-                Kind::Or { branches, .. } => {
-                    // A child without solutions has no branch, and a root without
-                    // any is not tried.
-                    let last = branches.last().expect("a node with a solution");
-                    let unit = choose.below_wide(last.end);
-                    let branch = branches[branches.partition_point(|branch| branch.end <= unit)];
-                    pending.push(branch.node);
-                }
+                // A child without solutions has no branch, and a root without any
+                // is not tried.
+                Kind::Or { branches } => pending.push(draw(branches, choose)),
                 Kind::And { fixed, children } => {
                     for &(number, value) in fixed {
                         solution[number] = value;
@@ -286,28 +272,12 @@ impl<'a> Splitter<'a> {
             Kind::And { children, .. } => {
                 product(children.iter().map(|&child| parts[child].weight))
             }
-            Kind::Or { branches } => {
-                let live = |&child: &usize| parts[child].weight != Weight::default();
-                let live = branches.iter().map(|branch| branch.node).filter(live);
-                let exponents = live.clone().map(|child| parts[child].weight.exponent);
-                let top = exponents.max().unwrap_or(0);
-                let mut end = 0;
-                for node in live {
-                    let Weight { exponent, mantissa } = parts[node].weight;
-                    let shift = top - exponent;
-                    let units = if shift < 64 {
-                        (mantissa >> shift) + u64::from(mantissa & ((1 << shift) - 1) != 0)
-                    } else {
-                        1
-                    };
-                    end += u128::from(units);
-                    new_branches.push(Branch { node, end });
-                }
-                if end == 0 {
-                    Weight::default()
-                } else {
-                    round(end, top)
-                }
+            Kind::Or { branches: children } => {
+                let children = children.iter().map(|child| child.node);
+                let total;
+                (new_branches, total) =
+                    branches(children.map(|child| (child, parts[child].weight)));
+                total
             }
         };
         let part = &mut self.split.parts[at];
@@ -389,22 +359,7 @@ impl<'a> Splitter<'a> {
     ) -> Option<usize> {
         let model = self.model;
         let next = Rc::new(next);
-        // The groups that have variables of the parent group, which are all made of
-        // them: further narrowing only takes groups apart.
-        let mut groups = next.groups(model);
-        groups.retain(|group| {
-            let first = group.variables[0].index();
-            variables
-                .binary_search_by_key(&first, |v| v.index())
-                .is_ok()
-        });
-        let fixed: Vec<(usize, u64)> = variables
-            .iter()
-            .filter_map(|&v| Some((number(model, v), next.decided(v)??)))
-            .collect();
-        // A variable that the box lost would not be drawn.
-        let drawn: usize = groups.iter().map(|group| group.variables.len()).sum();
-        assert_eq!(fixed.len() + drawn, variables.len(), "a box lost variables");
+        let (fixed, groups) = next.remaining(model, variables);
         let mut plans = Vec::with_capacity(groups.len());
         for group in groups {
             let plan = Plan::new(model, &next, &group)?;

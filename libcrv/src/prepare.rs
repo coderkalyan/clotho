@@ -269,20 +269,35 @@ impl Ready {
         let Some(narrowed) = Narrowed::within(model, states, constraints, within, &mut work) else {
             return Prepared::Unsatisfiable;
         };
-        let decided = within
+        let variables: Vec<Expr> = within
             .iter()
-            .filter_map(|&expr| match *model.node(expr) {
-                Node::Variable(number) if request.values[number] == Value::Random => {
-                    let value = narrowed.decided(expr)??;
-                    Some((number, value))
-                }
-                _ => None,
+            .copied()
+            .filter(|&expr| {
+                matches!(*model.node(expr), Node::Variable(number)
+                    if request.values[number] == Value::Random)
             })
             .collect();
-        let groups = narrowed.groups(model);
-        // Each group that may be split has an equal share of the work of splitting
-        // that is left when its turn comes. Among many groups, a share can be too
-        // small to split one as far as its draws need.
+        match Ready::of(model, &narrowed, &variables, work.used(), scratch) {
+            Some(ready) => Prepared::Ready(Box::new(ready)),
+            None => Prepared::Unsatisfiable,
+        }
+    }
+
+    /// The values and plans of what is left to draw of `variables` in `narrowed`, as
+    /// [`Narrowed::remaining`] has it, for narrowing that took `work`. `None`: there
+    /// is no solution, which planning and splitting can prove where narrowing does
+    /// not.
+    fn of(
+        model: &Model,
+        narrowed: &Narrowed,
+        variables: &[Expr],
+        work: u64,
+        scratch: &mut Scratch,
+    ) -> Option<Ready> {
+        let (decided, groups) = narrowed.remaining(model, variables);
+        // Each group that may be split has an equal share of the work of splitting that
+        // is left when its turn comes. Among many groups, a share can be too small to
+        // split one as far as its draws need.
         let mut waiting = groups.iter().filter(|g| !g.unsettled.is_empty()).count() as u64;
         let mut splitting = Budget::new(SPLIT_LIMIT);
         if scratch.buffer.len() < model.nodes().len() {
@@ -296,18 +311,14 @@ impl Ready {
             let shares = waiting.max(1);
             waiting -= u64::from(!group.unsettled.is_empty());
             splitting.share(shares, |work| {
-                plan_group(model, &narrowed, group, work, buffers)
+                plan_group(model, narrowed, group, work, buffers)
             })
         });
-        // Planning and splitting can prove what narrowing does not.
-        let Some(groups) = plans.collect() else {
-            return Prepared::Unsatisfiable;
-        };
-        Prepared::Ready(Box::new(Ready {
-            work: work.used(),
+        Some(Ready {
+            work,
             decided,
-            groups,
-        }))
+            groups: plans.collect::<Option<_>>()?,
+        })
     }
 }
 
