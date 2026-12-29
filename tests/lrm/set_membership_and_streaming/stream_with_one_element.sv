@@ -6,7 +6,9 @@ module top;
   function automatic queue_t pack(int k);
     byte f[0:0] = '{8'h11};
     byte n[-1:-1] = '{8'h22};
-    return {>>{f with [0:-1], f with [0:0], n with [-1:-2], n with [-1:-1]}};
+    queue_t r;
+    r = {>>{f with [0:-1], f with [0:0], n with [-1:-2], n with [-1:-1]}};
+    return r;
   endfunction
 
   function automatic logic [31:0] unpack(int k);
