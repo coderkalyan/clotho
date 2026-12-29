@@ -1,3 +1,28 @@
+diff -r a/include/slang/ast/Expression.h b/include/slang/ast/Expression.h
+diff --git a/include/slang/ast/Expression.h b/include/slang/ast/Expression.h
+--- a/include/slang/ast/Expression.h
++++ b/include/slang/ast/Expression.h
+@@ -202,6 +202,9 @@
+     ///                            be issued.
+     /// @param results A vector that will be filled with the created membership expressions.
+     ///
++    /// @param selfDeterminedValueType If given, set to the self-determined type of
++    /// @a valueExpr, which the other expressions do not widen.
++    ///
+     /// @returns true if all expressions are legal, otherwise false and appropriate
+     /// diagnostics are issued.
+     ///
+@@ -210,7 +213,8 @@
+                                           bool allowTypeReferences, bool allowValueRange,
+                                           const ExpressionSyntax& valueExpr,
+                                           std::span<const ExpressionSyntax* const> expressions,
+-                                          SmallVectorBase<const Expression*>& results);
++                                          SmallVectorBase<const Expression*>& results,
++                                          const Type** selfDeterminedValueType = nullptr);
+ 
+     /// This method finds all unqualified name references in the given expression and attempts
+     /// to look them up in the given context. If they can't be found, their name tokens are
+diff -r a/include/slang/ast/expressions/MiscExpressions.h b/include/slang/ast/expressions/MiscExpressions.h
 diff --git a/include/slang/ast/expressions/MiscExpressions.h b/include/slang/ast/expressions/MiscExpressions.h
 --- a/include/slang/ast/expressions/MiscExpressions.h
 +++ b/include/slang/ast/expressions/MiscExpressions.h
@@ -42,6 +67,7 @@ diff --git a/include/slang/ast/expressions/MiscExpressions.h b/include/slang/ast
  };
  
  /// Represents a tagged union member setter expression.
+diff -r a/include/slang/ast/expressions/OperatorExpressions.h b/include/slang/ast/expressions/OperatorExpressions.h
 diff --git a/include/slang/ast/expressions/OperatorExpressions.h b/include/slang/ast/expressions/OperatorExpressions.h
 --- a/include/slang/ast/expressions/OperatorExpressions.h
 +++ b/include/slang/ast/expressions/OperatorExpressions.h
@@ -98,10 +124,24 @@ diff --git a/include/slang/ast/expressions/OperatorExpressions.h b/include/slang
  };
  
  /// Represents a concatenation expression.
+diff -r a/source/ast/expressions/MiscExpressions.cpp b/source/ast/expressions/MiscExpressions.cpp
 diff --git a/source/ast/expressions/MiscExpressions.cpp b/source/ast/expressions/MiscExpressions.cpp
 --- a/source/ast/expressions/MiscExpressions.cpp
 +++ b/source/ast/expressions/MiscExpressions.cpp
-@@ -1605,8 +1605,17 @@
+@@ -1545,10 +1545,11 @@
+     const bool allowReal = comp.languageVersion() >= LanguageVersion::v1800_2023;
+ 
+     SmallVector<const Expression*> bound;
++    const Type* valueType = nullptr;
+     bool bad = !bindMembershipExpressions(
+         context, TokenKind::DistKeyword, /* requireIntegral */ !allowReal,
+         /* unwrapUnpacked */ false, /* allowTypeReferences */ false,
+-        /* allowValueRange */ true, *syntax.expr, expressions, bound);
++        /* allowValueRange */ true, *syntax.expr, expressions, bound, &valueType);
+ 
+     auto& pred = *bound[0];
+     if (allowReal && !bad) {
+@@ -1605,8 +1606,17 @@
          items.emplace_back(di);
      }
  
@@ -110,7 +150,7 @@ diff --git a/source/ast/expressions/MiscExpressions.cpp b/source/ast/expressions
 +    if (!bad && context.flags.has(ASTFlags::InConstraint)) {
 +        members = InsideExpression::bindMembers(comp, *syntax.expr, expressions,
 +                                                syntax.distribution->dist.range(), context);
-+        selfType = Expression::bind(*syntax.expr, context).type;
++        selfType = valueType;
 +    }
 +
      auto result = comp.emplace<DistExpression>(comp.getVoidType(), pred, items.copy(comp),
@@ -120,10 +160,30 @@ diff --git a/source/ast/expressions/MiscExpressions.cpp b/source/ast/expressions
      if (bad)
          return badExpr(comp, result);
  
+diff -r a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
 diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
 --- a/source/ast/expressions/OperatorExpressions.cpp
 +++ b/source/ast/expressions/OperatorExpressions.cpp
-@@ -1848,12 +1848,13 @@
+@@ -55,7 +55,8 @@
+                                            bool allowTypeReferences, bool allowValueRange,
+                                            const ExpressionSyntax& valueExpr,
+                                            std::span<const ExpressionSyntax* const> expressions,
+-                                           SmallVectorBase<const Expression*>& results) {
++                                           SmallVectorBase<const Expression*>& results,
++                                           const Type** selfDeterminedValueType) {
+     const auto keywordStr = LexerFacts::getTokenKindText(keyword);
+     auto extraFlags = allowTypeReferences ? ASTFlags::AllowTypeReferences : ASTFlags::None;
+     Compilation& comp = context.getCompilation();
+@@ -63,6 +64,8 @@
+     results.push_back(&valueRes);
+ 
+     const Type* type = valueRes.type;
++    if (selfDeterminedValueType)
++        *selfDeterminedValueType = type;
+     auto valueWidth = evalEffectiveWidth(context, valueRes, keyword);
+     bool bad = valueRes.bad();
+     bool canBeStrings = valueRes.isImplicitString();
+@@ -1848,12 +1851,13 @@
  // bind to numbers, or is a tolerance range, has none. The value is bound again for each comparison, so a set
  // nested in the value or a member is bound once per comparison: its binding cost is exponential in the nesting.
  std::span<const SetMember> InsideExpression::bindMembers(
@@ -139,7 +199,7 @@ diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/express
          SetMember member;
          bool whole = true;
          const auto compare = [&](const ExpressionSyntax& a, const ExpressionSyntax& b,
-@@ -1864,13 +1865,13 @@
+@@ -1864,13 +1868,13 @@
                  whole = false;
                  return std::nullopt;
              }
@@ -156,7 +216,7 @@ diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/express
          }
          else {
              const auto& range = item->as<ValueRangeExpressionSyntax>();
-@@ -1879,26 +1880,26 @@
+@@ -1879,26 +1883,26 @@
              }
              else {
                  member.kind = SetMember::Kind::Range;
@@ -188,8 +248,19 @@ diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/express
              }
          }
          // A member that does not compare as numbers has no comparisons at all.
-@@ -1924,13 +1925,16 @@
-                                    /* allowValueRange */ true, *syntax.expr, expressions, bound);
+@@ -1918,19 +1922,23 @@
+         expressions.push_back(elemSyntax);
+ 
+     SmallVector<const Expression*> bound;
+-    bool bad =
+-        !bindMembershipExpressions(context, TokenKind::InsideKeyword, /* requireIntegral */ false,
+-                                   /* unwrapUnpacked */ true, /* allowTypeReferences */ false,
+-                                   /* allowValueRange */ true, *syntax.expr, expressions, bound);
++    const Type* valueType = nullptr;
++    bool bad = !bindMembershipExpressions(
++        context, TokenKind::InsideKeyword, /* requireIntegral */ false,
++        /* unwrapUnpacked */ true, /* allowTypeReferences */ false,
++        /* allowValueRange */ true, *syntax.expr, expressions, bound, &valueType);
  
      std::span<const SetMember> members;
 -    if (!bad && context.flags.has(ASTFlags::InConstraint))
@@ -197,7 +268,7 @@ diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/express
 +    const Type* selfType = nullptr;
 +    if (!bad && context.flags.has(ASTFlags::InConstraint)) {
 +        members = bindMembers(compilation, *syntax.expr, expressions, syntax.inside.range(), context);
-+        selfType = Expression::bind(*syntax.expr, context).type;
++        selfType = valueType;
 +    }
  
      auto boundSpan = bound.copy(compilation);
