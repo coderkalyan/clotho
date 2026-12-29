@@ -282,7 +282,7 @@ fn an_undecided_soft_constraint_ends_the_call_at_the_limit() {
         let solved = One::new(model)
             .solve(request, &mut SplitMix64(1))
             .map(|_| ());
-        assert_eq!(solved, Err(SolveError::LimitReached));
+        assert_eq!(solved, Err(SolveError::LimitReached { dist: None }));
     }
 }
 
@@ -839,11 +839,9 @@ fn a_distribution_under_a_random_condition_of_disable_soft() {
     assert_distribution("lifted", model, &values, &expected, 6000);
 }
 
-/// Distributions that read each other are refused also where one is soft: it is not
-/// left out for it. With the soft one dropped for a contradiction there is still no
-/// call without the error.
+/// Distributions that read each other are drawn together, also where one is soft.
 #[test]
-fn a_soft_distribution_in_a_cycle_is_refused() {
+fn a_soft_distribution_in_a_cycle_weighs() {
     let mut m = ModelBuilder::new();
     let [x, y] = [(); 2].map(|()| m.variable(width(1)).expr());
     for (expr, other, is_soft) in [(x, y, false), (y, x, true)] {
@@ -869,11 +867,12 @@ fn a_soft_distribution_in_a_cycle_is_refused() {
             m.dist(block, None, expr, &[item, rest]);
         }
     }
+    let model = m.finish();
+    let values = [Value::Random; 2];
     let request = Request {
-        values: &[Value::Random; 2],
+        values: &values,
         enabled: &[true; 2],
     };
-    let mut solver = One::new(m.finish());
-    let solved = solver.solve(request, &mut SplitMix64(1));
-    assert!(matches!(solved, Err(SolveError::Unsupported { .. })));
+    let expected = weighted(&model, request);
+    assert_distribution("soft cycle", model, &values, &expected, 8000);
 }

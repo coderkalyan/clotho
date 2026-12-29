@@ -29,7 +29,7 @@ use crate::prepare::{Component, Prepared, Ready, Scratch};
 use crate::random::{SplitMix64, Uniform};
 use crate::request::{Request, Value};
 use crate::rules::Domain;
-use crate::settle::{Open, Unsettled, evaluate_states};
+use crate::settle::{Open, evaluate_states};
 use crate::steps::{Drawing, Drawn};
 use crate::width::Width;
 
@@ -120,12 +120,8 @@ pub(crate) fn prepare(
     // Where all of them hold together, one test does, and what it prepared is what
     // the call draws.
     let all = selection.test(&candidates);
-    match all {
-        Test::Holds(ready) => return Prepared::Ready(ready),
-        // An error of the call. No set of the soft constraints has one that all of
-        // them together do not have.
-        Test::Refused(error) => return Prepared::Failed(error),
-        _ => {}
+    if let Test::Holds(ready) = all {
+        return Prepared::Ready(ready);
     }
     if let Some(passed) = selection.not_ruled_out(&candidates)
         && passed.len() < candidates.len()
@@ -136,7 +132,6 @@ pub(crate) fn prepare(
     match selection.test(&[]) {
         Test::Holds(ready) => selection.ready = Some(ready),
         Test::Fails => return Prepared::Unsatisfiable,
-        Test::Refused(error) => return Prepared::Failed(error),
         Test::Undecided => return Prepared::OutOfWork,
     }
     match selection.halve(&candidates, all) {
@@ -151,8 +146,6 @@ enum Test {
     Holds(Box<Ready>),
     /// Proved: there is none.
     Fails,
-    /// The call cannot be drawn with that set.
-    Refused(Unsettled),
     Undecided,
 }
 
@@ -246,7 +239,6 @@ impl Selection<'_> {
         let prepared = Ready::narrow(self.model, self.request, self.component, open, self.scratch);
         let ready = match prepared {
             Prepared::Ready(ready) => ready,
-            Prepared::Failed(error) => return Test::Refused(error),
             _ => return Test::Fails,
         };
         self.request.write_known(&mut self.solution);
@@ -257,6 +249,7 @@ impl Selection<'_> {
             work: Budget::new(DRAW_LIMIT),
             scratch: self.scratch,
             solution: &mut self.solution,
+            limited: None,
             guarded: Default::default(),
         };
         drawing.work.spend(ready.work);

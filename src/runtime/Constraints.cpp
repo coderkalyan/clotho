@@ -118,8 +118,6 @@ extern "C" uint64_t rt_crv_solve(const rt_crv_model* model, uint64_t session, ui
                            .headline = fmt::format("randomize() of class {}: the solver reached its limit without "
                                                    "finding or ruling out a solution",
                                                    model->class_name) });
-        // `dist` is refused at compile time, so no model has one.
-        case crv::Status::Unsupported:
         case crv::Status::InternalError:
             break;
     }

@@ -864,18 +864,20 @@ impl ModelBuilder {
     /// Requires, while `block` is enabled and `guard`, if there is one, is 1, that
     /// `expr` matches one of the `items` with a weight that is not 0, and weighs its
     /// values as `expr dist { items }` does (18.5.3): an item is chosen in proportion
-    /// to its weight among those that some solution matches, then one of the values
-    /// of `expr` in it, all equally likely. The `matches` of each item have to be
-    /// about `expr`.
+    /// to its weight among those that some solution matches, then a solution that
+    /// matches it, all equally likely. The `matches` of each item have to be about
+    /// `expr`.
     ///
-    /// The guard, weights and bounds may depend on random variables. A call then
-    /// draws a solution of the constraints without weighing anything, and the
-    /// distribution weighs with the values that these have in it. Distributions
-    /// that share random variables, directly or through other constraints, weigh
-    /// together: every one has its weights if some way of drawing gives them all,
-    /// and else they are taken one after the other in the order of their
-    /// constraints. A call reaches its limit if their expressions have more than
-    /// 256 combinations of values with a solution.
+    /// The guard, weights and bounds may depend on random variables. Among the
+    /// solutions in which these have given values and the guard is 1, the items then
+    /// occur in the ratio of their weights. Distributions that share random
+    /// variables, directly or through other constraints, are all met so where every
+    /// solution keeps a probability above 0; those in a smallest set that cannot be
+    /// choose their items by weight alone; otherwise solutions are as close to
+    /// uniform as that allows. A call reaches its limit where the items of those
+    /// that share variables have more than 256 combinations, or where their
+    /// probabilities depend on how many solutions each has and counting these takes
+    /// more than 65,536 combinations of values.
     ///
     /// Panics if the builder does not have the block, there is no item or more than
     /// one default, the guard or a `matches` is not a Boolean, or two bounds differ
