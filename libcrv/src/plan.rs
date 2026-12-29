@@ -223,7 +223,7 @@ impl Plan {
                     (over, under) = (over.and(ways), under.and(orders));
                 }
                 Step::Chain(chain) => over = over.and(chain.weight()),
-                Step::Compute { computation, .. } => over = over.times(computation.draws),
+                Step::Compute { computation, .. } => over = over.times(computation.draws.into()),
                 Step::Evaluate { .. } => {}
             }
         }
@@ -406,7 +406,7 @@ impl Plan {
                 Step::Unique(unique) => unique.bounds().try_fold(product, u128::checked_mul),
                 Step::Cuts(cuts) => product.checked_mul(cuts.count()?),
                 Step::Chain(chain) => product.checked_mul(chain.count()?),
-                Step::Compute { computation, .. } => product.checked_mul(computation.draws),
+                Step::Compute { computation, .. } => product.checked_mul(computation.draws.into()),
                 Step::Evaluate { .. } => Some(product),
             })
     }

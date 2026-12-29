@@ -47,7 +47,7 @@ pub(super) struct Computation {
     pub(super) value: Option<u64>,
     /// The number of choices of the bits that the whole path loses, without those of
     /// a drawn value, which its draw step counts.
-    pub(super) draws: u128,
+    pub(super) draws: u64,
     /// Each node with the position of the operand to follow, from the node that has to
     /// be `value` down to the one that the variable is an operand of.
     pub(super) path: SmallVec<[PathNode; 2]>,
@@ -192,9 +192,10 @@ pub(super) fn choose(
             continue;
         }
         used[start] = true;
-        // Saturation is out of reach: a chosen path has fewer draws than the variable
-        // has values.
+        // A chosen path has fewer draws than the variable has values, so that the
+        // number fits.
         let draws = links[last].draws / drawn_from(starts[start]);
+        let draws = u64::try_from(draws).expect("below 2^64");
         computations[variable] = Some(Computation { value, draws, path });
     }
     computations
