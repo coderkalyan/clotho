@@ -222,10 +222,9 @@ fn nonblocking_updates_merge_across_timelines_in_creation_order() {
 }
 
 /// A node that schedules itself with zero delay runs again in the same Active
-/// pass (4.4.2.2) until it stops; a loop bounded at 2 leaves the rest to
-/// further waves of the pass.
+/// pass until it stops: 4.5 runs a region until it is empty.
 #[test]
-fn a_loop_past_its_settle_bound_continues_in_waves() {
+fn a_loop_runs_until_it_settles() {
     let mut tb = Tb {
         counters: 1,
         ..Tb::default()
@@ -236,16 +235,7 @@ fn a_loop_past_its_settle_bound_continues_in_waves() {
     tb.def(p0, &[Act::Sched(a, 0, Active, None)], Exit::End, &[]);
     let graph = Graph {
         cells: vec![cell(0, Active, Some(p0)), cell(0, Active, Some(a))],
-        walks: vec![
-            vec![
-                Item::Run(CellId(0)),
-                Item::Loop {
-                    walk: WalkId(1),
-                    settle: 2,
-                },
-            ],
-            run(&[1]),
-        ],
+        walks: vec![vec![Item::Run(CellId(0)), Item::Loop(WalkId(1))], run(&[1])],
         states: vec![
             state(&[(0, D)], pass(Active, &[], 0, goto(1))),
             state(&[], Step::End(Next::Done)),

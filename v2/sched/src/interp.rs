@@ -87,7 +87,7 @@ fn collect_cells(walks: &[Vec<Item>], walk: WalkId, out: &mut Vec<CellId>) {
     for item in &walks[walk.0 as usize] {
         match *item {
             Item::Run(c) | Item::Log(c) => out.push(c),
-            Item::Loop { walk, .. } => collect_cells(walks, walk, out),
+            Item::Loop(walk) => collect_cells(walks, walk, out),
         }
     }
 }
@@ -119,13 +119,6 @@ impl<A> Timeline<A> {
             cells: g.cells.iter().map(|_| VecDeque::new()).collect(),
         }
     }
-}
-
-/// How a walk ended.
-enum Flow {
-    Finish,
-    /// Whether a loop left events for another wave.
-    Done(bool),
 }
 
 type Cx<'a, 's, A> = dyn Exec<Timelines<'s, A>, A> + 'a;
@@ -411,29 +404,18 @@ impl<'s, A> Timelines<'s, A> {
         }
     }
 
-    /// Timeline `t`'s pass: its walk, in waves until no loop leaves events,
-    /// each event run as code of `from`, the region the pass promoted.
-    fn walk_pass(&mut self, cx: &mut Cx<'_, 's, A>, t: usize, from: Region) -> Result<bool, Error> {
-        let walk = self.pass_of(t).walk;
-        loop {
-            match self.walk(cx, t, walk, from)? {
-                Flow::Finish => return Ok(true),
-                Flow::Done(true) => {}
-                Flow::Done(false) => return Ok(false),
-            }
-        }
-    }
-
+    /// Timeline `t`'s run of `walk`: its items in order, each event run as code
+    /// of `from`, the region the pass promoted. Returns whether a run finished
+    /// the simulation.
     fn walk(
         &mut self,
         cx: &mut Cx<'_, 's, A>,
         t: usize,
         walk: WalkId,
         from: Region,
-    ) -> Result<Flow, Error> {
+    ) -> Result<bool, Error> {
         let graph = self.timelines[t].graph;
         let g = &self.schedule.graphs[graph.0 as usize];
-        let mut leftover = false;
         for item in &g.walks[walk.0 as usize] {
             match *item {
                 Item::Run(c) | Item::Log(c) => {
@@ -443,25 +425,20 @@ impl<'s, A> Timelines<'s, A> {
                             .pop_front()
                             .expect("counted");
                         if self.run(cx, t, ev, from)? {
-                            return Ok(Flow::Finish);
+                            return Ok(true);
                         }
                     }
                 }
-                Item::Loop { walk, settle } => {
-                    for _ in 0..settle {
-                        if !self.walk_live(cx, t, walk) {
-                            break;
-                        }
-                        match self.walk(cx, t, walk, from)? {
-                            Flow::Finish => return Ok(Flow::Finish),
-                            Flow::Done(l) => leftover |= l,
+                Item::Loop(walk) => {
+                    while self.walk_live(cx, t, walk) {
+                        if self.walk(cx, t, walk, from)? {
+                            return Ok(true);
                         }
                     }
-                    leftover |= self.walk_live(cx, t, walk);
                 }
             }
         }
-        Ok(Flow::Done(leftover))
+        Ok(false)
     }
 }
 
@@ -515,7 +492,7 @@ impl<'s, A> Queues<A> for Timelines<'s, A> {
             return Ok(true);
         }
         for &t in &at {
-            if self.walk_pass(cx, t, from)? {
+            if self.walk(cx, t, self.pass_of(t).walk, from)? {
                 return Ok(true);
             }
             self.end(cx, t);

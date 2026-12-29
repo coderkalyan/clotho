@@ -36,13 +36,15 @@
 //! loop at run time.
 //!
 //! A pass runs a [`Walk`]: run items in an order the plan proves complete, so
-//! that going through them once, and again only for what a loop leaves,
-//! empties the region.
+//! that going through them once, each loop until it settles, empties the
+//! region.
 //!
 //! # Order
 //!
 //! Where the LRM leaves the order of events open (4.7), the schedule commits
-//! to one: a walk's items run in the order they are listed. The order is a
+//! to one: a walk's items run in the order they are listed, and a loop settles
+//! before the item after it runs. Nothing is owed a turn: a loop that only a
+//! later item could end reaches the limit on a slot's runs. The order is a
 //! refinement of 4.5, so the reference can make the same runs in the same
 //! order. Code generated from a schedule makes no ordering decision, and is
 //! checked against the schedule alone. The one order a walk leaves open is

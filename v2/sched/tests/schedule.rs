@@ -15,7 +15,7 @@ use common::{Act, Tb, replayed};
 use sched::{Cell, Graph, Next, Plan, Presence, Reached, Schedule, Settings, Step};
 use sched_model::{Delay, EdgeSet, End, Error, EventId, Exit, NodeId, ProcessId, Region, Spawns};
 
-const WIDE: Settings = Settings::new(2, 1 << 16);
+const WIDE: Settings = Settings::new(1 << 16);
 
 fn explore(tb: &Tb, settings: &Settings) -> Schedule {
     tb.design.validate();
@@ -540,12 +540,12 @@ fn what_a_run_may_do_and_does_not_is_not_claimed() {
     assert_eq!((run.result, run.time), (Ok(End::Quiescent), 2));
 }
 
-/// An event that toggles e and schedules itself again in its region, three
-/// times in all, and `initial begin @(e); #1 $display("p"); end`. With a loop
-/// that repeats once in a wave, the second toggle comes in a second wave,
-/// after p waits, whichever runs first. 9.4.2, 9.4.1: p displays at 1.
+/// An event that at 1 toggles e and schedules itself again in its region, three
+/// times in all, and `initial begin @(e); #1 $display("p"); end`. 9.4.2: the
+/// first toggle ends the wait, and the others find p past it. 9.4.1: p
+/// displays once, at 2.
 #[test]
-fn a_loop_wakes_in_a_later_wave_what_waits_after_it() {
+fn a_loop_wakes_once_what_waits_once() {
     for loop_first in [false, true] {
         let mut tb = Tb::default();
         let e = tb.event();
@@ -557,7 +557,7 @@ fn a_loop_wakes_in_a_later_wave_what_waits_after_it() {
         tb.def(l, &[Act::Toggle(e), Act::Again(l, 0, 3)], Exit::End, &[]);
         tb.def(
             s0,
-            &[Act::Sched(l, 0, Region::Active, None)],
+            &[Act::Sched(l, 1, Region::Active, None)],
             Exit::End,
             &[],
         );
@@ -569,11 +569,46 @@ fn a_loop_wakes_in_a_later_wave_what_waits_after_it() {
             &[],
         );
         tb.def(p2, &[Act::Log("p")], Exit::End, &[]);
-        let settings = Settings { settle: 1, ..WIDE };
-        let run = replayed(&tb, &explore(&tb, &settings));
-        assert_eq!(run.compute.log, [("p", 1)]);
-        assert_eq!((run.result, run.time), (Ok(End::Quiescent), 1));
+        let run = replayed(&tb, &explore(&tb, &WIDE));
+        assert_eq!(run.compute.log, [("p", 2)]);
+        assert_eq!((run.result, run.time), (Ok(End::Quiescent), 2));
     }
+}
+
+/// `always #1 clk = ~clk;` and `initial begin @(clk); @(clk); ...
+/// $display("end"); end`, with 10 waits or 40. One state stands for the
+/// process at any of its waits, so a longer test takes no more states. 9.4.2:
+/// each change of clk ends one wait.
+#[test]
+fn waits_in_a_row_share_a_state() {
+    let sizes = [10, 40].map(|n| {
+        let mut tb = Tb::default();
+        let clk = tb.event();
+        let [c0, c1] = tb.process();
+        let after = [Act::Sched(c1, 1, Region::Active, None)];
+        tb.def(c0, &after, Exit::Yield, &[]);
+        tb.def(
+            c1,
+            &[&[Act::Toggle(clk)], &after[..]].concat(),
+            Exit::Yield,
+            &[],
+        );
+        let [mut at] = tb.process();
+        let p = tb.design.nodes[at.0 as usize].process;
+        for _ in 0..n {
+            let next = tb.node(p);
+            let on_clk = tb.control(clk, EdgeSet::ANY, next);
+            tb.def(at, &[], Exit::Wait(on_clk), &[]);
+            at = next;
+        }
+        tb.def(at, &[Act::Log("end"), Act::Finish], Exit::End, &[]);
+        let schedule = explore(&tb, &WIDE);
+        let run = replayed(&tb, &schedule);
+        assert_eq!(run.compute.log, [("end", n)]);
+        assert_eq!((run.result, run.time), (Ok(End::Finish), n));
+        schedule.graphs[0].states.len()
+    });
+    assert_eq!(sizes[0], sizes[1]);
 }
 
 /// `always a = ~a;`: a process that continues with zero delay in its own
@@ -1328,13 +1363,14 @@ fn instances_of_one_cell_that_stop_each_other_fork_soundly() {
 /// not sure.
 #[test]
 fn a_fork_after_a_loop_that_stops_the_forker_is_not_sure() {
-    for settle in [1, 2, 3] {
+    for forker_first in [true, false] {
         let mut tb = Tb::default();
         let (req, ack) = (tb.event(), tb.event());
         let [c0, c1] = tb.template();
-        let [p0, p1] = tb.process();
+        let first = forker_first.then(|| tb.process());
         let [y0, y1] = tb.process();
         let [x0, x1] = tb.process();
+        let [p0, p1] = first.unwrap_or_else(|| tb.process());
         let [k0, k1] = tb.process();
         let p = tb.design.nodes[p0.0 as usize].process.expect("a process");
         let on_req = tb.control(req, EdgeSet::ANY, x1);
@@ -1355,7 +1391,7 @@ fn a_fork_after_a_loop_that_stops_the_forker_is_not_sure() {
         tb.def(p1, &[Act::Spawn(c0)], Exit::End, &[]);
         tb.def(c0, &after(c1, 5), Exit::Yield, &[]);
         tb.def(c1, &[Act::Log("c")], Exit::End, &[]);
-        let run = replayed(&tb, &explore(&tb, &Settings { settle, ..WIDE }));
+        let run = replayed(&tb, &explore(&tb, &WIDE));
         match run.compute.log[..] {
             [] => assert_eq!(run.time, 1),
             [c] => assert_eq!((c, run.time), (("c", 6), 6)),
@@ -1554,11 +1590,7 @@ fn a_schedule_says_that_states_were_merged() {
     let full = explore(&tb, &WIDE);
     assert_eq!(full.reached, Reached::default());
     for sources in [1, 0] {
-        let settings = Settings {
-            cap: 2,
-            sources,
-            ..WIDE
-        };
+        let settings = Settings { cap: 2, sources };
         let schedule = explore(&tb, &settings);
         let reached = Reached {
             sources: sources == 0,

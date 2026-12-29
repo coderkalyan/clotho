@@ -139,7 +139,8 @@ pub struct State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Presence {
     /// Not known: it depends on values, such as whether a run reached the site
-    /// that scheduled it, or exploration merged states that differ in it
+    /// that scheduled it, or on which of several waits in a row a process is
+    /// at, or exploration merged states that differ in it
     /// ([`crate::Settings::cap`]).
     Maybe,
     /// Always: at least one.
@@ -168,12 +169,11 @@ pub struct Pass {
     /// before the walk; none if `from` runs where it is. A destination holds
     /// no live event before, and a source none after.
     pub promote: Vec<(CellId, CellId)>,
-    /// The pass, run in waves: a wave runs the walk's items in order, and the
-    /// pass ends after a wave in which no [`Item::Loop`] left a live event in
-    /// its cells. Every event the pass runs runs as code of `from`. When the
-    /// pass ends, the cells at Δ = 0 in [`Pass::region`] hold no live event
-    /// in this timeline. If `from` was promoted, what the pass scheduled into
-    /// it again waits for the next promotion; otherwise it ran in this pass.
+    /// The pass: the walk's items, once, in order. Every event it runs runs as
+    /// code of `from`. When it ends, the cells at Δ = 0 in [`Pass::region`]
+    /// hold no live event in this timeline. If `from` was promoted, what the
+    /// pass scheduled into it again waits for the next promotion; otherwise it
+    /// ran in this pass.
     pub walk: WalkId,
     /// Where the timeline goes after the pass: a state of this slot.
     pub next: Next,
@@ -226,19 +226,12 @@ pub type Walk = Vec<Item>;
 pub enum Item {
     /// Runs the events the cell holds when the item starts, in any order (4.7),
     /// each if it is still live when its turn comes; what runs make pending in
-    /// the cell meanwhile waits for a later item or wave.
+    /// the cell meanwhile waits for the loop the item is in to come round.
     Run(CellId),
     /// Runs the events the log holds when the item starts, in creation order
     /// (4.6 b). They are of no process, so all are live.
     Log(CellId),
-    /// Repeats the walk at most `settle` times, testing before each time
-    /// whether one of its cells, nested loops' included, holds a live event,
-    /// and stopping if none does. Whatever it leaves makes the pass run
-    /// another wave.
-    Loop {
-        /// The loop's items.
-        walk: WalkId,
-        /// The bound, at least 1.
-        settle: u32,
-    },
+    /// Repeats the walk while one of its cells holds a live event: until the
+    /// loop settles, or a run finishes the simulation or reaches a limit.
+    Loop(WalkId),
 }

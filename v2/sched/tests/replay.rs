@@ -290,7 +290,6 @@ fn random_designs_replay_through_the_reference() {
         let tb = design(&mut rng);
         tb.design.validate();
         let settings = Settings {
-            settle: 1 + rng.below(3) as u32,
             cap: rng.pick(&[2, 8, 1 << 16]),
             sources: rng.pick(&[0, 2, 64]),
         };
