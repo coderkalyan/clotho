@@ -469,11 +469,13 @@ struct crv_result {
    */
   crv_status status;
   /**
-   * The number of the part with the invalid constraint, for that status.
+   * The number of the part with the invalid constraint for that status, and for
+   * LimitReached that of the distribution whose draw ran out of work, or
+   * UINT32_MAX if none did.
    */
   uint32_t part;
   /**
-   * The number of the invalid constraint in that part's model, for that status.
+   * The number of that constraint in the part's model, or UINT32_MAX.
    */
   uint32_t constraint;
   /**

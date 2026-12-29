@@ -65,6 +65,8 @@ pub(crate) struct Drawing<'a, C> {
     pub(crate) scratch: &'a mut Scratch,
     /// One value per variable of the model, which drawing writes.
     pub(crate) solution: &'a mut [u64],
+    /// A distribution whose draw the work ran out for.
+    pub(crate) limited: Option<ConstraintId>,
     /// The distributions of the variables being drawn that are under a random
     /// condition.
     pub(crate) guarded: SmallVec<[ConstraintId; 2]>,
@@ -89,6 +91,10 @@ impl<C: Choose> Drawing<'_, C> {
         }
         for pending in &open.dists {
             let drawn = self.distributed(pending);
+            if drawn == Drawn::OutOfWork {
+                let constraint = pending.dists[0].constraint;
+                self.limited.get_or_insert(constraint);
+            }
             if drawn != Drawn::Done {
                 return drawn;
             }

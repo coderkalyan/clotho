@@ -769,7 +769,14 @@ fn connected_distributions_that_cannot_be_counted_reach_the_limit() {
             .require();
     }
     let solved = call(m.finish(), &[Value::Random; 2]);
-    assert_eq!(solved, Err(SolveError::LimitReached));
+    // The error names the first of them.
+    let Err(SolveError::LimitReached {
+        dist: Some((0, dist)),
+    }) = solved
+    else {
+        panic!("{solved:?}");
+    };
+    assert_eq!(dist.index(), 1);
 }
 
 /// An expression that is not random is only tested for membership, which also a
@@ -1157,7 +1164,8 @@ fn random_linked_problems_have_the_probabilities_of_the_reference() {
         };
         let expected = weighted(&model, request);
         let mut solver = One::new(model.clone());
-        if solver.solve(request, &mut SplitMix64(1)) == Err(SolveError::LimitReached) {
+        let first = solver.solve(request, &mut SplitMix64(1));
+        if matches!(first, Err(SolveError::LimitReached { .. })) {
             limited.push(seed);
             continue;
         }
@@ -1236,7 +1244,7 @@ fn solved(model: Model, values: &[Value], calls: u32) -> (u32, u32) {
     for _ in 0..calls {
         match solver.solve(request, &mut random) {
             Ok(Some(_)) => ok += 1,
-            Err(SolveError::LimitReached) => limit += 1,
+            Err(SolveError::LimitReached { .. }) => limit += 1,
             other => panic!("{other:?}"),
         }
     }
@@ -1415,7 +1423,7 @@ fn the_limit_stops_a_call_without_distributions() {
         };
         let mut solver = One::new(model);
         let drawn = solver.solve(request, &mut random).map(|_| ());
-        assert_eq!(drawn, Err(SolveError::LimitReached));
+        assert!(matches!(drawn, Err(SolveError::LimitReached { .. })));
         taken
     };
     assert_eq!(words(4), words(1));

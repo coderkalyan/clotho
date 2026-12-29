@@ -90,9 +90,11 @@ inline Part part(ModelId model, std::span<const Value> values,
 
 struct SolveResult {
   Status status;
-  // The part with the invalid constraint, for that status.
+  // The part with the invalid constraint for InvalidConstraint, and for
+  // LimitReached that of the distribution whose draw ran out of work, or
+  // UINT32_MAX if none did.
   std::uint32_t part;
-  // The invalid constraint of that part, for that status.
+  // That constraint of the part, its index UINT32_MAX if none did.
   ConstraintId constraint;
   // If solved, one value per variable of each part, those of the first part first,
   // valid until the next call on the solver.
