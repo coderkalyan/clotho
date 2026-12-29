@@ -234,7 +234,9 @@ enum crv_dist_kind
    */
   CRV_DIST_KIND_EACH_OF,
   /**
-   * `default :/ weight`; only `weight` is read.
+   * `default :/ weight`: the values that no other item matches and for which
+   * `matches` holds, so that it says which values the default may stand for.
+   * `low` and `high` are not read.
    */
   CRV_DIST_KIND_DEFAULT,
 };
@@ -353,7 +355,8 @@ struct crv_dist_item {
    */
   uint32_t kind;
   /**
-   * Whether the expression matches the item, a Boolean.
+   * Whether the expression matches the item, a Boolean; for the default, whether
+   * it may stand for the value of the expression.
    */
   struct crv_expr matches;
   /**
