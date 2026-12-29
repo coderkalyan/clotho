@@ -10,6 +10,10 @@
 //! result of it, or of a left shift by `k`, says nothing of the top `k` bits of the
 //! operand. They count as invertible up to those bits, which are then
 //! [chosen](lost_values).
+//!
+//! A product of two factors that are not known is invertible in neither. Once one of
+//! them has been drawn, the other has as many lost bits as that one has trailing
+//! zeros, which the [result](factor_bits) bounds unless it is 0.
 
 use super::bits::high_bits;
 use crate::model::{BinaryOperator, Expr, Node, UnaryOperator};
@@ -113,6 +117,31 @@ pub(crate) fn lost_values(
     Some(high_bits(values, lost))
 }
 
+/// What the lost bits of a factor of `node`, a product, can be if the other factor is
+/// drawn first and the result is one of `results`: with `k` trailing zeros of the
+/// drawn one they are its top `k` bits, and `k` is at most the number of trailing
+/// zeros of the result. So there is one choice for each value of `m` bits, `m` being
+/// the most trailing zeros of a result, and [`inverse`] rejects those that `k` leaves
+/// no room for. `None` if `node` is no product, or if it can be 0, which says nothing
+/// of one factor if the other is 0.
+pub(crate) fn factor_bits(node: &Node, results: &Set, width: Width) -> Option<Set> {
+    let Node::Binary {
+        operator: BinaryOperator::Multiply,
+        ..
+    } = node
+    else {
+        return None;
+    };
+    if results.contains(0) {
+        return None;
+    }
+    // The multiple of the highest power of two between `low` and `high` has a 1 where
+    // `low - 1` and `high` differ first.
+    let zeros = results.ranges().iter();
+    let zeros = zeros.map(|range| 63 - ((range.low - 1) ^ range.high).leading_zeros());
+    Some(Set::range(width, 0, (1 << zeros.max()?) - 1))
+}
+
 /// The value of the operand at `position` with which `node` is `result`, for a
 /// position in which it [is invertible](is_invertible). `operand` gives the width and
 /// value of the other operands; `None` if one of them is undefined. `top` is the
@@ -120,7 +149,8 @@ pub(crate) fn lost_values(
 ///
 /// If some value of the operand gives `result`, this returns the one with `top`.
 /// Otherwise it returns some value of the operand's width, so the caller has to check
-/// the outcome.
+/// the outcome. A product or a left shift gives `None` for a `top` of more bits than
+/// are lost, which would give the operand that a smaller one does.
 pub(crate) fn inverse(
     node: &Node,
     position: usize,
@@ -153,6 +183,9 @@ pub(crate) fn inverse(
                 Equal => other ^ result ^ 1,
                 Multiply | ShiftLeft => {
                     let (odd, shift) = odd_and_shift(node, position, &operand)?;
+                    if top >> shift != 0 {
+                        return None;
+                    }
                     let found = (result >> shift).wrapping_mul(odd_inverse(odd));
                     match shift {
                         0 => found,
