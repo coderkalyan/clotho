@@ -1689,3 +1689,43 @@ fn a_drawn_value_that_saves_little_is_not_computed_from() {
         assert!(matches!(solved, Ok(Some(_))), "seed {seed}: {solved:?}");
     }
 }
+
+/// `v + u inside [1:3]; x inside [2:3]; y inside [0:1]; c || ((v + u + x / y) << 1) <
+/// 9`: the shift has few values although nothing requires it to be defined, which it
+/// is not for `y == 0`. Two of five solutions have that.
+#[test]
+fn an_undefined_node_with_few_values_is_not_drawn() {
+    let mut m = ModelBuilder::new();
+    let width = Width::new(8).unwrap();
+    let [v, u, x, y] = [(); 4].map(|()| m.variable(width).expr());
+    let c = m.variable(Width::BOOLEAN).expr();
+    let sum = m.add(v, u);
+    let quotient = m.divide_unsigned(x, y);
+    let total = m.add(sum, quotient);
+    let one = m.constant(width, 1);
+    let shifted = m.shift_left(total, one);
+    let nine = m.constant(width, 9);
+    let small = m.less(shifted, nine);
+    let either = m.logical_or(c, small);
+    let mut constraints = vec![either];
+    for (expr, range) in [(sum, 1..=3), (x, 2..=3), (y, 0..=1)] {
+        constraints.push(m.inside(expr, std::slice::from_ref(&range)));
+    }
+    for constraint in constraints {
+        require(&mut m, constraint);
+    }
+    let mut solver = One::new(m.finish());
+    let values = [Value::Random; 5];
+    let request = Request {
+        values: &values,
+        enabled: &[true; 4],
+    };
+    let mut random = seeded(1);
+    let mut zero = 0;
+    for _ in 0..4000 {
+        let solved = solver.solve(request, &mut random);
+        let values = solved.expect("no limit").expect("a solution");
+        zero += u32::from(values[3] == 0);
+    }
+    assert!((1400..1800).contains(&zero), "{zero} of 4000 with y == 0");
+}
