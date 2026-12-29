@@ -1945,11 +1945,10 @@ private:
         return resize(constant(own, value), width, is_signed).expr;
     }
 
-    // The value that range `member` compares, from a comparison it has.
+    // The value that range `member` compares, from a comparison it has: slang rejects `[$:$]`.
     static const Expression& compared(const slang::ast::SetMember& member) {
-        const Expression* any =
-          member.low.comparison.value_or(member.high.comparison.value_or(member.equality.value_or(nullptr)));
-        return any->as<slang::ast::BinaryExpression>().left();
+        const auto& any = member.low.comparison ? member.low.comparison : member.high.comparison;
+        return (*any)->as<slang::ast::BinaryExpression>().left();
     }
 
     // Whether the items of a set widen `v`, its left operand as a comparison has it, past `self`, the type the
@@ -1998,25 +1997,30 @@ private:
     }
 
     // The bounds of range `member`, at 64 bits, which give the number of values that a `:=` item of a `dist`
-    // weighs: those it matches by, in one type, which is signed only if both are (LRM 11.8.2).
+    // weighs: the two in their common type (LRM 11.8.2). `low <= high` has them in it, and without that
+    // comparison the value and the bounds have one type, so those with the value do.
     std::pair<crv::Expr, crv::Expr> bounds(const slang::ast::SetMember& member, const slang::ast::Type& self) {
-        const auto bound_of = [](const slang::ast::SetMember::Bound& bound) -> const Expression& {
-            return (*bound.comparison)->as<slang::ast::BinaryExpression>().right();
-        };
-        bool is_signed = true;
-        for (const auto* side : { &member.low, &member.high }) {
-            is_signed = is_signed && (side->isDollar || bound_of(*side).type->isSigned());
+        std::optional<const Expression*> low;
+        std::optional<const Expression*> high;
+        if (member.nonEmpty) {
+            const auto& both = (*member.nonEmpty)->as<slang::ast::BinaryExpression>();
+            low              = &both.left();
+            high             = &both.right();
+        } else {
+            if (member.low.comparison) {
+                low = &(*member.low.comparison)->as<slang::ast::BinaryExpression>().right();
+            }
+            if (member.high.comparison) {
+                high = &(*member.high.comparison)->as<slang::ast::BinaryExpression>().right();
+            }
         }
-        if (member.low.isDollar && member.high.isDollar) {
-            is_signed = compared(member).type->isSigned();
-        }
-        const auto wide = [&](const slang::ast::SetMember::Bound& side, bool upper) {
-            return side.isDollar ? dollar(self, is_signed, upper, 64)
-                                 : resize(term(bound_of(side)), 64, is_signed).expr;
+        const bool is_signed = (!low || (*low)->type->isSigned()) && (!high || (*high)->type->isSigned());
+        const auto wide      = [&](const std::optional<const Expression*>& bound, bool upper) {
+            return bound ? resize(term(**bound), 64, is_signed).expr : dollar(self, is_signed, upper, 64);
         };
-        const crv::Expr low  = wide(member.low, false);
-        const crv::Expr high = wide(member.high, true);
-        return { low, high };
+        const crv::Expr from = wide(low, false);
+        const crv::Expr to   = wide(high, true);
+        return { from, to };
     }
 
     // `value inside {...}` (LRM 11.4.13). A member is alternative to the others, and it holds when its comparisons
