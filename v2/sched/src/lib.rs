@@ -39,6 +39,18 @@
 //! that going through them once, and again only for what a loop leaves,
 //! empties the region.
 //!
+//! # Order
+//!
+//! Where the LRM leaves the order of events open (4.7), the schedule commits
+//! to one: a walk's items run in the order they are listed. The order is a
+//! refinement of 4.5, so the reference can make the same runs in the same
+//! order. Code generated from a schedule makes no ordering decision, and is
+//! checked against the schedule alone. The one order a walk leaves open is
+//! that of the events in one cell, where any is legal; the run-time queue
+//! that holds them fixes it.
+//!
+//! # Several timelines
+//!
 //! When several timelines have events in one slot, a run-time slot phase runs
 //! 4.5 over the union of their next regions, and merges their nonblocking
 //! assignment logs by creation order. With a single timeline none of that
