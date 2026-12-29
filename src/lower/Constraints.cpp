@@ -1979,11 +1979,14 @@ private:
     std::optional<crv::Expr> matches(const slang::ast::SetMember& member, const slang::ast::Type& self) {
         std::optional<crv::Expr> all;
         const auto               require = [&](crv::Expr also) { all = all ? model_.and_(*all, also) : also; };
-        for (const auto& comparison :
-             { member.equality, member.low.comparison, member.high.comparison, member.nonEmpty }) {
+        for (const auto& comparison : { member.equality, member.low.comparison, member.high.comparison }) {
             if (comparison) {
                 require(truth(term(**comparison)).expr);
             }
+        }
+        // `low <= high` of constants that holds leaves the solver nothing to decide.
+        if (member.nonEmpty && !holds_always(constant_of(**member.nonEmpty))) {
+            require(truth(term(**member.nonEmpty)).expr);
         }
         if (all && open_past_type(member, self)) {
             if (member.low.isDollar) {
