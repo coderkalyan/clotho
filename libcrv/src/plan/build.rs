@@ -4,6 +4,7 @@
 //! direct steps and computations take them, and the order of the steps.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -312,11 +313,13 @@ impl<'a> Builder<'a> {
     }
 
     /// The computation of each item that is computed, and whether the `paths` can
-    /// have changed which those are.
+    /// have changed which those are. Without `lossy`, no computation has a choice of
+    /// lost bits.
     pub(super) fn computations(
         &mut self,
         uniques: &[Vec<usize>],
         paths: &[Path],
+        lossy: bool,
     ) -> (Vec<Option<Computation>>, bool) {
         // Whether each item is in a `unique`, and whether it is in a path: it is then
         // in a chain unless it is computed, so that among equals others are computed
@@ -353,11 +356,23 @@ impl<'a> Builder<'a> {
                 *lengths |= 1 << length(count_of(parts));
             }
         }
-        let rank = |at: usize| {
+        // A path with draws takes a variable's draw for those, which the lengths
+        // above do not tell.
+        let drawn = Cell::new(false);
+        let rank = |at: usize, draws: u128| {
             let count = self.choices[at].as_ref().map_or(0, count_of);
+            let gain = count / draws;
+            drawn.set(drawn.get() || lossy && draws > 1);
             let (distinct, ordered) = marks[at];
-            let rank = (Reverse(length(count)), ordered, Reverse(count), distinct);
-            (!self.claimed[at]).then_some(rank)
+            let rank = (
+                Reverse(length(gain)),
+                ordered,
+                Reverse(gain),
+                distinct,
+                draws,
+            );
+            // With as many draws as the variable has values, drawing it is better.
+            (!self.claimed[at] && (draws == 1 || lossy && gain > 1)).then_some(rank)
         };
         let computations = computed::choose(
             self.model,
@@ -367,7 +382,8 @@ impl<'a> Builder<'a> {
             rank,
             &mut self.needs,
         );
-        (computations, inside & outside != 0)
+        let reordered = inside & outside != 0 || drawn.get() && !paths.is_empty();
+        (computations, reordered)
     }
 
     /// The pairs of variables that a comparison says differ in every solution, each
@@ -626,7 +642,7 @@ impl<'a> Builder<'a> {
                         Step::Compute {
                             variable: expr,
                             parts: parts.expect("a variable"),
-                            computation,
+                            computation: Box::new(computation),
                         }
                     }
                     (_, None) => {

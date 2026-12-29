@@ -338,6 +338,31 @@ fn refuted(constraints: OverFour, condition: Value) -> bool {
     Narrowed::new(&model, &values, &constraints, &mut Budget::default()).is_none()
 }
 
+/// The first constraint leaves `x` 64 single values, so each later rule that reads
+/// `x` costs that much more. The narrowing is allowed as much, and finds that no `x`
+/// gives the last constraint.
+#[test]
+fn narrowing_is_given_the_work_of_the_ranges_that_it_adds() {
+    let mut m = ModelBuilder::new();
+    let [x, b, y, bit] = [30, 6, 31, 1].map(|bits| m.variable(width(bits)).expr());
+    let factor = m.constant(width(30), 447036550);
+    let product = m.multiply(x, factor);
+    let extended = m.zero_extend(b, width(30));
+    let first = m.equal(product, extended);
+    let extended = m.sign_extend(x, width(31));
+    let factor = m.constant(width(31), 1930359368);
+    let product = m.multiply(extended, factor);
+    let chosen = m.select(bit, product, y);
+    let value = m.constant(width(31), 1949021026);
+    let difference = m.subtract(value, chosen);
+    let extended = m.sign_extend(bit, width(31));
+    let last = m.equal(difference, extended);
+    for constraint in [first, bit, last] {
+        require(&mut m, constraint);
+    }
+    assert!(narrow_random(&m.finish()).is_none());
+}
+
 /// A circle of comparisons of one order with a strict one among them has no solution,
 /// which the rules alone would not get to on 32 bits.
 #[test]

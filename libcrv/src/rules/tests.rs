@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::thread;
 
-use super::{Domain, backward, cost, forward, inverse, is_invertible};
+use super::{Domain, backward, cost, forward, inverse, is_invertible, lost_bits};
 use crate::evaluate::evaluate;
 use crate::model::{BinaryOperator, Expr, ModelBuilder, Node};
 use crate::set::{MAX_RANGES, Range, Set};
@@ -859,9 +859,57 @@ fn product_or_sample(lists: &[Vec<Domain>], mut visit: impl FnMut(&[Domain])) {
     }
 }
 
+/// Checks that the draws of the lost bits give different values of the operand at
+/// `position`, each with the `result`, and, where all draws are few enough to make,
+/// that the operand of `combination` is one of them. `false`: the position is not
+/// invertible.
+fn check_inverse(
+    subject: &Subject,
+    combination: &[Option<u64>],
+    position: usize,
+    expr: Expr,
+    result: u64,
+) -> bool {
+    // The operands are the variables of the model.
+    let widths = &subject.operand_widths;
+    let known = |expr: Expr| (widths[expr.index()], combination[expr.index()]);
+    if !is_invertible(&subject.node, position, Some(result), known) {
+        return false;
+    }
+    let without = |other: Expr| {
+        let (width, value) = known(other);
+        (width, value.filter(|_| other != expr))
+    };
+    let lost = lost_bits(&subject.node, position, without);
+    let all = lost <= 8;
+    let draws: Vec<u64> = match all {
+        true => (0..1 << lost).collect(),
+        false => vec![0, 1, (1 << lost) - 1],
+    };
+    let found: BTreeSet<u64> = draws
+        .iter()
+        .map(|&draw| {
+            let value = inverse(&subject.node, position, result, without, draw).expect("defined");
+            let mut changed = combination.to_vec();
+            changed[position] = Some(value);
+            assert_eq!(subject.evaluate(&changed), Some(result), "{changed:?}");
+            value
+        })
+        .collect();
+    assert_eq!(found.len(), draws.len(), "{combination:?}");
+    if all {
+        let own = combination[position].expect("a value");
+        assert!(
+            found.contains(&own),
+            "operand {position} of {combination:?}"
+        );
+    }
+    true
+}
+
 /// Every operator in every position in which it is invertible, on every combination of
-/// values: the operand comes back from the result and the other operands. So no other
-/// value of it gives that result.
+/// values: the operand comes back from the result and the other operands, for one
+/// draw of the lost bits. So the draws are all the values that give that result.
 #[test]
 fn inverses_recover_the_operand() {
     let mut invertible = BTreeSet::new();
@@ -878,23 +926,10 @@ fn inverses_recover_the_operand() {
                 let Some(result) = subject.evaluate(&combination) else {
                     continue;
                 };
-                // The operands are the variables of the model.
-                let known = |expr: Expr| (widths[expr.index()], combination[expr.index()]);
                 for (position, expr) in subject.node.operands().enumerate() {
-                    if !is_invertible(&subject.node, position, Some(result), known) {
-                        continue;
+                    if check_inverse(&subject, &combination, position, expr, result) {
+                        invertible.insert(row.0);
                     }
-                    invertible.insert(row.0);
-                    let without = |other: Expr| {
-                        let (width, value) = known(other);
-                        (width, value.filter(|_| other != expr))
-                    };
-                    assert_eq!(
-                        inverse(&subject.node, position, result, without),
-                        combination[position],
-                        "{} at {base}, operand {position} of {combination:?}",
-                        row.0
-                    );
                 }
             }
         }
@@ -907,6 +942,7 @@ fn inverses_recover_the_operand() {
         "sign_extend from one bit",
         "subtract",
         "multiply",
+        "shift_left",
         "xor",
         "concat, wide high part",
         "concat, wide low part",
@@ -918,8 +954,9 @@ fn inverses_recover_the_operand() {
     }
 }
 
-/// Whether [`is_invertible`] says yes only where no two values of the operand give the
-/// same result, for every subset of the other operands and of the result known.
+/// Whether [`is_invertible`] says yes only where no more values of the operand give
+/// the same result than the lost bits have, for every subset of the other operands and
+/// of the result known.
 #[test]
 fn invertibility_holds_with_operands_unknown() {
     for base in [1, 2, 3, 4] {
@@ -964,8 +1001,10 @@ fn invertibility_holds_with_operands_unknown() {
                             (widths[at], value)
                         };
                         for result in [None, *result] {
+                            let lost = lost_bits(&subject.node, position, operand);
                             assert!(
-                                !is_invertible(&subject.node, position, result, operand),
+                                !is_invertible(&subject.node, position, result, operand)
+                                    || count <= 1 << lost,
                                 "{} at {base}, operand {position}: {count} values give \
                                  {result:?} with {others:?}, of which {known:#b} are known",
                                 row.0
@@ -994,22 +1033,10 @@ fn inverses_of_every_row_at_width_64() {
             let Some(result) = subject.evaluate(&combination) else {
                 continue;
             };
-            let known = |expr: Expr| (widths[expr.index()], combination[expr.index()]);
             for (position, expr) in subject.node.operands().enumerate() {
-                if !is_invertible(&subject.node, position, Some(result), known) {
-                    continue;
+                if check_inverse(&subject, &combination, position, expr, result) {
+                    invertible.insert(row.0);
                 }
-                invertible.insert(row.0);
-                let without = |other: Expr| {
-                    let (width, value) = known(other);
-                    (width, value.filter(|_| other != expr))
-                };
-                assert_eq!(
-                    inverse(&subject.node, position, result, without),
-                    combination[position],
-                    "{}, operand {position} of {combination:?}",
-                    row.0
-                );
             }
         }
     }
@@ -1028,7 +1055,7 @@ fn inverses_of_every_row_at_width_64() {
     }
 }
 
-/// A product by an odd constant at width 64, and a sum.
+/// A product by an odd constant and one by an even one at width 64, and a sum.
 #[test]
 fn inverses_at_width_64() {
     let width = Width::new(64).unwrap();
@@ -1043,10 +1070,17 @@ fn inverses_at_width_64() {
         let factor = y | 1;
         let operand = |expr: Expr| (width, Some([x, factor, z][expr.index()]));
         let result = x.wrapping_mul(factor);
-        assert_eq!(inverse(model.node(product), 0, result, operand), Some(x));
+        assert_eq!(inverse(model.node(product), 0, result, operand, 0), Some(x));
+        // By `factor * 8`, the three top bits of the operand are lost.
+        let even = |expr: Expr| (width, Some([x, factor << 3, z][expr.index()]));
+        let result = x.wrapping_mul(factor << 3);
+        assert_eq!(
+            inverse(model.node(product), 0, result, even, x >> 61),
+            Some(x)
+        );
         let result = x.wrapping_add(factor).wrapping_add(z);
         for (position, expected) in [x, factor, z].into_iter().enumerate() {
-            let found = inverse(model.node(sum), position, result, operand);
+            let found = inverse(model.node(sum), position, result, operand, 0);
             assert_eq!(found, Some(expected));
         }
     }
@@ -1203,6 +1237,38 @@ fn remainders_by_a_single_divisor() {
                 .collect();
             results.push(Domain::defined(Set::single(width, 0)));
             subject.check(&operands, &results);
+        }
+    }
+}
+
+/// Every constant factor at width 8, with results that are a few values, a long
+/// range, or a set of values with known low bits: no value whose product is in the result
+/// is removed.
+#[test]
+fn a_product_by_a_constant_keeps_every_factor_of_a_result() {
+    let width = Width::new(8).unwrap();
+    let mut m = ModelBuilder::new();
+    let [a, b] = [(); 2].map(|()| m.variable(width).expr());
+    let product = m.multiply(a, b);
+    let model = m.finish();
+    let results = [
+        Set::single(width, 42),
+        Set::from_ranges(width, [Range { low: 3, high: 200 }]),
+        Set::from_bits(width, 0b10, 0b01),
+        Set::from_bits(width, 0b001, 0b110),
+    ];
+    for factor in 0..=255u64 {
+        for result in &results {
+            let factors = [Set::full(width), Set::single(width, factor)];
+            let mut operands = factors.map(Domain::defined);
+            let defined = Domain::defined(result.clone());
+            backward(model.node(product), &defined, &mut operands);
+            for x in 0..=255u64 {
+                if result.contains((x * factor) & 255) {
+                    let kept = operands[0].values.contains(x);
+                    assert!(kept, "{x} * {factor} is in {result:?}");
+                }
+            }
         }
     }
 }

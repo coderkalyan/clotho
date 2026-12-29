@@ -23,6 +23,10 @@ use crate::rules::{Domain, Possibility, backward, cost, forward};
 use crate::set::Set;
 use crate::width::Width;
 
+/// The units of work by which a backward rule that adds a range to a set moves the
+/// point at which the narrowing stops, up to [`Budget::latest`].
+const PER_ADDED_RANGE: u64 = 8;
+
 /// The expressions that narrowing works on. An expression is referred to by its
 /// position in `expressions`.
 #[derive(Debug)]
@@ -404,6 +408,7 @@ impl Narrowed {
         work: &mut Budget,
         stop: u64,
     ) -> Option<()> {
+        let (mut stop, latest) = (stop, work.latest(stop));
         while work.used() < stop
             && let Some(position) = queue.pop()
         {
@@ -425,7 +430,12 @@ impl Narrowed {
                 // each intersects what both allow.
                 let graph = Rc::clone(&self.graph);
                 for (&operand, allowed) in graph.operands[position].iter().zip(&operands) {
+                    let before = self.domains[operand].values.ranges().len();
                     self.restrict(operand, allowed, false, queue)?;
+                    let after = self.domains[operand].values.ranges().len();
+                    // Every rule that reads the set from now on reads that much more.
+                    let added = after.saturating_sub(before) as u64;
+                    stop = latest.min(stop + PER_ADDED_RANGE * added);
                 }
             }
         }
