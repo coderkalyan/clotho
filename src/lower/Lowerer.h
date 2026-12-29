@@ -5609,7 +5609,8 @@ private:
 
     // The elements a `with` range names (LRM 11.4.14.4), evaluated. `first` is the index of the
     // first in stream order, a signed number that may lie outside the array, and `count` their
-    // number, a 64-bit value. `bad` holds where that is negative or unknown, and `count` is 0.
+    // number, a 64-bit value. `bad` holds where the range is not legal, and
+    // `count` is 0 then.
     struct StreamRange {
         ir::Index first;
         ir::Index count;
@@ -5631,11 +5632,16 @@ private:
                                 ir::SourceLoc l);
 
     static constexpr std::string_view kBadStreamRange =
-      "the range of a streaming `with` is negative or unknown (LRM 11.4.14.4)";
+      "the range of a streaming `with` is negative or unknown, or starts below index 0 (LRM 11.4.14.4)";
 
     StreamRange lower_legal_range(const Expression& range, ir::Place array, hir::Builder& b);
 
-    bool is_const_stream_range(const Expression& range);
+    void report_outside(const StreamRange&      r,
+                        const slang::ast::Type& array,
+                        const Expression&       range,
+                        std::string_view        effect,
+                        hir::Builder&           b,
+                        ir::SourceLoc           l);
 
     // One operand, evaluated: a packed or string value, or the place of what has no value of its
     // own.

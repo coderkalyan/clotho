@@ -113,10 +113,11 @@ std::optional<uint64_t> Lowerer::const_stream_range(const Expression& range) {
     const slang::ast::Type& array = rs.value().type->getCanonicalType();
     const bool              down  = array.hasFixedRange() && array.getFixedRange().left > array.getFixedRange().right;
     const int64_t           count = (down ? int64_t{ *left } - *right : int64_t{ *right } - *left) + 1;
-    return count >= 0 ? std::optional<uint64_t>(static_cast<uint64_t>(count)) : std::nullopt;
+    return static_cast<uint64_t>(std::max<int64_t>(count, 0)); // reversed bounds select nothing
 }
 
-// An empty range is legal and a negative or unknown one is not (docs/LRM_NOTES.md).
+// A range that selects nothing is legal. A negative count, an unknown bound and an index below 0 of a
+// queue or dynamic array are not (docs/LRM_NOTES.md).
 Lowerer::StreamRange Lowerer::lower_stream_range(const Expression& range, ir::Place array, hir::Builder& b) {
     using T                   = hir::Inst::Tag;
     const ir::SourceLoc l     = loc(range);
@@ -154,36 +155,80 @@ Lowerer::StreamRange Lowerer::lower_stream_range(const Expression& range, ir::Pl
     const ir::Index distance = b.binary(T::Sub, swapped ? low : high, swapped ? high : low, l);
     const ir::Index unknown  = b.unary(T::IsUnknown, distance, l);
     const ir::Index size     = b.binary(T::Add, b.convert(distance, two, true, l), number(1), l);
-    const ir::Index negative = b.binary(T::SLt, size, number(0), l);
+    const ir::Index negative = b.convert(b.binary(T::SLt, size, number(0), l), bit1, false, l);
     // No array has this many elements.
-    const ir::Index large = b.binary(T::SLt, number(uint64_t{ 1 } << 32), size, l);
-    const ir::Index bad =
-      b.binary(T::Bor,
-               b.convert(unknown, bit1, false, l),
-               b.binary(T::Bor, b.convert(negative, bit1, false, l), b.convert(large, bit1, false, l), l),
-               l);
+    const ir::Index large  = b.binary(T::SLt, number(uint64_t{ 1 } << 32), size, l);
+    const auto      either = [&](ir::Index x, ir::Index y) { return b.binary(T::Bor, x, y, l); };
+    ir::Index       bad    = either(b.convert(unknown, bit1, false, l), b.convert(large, bit1, false, l));
+    if (!simple) {
+        bad = either(bad, negative); // reversed bounds select nothing, but no count is negative
+    }
+    if (!ct.hasFixedRange()) {
+        // Every element selected has an index that such an array can have.
+        const ir::Index below = b.convert(b.binary(T::SLt, b.convert(low, two, true, l), number(0), l), bit1, false, l);
+        const ir::Index some  = b.convert(b.binary(T::SLt, number(0), size, l), bit1, false, l);
+        bad                   = either(bad, b.binary(T::Band, below, some, l));
+    }
+    const ir::Index none = either(bad, negative);
     const ir::Index count =
-      b.select(bad, b.constant(module_.pool.put_int(u64, 0), l), b.convert(size, u64, false, l), l);
+      b.select(none, b.constant(module_.pool.put_int(u64, 0), l), b.convert(size, u64, false, l), l);
     // A descending array is streamed from the high index down.
     return { .first = b.convert(down && !simple ? high : low, two, true, l), .count = count, .bad = bad, .down = down };
 }
 
-// The range of a source operand. One that is not legal ends the simulation.
-Lowerer::StreamRange Lowerer::lower_legal_range(const Expression& range, ir::Place array, hir::Builder& b) {
-    const StreamRange r = lower_stream_range(range, array, b);
-    if (!is_const_stream_range(range)) {
-        fail_stream_if(r.bad, kBadStreamRange, range.sourceRange, b, loc(range));
-    }
-    return r;
+// Reports a range that selects elements which a fixed-size array does not have, and goes on (LRM
+// 11.4.14.4).
+void Lowerer::report_outside(const StreamRange&      r,
+                             const slang::ast::Type& array,
+                             const Expression&       range,
+                             std::string_view        effect,
+                             hir::Builder&           b,
+                             ir::SourceLoc           l) {
+    using T                = hir::Inst::Tag;
+    const auto    bounds   = array.getCanonicalType().getFixedRange();
+    const ir::Ref wide     = make_int_type(b.type_of(r.first).width, false);
+    const auto    constant = [&](int64_t v) {
+        const ir::Index bits = b.constant(module_.pool.put_int(make_int_type(64, false), static_cast<uint64_t>(v)), l);
+        return b.convert(bits, wide, /*sign_extend=*/true, l);
+    };
+    const ir::Index span = b.binary(T::Sub, b.convert(r.count, wide, false, l), constant(1), l);
+    const ir::Index last = b.binary(r.down ? T::Sub : T::Add, r.first, span, l);
+    const ir::Index low  = r.down ? last : r.first;
+    const ir::Index high = r.down ? r.first : last;
+    const ir::Index out  = b.binary(T::Bor,
+                                    b.binary(T::SLt, low, constant(bounds.lower()), l),
+                                    b.binary(T::SLt, constant(bounds.upper()), high, l),
+                                    l);
+    const ir::Index some = b.binary(T::Ne, r.count, int_const(0, 64, b, l), l);
+    emit_when(
+      b.binary(T::Band, some, out, l),
+      b,
+      l,
+      [&] {
+          emit_report(b,
+                      static_cast<uint32_t>(ir::Severity::Error),
+                      banner_at(range.sourceRange.start()),
+                      "the range of a streaming `with` is partly outside the array, and " + std::string(effect) +
+                        " (LRM 11.4.14.4)",
+                      {},
+                      l,
+                      /*defer=*/0,
+                      ir::FaultKind::Index);
+      },
+      /*unlikely=*/true);
 }
 
-// Whether every bound of `range` is a constant. slang rejects one that is not legal.
-bool Lowerer::is_const_stream_range(const Expression& range) {
-    if (range.kind == ExpressionKind::ElementSelect) {
-        return try_const_int(range.as<ElementSelectExpression>().selector()).has_value();
+// The range of a source operand. One that is not legal ends the simulation.
+Lowerer::StreamRange Lowerer::lower_legal_range(const Expression& range, ir::Place array, hir::Builder& b) {
+    const ir::SourceLoc l = loc(range);
+    const StreamRange   r = lower_stream_range(range, array, b);
+    fail_stream_if(r.bad, kBadStreamRange, range.sourceRange, b, l);
+    const Expression& whole = range.kind == ExpressionKind::ElementSelect ? range.as<ElementSelectExpression>().value()
+                                                                          : range.as<RangeSelectExpression>().value();
+    if (whole.type->getCanonicalType().hasFixedRange()) {
+        report_outside(r, *whole.type, range, "the elements outside it have the default value", b, l);
     }
-    const auto& rs = range.as<RangeSelectExpression>();
-    return try_const_int(rs.left()) && try_const_int(rs.right());
+    return r;
 }
 
 // The element `offset`, a 64-bit value, after the one at index `first` in stream order.

@@ -202,7 +202,7 @@ TEST_CASE("a `with` range that is negative or unknown is a fatal error (LRM 11.4
             const Captured c = run_capture_err(
               "module t; byte a[], fixed[4]; logic [15:0] x; integer n = " + std::string(n) + "; initial begin " +
               std::string(statement) + " $display(\"unreachable\"); end endmodule");
-            CHECK(c.err.find("range of a streaming `with` is negative or unknown (LRM 11.4.14.4)") !=
+            CHECK(c.err.find("range of a streaming `with` is negative or unknown") !=
                   std::string::npos);
             CHECK(c.out.find("unreachable") == std::string::npos);
         }
@@ -225,7 +225,7 @@ TEST_CASE("an unknown `with` range leaves a fixed-size array alone (LRM 11.4.14.
           "module t; byte a[2]; int i; logic [3:0] n; initial begin {>>{a with [n +: 2]}} " + std::string(assign) +
           " 16'hAABB; #1 $display(\"unreachable\"); end "
           "final $display(\"%h %h\", a[0], a[1]); endmodule");
-        CHECK(c.err.find("negative or unknown (LRM 11.4.14.4)") != std::string::npos);
+        CHECK(c.err.find("negative or unknown") != std::string::npos);
         CHECK(c.out == "00 00\n");
     }
 }
@@ -239,7 +239,7 @@ TEST_CASE("a `with` range that no dynamic array can have is a fatal error (LRM 1
             final $display("%0d", d.size());
         endmodule
     )");
-    CHECK(c.err.find("negative or unknown (LRM 11.4.14.4)") != std::string::npos);
+    CHECK(c.err.find("negative or unknown") != std::string::npos);
     CHECK(c.out == "3\n");
 }
 
@@ -426,6 +426,37 @@ TEST_CASE("a function in a `with` range can write to an operand (LRM 11.4.14.4)"
         endmodule
     )");
     CHECK(c.out == "1: '{2, 5, 0, 1} '{10, 11}\n'{5, 7} '{12, 11}\n");
+}
+
+// The rule is the same for both sides and for constant bounds, and holds only where the range is used.
+TEST_CASE("a `with` range that is not legal ends the run (LRM 11.4.14.4)") {
+    for (const std::string_view range : { "[-1:1]", "[n:1]", "[-1]", "[-2 +: 3]", "[0 +: -1]", "[3 -: n]", "['x:1]" }) {
+        for (const bool target : { false, true }) {
+            CAPTURE(range);
+            CAPTURE(target);
+            const std::string operand = "{>>{q with " + std::string(range) + "}}";
+            const Captured    c =
+              run_capture_err("module t; byte q [$] = '{1, 2, 3}, v [$] = '{4, 5, 6}; int n = -1; initial begin " +
+                              (target ? operand + " = v" : "v = " + operand) +
+                              "; $display(\"unreachable\"); end endmodule");
+            CHECK(c.out.empty());
+            CHECK(c.err.find("range of a streaming `with` is negative or unknown") != std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("a source range outside a fixed-size array is an error, and the run goes on (LRM 11.4.14.4)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            byte f [0:2] = '{1, 2, 3}, v [$];
+            initial begin
+                v = {>>{f with [-1:3]}};
+                $display("%p", v);
+            end
+        endmodule
+    )");
+    CHECK(c.out == "'{0, 1, 2, 3, 0}\n");
+    CHECK(c.err.find("partly outside the array") != std::string::npos);
 }
 
 // A cast in a stream or as its source gives the bits of the type it names, and a cast of a stream

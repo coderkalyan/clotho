@@ -410,12 +410,11 @@ ir::Index Lowerer::lower_item_range(StreamItem& item, hir::Builder& b, ir::Sourc
         count                   = int_const(*item.const_count, 64, b, l);
         bad                     = int_const(0, 1, b, l);
     } else if (!item.operand->type->getCanonicalType().hasFixedRange()) {
-        // The array is resized to hold the range, which has to be of indices that it can have.
+        // The array is resized to hold the range.
         const auto      number = [&](uint64_t v) { return b.constant(module_.pool.put_int(wide, v), l); };
         const ir::Index end    = b.binary(T::Add, first, b.convert(count, wide, false, l), l);
-        const ir::Index before = b.convert(b.binary(T::SLt, first, number(0), l), bit1, false, l);
         const ir::Index after  = b.convert(b.binary(T::SLt, number(uint64_t{ 1 } << 31), end, l), bit1, false, l);
-        bad                    = b.binary(T::Bor, bad, b.binary(T::Bor, before, after, l), l);
+        bad                    = b.binary(T::Bor, bad, after, l);
     }
     item.first = make_temp_cell(wide, "stream_first");
     item.count = make_temp_cell(make_int_type(64, false), "stream_count");
@@ -653,30 +652,8 @@ void Lowerer::write_stream_range(StreamItem&   item,
         });
     }
     if (item.checked && !src.trial && ct.hasFixedRange()) {
-        const ir::Index a    = first();
-        const ir::Index z    = b.binary(item.down ? T::Sub : T::Add, a, span, l);
-        const ir::Index low  = item.down ? z : a;
-        const ir::Index high = item.down ? a : z;
-        const ir::Index out  = b.binary(T::Bor,
-                                        b.binary(T::SLt, low, wide_const(ct.getFixedRange().lower()), l),
-                                        b.binary(T::SLt, wide_const(ct.getFixedRange().upper()), high, l),
-                                        l);
-        emit_when(
-          b.binary(T::Band, some, out, l),
-          b,
-          l,
-          [&] {
-              emit_report(b,
-                          static_cast<uint32_t>(ir::Severity::Error),
-                          banner_at(item.range->sourceRange.start()),
-                          "the range of a streaming `with` is partly outside the array, and only the elements "
-                          "inside it are assigned (LRM 11.4.14.4)",
-                          {},
-                          l,
-                          /*defer=*/0,
-                          ir::FaultKind::Index);
-          },
-          /*unlikely=*/true);
+        const StreamRange range{ .first = first(), .count = count, .bad = ir::kNoIndex, .down = item.down };
+        report_outside(range, ct, *item.range, "only the elements inside it are assigned", b, l);
     }
     const auto elem = [&](ir::Index k) { return stream_range_elem(lv, ty, first(), k, item.down, b, l); };
     const auto fill = [&](ir::Index k) { fill_from_stream(elem(k), it.element, et, src, b, l, when); };

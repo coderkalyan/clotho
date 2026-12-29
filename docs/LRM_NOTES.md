@@ -4801,9 +4801,15 @@ Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tes
 - **A range sees what the statement has unpacked before it**, also under `<=`, where the variable
   still has its old value. 11.4.14.4 makes no exception. Against it, 4.9.4 uses "the values in
   effect" when the update is scheduled.
-- **An empty range is legal** and changes nothing: `[0 +: n]` and `[0 : n-1]` with `n` 0. A
-  negative or unknown one is an error. Against it, zero is not one of the "positive values"
-  11.4.14.4 asks for, but its own ranges start at 0.
+- **A range that selects nothing is legal**: `[0 +: n]` and `[0 : n-1]` with `n` 0, and `[3:1]`, which
+  7.10.1 has as an empty queue. A negative count, an unknown bound and an index below 0 of a queue or
+  dynamic array are errors of the run, also with constant bounds, because the range is evaluated just
+  before its array is streamed. Against it, zero is not one of the "positive values" 11.4.14.4 asks
+  for, but its own ranges start at 0; `d[3:1]` is no legal slice; and 11.5.1 lets a tool reject a
+  constant index when compiling. The rule is the same on both sides.
+- **A source range past the end** gives default values for the elements that are not there. For a
+  fixed-size array that is also a run-time error, since the values "shall" lie within its bounds.
+  Against it, the text on packing mentions no error.
 - **A range partly outside a fixed-size array takes all its bits.** Those of the elements that are
   not there are dropped, the others are written, and it is a run-time error. Against it, "only the
   range that lies within the array is unpacked" can mean that the range is cut first.
@@ -4832,6 +4838,7 @@ Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tes
 - **`@*` leaves out a variable that is only unpacked into**, and includes the names in a range or an
   index. Against it, the operands of a stream are expressions in the grammar, not lvalues.
 
-Ruled by the LRM judges (Inferred), except the bounded queue as the only target (Text). Code:
+Ruled by the LRM judges (Inferred, and Open for the ranges that are not legal), except the bounded
+queue as the only target (Text). Code:
 `src/lower/StreamUnpack.cpp`. Tests: `tests/lrm/set_membership_and_streaming`,
 `tests/streaming_test.cpp`.
