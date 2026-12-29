@@ -374,15 +374,14 @@ OPCODE(StrToPacked,           "str_to_packed",            OpType,      fx::none,
 // place appends `count` elements from index `first` in that order instead, an element the array
 // does not have being what a read outside it gives.
 //
-// A view is of the first `op` bits with the reversal of `imm`-bit blocks undone (0 is no reversal,
-// LRM 11.4.14.3): get reads it, and stream_op's settle makes it the contents. stream_op also
-// brackets the stores of a trial, which the same process takes back before it can suspend, so they
-// wake nothing.
+// stream_undo keeps the first `op` bits and undoes the reversal of `imm`-bit blocks in them (LRM
+// 11.4.14.3). stream_op also brackets the stores of a trial, which the same process takes back
+// before it can suspend, so they wake nothing.
 OPCODE(StreamOp,              "stream_op",                Imm,         fx::none,    ty::none)
 OPCODE(StreamPut,             "stream_put",               OpExtra,     fx::none,    ty::none,      StreamInfo)
 OPCODE(StreamLength,          "stream_length",            None,        fx::none,    ty::word)
 OPCODE(StreamGet,             "stream_get",               OpType,      fx::none,    ty::declared)
-OPCODE(StreamView,            "stream_view",              OpImm,       fx::none,    ty::none)
+OPCODE(StreamUndo,            "stream_undo",              OpImm,       fx::none,    ty::none)
 // op is the place of an array of packed elements, the record (StreamInfo) a position in the stream
 // and perhaps a run. Without a run it overwrites every element of a fixed-size or dynamic array
 // with consecutive bits from the position, zero past the end; the array is a temporary that nothing

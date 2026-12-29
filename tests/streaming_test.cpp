@@ -202,8 +202,7 @@ TEST_CASE("a `with` range that is negative or unknown is a fatal error (LRM 11.4
             const Captured c = run_capture_err(
               "module t; byte a[], fixed[4]; logic [15:0] x; integer n = " + std::string(n) + "; initial begin " +
               std::string(statement) + " $display(\"unreachable\"); end endmodule");
-            CHECK(c.err.find("range of a streaming `with` is negative or unknown") !=
-                  std::string::npos);
+            CHECK(c.err.find("range of a streaming `with` is negative or unknown") != std::string::npos);
             CHECK(c.out.find("unreachable") == std::string::npos);
         }
     }
@@ -276,7 +275,7 @@ TEST_CASE("a `with` range partly outside a fixed-size array is an error (LRM 11.
     CHECK(c.out.find("00 11 33") != std::string::npos);
 }
 
-TEST_CASE("a source with no length its `with` range asks for is a fatal error (LRM 11.4.14.4)") {
+TEST_CASE("a source too short for the range it is unpacked with is a fatal error (LRM 11.4.14.3)") {
     const Captured c = run_capture_err(R"(
         module t;
             byte q [$] = '{8'h01, 8'h05};
@@ -285,52 +284,81 @@ TEST_CASE("a source with no length its `with` range asks for is a fatal error (L
                 {<<byte{len, data with [0 +: len]}} = q;
                 $display("unreachable");
             end
-            final $display("len %0d, %0d bytes", len, data.size());
         endmodule
     )");
-    CHECK(c.err.find("no number of bits of the streaming assignment source") != std::string::npos);
+    CHECK(c.err.find("narrower than its target") != std::string::npos);
     CHECK(c.out.find("unreachable") == std::string::npos);
-    CHECK(c.out.find("len 9, 0 bytes") != std::string::npos);
 }
 
-// A shorter prefix can fit by chance, so a source that fits as a whole is one packed value.
-TEST_CASE("a reversed source that its operands fill is unpacked as a whole (LRM 11.4.14.3)") {
+// With `<<` the length is not where it can be read before the end of the packet is known, and the
+// bytes can agree with more than one. The whole source is the packet, and more than that an error.
+TEST_CASE("a `<<` unpack sized by its own stream takes the whole source (LRM 11.4.14.4)") {
+    const auto receive = [](std::string_view next, std::string_view assign) {
+        return run_capture_err(R"(
+            module t;
+                byte q [$], header = 9, len, crc, data [0:3];
+                initial begin
+                    q = {<<byte{8'hAA, 8'd2, 8'h11, 8'h00, 8'hCC}};
+                    q = {q)" + std::string(next) +
+                               R"(};
+                    {<<byte{header, len, data with [0 +: len], crc}} )" +
+                               std::string(assign) + R"( q;
+                    #1 $display("%h %0d %h %h %h", header, len, data[0], data[1], crc);
+                end
+                final $display("header %h", header);
+            endmodule
+        )");
+    };
+    for (const std::string_view assign : { "=", "<=" }) {
+        CAPTURE(assign);
+        const Captured whole = receive("", assign);
+        CHECK(whole.out == "aa 2 11 00 cc\nheader aa\n");
+        CHECK(whole.err.empty());
+        // `11 00 cc` alone would be a packet of length 0.
+        const Captured more = receive(", 8'hDD, 8'h33, 8'h01, 8'hBB", assign);
+        CHECK(more.err.find("more bits than its target takes") != std::string::npos);
+        CHECK(more.out.find("cc") == std::string::npos);
+    }
+    CHECK(receive(", 8'h00", "<=").out == "header 09\n");
+}
+
+// A size that does not depend on the stream is known, so the leftmost bits are taken.
+TEST_CASE("a `<<` unpack of a known size leaves the bits it does not need (LRM 11.4.14.3)") {
     const Captured c = run_capture_err(R"(
         module t;
-            byte q [$], len, crc, data [$];
+            byte q [$] = '{8'h33, 8'h22, 8'h11, 8'h01, 8'h7E}, i, a [4], b [$], z;
+            int  n = 1, calls = 0;
+            function automatic int count(); calls++; return n; endfunction
             initial begin
-                q = {<<byte{8'd2, 8'h01, 8'h22, 8'hC1}};
-                {<<byte{len, data with [0 +: len], crc}} = q;
-                $display("%0d %0d %h", len, data.size(), crc);
-                q = {<<byte{8'd2, 8'h33, 8'h22, 8'hC1}};
-                q = {q, 8'hEE};
-                {<<byte{len, data with [0 +: len], crc}} = q;
-                $display("%0d %0d %h", len, data.size(), crc);
+                {<<byte{i, a with [i +: 2]}} = 32'h22_11_01_7E;
+                $display("%0d %h %h", i, a[1], a[2]);
+                {<<byte{i, a with [i +: 2], b with [0 +: count()]}} = q;
+                $display("%0d %h %h %p, %0d", i, a[1], a[2], b, calls);
+                {<<byte{z, b with [0 +: n]}} = q;
+                $display("%h %p", z, b);
             end
         endmodule
     )");
-    CHECK(c.out == "2 2 c1\n2 2 c1\n");
+    CHECK(c.err.empty());
+    CHECK(c.out == "1 11 22\n1 11 22 '{51}, 1\n22 '{51}\n");
 }
 
-// The lengths to try start from what the array takes and go up by whole elements of the range.
-TEST_CASE("a counted range after an associative array is found in few tries (LRM 11.4.14.4)") {
+TEST_CASE("a `<<` unpack evaluates its range once (LRM 11.4.14.4)") {
     const Captured c = run_capture_err(R"(
         module t;
-            byte n, aa [int], data [], q [$];
-            int  tries = 0;
-            function automatic int count(); tries++; return n; endfunction
+            byte n, aa [int], hdr [2], data [], q [$];
+            int  calls = 0;
+            function automatic int count(); calls++; hdr[1]++; return n; endfunction
             initial begin
                 aa[1] = 0;
                 aa[2] = 0;
-                q = {<<byte{8'd3, 8'h11, 8'h22, 8'h33, 8'h44, 8'h55}};
-                q = {q, 8'h00, 8'h00};
-                {<<byte{n, aa, data with [0 +: count()]}} = q;
-                $display("%0d %h %h %p, %0d", n, aa[1], aa[2], data, tries <= 8);
+                q = {<<byte{8'd3, 8'h11, 8'h22, 8'h05, 8'h07, 8'h33, 8'h44, 8'h55}};
+                {<<byte{n, aa, hdr, data with [0 +: count()]}} = q;
+                $display("%0d %h %h %p %p, %0d", n, aa[1], aa[2], hdr, data, calls);
             end
         endmodule
     )");
-    // Not one try for each of the 64 bits.
-    CHECK(c.out == "3 11 22 '{51, 68, 85}, 1\n");
+    CHECK(c.out == "3 11 22 '{5, 8} '{51, 68, 85}, 1\n");
 }
 
 TEST_CASE("the source of an unpack is read before the index of a target is evaluated") {
@@ -435,10 +463,9 @@ TEST_CASE("a `with` range that is not legal ends the run (LRM 11.4.14.4)") {
             CAPTURE(range);
             CAPTURE(target);
             const std::string operand = "{>>{q with " + std::string(range) + "}}";
-            const Captured    c =
-              run_capture_err("module t; byte q [$] = '{1, 2, 3}, v [$] = '{4, 5, 6}; int n = -1; initial begin " +
-                              (target ? operand + " = v" : "v = " + operand) +
-                              "; $display(\"unreachable\"); end endmodule");
+            const Captured    c       = run_capture_err(
+              "module t; byte q [$] = '{1, 2, 3}, v [$] = '{4, 5, 6}; int n = -1; initial begin " +
+              (target ? operand + " = v" : "v = " + operand) + "; $display(\"unreachable\"); end endmodule");
             CHECK(c.out.empty());
             CHECK(c.err.find("range of a streaming `with` is negative or unknown") != std::string::npos);
         }
@@ -510,8 +537,8 @@ TEST_CASE("a `with` range reads a member that the statement writes through anoth
 
 TEST_CASE("stream reversal code shapes: bitreverse, bswap, and terms for other slice sizes") {
     const auto src = [](std::string_view type, std::string_view slice) {
-        return "module m(input " + std::string(type) + " [63:0] a, output " + std::string(type) + " [63:0] y);\n  assign y = {<<" +
-               std::string(slice) + " {a}};\nendmodule\n";
+        return "module m(input " + std::string(type) + " [63:0] a, output " + std::string(type) +
+               " [63:0] y);\n  assign y = {<<" + std::string(slice) + " {a}};\nendmodule\n";
     };
     const std::string rev = emit_raw(src("bit", ""));
     CHECK(rev.find("@llvm.bitreverse.i64") != std::string::npos);
@@ -521,7 +548,8 @@ TEST_CASE("stream reversal code shapes: bitreverse, bswap, and terms for other s
     // 4-state: each plane is reversed by itself.
     CHECK(emit_raw(src("logic", "8")).find("@llvm.bswap.i64") != std::string::npos);
     // Three whole bytes are padded to a word llvm.bswap accepts and shifted back.
-    const std::string odd = emit_raw("module m(input bit [23:0] a, output bit [23:0] y); assign y = {<<8 {a}}; endmodule");
+    const std::string odd =
+      emit_raw("module m(input bit [23:0] a, output bit [23:0] y); assign y = {<<8 {a}}; endmodule");
     CHECK(odd.find("@llvm.bswap.i32") != std::string::npos);
     CHECK(odd.find("lshr i32") != std::string::npos);
     // Many blocks of 2 to 4 bits: one reversal and a fixup, however many blocks there are. Blocks

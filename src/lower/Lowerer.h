@@ -5972,6 +5972,10 @@ private:
         bool                    down = false;
         // The range of a later operand may read it (LRM 11.4.14.4).
         bool read_early = false;
+        // How many bits its range takes may depend on an operand before it.
+        bool sized_by_stream = false;
+        // Its range is evaluated, and `first` and `count` have it.
+        bool placed = false;
         // What the statement computes (bind_stream_items, lower_item_range).
         std::optional<AssignTarget> target{};
         TempCell                    first{};
@@ -6021,8 +6025,14 @@ private:
 
     void try_stream_items(std::span<StreamItem> items, const StreamLayout& layout, hir::Builder& b, ir::SourceLoc l);
 
+    ir::Index stream_extent(std::span<StreamItem>                   items,
+                            const StreamingConcatenationExpression& sc,
+                            hir::Builder&                           b,
+                            ir::SourceLoc                           l);
+
     void unpack_in_order(std::span<StreamItem>                   items,
                          const StreamingConcatenationExpression& sc,
+                         bool                                    exact,
                          bool                                    four,
                          hir::Builder&                           b,
                          ir::SourceLoc                           l);

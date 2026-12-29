@@ -344,13 +344,8 @@ Index BasicBuilder<I>::stream_reorder(uint32_t slice, SourceLoc loc) {
 }
 
 template<class I>
-Index BasicBuilder<I>::stream_view(Index length, uint32_t slice, SourceLoc loc) {
-    return emit({ Tag::StreamView, InstPayload{ .op_imm = { length, slice } } }, loc);
-}
-
-template<class I>
-Index BasicBuilder<I>::stream_settle(SourceLoc loc) {
-    return emit({ Tag::StreamOp, InstPayload{ .imm = stream_step::settle } }, loc);
+Index BasicBuilder<I>::stream_undo(Index length, uint32_t slice, SourceLoc loc) {
+    return emit({ Tag::StreamUndo, InstPayload{ .op_imm = { length, slice } } }, loc);
 }
 
 template<class I>
