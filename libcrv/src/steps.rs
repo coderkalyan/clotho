@@ -71,6 +71,9 @@ pub(crate) struct Drawing<'a, C> {
     /// The distributions of the variables being drawn that are under a random
     /// condition.
     pub(crate) guarded: SmallVec<[ConstraintId; 2]>,
+    /// While [`independently`](Self::independently) chooses the items of a group:
+    /// the component narrowed to those of the last draw that found a solution.
+    pub(crate) kept: Option<Option<Narrowed>>,
 }
 
 impl<C: Choose> Drawing<'_, C> {
@@ -119,6 +122,9 @@ impl<C: Choose> Drawing<'_, C> {
             .collect();
         // A table over all of them where their random inputs take few values, and else
         // the inputs are drawn first, in the order in which they read each other.
+        if pending.first.is_none() && !pending.independent.is_empty() {
+            return self.independently(pending);
+        }
         if pending.first.is_none()
             && pending.dists.len() > 1
             && let Some(drawn) = self.alike(pending)
@@ -173,6 +179,38 @@ impl<C: Choose> Drawing<'_, C> {
         let weighing: SmallVec<[Weighing; 2]> =
             known.into_iter().map(|(_, weighing)| weighing).collect();
         self.weighed(&narrowed, &weighing, &pending.variables)
+    }
+
+    /// The draw with distributions in groups that read no bits in common, as those
+    /// on the bits of a vector: each group chooses its items, then the variables are
+    /// drawn under all of them at once. Which solutions a group has on its bits does
+    /// not depend on the others, so its items have the probabilities that they have
+    /// on their own, and the draw under them is uniform.
+    fn independently(&mut self, pending: &Pending) -> Drawn {
+        let mut narrowed = pending.narrowed.clone();
+        for group in &pending.independent {
+            self.kept = Some(None);
+            let drawn = match group[..] {
+                [only] => self.weigh(&narrowed, &pending.dists[only], &pending.variables),
+                _ => {
+                    let ids: SmallVec<[ConstraintId; 2]> = group
+                        .iter()
+                        .map(|&at| pending.dists[at].constraint)
+                        .collect();
+                    self.linked(&narrowed, &ids, &pending.variables, false)
+                }
+            };
+            let kept = self.kept.take().flatten();
+            match (drawn, kept) {
+                (Drawn::Done, Some(kept)) => narrowed = kept,
+                (drawn, _) => return drawn,
+            }
+        }
+        let mut splitting = Budget::new(SPLIT_LIMIT);
+        match self.proved(&narrowed, &pending.variables, &mut splitting) {
+            Some(ready) => self.component(&ready),
+            None => Drawn::OutOfWork,
+        }
     }
 
     /// The draw of `variables` with these distributions weighing.
@@ -270,12 +308,17 @@ impl<C: Choose> Drawing<'_, C> {
             let item = draw(&branches, &mut self.choose);
             let matches = weighed[item].0;
             let matched = self.fix(narrowed, matches, &holds, failed);
-            let ready =
-                matched.and_then(|matched| self.proved(&matched, variables, &mut splitting));
-            if let Some(ready) = ready {
+            if let Some(matched) = matched
+                && let Some(ready) = self.proved(&matched, variables, &mut splitting)
+            {
                 match self.component(&ready) {
                     Drawn::NoSolution => {}
-                    drawn => return drawn,
+                    drawn => {
+                        if let Some(kept) = &mut self.kept {
+                            *kept = Some(matched);
+                        }
+                        return drawn;
+                    }
                 }
             }
             if failed && self.work.is_spent() {
@@ -387,9 +430,13 @@ impl<C: Choose> Drawing<'_, C> {
             }
         };
         let at = self.row(&table);
+        let (cell, ready) = &cells[rows[at].cell];
+        if let Some(kept) = &mut self.kept {
+            *kept = Some(cell.clone());
+        }
         // A table fitted again after a choice would give the choices other parts, so
         // there is none: whatever stops this ends the call.
-        match self.component(&cells[rows[at].cell].1) {
+        match self.component(ready) {
             Drawn::NoSolution => Drawn::OutOfWork,
             drawn => drawn,
         }

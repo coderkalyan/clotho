@@ -1917,3 +1917,98 @@ fn a_default_stands_only_for_its_values() {
     let expected = table(&[(&[0], 0.5), (&[1], sixth), (&[2], sixth), (&[3], sixth)]);
     assert_distribution("within", m.finish(), &[Value::Random], &expected, 6000);
 }
+
+/// `count` bits of `x` from `low`, as a front end reads a field.
+fn field(m: &mut ModelBuilder, x: Expr, low: u64, count: u32) -> Expr {
+    let by = m.constant(width(8), low);
+    let moved = m.shift_right(x, by);
+    m.truncate(moved, width(count))
+}
+
+/// Distributions on fields of one variable, which choose their items on their own
+/// unless a constraint ties their bits.
+#[test]
+fn distributions_on_fields_have_the_probabilities_of_the_reference() {
+    let mut random = SplitMix64(23);
+    let mut below = move |n: u64| random.below(n);
+    for problem in 0..200 {
+        let mut m = ModelBuilder::new();
+        let x = m.variable(width(6)).expr();
+        let y = m.variable(width(2)).expr();
+        let fields: Vec<Expr> = (0..3).map(|at| field(&mut m, x, 2 * at, 2)).collect();
+        // A constraint on the whole variable, on one field, between two fields, on
+        // a field and the other variable, or none.
+        let tie = below(5);
+        let bound = 1 + below(60);
+        let one = below(3) as usize;
+        let c = match tie {
+            0 => {
+                let bound = m.constant(width(6), bound);
+                Some(m.less(x, bound))
+            }
+            1 => {
+                let not = m.constant(width(2), below(4));
+                Some(m.not_equal(fields[one], not))
+            }
+            2 => Some(m.less_equal(fields[one], fields[(one + 1) % 3])),
+            3 => Some(m.not_equal(fields[one], y)),
+            _ => None,
+        };
+        if let Some(c) = c {
+            require(&mut m, c);
+        }
+        let count = 2 + below(2) as usize;
+        let mut weights = Vec::new();
+        for &expr in &fields[..count] {
+            let first = below(3);
+            let weight = 1 + below(5);
+            let other = below(5);
+            weights.push((first, weight, other));
+            dist(&mut m, expr)
+                .range(0, first, weight, true)
+                .otherwise(other)
+                .require();
+        }
+        let model = m.finish();
+        let values = vec![Value::Random; 2];
+        let enabled = vec![true; model.blocks()];
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        let expected = weighted(&model, request);
+        let least = expected.iter().map(|e| e.1).fold(1.0, f64::min);
+        if least * 8000.0 < 2.0 {
+            continue;
+        }
+        let draws = ((2.0 / least).ceil() as u32).max(1000);
+        let text = format!("problem {problem}: tie {tie} {bound} {one}, {weights:?}");
+        assert_distribution(&text, model, &values, &expected, draws);
+    }
+}
+
+/// Every bit of a wide vector with its own distribution, far more combinations of
+/// items than a table holds.
+#[test]
+fn a_distribution_on_each_bit_is_drawn() {
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(32)).expr();
+    for at in 0..32 {
+        let bit = field(&mut m, x, at, 1);
+        dist(&mut m, bit).value(0, 1).value(1, 3).require();
+    }
+    let mut solver = One::new(m.finish());
+    let request = Request {
+        values: &[Value::Random],
+        enabled: &[true; 32],
+    };
+    let mut source = SplitMix64(4);
+    let mut random = move || source.next();
+    let mut ones = 0u32;
+    for _ in 0..200 {
+        let drawn = solver.solve(request, &mut random).expect("no limit");
+        ones += (drawn.expect("a solution")[0] as u32).count_ones();
+    }
+    // 6400 bits, 3/4 of them ones, to within 6 standard deviations.
+    assert!(ones.abs_diff(4800) < 210, "{ones}");
+}

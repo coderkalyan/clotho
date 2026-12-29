@@ -13,13 +13,15 @@
 //! drawn without it, and it weighs with those. Several that share variables are
 //! drawn from a table ([`linked`](crate::linked)).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use smallvec::SmallVec;
 
 use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
 use crate::evaluate::evaluate;
-use crate::model::{ConstraintId, DistItem, Distribution, Expr, Model, Node};
+use crate::model::{
+    BinaryOperator, ConstraintId, DistItem, Distribution, Expr, Model, Node, UnaryOperator,
+};
 use crate::narrow::{DisjointSets, Group, Narrowed};
 use crate::plan::weight::Weight;
 use crate::prepare::{Ready, Scratch};
@@ -48,6 +50,8 @@ pub(crate) struct Pending {
     /// What to draw before the distributions can weigh: set if a condition, a weight
     /// or a bound depends on random variables.
     pub(crate) first: Option<Box<First>>,
+    /// The groups that [`independent`] gives for `dists`.
+    pub(crate) independent: Vec<SmallVec<[usize; 2]>>,
 }
 
 /// The random expressions that `roots` are computed from, those of them that are
@@ -127,6 +131,7 @@ impl Pending {
             variables,
             dists: weighing.collect(),
             first: None,
+            independent: Vec::new(),
         };
         // Narrowing does not turn what the items allow into a set of values, which
         // the first draw and the values that distributions try together need.
@@ -394,6 +399,135 @@ pub(crate) fn separate(
         }
     }
     (clusters, rest)
+}
+
+/// The bits of each variable that `roots` read, by the variable's expression.
+fn bits_read(
+    model: &Model,
+    roots: impl Iterator<Item = Expr>,
+    states: &[Value],
+) -> Vec<(usize, u64)> {
+    let random = |expr: Expr| states[expr.index()] == Value::Random;
+    let number = |expr: Expr| match states[expr.index()] {
+        Value::Known(value) => Some(value),
+        _ => None,
+    };
+    let all = |expr: Expr| model.width(expr).max_value();
+    // The bits wanted of each expression. Operands come before what reads them, so
+    // taking the last first visits each expression once.
+    let mut wanted: BTreeMap<usize, u64> = roots
+        .filter(|&root| random(root))
+        .map(|root| (root.index(), all(root)))
+        .collect();
+    let mut read = Vec::new();
+    while let Some((at, bits)) = wanted.pop_last() {
+        let expr = model.expression(at);
+        let mut want = |operand: Expr, bits: u64| {
+            if random(operand) && bits & all(operand) != 0 {
+                *wanted.entry(operand.index()).or_default() |= bits & all(operand);
+            }
+        };
+        match *model.node(expr) {
+            Node::Variable(_) => read.push((at, bits)),
+            Node::Unary {
+                operator: UnaryOperator::ZeroExtend | UnaryOperator::Truncate,
+                operand,
+            } => want(operand, bits),
+            Node::Unary {
+                operator: UnaryOperator::SignExtend,
+                operand,
+            } => {
+                let beyond = bits & !all(operand) != 0;
+                let sign = all(operand) ^ (all(operand) >> 1);
+                want(operand, bits | if beyond { sign } else { 0 });
+            }
+            Node::Binary {
+                operator: BinaryOperator::ShiftRight,
+                left,
+                right,
+            } if number(right).is_some() => {
+                let by = number(right).and_then(|by| u32::try_from(by).ok());
+                want(left, by.and_then(|by| bits.checked_shl(by)).unwrap_or(0));
+            }
+            Node::Binary {
+                operator: BinaryOperator::And,
+                left,
+                right,
+            } if number(left).or(number(right)).is_some() => {
+                let mask = number(left).or(number(right)).expect("one is a number");
+                want(left, bits & mask);
+                want(right, bits & mask);
+            }
+            Node::Binary {
+                operator: BinaryOperator::Concat,
+                left,
+                right,
+            } => {
+                want(right, bits);
+                want(
+                    left,
+                    bits.checked_shr(model.width(right).bits()).unwrap_or(0),
+                );
+            }
+            ref node => node
+                .operands()
+                .for_each(|operand| want(operand, all(operand))),
+        }
+    }
+    read
+}
+
+/// The groups of the distributions `ids` whose items are chosen independently of
+/// those of the others: no constraint of `hard` and no other distribution reads a
+/// bit of a variable that one of the group reads, directly or through others.
+/// Distributions on separate bits or fields of one variable are such. Each group
+/// holds positions in `ids`, ascending; empty if there is only one.
+pub(crate) fn independent(
+    model: &Model,
+    ids: &[ConstraintId],
+    hard: &[Expr],
+    states: &[Value],
+) -> Vec<SmallVec<[usize; 2]>> {
+    if ids.len() < 2 {
+        return Vec::new();
+    }
+    let mut sets = DisjointSets::new(ids.len() + hard.len());
+    // The first that reads each bit of each variable.
+    let mut first: BTreeMap<usize, [Option<usize>; 64]> = BTreeMap::new();
+    let mut read = |number: usize, bits: Vec<(usize, u64)>| {
+        for (variable, mut bits) in bits {
+            let readers = first.entry(variable).or_insert([None; 64]);
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                sets.join(number, *readers[bit].get_or_insert(number));
+            }
+        }
+    };
+    for (number, &id) in ids.iter().enumerate() {
+        let dist = model.dist(id).expect("a distribution");
+        read(number, bits_read(model, dist.parts(), states));
+    }
+    for (number, &constraint) in hard.iter().enumerate() {
+        let root = std::iter::once(constraint);
+        read(ids.len() + number, bits_read(model, root, states));
+    }
+    let mut groups: Vec<SmallVec<[usize; 2]>> = Vec::new();
+    let mut roots = Vec::new();
+    for number in 0..ids.len() {
+        let root = sets.find(number);
+        match roots.iter().position(|&each| each == root) {
+            Some(at) => groups[at].push(number),
+            None => {
+                roots.push(root);
+                groups.push(SmallVec::from_slice(&[number]));
+            }
+        }
+    }
+    if groups.len() < 2 {
+        groups.clear();
+    }
+    groups
 }
 
 /// The most combinations of values that [`refuted`] tries.
