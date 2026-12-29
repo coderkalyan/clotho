@@ -1361,23 +1361,19 @@ private:
               v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::InsideExpression& n) {
-              // Each member is compared with the value on its own (memberComparisons). A member with no comparison
-              // is an array, a queue, a string or a tolerance range, which a constraint does not support (LRM 11.4.13).
-              const auto comparisons = n.memberComparisons();
-              if (comparisons.size() != n.rangeList().size()) {
+              // Each member is compared with the value on its own (members). One with no comparison is an array, a
+              // queue, a string or a tolerance range, which a constraint does not support (LRM 11.4.13).
+              if (n.members().size() != n.rangeList().size()) {
                   refuse(E(405), n, "inside without the comparisons of its members is not supported in a constraint");
                   return;
               }
-              for (size_t k = 0; k < n.rangeList().size(); ++k) {
-                  if (!comparisons[k].empty()) {
-                      continue;
-                  }
-                  const Expression* m = n.rangeList()[k];
-                  if (m->kind == ExpressionKind::ValueRange &&
-                      m->as<slang::ast::ValueRangeExpression>().rangeKind != slang::ast::ValueRangeKind::Simple) {
+              for (const slang::ast::SetMember& member : n.members()) {
+                  if (member.kind == slang::ast::SetMember::Kind::Tolerance) {
                       refuse(E(405), n, "a tolerance range in a constraint is not supported");
                   }
-                  refuse(E(405), n, "inside over an array, queue or string is not supported in a constraint");
+                  if (member.kind == slang::ast::SetMember::Kind::NotNumeric) {
+                      refuse(E(405), n, "inside over an array, queue or string is not supported in a constraint");
+                  }
               }
               v.visitDefault(n);
           },
@@ -1946,13 +1942,9 @@ private:
     Term inside_set(const slang::ast::InsideExpression& n, const Expression& at) {
         std::vector<Join>        joins;
         std::optional<crv::Expr> any;
-        for (const auto& group : n.memberComparisons()) {
-            if (!join_member(group, joins)) {
-                std::optional<crv::Expr> all;
-                for (const Expression* c : group) {
-                    const crv::Expr t = truth(term(*c)).expr;
-                    all               = all ? model_.and_(*all, t) : t;
-                }
+        for (const slang::ast::SetMember& member : n.members()) {
+            if (!join_member(member, joins)) {
+                const std::optional<crv::Expr> all = matches(member);
                 if (!all) {
                     refuse(E(405), at, "inside over an array, queue or string is not supported in a constraint");
                 }
@@ -1977,34 +1969,46 @@ private:
         std::vector<crv::SignedRange> signed_ranges;
     };
 
-    // Adds the comparisons of one member to `joins` when they are constant bounds on one value in one type: `value
-    // == c`, or `value >= lo` and `value <= hi`, or either alone. A comparison with no value (both sides constant)
-    // is not of that form. Returns false when the member is not of that form, and nothing is added.
-    bool join_member(std::span<const Expression* const> group, std::vector<Join>& joins) {
-        using slang::ast::BinaryOperator;
+    // Whether a member of a set holds: its comparisons all do. Empty for one with none.
+    std::optional<crv::Expr> matches(const slang::ast::SetMember& member) {
+        std::optional<crv::Expr> all;
+        for (const auto& comparison :
+             { member.equality, member.low.comparison, member.high.comparison, member.nonEmpty }) {
+            if (comparison) {
+                const crv::Expr t = truth(term(**comparison)).expr;
+                all               = all ? model_.and_(*all, t) : t;
+            }
+        }
+        return all;
+    }
+
+    // Whether `e` is a constant that holds, which leaves nothing to draw.
+    bool holds_always(const Expression& e) {
+        const slang::ConstantValue folded = constant_of(e);
+        return folded.isInteger() && !folded.integer().hasUnknown() && folded.isTrue();
+    }
+
+    // Adds one member to `joins` when its comparisons are constant bounds on one value in one type: `value == c`,
+    // or `value >= lo` and `value <= hi`, or either alone. A comparison with no value (both sides constant) is not
+    // of that form. Returns false when the member is not of that form, and nothing is added.
+    bool join_member(const slang::ast::SetMember& member, std::vector<Join>& joins) {
         std::optional<crv::Expr> value;
         uint32_t                 width     = 0;
         bool                     is_signed = false;
         std::optional<uint64_t>  low, high, point;
-        for (const Expression* c : group) {
-            const auto* bin = c->as_if<slang::ast::BinaryExpression>();
-            if (bin == nullptr) {
-                return false;
+        // Takes `comparison`, if there is one, of the value with the constant `limit` gets.
+        const auto take = [&](const std::optional<const Expression*>& comparison, std::optional<uint64_t>& limit) {
+            if (!comparison) {
+                return true;
             }
-            if (bin->op != BinaryOperator::Equality && bin->op != BinaryOperator::GreaterThanEqual &&
-                bin->op != BinaryOperator::LessThanEqual) {
-                return false;
-            }
-            if (!bin->left().type->isIntegral() || !bin->right().type->isIntegral()) {
+            const auto* bin = (*comparison)->as_if<slang::ast::BinaryExpression>();
+            if (bin == nullptr || !bin->left().type->isIntegral() || !bin->right().type->isIntegral()) {
                 return false;
             }
             // A comparison of constants holds or does not; one that holds leaves nothing to draw. One that
             // does not, or has an unknown bit, is left to the comparisons of the member.
-            if (const slang::ConstantValue folded = constant_of(*c); folded.isInteger()) {
-                if (folded.integer().hasUnknown() || !folded.isTrue()) {
-                    return false;
-                }
-                continue;
+            if (constant_of(*bin).isInteger()) {
+                return holds_always(*bin);
             }
             const Term bound   = term(bin->right());
             const Term subject = term(bin->left());
@@ -2019,13 +2023,12 @@ private:
                        bin->left().type->isSigned() != is_signed) {
                 return false;
             }
-            if (bin->op == BinaryOperator::Equality) {
-                point = bound.known;
-            } else if (bin->op == BinaryOperator::GreaterThanEqual) {
-                low = bound.known;
-            } else {
-                high = bound.known;
-            }
+            limit = bound.known;
+            return true;
+        };
+        if (!take(member.equality, point) || !take(member.low.comparison, low) || !take(member.high.comparison, high) ||
+            (member.nonEmpty && !holds_always(**member.nonEmpty))) {
+            return false;
         }
         if (!value || (point && (low || high))) {
             return false;
