@@ -43,9 +43,9 @@ pub struct Schedule {
     pub graphs: Vec<Graph>,
     /// Where a schedule starts a new timeline.
     pub dynamic: Vec<Dynamic>,
-    /// Constant delays this long or longer start a timeline too. Set when
-    /// exploration reaches its cap, so that no graph's Δ grows with the
-    /// design's longest delay.
+    /// Constant delays this long or longer start a timeline too, so that no
+    /// graph's Δ grows with the design's longest delay. `None` unless
+    /// exploration reached its cap and needed it.
     pub far: Option<NonZeroU64>,
 }
 
@@ -138,7 +138,9 @@ pub struct State {
 /// Whether a cell holds an event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Presence {
-    /// Depending on values: whether a run reached the site that scheduled it.
+    /// Not known: it depends on values, such as whether a run reached the site
+    /// that scheduled it, or exploration merged states that differ in it
+    /// ([`crate::Settings::cap`]).
     Maybe,
     /// Always.
     Definite,

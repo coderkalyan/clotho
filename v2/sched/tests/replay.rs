@@ -8,7 +8,7 @@
 //! run: every region, constant, zero and dynamic delays, waits on edges,
 //! loops through an event's writer and waiter, spawns of any template, kills
 //! and moves of initial and spawned instances, final procedures and
-//! `$finish`.
+//! `$finish`, under caps that merge states.
 
 mod common;
 
@@ -234,6 +234,7 @@ fn random_designs_replay_through_the_reference() {
         tb.design.validate();
         let settings = Settings {
             settle: 1 + rng.below(3) as u32,
+            cap: rng.pick(&[2, 8, 1 << 16]),
         };
         let schedule = Schedule::new(&tb.design, &Plan::new(&tb.design), &settings);
         replayed(&tb, &schedule);
