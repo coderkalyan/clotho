@@ -13,7 +13,9 @@ use std::fmt::Write as _;
 use std::sync::atomic::Ordering::Relaxed;
 
 use crate::evaluate::evaluate;
-use crate::model::{BinaryOperator, ConstraintId, DistItem, Expr, Kind, Model, ModelBuilder, Node};
+use crate::model::{
+    BinaryOperator, ConstraintId, DistItem, Distribution, Expr, Kind, Model, ModelBuilder, Node,
+};
 use crate::narrow::{Group, Narrowed};
 use crate::random::RandomSource;
 use crate::request::{ModelId, Part, Request, Value};
@@ -345,13 +347,17 @@ pub(crate) fn answer(model: &Model, request: Request) -> Answer {
     Answer::Solutions(solutions)
 }
 
-/// The probability of each solution of a call that has at most one distribution, by
-/// enumeration (18.5.3): the condition, weights and bounds take each of their values
-/// in proportion to the number of solutions with it. Then, under a condition that is
-/// true, an item with a weight above 0 that some such solution matches, in proportion
-/// to its weight, then a value of the expression among those of such solutions, all
-/// equally likely, then a solution with that value, all equally likely. Empty if there
-/// is no solution.
+/// The probability of each solution of a call, by enumeration (18.5.3). The
+/// distributions weigh one after another, one after those whose expressions have a
+/// part in what it reads. For each: what it reads, its condition, weights and bounds,
+/// takes each of its values in proportion to the solutions left with it. Then, under a
+/// condition that is true, an item with a weight above 0 that some such solution
+/// matches, in proportion to its weight, then a value of the expression among those of
+/// such solutions, all equally likely. The solutions left after the last are equally
+/// likely. Empty if there is no solution.
+///
+/// This is not what a call does with distributions that constraints connect where none
+/// reads another: those are met together.
 pub(crate) fn weighted(model: &Model, request: Request) -> Vec<(Vec<u64>, f64)> {
     let Answer::Solutions(solutions) = answer(model, request) else {
         panic!("no constraint is invalid");
@@ -359,44 +365,139 @@ pub(crate) fn weighted(model: &Model, request: Request) -> Vec<(Vec<u64>, f64)> 
     let evaluated: Vec<_> = (solutions.iter())
         .map(|solution| evaluate_all(model, solution))
         .collect();
-    let dist = model.constraints().find_map(|(id, expr)| {
-        let lifts = lifting(model, request, id);
-        let enabled = request.enabled[model.block(id).index()];
-        // A soft one that is left out holds in no solution, a kept one in all.
-        let kept = || {
-            evaluated.first().is_some_and(|r| {
-                r[expr.index()] == Some(1) || lifts.iter().any(|l| r[l.index()] == Some(1))
-            })
-        };
-        let dist = model
-            .dist(id)
-            .filter(|_| enabled && !left_out(model, request, id) && (!model.is_soft(id) || kept()));
-        dist.map(|dist| (dist, lifts))
-    });
-    let Some((dist, lifts)) = dist else {
-        let each = 1.0 / solutions.len() as f64;
-        return solutions.into_iter().map(|s| (s, each)).collect();
+    let mut probabilities = vec![0.0; solutions.len()];
+    let all: Vec<usize> = (0..solutions.len()).collect();
+    let dists = in_reading_order(model, request, evaluated.first());
+    distribute(model, &evaluated, &all, &dists, 1.0, &mut probabilities);
+    (solutions.into_iter().zip(probabilities))
+        .filter(|&(_, probability)| probability > 0.0)
+        .collect()
+}
+
+/// The variables below `exprs`.
+fn variables_under(model: &Model, exprs: impl Iterator<Item = Expr>) -> BTreeSet<usize> {
+    let mut pending: Vec<Expr> = exprs.collect();
+    let mut below = BTreeSet::new();
+    while let Some(expr) = pending.pop() {
+        if below.insert(expr.index()) {
+            pending.extend(model.node(expr).operands());
+        }
+    }
+    below.retain(|&at| matches!(model.nodes()[at].0, Node::Variable(_)));
+    below
+}
+
+/// A distribution with the random conditions under which a `disable soft` covers it,
+/// so that it does not weigh where one is 1.
+type Weighs<'a> = (&'a Distribution, Vec<Expr>);
+
+/// The enabled distributions, each after those whose expressions have a part in what
+/// it reads: a variable of theirs is one that it reads, or constraints connect the
+/// two without the variables of its own expression. A soft one that is left out holds
+/// in no solution, a kept one in all, so in `first` or not.
+fn in_reading_order<'a>(
+    model: &'a Model,
+    request: Request,
+    first: Option<&Vec<Option<u64>>>,
+) -> Vec<Weighs<'a>> {
+    let enabled = |id: ConstraintId| request.enabled[model.block(id).index()];
+    let hard: Vec<BTreeSet<usize>> = model
+        .constraints()
+        .filter(|&(id, _)| enabled(id) && model.dist(id).is_none())
+        .map(|(_, expr)| variables_under(model, std::iter::once(expr)))
+        .collect();
+    let random = |&at: &usize| {
+        let number = variable_number(model, model.expression(at));
+        request.values[number] == Value::Random
     };
-    // The solutions by what the distribution reads of a draw without it.
+    let reads = |(reader, lifts): &Weighs, (other, _): &Weighs| {
+        let own = variables_under(model, std::iter::once(reader.expr));
+        let written = variables_under(model, std::iter::once(other.expr));
+        let inputs = reader.inputs().chain(lifts.iter().copied());
+        let mut read = variables_under(model, inputs);
+        read.retain(random);
+        if !read.is_disjoint(&written) {
+            return true;
+        }
+        read.retain(|at| !own.contains(at));
+        loop {
+            let before = read.len();
+            for set in &hard {
+                let others = || set.iter().filter(|&at| !own.contains(at));
+                if others().any(|at| read.contains(at)) {
+                    read.extend(others());
+                }
+            }
+            if read.len() == before {
+                break;
+            }
+        }
+        read.iter().any(|at| written.contains(at))
+    };
+    let mut left: Vec<Weighs> = model
+        .constraints()
+        .filter(|&(id, _)| enabled(id) && !left_out(model, request, id))
+        .filter_map(|(id, expr)| {
+            let dist = model.dist(id)?;
+            let lifts = lifting(model, request, id);
+            let kept = first.is_some_and(|r| {
+                r[expr.index()] == Some(1) || lifts.iter().any(|l| r[l.index()] == Some(1))
+            });
+            (!model.is_soft(id) || kept).then_some((dist, lifts))
+        })
+        .collect();
+    let mut ordered = Vec::new();
+    while !left.is_empty() {
+        let free = |at: usize| {
+            let others = left.iter().enumerate();
+            let mut others = others.filter(|&(other, _)| other != at);
+            !others.any(|(_, other)| reads(&left[at], other))
+        };
+        let next: Vec<usize> = (0..left.len()).filter(|&at| free(at)).collect();
+        assert!(!next.is_empty(), "distributions that read each other");
+        ordered.extend(next.iter().map(|&at| left[at].clone()));
+        let mut at = 0;
+        left.retain(|_| {
+            at += 1;
+            !next.contains(&(at - 1))
+        });
+    }
+    ordered
+}
+
+/// Adds `mass` to the probabilities of the solutions in `set`, as the distributions
+/// `dists` split it.
+fn distribute(
+    model: &Model,
+    evaluated: &[Vec<Option<u64>>],
+    set: &[usize],
+    dists: &[Weighs],
+    mass: f64,
+    probabilities: &mut [f64],
+) {
+    let Some(((dist, lifts), rest)) = dists.split_first() else {
+        for &number in set {
+            probabilities[number] += mass / set.len() as f64;
+        }
+        return;
+    };
+    // The solutions by what the distribution reads.
     let mut drawn: BTreeMap<Vec<Option<u64>>, Vec<usize>> = BTreeMap::new();
-    for (number, results) in evaluated.iter().enumerate() {
+    for &number in set {
         let inputs = dist.inputs().chain(lifts.iter().copied());
-        let inputs = inputs.map(|expr| results[expr.index()]);
+        let inputs = inputs.map(|expr| evaluated[number][expr.index()]);
         drawn.entry(inputs.collect()).or_default().push(number);
     }
-    let mut probabilities = vec![0.0; solutions.len()];
     for group in drawn.values() {
-        let share = group.len() as f64 / solutions.len() as f64;
+        let share = mass * group.len() as f64 / set.len() as f64;
         let results = &evaluated[group[0]];
         let lifted = lifts.iter().any(|l| results[l.index()] == Some(1));
         if lifted || dist.guard.is_some_and(|g| results[g.index()] == Some(0)) {
-            for &number in group {
-                probabilities[number] += share / group.len() as f64;
-            }
+            distribute(model, evaluated, group, rest, share, probabilities);
             continue;
         }
         let value = |expr: Expr| results[expr.index()].expect("a defined input");
-        let mut within: Vec<(usize, f64)> = Vec::new();
+        let mut within: Vec<(Vec<usize>, f64)> = Vec::new();
         let mut total = 0.0;
         for (item, &matches) in dist.items.iter().zip(&dist.matches) {
             let (weight, range) = match *item {
@@ -426,18 +527,16 @@ pub(crate) fn weighted(model: &Model, request: Request) -> Vec<(Vec<u64>, f64)> 
             });
             let weight = value(weight) as f64 * size;
             total += weight;
-            for numbers in values.values() {
-                let each = weight / values.len() as f64 / numbers.len() as f64;
-                within.extend(numbers.iter().map(|&number| (number, each)));
+            let each = weight / values.len() as f64;
+            within.extend(values.into_values().map(|numbers| (numbers, each)));
+        }
+        for (numbers, part) in within {
+            if part > 0.0 {
+                let mass = share * part / total;
+                distribute(model, evaluated, &numbers, rest, mass, probabilities);
             }
         }
-        for (number, probability) in within {
-            probabilities[number] += share * probability / total;
-        }
     }
-    (solutions.into_iter().zip(probabilities))
-        .filter(|&(_, probability)| probability > 0.0)
-        .collect()
 }
 
 /// The only value of an expression, if its domain has one and it is defined.
