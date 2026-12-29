@@ -2517,6 +2517,8 @@ private:
     static const Expression& unwrap_conversion(const Expression& e);
     static bool              regroups_bits(const ConversionExpression& cv);
     static bool              same_members(const slang::ast::Type& a, const slang::ast::Type& b);
+    static bool              varies_in_size(const slang::ast::Type& t);
+    static bool              copies_elements(const ConversionExpression& cv);
 
     static bool is_struct_lvalue_shape(const Expression& e);
 
@@ -6124,6 +6126,13 @@ private:
                           const StreamOperand&        source,
                           hir::Builder&               b,
                           ir::SourceLoc               l);
+
+    [[nodiscard]] Fits copy_cast_elements(ir::Place                   lv,
+                                          ir::Ref                     ty,
+                                          const ConversionExpression& cv,
+                                          hir::Builder&               b,
+                                          ir::SourceLoc               l,
+                                          WriteWhen                   when);
 
     [[nodiscard]] Fits store_regrouped(ir::Place                   lv,
                                        ir::Ref                     ty,

@@ -156,11 +156,35 @@ void Lowerer::emit_field_defaults(ir::Place lv, const slang::ast::Type& sv_type,
     }
 }
 
+// Whether a value of `t` holds a string, queue or dynamic or associative array, whose number of
+// bits differs from one value to the next.
+bool Lowerer::varies_in_size(const slang::ast::Type& t) {
+    const slang::ast::Type& ct = t.getCanonicalType();
+    if (ct.isString()) {
+        return true;
+    }
+    if (ct.isUnpackedArray()) {
+        return ct.kind != SymbolKind::FixedSizeUnpackedArrayType || varies_in_size(*ct.getArrayElementType());
+    }
+    const auto varies = [](const slang::ast::FieldSymbol* f) { return varies_in_size(f->getType()); };
+    if (ct.isUnpackedStruct()) {
+        return std::ranges::any_of(ct.as<slang::ast::UnpackedStructType>().fields, varies);
+    }
+    if (ct.isUnpackedUnion()) {
+        return std::ranges::any_of(ct.as<slang::ast::UnpackedUnionType>().fields, varies);
+    }
+    return false;
+}
+
 // Whether two types are made of the same members or elements in the same order, so that a cast
 // from one to the other (LRM 6.24.3) changes no member's value.
 bool Lowerer::same_members(const slang::ast::Type& a, const slang::ast::Type& b) {
     if (a.isEquivalent(b)) {
         return true;
+    }
+    // Members of variable size take their bits from one another (LRM 6.24.3).
+    if (varies_in_size(a) || varies_in_size(b)) {
+        return false;
     }
     if (a.isUnpackedStruct() && b.isUnpackedStruct()) {
         const auto& x = a.getCanonicalType().as<slang::ast::UnpackedStructType>().fields;

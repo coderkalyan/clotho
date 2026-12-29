@@ -566,6 +566,21 @@ TEST_CASE("a cast of a queue to a fixed-size array checks its size (LRM 6.24.3)"
     }
 }
 
+// Elements that hold a string are copied, so it is their number that is compared.
+TEST_CASE("a cast of a queue of strings to a fixed-size array checks its element count (LRM 7.6)") {
+    const auto run = [](std::string_view values) {
+        return run_capture_err("module t; typedef string S2 [2]; string q [$] = " + std::string(values) +
+                               "; S2 s; initial begin s = S2'(q); $display(\"%p\", s); end endmodule");
+    };
+    CHECK(run("'{\"ab\", \"cde\"}").out == "'{\"ab\", \"cde\"}\n");
+    for (const std::string_view wrong : { "'{\"abcde\"}", "'{\"a\", \"b\", \"c\"}" }) {
+        CAPTURE(wrong);
+        const Captured c = run(wrong);
+        CHECK(c.out.empty());
+        CHECK(c.err.find("does not have as many elements as its type (LRM 7.6)") != std::string::npos);
+    }
+}
+
 // The stream is held during the wait: words of it, and the bits past them.
 TEST_CASE("an unpack that waits keeps a stream of any length (LRM 9.4.5, 11.4.14.3)") {
     const Captured c = run_capture_err(R"(

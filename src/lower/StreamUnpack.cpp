@@ -328,6 +328,48 @@ void Lowerer::put_cast_operand(const ConversionExpression& cv,
                    l);
 }
 
+// Whether `cv` is a cast of a queue or dynamic array to a fixed-size array of equivalent elements
+// that hold members of variable size. Such a cast is the assignment of the one to the other (LRM
+// 6.24.1, 7.6); where the elements have a fixed number of bits, the bit stream gives the same.
+bool Lowerer::copies_elements(const ConversionExpression& cv) {
+    const slang::ast::Type& to   = cv.type->getCanonicalType();
+    const slang::ast::Type& from = cv.operand().type->getCanonicalType();
+    return to.kind == SymbolKind::FixedSizeUnpackedArrayType &&
+           (from.kind == SymbolKind::QueueType || from.kind == SymbolKind::DynamicArrayType) &&
+           from.getArrayElementType()->isEquivalent(*to.getArrayElementType()) &&
+           varies_in_size(*to.getArrayElementType());
+}
+
+// The cast `cv`, one that copies_elements, assigned to `lv`. Another number of elements than the
+// type of the cast has is a run-time error.
+Lowerer::Fits Lowerer::copy_cast_elements(ir::Place                   lv,
+                                          ir::Ref                     ty,
+                                          const ConversionExpression& cv,
+                                          hir::Builder&               b,
+                                          ir::SourceLoc               l,
+                                          WriteWhen                   when) {
+    const ir::Ref            from_ty = lower_type(*cv.operand().type);
+    const Checked<ir::Place> from    = lower_agg_eq_operand(cv.operand(), b);
+    const uint32_t           n       = ir::types::array_dim(std::get<ir::Type>(module_.pool.get(ty)));
+    const ir::Index          sized   = holds_elements(from.value, n, b, l);
+    fail_stream_if(b.unary(hir::Inst::Tag::Bnot, sized, l),
+                   "the operand of a cast does not have as many elements as its type (LRM 7.6)",
+                   cv.sourceRange,
+                   b,
+                   l);
+    emit_where_fits(from.fits, b, l, [&] {
+        if (when.at == hir::When::Now && when.timing == nullptr) {
+            copy_elements_to_array(lv, ty, from.value, from_ty, b, l);
+            return;
+        }
+        // Built apart, and its copy is what is deferred (LRM 9.4.5).
+        const ir::Place built = make_canonical_agg_temp(ty, b, l);
+        copy_elements_to_array(built, ty, from.value, from_ty, b, l);
+        emit_agg_copy(lv, built, ty, b, l, when);
+    });
+    return from.fits;
+}
+
 // Assigns the value of `cv`, a conversion that regroups_bits, to a variable of its type. Returns
 // the condition under which the operand has a value to convert, and nothing is written elsewhere.
 Lowerer::Fits Lowerer::store_regrouped(ir::Place                   lv,
@@ -339,6 +381,9 @@ Lowerer::Fits Lowerer::store_regrouped(ir::Place                   lv,
     if (cv.operand().kind == ExpressionKind::Streaming) {
         store_stream(lv, ty, *cv.type, cv.operand().as<StreamingConcatenationExpression>(), b, l, when);
         return {};
+    }
+    if (copies_elements(cv)) {
+        return copy_cast_elements(lv, ty, cv, b, l, when);
     }
     const StreamShape   from   = stream_shape(*cv.operand().type);
     const StreamShape   to     = stream_shape(*cv.type);
