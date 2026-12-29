@@ -829,3 +829,67 @@ fn a_soft_distribution_in_a_cycle_is_refused() {
     let solved = solver.solve(request, &mut SplitMix64(1));
     assert!(matches!(solved, Err(SolveError::Unsupported { .. })));
 }
+
+/// A product of two unknowns, which is solved from its value, with a distribution on
+/// a factor or on the product, soft constraints and a `disable soft`.
+fn product_problem(seed: u64) -> (Model, Vec<Value>) {
+    let mut random = SplitMix64(seed);
+    let mut below = move |n: u64| random.next() % n;
+    let mut m = ModelBuilder::new();
+    let [a, b] = [(); 2].map(|()| m.variable(width(5)).expr());
+    let c = m.variable(width(1)).expr();
+    // Without or with room for the whole product.
+    let bits = if below(2) == 0 { 5 } else { 10 };
+    let [wide_a, wide_b] = [a, b].map(|v| m.zero_extend(v, width(bits)));
+    let product = m.multiply(wide_a, wide_b);
+    let values = [8, 12, 16, 24];
+    let wanted = is(&mut m, product, values[below(4) as usize]);
+    let other = is(&mut m, product, values[below(4) as usize]);
+    let either = m.or(wanted, other);
+    require(&mut m, either);
+    match below(3) {
+        0 => dist(&mut m, a, &[(2, 1), (4, 3), (3, 2), (8, 1)], below(2) == 0),
+        1 => dist(
+            &mut m,
+            product,
+            &[(8, 1), (12, 3), (16, 1), (24, 2)],
+            below(2) == 0,
+        ),
+        _ => {}
+    }
+    for _ in 0..1 + below(3) {
+        let expr = match below(3) {
+            0 => m.less(a, b),
+            1 => {
+                let value = constant(&mut m, a, below(9));
+                m.less(a, value)
+            }
+            _ => is(&mut m, b, below(9)),
+        };
+        soft(&mut m, expr);
+    }
+    match below(3) {
+        0 => disable(&mut m, &[[a, b][below(2) as usize]]),
+        1 => disable_if(&mut m, c, &[b]),
+        _ => {}
+    }
+    (m.finish(), vec![Value::Random; 3])
+}
+
+#[test]
+fn products_under_distributions_and_soft_constraints() {
+    let mut unsolvable = 0;
+    for seed in 0..200 {
+        let (model, values) = product_problem(seed);
+        let enabled = vec![true; model.blocks()];
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        let expected = weighted(&model, request);
+        unsolvable += u32::from(expected.is_empty());
+        let draws = (40 * expected.len() as u32).clamp(100, 3000);
+        assert_distribution(&format!("product {seed}"), model, &values, &expected, draws);
+    }
+    assert!(unsolvable < 100, "{unsolvable} without a solution");
+}
