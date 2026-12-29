@@ -4776,7 +4776,7 @@ Ruled by the LRM judges (Inferred).
 
 Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tests: `tests/task_test.cpp` ("copy-out: ...").
 
-## 270. How libcrv draws a `dist` (18.5.3, 18.3)
+## 275. How libcrv draws a `dist` (18.5.3, 18.3)
 
 - A call first chooses an item, in proportion to its weight, among those that some solution matches.
   Then it chooses a value of the expression among those of the item, all equally likely, and then the
