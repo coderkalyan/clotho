@@ -183,20 +183,21 @@ def check_body(path, body):
                 yield f"link to {target!r}, which is not a reference entry"
 
 
-def check_entry(path, keys, check, root):
+def read_entry(path):
+    """(front matter, text) of an entry."""
     parts = path.read_text(encoding="utf-8").split("---\n", 2)
     if len(parts) != 3 or parts[0]:
-        yield "no front matter"
-        return
+        raise ValueError("no front matter")
     try:
         meta = yaml.safe_load(parts[1])
     except yaml.YAMLError as error:
-        yield f"front matter is not YAML: {error}"
-        return
+        raise ValueError(f"front matter is not YAML: {error}") from error
     if not isinstance(meta, dict):
-        yield "front matter is not a mapping"
-        return
+        raise ValueError("front matter is not a mapping")
+    return meta, parts[2]
 
+
+def check_entry(path, meta, body, keys, check, root):
     for key in sorted(set(meta) - keys, key=str):
         yield f"unknown field {key!r}"
     for key in ("title", "summary"):
@@ -206,15 +207,17 @@ def check_entry(path, keys, check, root):
         if key in meta:
             yield from check_paths(key, meta[key], root)
     yield from check(path.stem, meta, root)
-    yield from check_body(path, parts[2])
+    yield from check_body(path, body)
 
 
-def check_codes(root):
+def check_codes(pages, root):
     """Every code the source reports has a page, and the page of any other code says that
-    it is retired, which keeps its number from being used again."""
-    retired = {}
-    for page in sorted((root / "docs" / "errors").glob("[EW]*.md")):
-        retired[page.stem] = "\nstatus: retired\n" in page.read_text(encoding="utf-8")
+    it is retired. No page is missing before the last of its series, so that a number is not
+    free again when its page is deleted."""
+    for series in "EW":
+        numbers = [int(code[1:]) for code in pages if CODE.fullmatch(code) and code[0] == series]
+        for number in sorted(set(range(1, max(numbers, default=0))) - set(numbers)):
+            yield f"docs/errors/{series}{number:04}.md: missing, and a retired code keeps its page"
     used = set()
     for path in sorted((root / "src").rglob("*")):
         if path.suffix not in (".cpp", ".h"):
@@ -223,12 +226,12 @@ def check_codes(root):
             for series, digits in CODE_USE.findall(COMMENT.sub("", line)):
                 code = f"{series}{int(digits):04}"
                 used.add(code)
-                if code not in retired:
+                if code not in pages:
                     yield f"{path.relative_to(root)}:{number}: no docs/errors/{code}.md"
-                elif retired[code]:
+                elif pages[code].get("status") == "retired":
                     yield f"{path.relative_to(root)}:{number}: {code} is retired"
-    for code, gone in retired.items():
-        if not gone and code not in used:
+    for code, meta in pages.items():
+        if meta.get("status") != "retired" and code not in used:
             yield f"docs/errors/{code}.md: no source reports this code, so its status is retired"
 
 
@@ -248,15 +251,14 @@ def stated_reasons(source):
         yield first or second, words.get(a or b, (a or b).lower())
 
 
-def check_reasons(root):
+def check_reasons(pages, root):
     for path in sorted((root / "src").rglob("*")):
         if path.suffix not in (".cpp", ".h"):
             continue
         source = COMMENT.sub("", path.read_text(encoding="utf-8"))
         for number, reason in stated_reasons(source):
             code = f"E{int(number):04}"
-            page = root / "docs" / "errors" / f"{code}.md"
-            if page.is_file() and f"\nreason: {reason}\n" not in page.read_text(encoding="utf-8"):
+            if code in pages and pages[code].get("reason") != reason:
                 yield f"{path.relative_to(root)}: {code} is {reason} here, and its page says otherwise"
 
 
@@ -332,16 +334,25 @@ def main():
     root = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).parents[2]).resolve()
     failures = 0
     entries = 0
+    pages = {name: {} for name in COLLECTIONS}  # front matter by file name
     for name, (keys, check) in COLLECTIONS.items():
         for path in sorted((root / "docs" / name).glob("*.md")):
             if path.name == "README.md":
                 continue
             entries += 1
-            for problem in check_entry(path, keys, check, root):
+            try:
+                meta, body = read_entry(path)
+            except ValueError as error:
+                pages[name][path.stem] = {}
+                problems = [error]
+            else:
+                pages[name][path.stem] = meta
+                problems = check_entry(path, meta, body, keys, check, root)
+            for problem in problems:
                 failures += 1
                 print(f"{path.relative_to(root)}: {problem}")
 
-    for problem in [*check_codes(root), *check_reasons(root)]:
+    for problem in [*check_codes(pages["errors"], root), *check_reasons(pages["errors"], root)]:
         failures += 1
         print(problem)
 
