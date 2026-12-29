@@ -367,6 +367,30 @@ fn an_item_links_what_it_compares() {
     assert_probability(&solutions(&model), 0.9, |v| v[0] == 1);
 }
 
+/// `x dist {[0:n] :/ 1, 3 :/ 1}` leaves `n` as likely as its solutions are.
+#[test]
+fn a_random_bound_is_as_likely_as_its_solutions() {
+    let model = model([2, 2], |m, [x, n]| {
+        let weight = m.constant(width(32), 1);
+        let zero = constant(m, x, 0);
+        let below = m.less_equal(x, n);
+        let three = constant(m, x, 3);
+        let items = [
+            DistItem::Matching {
+                matches: below,
+                weight,
+                bounds: (zero, n),
+                each: false,
+            },
+            item_of(m, x, three, weight),
+        ];
+        let block = m.block();
+        m.dist(block, None, x, &items);
+    });
+    // x takes 0..=n and 3: 2, 3, 4 and 4 values.
+    assert_probability(&solutions(&model), 2.0 / 13.0, |v| v[1] == 0);
+}
+
 #[test]
 fn a_random_condition_and_random_weights_alone() {
     // c -> x dist {0 := 3, 1 := 1}: c == 0 has 4 solutions, c == 1 has 2.

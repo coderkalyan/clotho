@@ -360,21 +360,22 @@ impl Table {
                     items: Vec::new(),
                 };
                 for (number, (item, &matches)) in dist.items.iter().zip(&dist.matches).enumerate() {
-                    let (weight, range) = match *item {
+                    // Bounds say what the item is, whatever its weight is per.
+                    let (weight, size) = match *item {
                         DistItem::Matching {
                             weight,
-                            bounds,
+                            bounds: (low, high),
                             each,
                             ..
-                        } => (weight, each.then_some(bounds)),
-                        DistItem::Default { weight } => (weight, None),
+                        } => {
+                            let (first, last) = (value(low), value(high));
+                            own.inputs.extend([first, last]);
+                            let mask = model.width(low).max_value();
+                            let count = (last.wrapping_sub(first) & mask) as f64 + 1.0;
+                            (weight, if each { count } else { 1.0 })
+                        }
+                        DistItem::Default { weight } => (weight, 1.0),
                     };
-                    let size = range.map_or(1.0, |(low, high)| {
-                        let (low_value, high_value) = (value(low), value(high));
-                        own.inputs.extend([low_value, high_value]);
-                        let mask = model.width(low).max_value();
-                        (high_value.wrapping_sub(low_value) & mask) as f64 + 1.0
-                    });
                     own.inputs.push(value(weight));
                     let weight = value(weight) as f64 * size;
                     if weight > 0.0 && value(matches) == 1 {
