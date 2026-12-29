@@ -4790,8 +4790,9 @@ Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tes
   call takes it from a solution in which only the `dist`s whose expressions have a part in it weigh,
   and weighs with that. So the weights of a `dist` change neither how often its condition holds nor
   how likely its weights are, and a `dist` that another one reads keeps its own.
-- `dist`s that read each other have what they read drawn together, without their weights, which are
-  then not met.
+- A `dist` reads another whose expression has a part in its condition, weights or bounds: a
+  variable of it is one of theirs, or constraints connect the two other than through its own
+  expression. A call with `dist`s that read each other fails as unsupported.
 - An x or z bit in the condition, the expression or any item is an error of the call, also where
   another item matches; random values that would give one are no solution. A `dist` under a
   condition that is false is not read.
@@ -4809,7 +4810,8 @@ Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tes
   combinations, the call ends at its limit of work.
 
 Ruled by the LRM judges (Inferred), but for the last three, which are this implementation's choice,
-and `dist`s that read each other: the judges rule that their weights shall be met where they can.
+and `dist`s that read each other: the judges rule that the class is legal and that their weights
+shall be met where they can, which libcrv does not do yet.
 
 Code: `libcrv/src/dist.rs`, `libcrv/src/linked.rs`, `libcrv/src/settle.rs` (`weighs`),
 `libcrv/src/steps.rs` (`distributed`, `linked`).

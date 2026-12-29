@@ -330,42 +330,45 @@ fn variables_under(model: &Model, exprs: impl Iterator<Item = Expr>) -> BTreeSet
 
 /// The enabled distributions, each after those whose expressions have a part in what
 /// it reads: a variable of theirs is one that it reads, or constraints connect the
-/// two. A soft one that is left out holds in no solution, a kept one in all, so in
-/// `first` or not.
+/// two without the variables of its own expression. A soft one that is left out holds
+/// in no solution, a kept one in all, so in `first` or not.
 fn in_reading_order<'a>(
     model: &'a Model,
     request: Request,
     first: Option<&Vec<Option<u64>>>,
 ) -> Vec<&'a Distribution> {
     let enabled = |id: ConstraintId| request.enabled[model.block(id).index()];
-    let mut connected: Vec<BTreeSet<usize>> = Vec::new();
-    for (id, expr) in model.constraints() {
-        if !enabled(id) || model.dist(id).is_some() {
-            continue;
-        }
-        let mut set = variables_under(model, std::iter::once(expr));
-        connected.retain(|other| {
-            let apart = set.is_disjoint(other);
-            if !apart {
-                set.extend(other);
-            }
-            apart
-        });
-        connected.push(set);
-    }
+    let hard: Vec<BTreeSet<usize>> = model
+        .constraints()
+        .filter(|&(id, _)| enabled(id) && model.dist(id).is_none())
+        .map(|(_, expr)| variables_under(model, std::iter::once(expr)))
+        .collect();
     let random = |&at: &usize| {
         let number = variable_number(model, model.expression(at));
         request.values[number] == Value::Random
     };
     let reads = |reader: &Distribution, other: &Distribution| {
+        let own = variables_under(model, std::iter::once(reader.expr));
+        let written = variables_under(model, std::iter::once(other.expr));
         let mut read = variables_under(model, reader.inputs());
         read.retain(random);
-        for set in &connected {
-            if !read.is_disjoint(set) {
-                read.extend(set);
+        if !read.is_disjoint(&written) {
+            return true;
+        }
+        read.retain(|at| !own.contains(at));
+        loop {
+            let before = read.len();
+            for set in &hard {
+                let others = || set.iter().filter(|&at| !own.contains(at));
+                if others().any(|at| read.contains(at)) {
+                    read.extend(others());
+                }
+            }
+            if read.len() == before {
+                break;
             }
         }
-        !read.is_disjoint(&variables_under(model, std::iter::once(other.expr)))
+        read.iter().any(|at| written.contains(at))
     };
     let mut left: Vec<&Distribution> = model
         .constraints()

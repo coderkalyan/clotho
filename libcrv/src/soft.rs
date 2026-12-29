@@ -22,7 +22,7 @@ use crate::model::{ConstraintId, Expr, Model};
 use crate::prepare::{Component, Prepared, Ready, Scratch};
 use crate::random::{SplitMix64, Uniform};
 use crate::request::Request;
-use crate::settle::Open;
+use crate::settle::{Open, Unsettled};
 use crate::steps::{Drawing, Drawn};
 
 /// What a component with soft constraints comes to: as prepared with those of them
@@ -49,12 +49,17 @@ pub(crate) fn prepare(
     // Where all of them hold together, one test does, and what it prepared is what
     // the call draws.
     let all = selection.test(&candidates);
-    if let Test::Holds(ready) = all {
-        return Prepared::Ready(ready);
+    match all {
+        Test::Holds(ready) => return Prepared::Ready(ready),
+        // An error of the call. No set of the soft constraints has one that all of
+        // them together do not have.
+        Test::Refused(error) => return Prepared::Failed(error),
+        _ => {}
     }
     match selection.test(&[]) {
         Test::Holds(ready) => selection.ready = Some(ready),
         Test::Fails => return Prepared::Unsatisfiable,
+        Test::Refused(error) => return Prepared::Failed(error),
         Test::Undecided => return Prepared::OutOfWork,
     }
     match selection.halve(&candidates, all) {
@@ -69,6 +74,8 @@ enum Test {
     Holds(Box<Ready>),
     /// Proved: there is none.
     Fails,
+    /// The call cannot be drawn with that set.
+    Refused(Unsettled),
     Undecided,
 }
 
@@ -130,8 +137,10 @@ impl Selection<'_> {
             dists: dists.filter(|&id| !left_out(id)).collect(),
         };
         let prepared = Ready::narrow(self.model, self.request, self.component, open, self.scratch);
-        let Prepared::Ready(ready) = prepared else {
-            return Test::Fails;
+        let ready = match prepared {
+            Prepared::Ready(ready) => ready,
+            Prepared::Failed(error) => return Test::Refused(error),
+            _ => return Test::Fails,
         };
         self.request.write_known(&mut self.solution);
         let mut words = SplitMix64(0);

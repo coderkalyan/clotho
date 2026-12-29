@@ -85,6 +85,9 @@ pub enum CrvStatus {
     /// The arguments do not fit the model, or the library failed. The solver can then
     /// only be freed; crv_solver_error says what happened.
     InternalError,
+    /// The call needs distributions that this version does not draw: ones that read
+    /// each other; see crv_builder_dist.
+    Unsupported,
 }
 
 /// The result of crv_solver_solve.
@@ -351,6 +354,11 @@ impl From<Result<Option<&[u64]>, SolveError>> for CrvResult {
                 ..CrvResult::of(CrvStatus::InvalidConstraint)
             },
             Err(SolveError::LimitReached) => CrvResult::of(CrvStatus::LimitReached),
+            Err(SolveError::Unsupported { part, constraint }) => CrvResult {
+                part: part as u32,
+                constraint: constraint.index() as u32,
+                ..CrvResult::of(CrvStatus::Unsupported)
+            },
         }
     }
 }

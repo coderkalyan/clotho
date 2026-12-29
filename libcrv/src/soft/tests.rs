@@ -471,3 +471,42 @@ fn random_problems_have_the_probabilities_of_the_reference() {
     }
     assert!(unsolvable < 300, "{unsolvable} without a solution");
 }
+
+/// Distributions that read each other are refused also where one is soft: it is not
+/// left out for it. With the soft one dropped for a contradiction there is still no
+/// call without the error.
+#[test]
+fn a_soft_distribution_in_a_cycle_is_refused() {
+    let mut m = ModelBuilder::new();
+    let [x, y] = [(); 2].map(|()| m.variable(width(1)).expr());
+    for (expr, other, is_soft) in [(x, y, false), (y, x, true)] {
+        let zero = constant(&mut m, expr, 0);
+        let weight = m.zero_extend(other, width(32));
+        let item = DistItem::Matching {
+            matches: m.equal(expr, zero),
+            weight,
+            bounds: (zero, zero),
+            each: false,
+        };
+        let one = constant(&mut m, expr, 1);
+        let rest = DistItem::Matching {
+            matches: m.equal(expr, one),
+            weight: m.constant(width(32), 1),
+            bounds: (one, one),
+            each: false,
+        };
+        let block = m.block();
+        if is_soft {
+            m.soft_dist(block, None, expr, &[item, rest]);
+        } else {
+            m.dist(block, None, expr, &[item, rest]);
+        }
+    }
+    let request = Request {
+        values: &[Value::Random; 2],
+        enabled: &[true; 2],
+    };
+    let mut solver = One::new(m.finish());
+    let solved = solver.solve(request, &mut SplitMix64(1));
+    assert!(matches!(solved, Err(SolveError::Unsupported { .. })));
+}

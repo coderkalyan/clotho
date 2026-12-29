@@ -315,13 +315,24 @@ impl Ready {
             })
             .collect();
         let (clusters, rest) = dist::separate(model, &dists, &narrowed, states, variables);
+        // The constraints in force that are not distributions; a soft one that is left
+        // out links nothing.
         let hard: Vec<Expr> = (component.constraints.iter())
-            .filter(|&&(id, _)| model.dist(id).is_none())
+            .filter(|&&(id, expr)| {
+                model.dist(id).is_none() && (!model.is_soft(id) || constraints.contains(&expr))
+            })
             .map(|&(_, expr)| expr)
             .collect();
-        let dists = clusters
-            .into_iter()
-            .map(|(ids, own)| Pending::new(model, (&ids, &hard), narrowed.clone(), own, scratch));
+        let mut staged = Vec::with_capacity(clusters.len());
+        for (ids, own) in clusters {
+            match dist::stages(model, &ids, &hard, states) {
+                Ok(stages) => staged.push((ids, own, stages)),
+                Err(constraint) => return Prepared::Failed(Unsettled::Unsupported(constraint)),
+            }
+        }
+        let dists = staged.into_iter().map(|(ids, own, stages)| {
+            Pending::new(model, (&ids, stages), narrowed.clone(), own, scratch)
+        });
         let Some(dists) = dists.collect::<Option<Vec<Pending>>>() else {
             return Prepared::Unsatisfiable;
         };
