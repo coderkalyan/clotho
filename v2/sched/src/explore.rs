@@ -805,19 +805,10 @@ impl Explorer<'_> {
                 .iter()
                 .any(|&p| matches!(p, Pos::Pending(k) if k.cell() == cell))
         };
-        // A node's cell holds only its template's instances; a log, any.
-        let (mut of_template, mut all);
-        let holders: &mut dyn Iterator<Item = usize> =
-            match cell.node.and_then(|n| self.template(n)) {
-                Some(p) => {
-                    of_template = self.slots(abs.forker, p).filter(at);
-                    &mut of_template
-                }
-                None => {
-                    all = (0..abs.tracked.len()).filter(at);
-                    &mut all
-                }
-            };
+        // A node's cell holds only its template's instances; a log, none.
+        let mut holders = self
+            .slots(abs.forker, self.template(cell.node?)?)
+            .filter(at);
         match (holders.next(), holders.next()) {
             (Some(s), None) => Some(s),
             _ => None,
@@ -1032,17 +1023,13 @@ impl Explorer<'_> {
         }
         let entries: Vec<NodeId> = entries.into_iter().collect();
         // The log's events run first, in creation order, which the facts do
-        // not give, and other timelines may run between two of them and
-        // before the walk: what any order leaves. The events stay in the
-        // state, as one may be made pending again in the region the pass runs
-        // in, where nothing tells the two apart.
-        if let Some(log) = &log {
-            to_fixpoint(&mut abs, |abs| {
-                for &n in log {
-                    self.run(abs, n, from, false);
-                }
-                self.interfere(abs, root);
-            });
+        // not give. They are of no process: none leaves an instance waiting or
+        // a source started, so none adds to what another does, or to what other timelines may do
+        // in between: each once, in any order, is what every order leaves. The
+        // events stay in the state, as one may be made pending again in the
+        // region the pass runs in, where nothing tells the two apart.
+        for &n in log.iter().flatten() {
+            self.run(&mut abs, n, from, false);
         }
         let mut waiting: BTreeSet<ControlId> = abs.spawned_wait.clone();
         for positions in &abs.tracked {

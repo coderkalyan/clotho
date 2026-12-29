@@ -132,7 +132,9 @@ fn declare_more(
         }
         2 => {
             let delay = NonZeroU64::new(1 + rng.below(3)).expect("positive");
-            let site = (next, Region::Active, Delay::Const(delay));
+            let p = tb.design.nodes[at].process.expect("a process segment");
+            let region = tb.design.process_regions[p.0 as usize];
+            let site = (next, region, Delay::Const(delay));
             tb.design.nodes[at].may_schedule.push(site);
         }
         3 => {
@@ -243,11 +245,9 @@ fn design(rng: &mut Rng) -> Tb {
             let exit = match rng.below(5) {
                 0 | 1 => Exit::Wait(control(rng, &mut tb, &events, next)),
                 2 | 3 => {
-                    // `#d`, `#0` into the inactive region, a zero-delay
-                    // continuation in the same region, or one in a nonblocking
-                    // assignment region.
-                    let nba = [Region::Nba, Region::ReNba];
-                    let (delay, into) = match rng.below(4) {
+                    // `#d`, `#0` into the inactive region, or a zero-delay
+                    // continuation in the same region.
+                    let (delay, into) = match rng.below(3) {
                         0 => (1 + rng.below(3), region),
                         1 => (
                             0,
@@ -257,8 +257,7 @@ fn design(rng: &mut Rng) -> Tb {
                                 Region::ReInactive
                             },
                         ),
-                        2 => (0, region),
-                        _ => (rng.below(3), rng.pick(&nba)),
+                        _ => (0, region),
                     };
                     if rng.below(3) == 0 {
                         dynamic.push(next);

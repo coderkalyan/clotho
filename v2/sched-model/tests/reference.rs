@@ -1437,3 +1437,44 @@ fn a_final_procedure_that_spawns_is_malformed() {
     tb.design.finals.push(f);
     tb.run(&mut Fifo);
 }
+
+/// A process resumes in its own region or, from `#0`, in the inactive region
+/// of its set (4.4.2.2, 4.4.2.3, 4.4.2.6, 4.4.2.7). No other region holds a
+/// process.
+#[test]
+fn a_process_continues_only_in_its_region_or_its_inactive_one() {
+    use Region::*;
+    let all = [
+        Preponed,
+        PreActive,
+        Active,
+        Inactive,
+        PreNba,
+        Nba,
+        PostNba,
+        PreObserved,
+        Observed,
+        PostObserved,
+        Reactive,
+        ReInactive,
+        PreReNba,
+        ReNba,
+        PostReNba,
+        PrePostponed,
+        Postponed,
+    ];
+    for (home, inactive) in [(Active, Inactive), (Reactive, ReInactive)] {
+        for region in all {
+            let mut tb = Tb::default();
+            let [p0, p1] = tb.segments(home);
+            tb.def(p0, &[Sched(p1, 1, region, None)], Exit::Yield);
+            tb.def(p1, &[], Exit::End);
+            let valid = std::panic::catch_unwind(|| tb.design.validate()).is_ok();
+            assert_eq!(
+                valid,
+                region == home || region == inactive,
+                "{home:?} {region:?}"
+            );
+        }
+    }
+}
