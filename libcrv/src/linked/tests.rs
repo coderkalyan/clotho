@@ -146,3 +146,50 @@ fn the_weights_are_met_exactly_where_maximum_flow_meets_them() {
     }
     assert!(counts.iter().all(|&count| count > 500), "{counts:?}");
 }
+
+/// The table over `edges` for the weights of each value, which all have to be met.
+fn fitted(edges: &[[u64; 2]], weights: [&[u32]; 2]) -> Vec<f64> {
+    let tuples: Vec<Tuple> = edges
+        .iter()
+        .map(|&values| Tuple {
+            values: smallvec![values[0], values[1]],
+            items: values
+                .iter()
+                .map(|&value| smallvec![value as usize])
+                .collect(),
+        })
+        .collect();
+    let weights = weights.map(|side| side.iter().copied().map(f64::from).collect::<Vec<f64>>());
+    match table(&tuples, &weights) {
+        Table::Fitted(found) => found,
+        _ => panic!("no table"),
+    }
+}
+
+fn assert_table(found: &[f64], expected: &[f64]) {
+    for (found, expected) in found.iter().zip(expected) {
+        assert!(
+            (found - expected).abs() <= 1e-5 * expected,
+            "{found} for {expected}"
+        );
+    }
+    assert_eq!(found.len(), expected.len());
+}
+
+/// (2, 0) has to get nothing, which scaling comes to too slowly while it is left in.
+/// Among the four that are free, an even start stays even.
+#[test]
+fn an_even_table_leaves_out_what_has_to_get_nothing() {
+    let edges = [[0, 0], [0, 1], [1, 0], [1, 1], [2, 0], [2, 2]];
+    let found = fitted(&edges, [&[1, 2, 1], &[1, 2, 1]]);
+    let expected = [1.0 / 12.0, 1.0 / 6.0, 1.0 / 6.0, 1.0 / 3.0, 0.0, 0.25];
+    assert_table(&found, &expected);
+}
+
+/// (0, 1) is to get 1 in 200000, which scaling does not come to in its rounds, so the
+/// table of the linear program is taken.
+#[test]
+fn what_scaling_cannot_reach_comes_from_the_linear_program() {
+    let found = fitted(&[[0, 0], [0, 1], [1, 1]], [&[1, 1], &[99_999, 100_001]]);
+    assert_table(&found, &[0.499995, 0.000005, 0.5]);
+}

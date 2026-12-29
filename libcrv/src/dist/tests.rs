@@ -596,30 +596,20 @@ fn connected_distributions_all_have_their_weights() {
     connected("even", &[[1, 1]; 3], parity, quarters);
 }
 
-/// `x <= y` with `x = 0, y = 1` to have 1 in 2000, which a fit comes to too slowly:
-/// the weights are still met. Off them by less than the arithmetic tells apart, the
-/// call reaches its limit and takes no other distribution.
+/// `x <= y` with `y = 0` to be a little more likely than `x = 0`, by less than the
+/// arithmetic tells apart: the call reaches its limit and takes no other distribution.
 #[test]
-fn weights_that_a_fit_is_slow_to_meet() {
-    let ordered = |x: &mut [Expr; 2], m: &mut ModelBuilder, weights: [u64; 2]| {
-        let below = m.less_equal(x[0], x[1]);
-        require(m, below);
-        dist(m, x[0]).value(0, 1).value(1, 1).require();
-        dist(m, x[1])
-            .value(0, weights[0])
-            .value(1, weights[1])
-            .require();
-    };
+fn weights_that_are_off_by_rounding_reach_the_limit() {
     let mut m = ModelBuilder::new();
-    let mut x = [(); 2].map(|()| m.variable(width(1)).expr());
-    ordered(&mut x, &mut m, [999, 1001]);
-    let expected = table(&[(&[0, 0], 0.4995), (&[0, 1], 0.0005), (&[1, 1], 0.5)]);
+    let x = [(); 2].map(|()| m.variable(width(1)).expr());
+    let below = m.less_equal(x[0], x[1]);
+    require(&mut m, below);
+    dist(&mut m, x[0]).value(0, 1).value(1, 1).require();
+    dist(&mut m, x[1])
+        .value(0, 2_000_000_001)
+        .value(1, 2_000_000_000)
+        .require();
     let values = [Value::Random; 2];
-    assert_distribution("slow", m.finish(), &values, &expected, 100_000);
-
-    let mut m = ModelBuilder::new();
-    let mut x = [(); 2].map(|()| m.variable(width(1)).expr());
-    ordered(&mut x, &mut m, [2_000_000_001, 2_000_000_000]);
     assert_eq!(solved(m.finish(), &values, 10), (0, 10));
 }
 
