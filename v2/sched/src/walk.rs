@@ -5,8 +5,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The walk of one pass: every node that can run in it, in an order where
-//! only a loop's members can make an earlier item pending, so the region is
-//! empty when the walk ends unless a loop left an event.
+//! only a loop's members can make an earlier item pending, and a loop runs
+//! until it settles, so the region is empty when the walk ends.
 //!
 //! A pass runs the events pending at its start, and whatever those make
 //! pending in the same region of the same slot of the same timeline: a wake
@@ -81,7 +81,6 @@ pub(crate) fn build(
     design: &Design,
     plan: &Plan,
     start: &Start<'_>,
-    settle: u32,
     cell: &mut dyn FnMut(Cell) -> CellId,
     walks: &mut Vec<Walk>,
 ) -> WalkId {
@@ -155,7 +154,6 @@ pub(crate) fn build(
     let mut b = Builder {
         plan,
         region,
-        settle,
         members: &members,
         children: &children,
         cell,
@@ -176,7 +174,6 @@ pub(crate) fn build(
 struct Builder<'a, 'c> {
     plan: &'a Plan,
     region: Region,
-    settle: u32,
     members: &'a BTreeMap<u32, Vec<NodeId>>,
     children: &'a BTreeMap<Option<u32>, Vec<u32>>,
     cell: &'c mut dyn FnMut(Cell) -> CellId,
@@ -214,10 +211,7 @@ impl Builder<'_, '_> {
             let runs: Walk = cells.iter().map(|&cell| Item::Run(cell)).collect();
             if self.plan.components[c as usize].cyclic {
                 let walk = self.push(runs);
-                out.push(Item::Loop {
-                    walk,
-                    settle: self.settle,
-                });
+                out.push(Item::Loop(walk));
             } else {
                 out.extend(runs);
             }
@@ -336,8 +330,7 @@ mod tests {
         for item in &walks[w.0 as usize] {
             match *item {
                 Item::Run(c) | Item::Log(c) => out.push(c),
-                Item::Loop { walk, settle } => {
-                    assert!(settle >= 1);
+                Item::Loop(walk) => {
                     let before = out.len();
                     flatten(walks, walk, out, loops);
                     loops.push(out[before..].to_vec());
@@ -394,7 +387,7 @@ mod tests {
                 log: None,
                 waiting: &|k| waiting[k.0 as usize],
             };
-            let built = build(&d, &plan, &start, 2, &mut cell, &mut walks);
+            let built = build(&d, &plan, &start, &mut cell, &mut walks);
             let mut flat = Vec::new();
             let mut loops = Vec::new();
             flatten(&walks, built, &mut flat, &mut loops);

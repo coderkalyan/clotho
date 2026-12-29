@@ -315,7 +315,6 @@ fn try_designs(make: fn(&mut Rng) -> Design) {
         let design = make(&mut rng);
         design.validate();
         let settings = Settings {
-            settle: 1 + rng.below(3) as u32,
             cap: rng.pick(&[1, 2, 4, 8, 30, 300, 300]),
             sources: rng.pick(&[0, 1, 2, 64, 64]),
         };

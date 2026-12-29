@@ -59,9 +59,6 @@ use crate::walk::{self, Start};
 /// Settings for [`Schedule::new`].
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
-    /// How many times a loop of nodes repeats in one wave of its pass, at
-    /// least 1.
-    pub settle: u32,
     /// States per graph, at least 1. A design whose every graph stays below
     /// it is explored exactly. Otherwise its longest constant delays start a
     /// timeline of their own, as a `Dynamic` delay may: one more at a time,
@@ -87,17 +84,13 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// The default for [`Settings::sources`] with `settle` and `cap`: enough
-    /// for the forks of a testbench, and a bound where sites multiply, as each
-    /// takes a source for each source of the instance that runs it. A state
-    /// holds a position for each, so exploring takes memory in proportion to
-    /// the states times the sources.
-    pub const fn new(settle: u32, cap: usize) -> Self {
-        Self {
-            settle,
-            cap,
-            sources: 4096,
-        }
+    /// The default for [`Settings::sources`] with `cap`: enough for the forks
+    /// of a testbench, and a bound where sites multiply, as each takes a source
+    /// for each source of the instance that runs it. A state holds a position
+    /// for each, so exploring takes memory in proportion to the states times
+    /// the sources.
+    pub const fn new(cap: usize) -> Self {
+        Self { cap, sources: 4096 }
     }
 }
 
@@ -308,7 +301,6 @@ impl Building {
 struct Explorer<'a> {
     design: &'a Design,
     plan: &'a Plan,
-    settle: u32,
     cap: usize,
     /// Constant delays this long or longer start a timeline.
     far: Option<NonZeroU64>,
@@ -334,9 +326,8 @@ impl Schedule {
     ///
     /// # Panics
     ///
-    /// If `settings.settle` or `settings.cap` is 0.
+    /// If `settings.cap` is 0.
     pub fn new(design: &Design, plan: &Plan, settings: &Settings) -> Self {
-        assert!(settings.settle >= 1, "a loop runs at least once");
         assert!(settings.cap >= 1, "a graph holds a state");
         // Precisely first; without sources and tests that fix where an
         // instance is if that reaches the cap, unless it used neither.
@@ -426,7 +417,6 @@ impl<'a> Explorer<'a> {
         let mut x = Explorer {
             design,
             plan,
-            settle: settings.settle,
             cap: settings.cap,
             far,
             sources,
@@ -1024,10 +1014,11 @@ impl Explorer<'_> {
         let entries: Vec<NodeId> = entries.into_iter().collect();
         // The log's events run first, in creation order, which the facts do
         // not give. They are of no process: none leaves an instance waiting or
-        // a source started, so none adds to what another does, or to what other timelines may do
-        // in between: each once, in any order, is what every order leaves. The
-        // events stay in the state, as one may be made pending again in the
-        // region the pass runs in, where nothing tells the two apart.
+        // a source started, so none adds to what another does, or to what other
+        // timelines may do in between: each once, in any order, is what every
+        // order leaves. The events stay in the state, as one may be made
+        // pending again in the region the pass runs in, where nothing tells the
+        // two apart.
         for &n in log.iter().flatten() {
             self.run(&mut abs, n, from, false);
         }
@@ -1052,9 +1043,10 @@ impl Explorer<'_> {
                 *before = after.clone();
             }
         }
-        // Then joined with where the pass began, and repeated until nothing
-        // grows. More waves need that, and it takes a process through all the
-        // waits one event may end, in sequence, without a state for each.
+        // That is all one pass does. Joined with where the pass began, and
+        // repeated until nothing grows, it is what any number of such passes
+        // does: one state takes a process through all the waits one event may
+        // end, in sequence, where each would have a state of its own.
         abs.join(&next);
         to_fixpoint(&mut abs, |abs| self.transfer(g, walk, abs, from));
         // The pass empties its region; what it scheduled into `from` again
@@ -1092,7 +1084,7 @@ impl Explorer<'_> {
         if let Some(&w) = self.graphs[g.0 as usize].walk_memo.get(&key) {
             return w;
         }
-        let (design, plan, settle) = (self.design, self.plan, self.settle);
+        let (design, plan) = (self.design, self.plan);
         let b = &mut self.graphs[g.0 as usize];
         let waits = &key.3;
         let start = Start {
@@ -1107,15 +1099,16 @@ impl Explorer<'_> {
                 CellId(b.cells.len() as u32 - 1)
             })
         };
-        let walk = walk::build(design, plan, &start, settle, &mut cell, &mut b.walks);
+        let walk = walk::build(design, plan, &start, &mut cell, &mut b.walks);
         b.walk_memo.insert(key, walk);
         walk
     }
 
-    /// The effects of a wave of walk `w` on `abs`: its items in order, each
-    /// run as code of `from`. Nothing makes an item's cell hold an event again
-    /// once it ran, but for a loop's, so what the state says when an item
-    /// starts is what may be so when it runs. The log's events have run.
+    /// The effects of walk `w` on `abs`: its items in order, each run as code
+    /// of `from`. Nothing makes an item's cell hold an event again once the
+    /// item ended, so what the state says when an item starts is what may be so
+    /// when it runs, and what a run waits for only a later item ends. The log's
+    /// events have run.
     fn transfer(&self, g: GraphId, w: WalkId, abs: &mut Abs, from: Region) {
         let b = &self.graphs[g.0 as usize];
         let node = |c: CellId| b.cells[c.0 as usize].node.expect("a node's cell");
@@ -1128,13 +1121,13 @@ impl Explorer<'_> {
                     self.empty(abs, n, from);
                 }
                 // The first time in order, then as often as anything changes.
-                // Its events stay in the state: it may leave any.
-                Item::Loop { walk, .. } => {
+                // A member's events stay in the state until the loop settles.
+                Item::Loop(walk) => {
                     let members: Vec<NodeId> = b.walks[walk.0 as usize]
                         .iter()
                         .map(|item| match *item {
                             Item::Run(c) => node(c),
-                            Item::Log(_) | Item::Loop { .. } => {
+                            Item::Log(_) | Item::Loop(_) => {
                                 unreachable!("a loop's items run nodes")
                             }
                         })
@@ -1146,6 +1139,9 @@ impl Explorer<'_> {
                         .iter()
                         .fold(false, |grew, &n| self.run(abs, n, from, false) | grew)
                     {
+                    }
+                    for &n in &members {
+                        self.empty(abs, n, from);
                     }
                 }
             }
