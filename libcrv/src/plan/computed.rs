@@ -12,6 +12,9 @@
 //! try draws its value from its set and computes the variable from that. This is for
 //! a product that is bounded where the factor's set cannot be: `v * 12 < 1200` has
 //! more values of `v` apart than a set holds ranges.
+//!
+//! Of two factors that are both not known, `a * b == 64`, one is drawn and the other
+//! computed from it, with the bits that [the drawn one can lose](factor_bits).
 
 use std::cmp::Reverse;
 
@@ -19,7 +22,7 @@ use smallvec::SmallVec;
 
 use crate::model::{Expr, Model, Node};
 use crate::narrow::Narrowed;
-use crate::rules::{is_invertible, lost_values};
+use crate::rules::{factor_bits, is_invertible, lost_values};
 use crate::set::Set;
 
 /// What has to have a value before an item of a plan can get its own, as positions of
@@ -117,9 +120,14 @@ pub(super) fn choose(
             let node = model.node(expr);
             let operand = |operand: Expr| (model.width(operand), value_of(operand));
             for (position, followed) in node.operands().enumerate() {
-                if !is_invertible(node, position, value_of(expr), operand)
-                    || narrowed.decided(followed).is_some()
-                {
+                let invertible = is_invertible(node, position, value_of(expr), operand);
+                let factor = (!invertible)
+                    .then(|| {
+                        let results = &narrowed.domain(expr).values;
+                        factor_bits(node, results, model.width(expr))
+                    })
+                    .flatten();
+                if !invertible && factor.is_none() || narrowed.decided(followed).is_some() {
                     continue;
                 }
                 let at = item(followed);
@@ -131,7 +139,7 @@ pub(super) fn choose(
                 }
                 walked += 1;
                 let values = &narrowed.domain(followed).values;
-                let lost = lost_values(node, position, operand, values);
+                let lost = factor.or_else(|| lost_values(node, position, operand, values));
                 let above = previous.map_or(from, |link: usize| links[link].draws);
                 let draws = above.saturating_mul(lost.as_ref().map_or(1, Set::count));
                 if draws > most {
