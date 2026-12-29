@@ -57,7 +57,8 @@ pub(super) struct Builder<'a> {
     claimed: Vec<bool>,
     /// The items whose value every try of the direct steps gives as required.
     sure: Vec<bool>,
-    /// The work of building what no step holds: graphs whose steps are not taken.
+    /// The work of building what no step holds: graphs whose steps are not taken, and
+    /// the walks that choose the computations.
     built: u64,
     /// Each direct step with the items it writes.
     direct: Vec<(Vec<usize>, Step)>,
@@ -329,16 +330,26 @@ impl<'a> Builder<'a> {
         let members = paths.iter().flat_map(|path| &path.items);
         members.for_each(|&(at, _)| marks[at].1 = true);
 
-        let starts: Vec<Expr> = self
-            .group
-            .unsettled
-            .iter()
-            .copied()
-            .filter(|&expr| {
-                self.listed.binary_search(&expr.index()).is_err()
-                    && self.narrowed.decided(expr).flatten().is_some()
-            })
-            .collect();
+        let decided = self.group.unsettled.iter().copied().filter(|&expr| {
+            self.listed.binary_search(&expr.index()).is_err()
+                && self.narrowed.decided(expr).flatten().is_some()
+        });
+        let drawable = self.group.evaluated.iter().copied().filter(|&expr| {
+            let scaled = matches!(
+                self.model.node(expr),
+                Node::Binary {
+                    operator: BinaryOperator::Multiply | BinaryOperator::ShiftLeft,
+                    ..
+                }
+            );
+            // A try draws a drawn node as a defined value, so one that can be
+            // undefined is not drawn: a requirement below it can leave it few values
+            // and say nothing of its other operands.
+            scaled
+                && self.narrowed.decided(expr).is_none()
+                && !self.narrowed.domain(expr).may_be_undefined
+        });
+        let starts: Vec<Expr> = decided.chain(drawable).collect();
         // The bit length of the number of values of a variable.
         let length = |count: u128| u128::BITS - count.saturating_sub(1).leading_zeros();
         // Being in a path counts between variables of one length only, so without
@@ -371,17 +382,29 @@ impl<'a> Builder<'a> {
                 distinct,
                 draws,
             );
-            // With as many draws as the variable has values, drawing it is better.
+            // Draws have to save at least half of the variable's values: splitting
+            // halves a computed variable last, which a smaller gain does not make up
+            // for.
             (!self.claimed[at] && (draws == 1 || lossy && gain > 1)).then_some(rank)
         };
-        let computations = computed::choose(
+        // So no path with more draws than this is chosen.
+        let free = self.choices.iter().zip(&self.claimed);
+        let most = free
+            .filter_map(|(parts, &claimed)| parts.as_ref().filter(|_| lossy && !claimed))
+            .map(|parts| count_of(parts) / 2)
+            .max()
+            .unwrap_or(0)
+            .max(1);
+        let (computations, walked) = computed::choose(
             self.model,
             self.narrowed,
             &self.items,
             &starts,
+            most,
             rank,
             &mut self.needs,
         );
+        self.built += walked;
         let reordered = inside & outside != 0 || drawn.get() && !paths.is_empty();
         (computations, reordered)
     }
@@ -606,6 +629,19 @@ impl<'a> Builder<'a> {
         // A step runs as soon as what it needs is there, so that a failed check
         // spares as much as possible; the next variable is drawn only when no other
         // step can run.
+        // A node that a computation starts from without a value is drawn like a
+        // variable.
+        for computation in computations.iter().flatten() {
+            if computation.value.is_none() {
+                let from = computation.path[0].0;
+                let at = self.item(from).expect("an evaluated node");
+                let domain = self.narrowed.domain(from);
+                // A try would lose the solutions in which the node is undefined,
+                // and only nodes that have to be defined are started from.
+                assert!(!domain.may_be_undefined, "a drawn node is defined");
+                self.choices[at] = Some(parts(&domain.values, None));
+            }
+        }
         let mut users = vec![Needs::new(); self.items.len()];
         let mut waiting = Vec::with_capacity(self.items.len());
         let mut ready = VecDeque::new();

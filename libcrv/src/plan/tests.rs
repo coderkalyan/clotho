@@ -561,6 +561,118 @@ fn scaled(m: &mut ModelBuilder, x: Expr, factor: u64, shift: u64) -> Expr {
     m.shift_left(product, shift)
 }
 
+/// A product that is bounded where its factor's set cannot say so: the try draws the
+/// product and computes the factor from it, so `U` counts the product's values and
+/// those of the lost bits, not the factor's. At 8 bits `v * 12 < 200` leaves more
+/// values of `v` apart than a set holds ranges.
+#[test]
+fn a_variable_is_computed_from_a_drawn_product() {
+    // `v * 3 < 100`: every product has one `v`.
+    let odd = check_computed(8, 1, |m, x| {
+        let value = scaled(m, x[0], 3, 0);
+        let hundred = number(m, x[0], 100);
+        vec![m.less(value, hundred)]
+    });
+    assert_eq!(odd, (1, 100));
+    // `v * 12 < 100`: 25 multiples of 4, each with four `v`.
+    let even = check_computed(8, 1, |m, x| {
+        let value = scaled(m, x[0], 12, 0);
+        let bound = number(m, x[0], 100);
+        vec![m.less(value, bound)]
+    });
+    assert_eq!(even, (1, 100));
+    // `v * 12 < 200` leaves 200 draws of 256, which saves too little.
+    let little = check_computed(8, 1, |m, x| {
+        let value = scaled(m, x[0], 12, 0);
+        let bound = number(m, x[0], 200);
+        vec![m.less(value, bound)]
+    });
+    assert_eq!(little, (0, 256));
+    // Above the product, a sum that not every drawn product leaves in bounds.
+    let under_a_sum = check_computed(8, 1, |m, x| {
+        let value = scaled(m, x[0], 12, 0);
+        let five = number(m, x[0], 5);
+        let sum = m.add(value, five);
+        let bound = number(m, x[0], 100);
+        vec![m.less(sum, bound)]
+    });
+    assert_eq!(under_a_sum.0, 1);
+    // Below it, another operand, which is drawn: `(u + v) * 3 < 20`.
+    let below = check_computed(6, 2, |m, x| {
+        let sum = m.add(x[0], x[1]);
+        let value = scaled(m, sum, 3, 0);
+        let twenty = number(m, x[0], 20);
+        vec![m.less(value, twenty)]
+    });
+    assert_eq!(below, (1, 20 * 64));
+    // Two products of one variable: one gives it, the other is only checked.
+    let two = check_computed(8, 1, |m, x| {
+        let (first, second) = (scaled(m, x[0], 3, 0), scaled(m, x[0], 5, 0));
+        let hundred = number(m, x[0], 100);
+        vec![m.less(first, hundred), m.less(second, hundred)]
+    });
+    assert_eq!(two, (1, 100));
+    // Drawn values that no `v` gives: of the 100 below the bound, `sext(v) * 3` is
+    // each third one.
+    let not_all_given = check_computed(8, 1, |m, x| {
+        let wide = m.sign_extend(x[0], Width::new(16).unwrap());
+        let value = scaled(m, wide, 3, 0);
+        let hundred = number(m, wide, 100);
+        vec![m.less(value, hundred)]
+    });
+    assert_eq!(not_all_given, (1, 100));
+    // A draw that the other computations leave no room for: `u` comes from `v`, so
+    // `v` cannot come from `u` and a drawn `(u + v) * 3`. The product is then
+    // evaluated after all, and only its check holds the bound.
+    let refused = check_computed(8, 2, |m, x| {
+        let five = scaled(m, x[1], 5, 0);
+        let one = number(m, x[0], 1);
+        let from = m.add(five, one);
+        let sum = m.add(x[0], x[1]);
+        let value = scaled(m, sum, 3, 0);
+        let hundred = number(m, x[0], 100);
+        vec![m.equal(x[0], from), m.less(value, hundred)]
+    });
+    assert_eq!(refused, (1, 256));
+    // Beside an equality that needs the drawn product and does not lead to `v`,
+    // `w == (v * 3) & 127`: `w` is computed from it, and `v` from its draw.
+    let beside_an_equality = check_computed(8, 2, |m, x| {
+        let value = scaled(m, x[0], 3, 0);
+        let low = number(m, x[0], 127);
+        let low = m.and(value, low);
+        let bound = number(m, x[0], 100);
+        vec![m.less(value, bound), m.equal(x[1], low)]
+    });
+    assert_eq!(beside_an_equality, (2, 100));
+}
+
+/// `h = (h + x[i]) * K`, as a hash has it, `h == 1000` at the end. Each product is a
+/// start for computations, whose walk stops once its draws reach half the values of
+/// every variable, so that the walks grow with the rounds and not with their square.
+#[test]
+fn a_long_chain_of_products_is_walked_once() {
+    let cost = |rounds: usize, factor: u64| {
+        let mut m = ModelBuilder::new();
+        let word = Width::new(32).unwrap();
+        let byte = Width::new(8).unwrap();
+        let mut hash = m.variable(word).expr();
+        let factor = m.constant(word, factor);
+        for _ in 0..rounds {
+            let next = m.variable(byte).expr();
+            let next = m.zero_extend(next, word);
+            let sum = m.add(hash, next);
+            hash = m.multiply(sum, factor);
+        }
+        let thousand = m.constant(word, 1000);
+        let last = m.equal(hash, thousand);
+        plan_of_one(m, vec![last]).building_cost()
+    };
+    for factor in [16_777_619, 12] {
+        let (short, long) = (cost(50, factor), cost(400, factor));
+        assert!(long <= 10 * short.max(50), "{factor}: {short}, {long}");
+    }
+}
+
 /// `x0 < x1 < x2 < x3` with `x2 << 1 == x0 * x1`: computing `x2` would take it out
 /// of the chain, which leaves `U` larger than drawing all of it.
 #[test]
@@ -2364,5 +2476,58 @@ fn a_chain_of_64_bits_chooses_among_more_than_2_to_the_64() {
         let among = (0..count as u128).map(|number| (1 << 64) + number);
         assert!(choose.0.into_iter().eq(among), "{count}");
         assert!(plan.values(&buffer).eq(vec![u64::MAX; count]));
+    }
+}
+
+/// Bounded products and shifts over a sum and a quotient, under a condition that lets
+/// the quotient be undefined: a node above it can have few values and still not have
+/// to be defined, so that it cannot be drawn.
+#[test]
+fn drawn_nodes_beside_divisions_are_exact() {
+    for seed in 0..300 {
+        let mut random = crate::random::SplitMix64(seed);
+        let mut below = move |n: u64| random.below(n);
+        let mut m = ModelBuilder::new();
+        let word = Width::new(4).unwrap();
+        let [v, u, x, y] = [(); 4].map(|()| m.variable(word).expr());
+        let c = m.variable(Width::BOOLEAN).expr();
+        let sum = m.add(v, u);
+        let quotient = m.divide_unsigned(x, y);
+        let mut mixed = match below(3) {
+            0 => m.add(sum, quotient),
+            1 => m.multiply(sum, quotient),
+            _ => {
+                let three = number(&mut m, v, 3);
+                let scaled = m.multiply(sum, three);
+                m.add(scaled, quotient)
+            }
+        };
+        if below(2) == 0 {
+            let one = number(&mut m, v, 1);
+            mixed = m.shift_left(mixed, one);
+        }
+        let mut constraints = Vec::new();
+        for (expr, lowest, spread) in [(sum, below(2), 4), (x, below(4), 3), (y, 0, 3)] {
+            let range = lowest..=lowest + below(spread);
+            constraints.push(m.inside(expr, std::slice::from_ref(&range)));
+        }
+        let bound = number(&mut m, v, 1 + below(10));
+        let small = m.less(mixed, bound);
+        constraints.push(m.logical_or(c, small));
+        for &constraint in &constraints {
+            require(&mut m, constraint);
+        }
+        let model = m.finish();
+        let values = vec![Value::Random; 5];
+        let request = Request {
+            values: &values,
+            enabled: &vec![true; constraints.len()],
+        };
+        let Some(narrowed) = narrow(&model, request) else {
+            continue;
+        };
+        for group in narrowed.groups(&model) {
+            check_group(&model, &narrowed, &group, &format!("seed {seed}"));
+        }
     }
 }

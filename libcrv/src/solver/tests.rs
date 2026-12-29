@@ -1605,3 +1605,127 @@ fn many_sets_of_many_ranges_leave_work_for_the_draws() {
         assert!(drawn.is_some(), "call {call}");
     }
 }
+
+/// Bounds on a product at 32 bits, which leave the factor more values apart than a
+/// set holds ranges: every call is solved, and the solutions are equally likely.
+/// `v * 3 < 300` has 300 and `v * 12 < 192` has 192, four for each product.
+/// `v * 12 + 5 < 197` has four more, those where the sum wraps to 1.
+#[test]
+fn bounded_products_are_solved_evenly_at_32_bits() {
+    for (factor, added, below, solutions) in
+        [(3, 0, 300, 300), (12, 0, 192, 192), (12, 5, 197, 196)]
+    {
+        let word = width(32);
+        let mut m = ModelBuilder::new();
+        let v = m.variable(word).expr();
+        let factor_of = m.constant(word, factor);
+        let product = m.multiply(v, factor_of);
+        let added_to = m.constant(word, added);
+        let sum = m.add(product, added_to);
+        let bound = m.constant(word, below);
+        let constraint = m.less(sum, bound);
+        require(&mut m, constraint);
+        let model = m.finish();
+        let values = [Value::Random];
+        let request = Request {
+            values: &values,
+            enabled: &[true],
+        };
+        let mut solver = One::new(model);
+        let mut random = seeded(1);
+        let draws = 100 * solutions;
+        let mut counts: BTreeMap<Vec<u64>, u32> = BTreeMap::new();
+        for _ in 0..draws {
+            let drawn = solver
+                .solve(request, &mut random)
+                .expect("within the limit");
+            let drawn = drawn.expect("there are solutions");
+            let value = (drawn[0].wrapping_mul(factor) + added) & word.max_value();
+            assert!(value < below, "{drawn:?}");
+            *counts.entry(drawn.to_vec()).or_default() += 1;
+        }
+        let name = format!("v * {factor} + {added} < {below}");
+        assert_eq!(counts.len(), solutions, "{name}");
+        assert_even(&counts, draws, &name);
+    }
+}
+
+/// Computing `v` from a drawn `v << 2` would save a few values of 2^43, and leave
+/// `v` for splitting to halve last: it never gets to the value that the rest needs.
+#[test]
+fn a_drawn_value_that_saves_little_is_not_computed_from() {
+    let mut m = ModelBuilder::new();
+    let width = |bits| Width::new(bits).unwrap();
+    let v = m.variable(width(44)).expr();
+    let a = m.variable(width(20)).expr();
+    let b = m.variable(width(16)).expr();
+    let two = m.constant(width(44), 2);
+    let shifted = m.shift_left(v, two);
+    let same = m.equal(v, shifted);
+    let most = m.constant(width(44), 9_675_435_011_857);
+    let below = m.less_equal(v, most);
+    let low_a = m.truncate(a, width(16));
+    let sum = m.add(b, low_a);
+    let factor = m.constant(width(16), 42_194);
+    let product = m.multiply(sum, factor);
+    let limit = m.constant(width(16), 15_029);
+    let small = m.less(product, limit);
+    let low_v = m.truncate(v, width(16));
+    let bits = m.and(b, low_v);
+    let total = m.add(product, bits);
+    let limit = m.constant(width(16), 8_176);
+    let smaller = m.less(total, limit);
+    for constraint in [same, below, small, smaller] {
+        require(&mut m, constraint);
+    }
+    let mut solver = One::new(m.finish());
+    let values = [Value::Random; 3];
+    let request = Request {
+        values: &values,
+        enabled: &[true; 4],
+    };
+    for seed in 0..30 {
+        let solved = solve(&mut solver, request, seed);
+        assert!(matches!(solved, Ok(Some(_))), "seed {seed}: {solved:?}");
+    }
+}
+
+/// `v + u inside [1:3]; x inside [2:3]; y inside [0:1]; c || ((v + u + x / y) << 1) <
+/// 9`: the shift has few values although nothing requires it to be defined, which it
+/// is not for `y == 0`. Two of five solutions have that.
+#[test]
+fn an_undefined_node_with_few_values_is_not_drawn() {
+    let mut m = ModelBuilder::new();
+    let width = Width::new(8).unwrap();
+    let [v, u, x, y] = [(); 4].map(|()| m.variable(width).expr());
+    let c = m.variable(Width::BOOLEAN).expr();
+    let sum = m.add(v, u);
+    let quotient = m.divide_unsigned(x, y);
+    let total = m.add(sum, quotient);
+    let one = m.constant(width, 1);
+    let shifted = m.shift_left(total, one);
+    let nine = m.constant(width, 9);
+    let small = m.less(shifted, nine);
+    let either = m.logical_or(c, small);
+    let mut constraints = vec![either];
+    for (expr, range) in [(sum, 1..=3), (x, 2..=3), (y, 0..=1)] {
+        constraints.push(m.inside(expr, std::slice::from_ref(&range)));
+    }
+    for constraint in constraints {
+        require(&mut m, constraint);
+    }
+    let mut solver = One::new(m.finish());
+    let values = [Value::Random; 5];
+    let request = Request {
+        values: &values,
+        enabled: &[true; 4],
+    };
+    let mut random = seeded(1);
+    let mut zero = 0;
+    for _ in 0..4000 {
+        let solved = solver.solve(request, &mut random);
+        let values = solved.expect("no limit").expect("a solution");
+        zero += u32::from(values[3] == 0);
+    }
+    assert!((1400..1800).contains(&zero), "{zero} of 4000 with y == 0");
+}

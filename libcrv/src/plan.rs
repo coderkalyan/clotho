@@ -70,8 +70,9 @@ enum Step {
     /// Values for the variables of a sum.
     Cuts(Cuts),
     /// Writes a variable: the one value with which the computation's path gives its
-    /// value, or one of them, drawn, where the path loses bits. The try misses if the
-    /// variable cannot have it.
+    /// value, or one of them, drawn, where the path loses bits. The value is that of
+    /// the computation, or else the one drawn for the path's first node. The try
+    /// misses if the variable cannot have it.
     Compute {
         variable: Expr,
         parts: Parts,
@@ -109,7 +110,7 @@ impl Plan {
         // Computing a variable with drawn bits lowers `U` where the variable would
         // be drawn from its set, but can raise it where a `unique` or a chain would
         // draw it. So the plan without such computations is made too.
-        if !plan.draws_lost_bits() {
+        if !plan.computes_with_draws() {
             return Some(plan);
         }
         let without = Plan::with(model, narrowed, group, true, false)?;
@@ -199,11 +200,12 @@ impl Plan {
         kept
     }
 
-    /// Whether a step computes a variable and draws the bits that its path loses.
-    fn draws_lost_bits(&self) -> bool {
-        self.steps
-            .iter()
-            .any(|step| matches!(step, Step::Compute { computation, .. } if computation.draws > 1))
+    /// Whether a step computes a variable with draws: of the bits that its path
+    /// loses, or of the value that the path starts from.
+    fn computes_with_draws(&self) -> bool {
+        self.steps.iter().any(
+            |step| matches!(step, Step::Compute { computation, .. } if computation.has_draws()),
+        )
     }
 
     /// `U` as a numerator and a denominator.
@@ -221,7 +223,7 @@ impl Plan {
                     (over, under) = (over.and(ways), under.and(orders));
                 }
                 Step::Chain(chain) => over = over.and(chain.weight()),
-                Step::Compute { computation, .. } => over = over.times(computation.draws),
+                Step::Compute { computation, .. } => over = over.times(computation.draws.into()),
                 Step::Evaluate { .. } => {}
             }
         }
@@ -272,7 +274,10 @@ impl Plan {
                     parts,
                     computation,
                 } => {
-                    let mut value = computation.value;
+                    let mut value = computation.value.unwrap_or_else(|| {
+                        let from = computation.path[0].0;
+                        buffer[from.index()].expect("a drawn node has a value")
+                    });
                     for &(expr, position, ref lost) in &computation.path {
                         let operand =
                             |operand: Expr| (model.width(operand), buffer[operand.index()]);
@@ -284,10 +289,12 @@ impl Plan {
                         let Some(found) = inverse(node, position, value, operand, top) else {
                             return false;
                         };
-                        // With drawn bits, each step has to give its value back.
-                        // A later one can drop the bits in which two draws differ,
-                        // as into an extension, and both would then succeed.
-                        if computation.draws > 1 {
+                        // With draws, each step has to give its value back. A later
+                        // one can drop the bits in which two draws differ, as into
+                        // an extension, and both would then succeed. And a drawn
+                        // value may be one that no variable gives, which nothing
+                        // else checks: its node is not evaluated.
+                        if computation.has_draws() {
                             let followed = node.operands().nth(position).expect("an operand");
                             let with = |other: Expr| match other == followed {
                                 true => (model.width(other), Some(found)),
@@ -399,7 +406,7 @@ impl Plan {
                 Step::Unique(unique) => unique.bounds().try_fold(product, u128::checked_mul),
                 Step::Cuts(cuts) => product.checked_mul(cuts.count()?),
                 Step::Chain(chain) => product.checked_mul(chain.count()?),
-                Step::Compute { computation, .. } => product.checked_mul(computation.draws),
+                Step::Compute { computation, .. } => product.checked_mul(computation.draws.into()),
                 Step::Evaluate { .. } => Some(product),
             })
     }
