@@ -261,8 +261,95 @@ void Lowerer::store_stream(ir::Place                               lv,
     b.stream_end(l);
 }
 
+// Whether `a` and `b`, each a variable or a part of one, may be the same storage. Unlike
+// may_share_storage this is about the variable that holds the part, and not about the handles it is
+// reached through: a property of an object or a member of an interface is a variable of its own.
+bool Lowerer::may_be_one_place(const Expression& a, const Expression& b) {
+    struct Holder {
+        const slang::ast::Symbol* symbol    = nullptr;
+        bool                      interface = false; // a member of what a virtual interface refers to
+
+        // A static property is a variable like any other.
+        bool property() const {
+            const auto* p = symbol->as_if<slang::ast::ClassPropertySymbol>();
+            return p != nullptr && p->lifetime != slang::ast::VariableLifetime::Static;
+        }
+        // Whether other names can reach it: it has a port or modport, or is one, or lies in an
+        // interface and is not named through it here.
+        bool exposed() const {
+            const auto* variable = symbol->as_if<slang::ast::VariableSymbol>();
+            if (variable == nullptr) {
+                return true;
+            }
+            const auto* body = symbol->getParentScope()->asSymbol().as_if<slang::ast::InstanceBodySymbol>();
+            const bool  in_interface =
+              body != nullptr && body->getDefinition().definitionKind == slang::ast::DefinitionKind::Interface;
+            return variable->getFirstPortBackref() != nullptr || (in_interface && !interface);
+        }
+    };
+    const auto holder = [](const Expression& of) -> Holder {
+        for (const Expression* e = &of;;) {
+            switch (e->kind) {
+                case ExpressionKind::NamedValue:
+                case ExpressionKind::HierarchicalValue:
+                    return { &e->as<ValueExpressionBase>().symbol };
+                case ExpressionKind::ElementSelect:
+                    e = &e->as<ElementSelectExpression>().value();
+                    break;
+                case ExpressionKind::RangeSelect:
+                    e = &e->as<RangeSelectExpression>().value();
+                    break;
+                case ExpressionKind::Conversion:
+                    e = &e->as<ConversionExpression>().operand();
+                    break;
+                case ExpressionKind::MemberAccess: {
+                    const auto& ma = e->as<MemberAccessExpression>();
+                    if (ma.value().type->getCanonicalType().isVirtualInterface()) {
+                        return { &ma.member, true };
+                    }
+                    if (ma.member.kind == SymbolKind::ClassProperty) {
+                        return { &ma.member };
+                    }
+                    e = &ma.value();
+                    break;
+                }
+                default:
+                    return {};
+            }
+        }
+    };
+    const Holder x = holder(a);
+    const Holder y = holder(b);
+    if (x.symbol == nullptr || y.symbol == nullptr || x.symbol == y.symbol) {
+        return true;
+    }
+    const auto ref = [](const Holder& h) {
+        const auto* value = h.symbol->as_if<ValueSymbol>();
+        return value != nullptr && SpeculationScan::is_ref_formal(*value);
+    };
+    if (ref(x) || ref(y)) {
+        return true;
+    }
+    if (x.property() && y.property()) {
+        return false;
+    }
+    if (x.interface || y.interface) {
+        const Holder& member = x.interface ? x : y;
+        const Holder& other  = x.interface ? y : x;
+        // Each instance has symbols of its own for the same member.
+        return member.exposed() || (!other.property() && other.exposed()) ||
+               (other.interface && member.symbol->name == other.symbol->name);
+    }
+    return !x.property() && !y.property() &&
+           may_be_one_variable(x.symbol->as<ValueSymbol>(), y.symbol->as<ValueSymbol>());
+}
+
 // Whether evaluating the bounds of `range` can read what `operand` names.
 bool Lowerer::range_may_read(const Expression& range, const Expression& operand) {
+    if (const auto* parts = operand.as_if<slang::ast::ConcatenationExpression>()) {
+        return std::ranges::any_of(parts->operands(),
+                                   [&](const Expression* part) { return range_may_read(range, *part); });
+    }
     struct Reads : slang::ast::ASTVisitor<Reads, slang::ast::VisitFlags::AllGood> {
         std::vector<const Expression*> places;
         bool                           foreign = false; // calls code that is not in the design
@@ -289,12 +376,13 @@ bool Lowerer::range_may_read(const Expression& range, const Expression& operand)
         range.as<RangeSelectExpression>().right().visit(reads);
     }
     if (reads.foreign ||
-        std::ranges::any_of(reads.places, [&](const Expression* e) { return may_share_storage(*e, operand); })) {
+        std::ranges::any_of(reads.places, [&](const Expression* e) { return may_be_one_place(*e, operand); })) {
         return true;
     }
     static const MethodOverrides no_overrides;
-    return may_read_storage(callee_reads(range, waited_props_ != nullptr ? waited_props_->overrides : no_overrides),
-                            operand);
+    CalleeReads called = callee_reads(range, waited_props_ != nullptr ? waited_props_->overrides : no_overrides);
+    std::erase_if(called.vif, [](const VifRead& read) { return !read.in_callee; }); // those are among the places
+    return may_read_storage(called, operand);
 }
 
 // The operands of a streaming target, in stream order.
@@ -938,11 +1026,12 @@ void Lowerer::unpack_in_order(std::span<StreamItem>                   items,
     using T                = hir::Inst::Tag;
     const ir::Ref   u64    = make_int_type(64, false);
     const ir::Index len    = b.stream_length(l);
-    const ir::Index least  = int_const(stream_shape(sc).bits, 64, b, l);
     const auto      expect = [&](ir::Index bits) {
         fail_stream_if(b.binary(T::ULt, len, bits, l), kStreamTooShort, sc.sourceRange, b, l);
     };
-    expect(least);
+    // The bits of the operands to come, as far as the types and constant ranges give them.
+    uint64_t later = stream_shape(sc).bits;
+    expect(int_const(later, 64, b, l));
     const StreamLayout layout{ .need          = make_temp_cell(u64, "stream_need"),
                                .share         = {},
                                .legal         = {},
@@ -952,6 +1041,7 @@ void Lowerer::unpack_in_order(std::span<StreamItem>                   items,
     src.cursor().at.set(int_const(0, 64, b, l), b, l);
     src.cursor().rest.set(int_const(0, 64, b, l), b, l);
     for (StreamItem& item : items) {
+        later -= item.shape.bits * (item.range != nullptr ? item.const_count.value_or(0) : 1);
         if (item.checked && !item.placed) {
             fail_stream_if(lower_item_range(item, b, l), kBadStreamRange, item.range->sourceRange, b, l);
         }
@@ -962,7 +1052,7 @@ void Lowerer::unpack_in_order(std::span<StreamItem>                   items,
             if (item.shape.entries) {
                 measure_stream_item(item, layout, b, l);
             }
-            expect(layout.need.get(b, l));
+            expect(b.binary(T::Add, layout.need.get(b, l), int_const(later, 64, b, l), l));
         }
         store_stream_item(item, src, b, l, {});
     }

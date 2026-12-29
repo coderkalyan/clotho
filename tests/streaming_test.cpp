@@ -343,6 +343,82 @@ TEST_CASE("a `<<` unpack of a known size leaves the bits it does not need (LRM 1
     CHECK(c.out == "1 11 22\n1 11 22 '{51}, 1\n22 '{51}\n");
 }
 
+TEST_CASE("a `with` count that no operand holds is not from the stream (LRM 11.4.14.3)") {
+    const Captured c = run_capture_err(R"(
+        interface ifc; byte h, n; endinterface
+        class C;
+            byte h, n = 2, b [0:2];
+            function void unpack(); {<<8{h, b with [0 +: n]}} = 40'h0102030405; endfunction
+        endclass
+        module t;
+            ifc i ();
+            virtual ifc vi = i;
+            byte h, l, n = 2, b [0:2];
+            C    o = new;
+            initial begin
+                o.unpack();
+                $display("%h %p", o.h, o.b);
+                {<<8{o.h, b with [0 +: n]}} = 40'h0102030405;
+                $display("%h %p", o.h, b);
+                {<<8{{h, l}, b with [0 +: n]}} = 40'h0102030405;
+                $display("%h %h %p", h, l, b);
+                {<<8{vi.h, b with [0 +: n]}} = 40'h0102030405;
+                $display("%h %p", i.h, b);
+                i.n = 2;
+                {<<8{vi.h, b with [0 +: vi.n]}} = 40'h0102030405;
+                $display("%h %p", i.h, b);
+            end
+        endmodule
+    )");
+    CHECK(c.err.empty());
+    CHECK(c.out == "03 '{2, 1, 0}\n03 '{2, 1, 0}\n04 03 '{2, 1, 0}\n03 '{2, 1, 0}\n03 '{2, 1, 0}\n");
+}
+
+// The same variables under other names.
+TEST_CASE("a `with` range reads what an operand writes under another name (LRM 11.4.14.4)") {
+    const Captured c = run_capture_err(R"(
+        interface ifc; byte n; endinterface
+        class C; byte n; endclass
+        module t;
+            ifc i ();
+            virtual ifc vi = i, vj = i;
+            byte n, m, a [0:3];
+            C    o = new, q;
+            function automatic void by_ref(ref byte x);
+                {<<8{x, a with [0 +: n]}} = 24'h0b0a02;
+            endfunction
+            initial begin
+                q = o;
+                {<<8{o.n, a with [0 +: q.n]}} = 24'h0b0a02;
+                $display("%0d %0d %0d", q.n, a[0], a[1]);
+                {<<8{vi.n, a with [0 +: vj.n]}} = 24'h0d0c02;
+                $display("%0d %0d %0d", i.n, a[0], a[1]);
+                i.n = 0;
+                {<<8{vi.n, a with [0 +: i.n]}} = 24'h0f0e02;
+                $display("%0d %0d %0d", i.n, a[0], a[1]);
+                {<<8{{m, n}, a with [0 +: n]}} = 32'h11100209;
+                $display("%0d %0d %0d %0d", m, n, a[0], a[1]);
+                n = 0;
+                by_ref(n);
+                $display("%0d %0d %0d", n, a[0], a[1]);
+            end
+        endmodule
+    )");
+    CHECK(c.err.empty());
+    CHECK(c.out == "2 10 11\n2 12 13\n2 14 15\n9 2 16 17\n2 10 11\n");
+}
+
+TEST_CASE("an operand after a computed `with` range counts towards the length (LRM 11.4.14.3)") {
+    for (const std::string_view op : { ">>", "<<8" }) {
+        CAPTURE(op);
+        const Captured c = run_capture_err("module t; byte n = 7, a [0:3], z = 5; initial begin {" + std::string(op) +
+                                           "{n, a with [0 +: n], z}} = 24'h020102; "
+                                           "$display(\"unreachable\"); end endmodule");
+        CHECK(c.err.find("narrower than its target") != std::string::npos);
+        CHECK(c.out.find("unreachable") == std::string::npos);
+    }
+}
+
 TEST_CASE("a `<<` unpack evaluates its range once (LRM 11.4.14.4)") {
     const Captured c = run_capture_err(R"(
         module t;
