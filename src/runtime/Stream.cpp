@@ -421,6 +421,33 @@ void fill_small(const BitStream& s, uint64_t pos, uint8_t* at, uint64_t count, c
     }
 }
 
+// Writes the `width` bits of a plane from bit `pos` of the stream to the little-endian value at
+// `out`, the padding bits of whose last byte become zero.
+void fill_value(const BitStream& s, uint32_t p, uint64_t pos, uint8_t* out, uint32_t width) {
+    const uint32_t whole = width / 64;
+    const uint32_t top   = width % 64;
+    if (top != 0) {
+        const uint64_t word = view_word(s, p, pos, top);
+        std::memcpy(out + whole * 8, &word, (top + 7) / 8);
+        pos += top;
+    }
+    // The words that lie in the stream as it is held are copied without looking at each.
+    uint32_t direct = 0;
+    if (s.slice == 0 && pos < s.bits && !(p == 2 && !s.four)) {
+        const uint64_t inside = (s.bits - pos) / 64;
+        direct                = inside < whole ? static_cast<uint32_t>(inside) : whole;
+    }
+    const uint64_t* const words = s.words[s.four ? p : 0];
+    for (uint32_t k = 0; k < direct; ++k) {
+        const uint64_t word = whole_word(words, pos + uint64_t{ k } * 64);
+        std::memcpy(out + (whole - 1 - k) * 8, &word, 8);
+    }
+    for (uint32_t k = direct; k < whole; ++k) {
+        const uint64_t word = view_word(s, p, pos + uint64_t{ k } * 64, 64);
+        std::memcpy(out + (whole - 1 - k) * 8, &word, 8);
+    }
+}
+
 // Writes `count` contiguous elements from bit `pos` of the stream on.
 void fill_span(const BitStream& s, uint64_t pos, uint8_t* data, uint64_t count, const Elements& e) {
     if (e.width == 8) {
@@ -434,6 +461,18 @@ void fill_span(const BitStream& s, uint64_t pos, uint8_t* data, uint64_t count, 
     for (; count != 0; --count, data += e.stride) {
         // The padding bits of an element are zero.
         std::memset(data, 0, e.stride);
+        if (e.width % 8 == 0) {
+            // Every plane starts on a byte.
+            fill_value(s, 0, pos, data, e.width);
+            if (e.four_state) {
+                fill_value(s, e.known ? 0 : 1, pos, data + e.width / 8, e.width);
+            }
+            if (e.z_off != 0 && !e.known) {
+                fill_value(s, 2, pos, data + e.z_off, e.width);
+            }
+            pos += e.width;
+            continue;
+        }
         for (uint32_t rest = e.width; rest != 0;) {
             const uint32_t n  = rest % 64 != 0 ? rest % 64 : 64;
             const uint32_t lo = rest - n;
