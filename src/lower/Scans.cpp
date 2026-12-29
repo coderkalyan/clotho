@@ -1067,6 +1067,11 @@ void WaitPropScan::handle(const slang::ast::TimedStatement& t) {
 // packages itself (lower_globals), so that a package's classes are initialized once
 // on the globals Lowerer rather than once per top that imports it.
 void RngReceiverScan::handle(const ClassType& cls) {
+    for (const auto& prop : cls.membersOfType<slang::ast::ClassPropertySymbol>()) {
+        if (prop.randMode != slang::ast::RandMode::None) {
+            out->rand_types.push_back(&prop.getType());
+        }
+    }
     in_class.push_back(&cls);
     visitDefault(cls);
     in_class.pop_back();
@@ -1139,6 +1144,17 @@ static void mark_held_receivers(const slang::ast::CallExpression::RandomizeCallI
     info.inlineConstraints->visit(scan);
 }
 
+// The types of the `ref` formals that `block` reads.
+static void collect_ref_types(const slang::ast::Constraint& block, std::vector<const slang::ast::Type*>& types) {
+    auto scan = slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& n) {
+        if (const auto* formal = n.symbol.as_if<slang::ast::FormalArgumentSymbol>();
+            formal != nullptr && formal->direction == slang::ast::ArgumentDirection::Ref) {
+            types.push_back(&formal->getType());
+        }
+    });
+    block.visit(scan);
+}
+
 void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
     bool scope_randomize = false;
     bool inlined         = false;
@@ -1170,6 +1186,7 @@ void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
             if (!info->inlineConstraints->bad()) {
                 collect_constraint_props(*info->inlineConstraints, out->inline_named, out->sized);
                 mark_held_receivers(*info, out->inline_receivers);
+                collect_ref_types(*info->inlineConstraints, out->block_ref_types);
             }
         }
     }

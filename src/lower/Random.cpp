@@ -1996,6 +1996,29 @@ ir::Index Lowerer::emit_rand_call(ir::Ref                                       
     return solved ? *solved : b.constant(module_.pool.put_int(i32, 1), l);
 }
 
+ir::FunctionId Lowerer::rand_alias(ir::Ref any_ref) {
+    if (rand_alias_) {
+        return *rand_alias_;
+    }
+    const ir::Ref       u64 = make_int_type(64, false);
+    const ir::SourceLoc l{};
+    hir::Builder        b(module_, this);
+    const auto          word  = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
+    const auto          index = [&] { return b.local(2, u64, l); };
+    b.assign(index(), word(0), l);
+    emit_rand_each(
+      any_ref,
+      kRandStepAlias,
+      [&] {
+          const std::array<ir::Operand, 2> args{ b.load(b.local(0, u64, l), l), b.load(index(), l) };
+          return b.rand_query(ir::RandOp::At, args, any_ref, l);
+      },
+      [&] { b.assign(index(), b.binary(hir::Inst::Tag::Add, b.load(index(), l), word(1), l), l); },
+      b);
+    rand_alias_ = add_rand_glue("$rand.alias", { u64, any_ref, u64 }, b);
+    return *rand_alias_;
+}
+
 // `$rand.drive(session) -> int`: all of a randomize() call over the objects of its session.
 // It returns 0 if the constraints of the objects cannot be satisfied, else 1 (LRM 18.6.3).
 ir::FunctionId Lowerer::rand_driver(ir::Ref any_ref) {
@@ -2318,6 +2341,55 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         finish();
         return;
     }
+    // Whether a `ref` of an inline block can refer to the property: only a variable of a type
+    // that such a name has (13.5.2).
+    const bool asks    = asks_for_aliases();
+    const auto aliased = [&](const RandProp& p) {
+        if (!asks || is_rand_handle(p)) {
+            return false;
+        }
+        const slang::ast::Type& leaf = *rand_shape(p.sym->getType()).leaf;
+        return std::ranges::any_of(rng_classes_->block_ref_types,
+                                   [&](const auto* ref) { return rand_shape(*ref).leaf->isEquivalent(leaf); });
+    };
+
+    // Each variable of the object, with where it is and whether it is random in the call and a
+    // constraint can take it, for a name that may refer to it.
+    if (asks) {
+        when(step_is(hir::Inst::Tag::Eq, kRandStepAlias), [&] {
+            if (std::ranges::any_of(rd.props, aliased)) {
+                const Random random = random_variables(is_value);
+                for (const RandProp& p : rd.props) {
+                    if (!aliased(p)) {
+                        continue;
+                    }
+                    const ir::Index on    = is_nonzero(active(p, random));
+                    const RandShape shape = rand_shape(p.sym->getType());
+                    const ir::Place at    = rand_places(p, rd, *block, class_ref, b, l).value;
+                    const auto      offer = [&](ir::Place place, ir::Index element, bool dynamic) {
+                        const uint64_t                   how   = p.cyclic ? 2 : dynamic || !p.fields ? 3 : 1;
+                        const ir::Index                  state = b.select(on, word(how), word(0), l);
+                        const std::array<ir::Operand, 6> args{ session(), place, self, key(p), element, state };
+                        b.rand_ctl(ir::RandOp::AliasOffer, args, l);
+                    };
+                    for_each_rand_element(
+                      at,
+                      p.sym->getType(),
+                      [&](ir::Place elem, ir::Index element, const slang::ast::Type&) {
+                          offer(elem, element, shape.dynamic());
+                      },
+                      b,
+                      l);
+                    // The array itself, whose size is random.
+                    if (shape.dynamic()) {
+                        offer(at, word(0), true);
+                    }
+                }
+            }
+            one_result();
+        });
+    }
+
     if (inlines) {
         solve_described();
         when(step_is(hir::Inst::Tag::Eq, kRandStepBind), [&] {
@@ -2365,9 +2437,11 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     std::vector<bool> block_sized(rd.props.size());
     if (design_solves()) {
         const ir::Index describing = inlines ? step_is(hir::Inst::Tag::Eq, kRandStepDescribe) : ir::Index{};
-        // Inline constraints can name a variable that the class's do not, or size one.
+        // Inline constraints can name a variable that the class's do not, or size one, and can
+        // reach one through a `ref`.
         const auto inline_named = [&](const RandProp& p) {
-            return inlines && p.fields && !p.cyclic && !is_rand_handle(p) && rng_classes_->inline_named.contains(p.sym);
+            return inlines && p.fields && !p.cyclic && !is_rand_handle(p) &&
+                   (rng_classes_->inline_named.contains(p.sym) || aliased(p));
         };
         const ir::Index in_turn = step_is(hir::Inst::Tag::Eq, kRandStepSolve);
         ir::Index       here =
@@ -3182,6 +3256,13 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
             .describe = [&] { (void)step(kRandStepDescribe); },
             .solve = [&] { return step(kRandStepSolveDescribed); },
             .session = session,
+            .find =
+              [&](ir::Place place) {
+                  const std::array<ir::Operand, 2> ask{ session, place };
+                  b.rand_ctl(ir::RandOp::AliasAsk, ask, l);
+                  const std::array<ir::Operand, 1> over{ session };
+                  b.call(rand_alias(class_ref), over, l);
+              },
         };
         // The block sees the variables of the handle's class; an interface class has none.
         const auto            found = class_rand_.find(&clt);

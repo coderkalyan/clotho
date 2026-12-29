@@ -659,6 +659,25 @@ void BodyEmitter::lower_rand(Index i) {
         case RandOp::Take:
             call(RUNTIME_FN(rt_rand_take), { word(0), addr(1) });
             return;
+        case RandOp::AliasAsk: {
+            // 0 for an element that does not exist, which is no place.
+            llvm::AllocaInst* const slot = entry_alloca(b_.getInt64Ty(), "rand.alias");
+            b_.CreateStore(b_.getInt64(0), slot);
+            place(args[1], Access::Read).when_valid(b_, [&](const LValue& lv) {
+                b_.CreateStore(b_.CreatePtrToInt(slot_ptr(lv), b_.getInt64Ty()), slot);
+            });
+            call(RUNTIME_FN(rt_rand_alias_ask),
+                 { word(0), b_.CreateIntToPtr(b_.CreateLoad(b_.getInt64Ty(), slot), raw_ptr_ty()) });
+            return;
+        }
+        case RandOp::AliasOffer:
+            place(args[1], Access::Read).when_valid(b_, [&](const LValue& lv) {
+                call(RUNTIME_FN(rt_rand_alias_offer), { word(0), slot_ptr(lv), word(2), word(3), word(4), word(5) });
+            });
+            return;
+        case RandOp::Alias:
+            call(RUNTIME_FN(rt_rand_alias), { word(0), word(1) });
+            return;
         case RandOp::Root:
             call(RUNTIME_FN(rt_rand_root), { word(0), word(1) });
             return;

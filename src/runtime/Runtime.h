@@ -1392,6 +1392,14 @@ uint64_t rt_rand_names(uint64_t session, uint32_t shared, uint32_t index);
 void     rt_rand_leave_out(uint64_t session, const void* variable);
 uint64_t rt_rand_left_out(uint64_t session, const void* variable);
 uint64_t rt_rand_take(uint64_t session, const void* variable);
+void     rt_rand_alias_ask(uint64_t session, const void* address);
+void     rt_rand_alias_offer(uint64_t    session,
+                             const void* variable,
+                             uint64_t    object,
+                             uint64_t    key,
+                             uint64_t    element,
+                             uint64_t    state);
+uint64_t rt_rand_alias(uint64_t session, uint64_t which);
 void     rt_rand_swap(uint64_t session, uint64_t* rng);
 void     rt_rand_end(uint64_t session);
 

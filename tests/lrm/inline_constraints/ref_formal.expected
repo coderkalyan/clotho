@@ -1,0 +1,16 @@
+own: 1 1 1
+not in the call: 1 3 1 3
+inactive, 0: 0 0
+inactive, 9: 1 9 9
+const ref: 1 1 1
+element: 1 1 1
+element of a ref array: 1 1 9
+foreach: 1 1
+two dimensions: 1 1 7
+member: 1 9 9
+state array: 0
+state array read whole: 1 3
+contained: 1 1
+contained, inactive: 1 150 150
+not in the arguments: 1 8 8
+another type: 1 6

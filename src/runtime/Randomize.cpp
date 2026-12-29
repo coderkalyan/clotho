@@ -59,6 +59,9 @@ struct Session {
     uint32_t                                  asked      = kNoLink; // the link being checked, if a path is
     bool                                      reached    = true;    // no handle of that path has changed
     bool                                      walk_again = false;
+    const void*                               alias      = nullptr; // the address asked about
+    std::array<uint64_t, 4>                   alias_at{};           // and what is there (rt_rand_alias)
+    uint32_t                                  alias_cursor = 0;     // `at` when it was asked
 };
 
 // Sessions nest as calls do. Those past `g_depth` are kept for their memory.
@@ -299,6 +302,39 @@ extern "C" uint64_t rt_rand_left_out(uint64_t token, const void* variable) {
 // objects share it (LRM 18.4.2, 18.8).
 extern "C" uint64_t rt_rand_take(uint64_t token, const void* variable) {
     return session(token).assigned.insert(variable).second ? 1 : 0;
+}
+
+// Which variable of the call is at `address`, and is it random in the call: the objects of
+// the call then offer each of theirs (rt_rand_alias_offer), and rt_rand_alias answers.
+extern "C" void rt_rand_alias_ask(uint64_t token, const void* address) {
+    Session& s     = session(token);
+    s.alias        = address;
+    s.alias_at     = {};
+    s.alias_cursor = s.at;
+}
+
+// Element `element` of the variable of `key` of `object` is at `variable`. `state` is 0 if it
+// is not random in the call, 1 if a constraint can take it, 2 if it is randc and 3 if it is
+// random and a constraint cannot take it otherwise.
+extern "C" void rt_rand_alias_offer(uint64_t    token,
+                                    const void* variable,
+                                    uint64_t    object,
+                                    uint64_t    key,
+                                    uint64_t    element,
+                                    uint64_t    state) {
+    Session& s = session(token);
+    if (variable == s.alias && state != 0) {
+        s.alias_at = { state, object, key, element };
+    }
+}
+
+// Word `which` of the answer: the state, 0 if no variable offered is at the address and
+// random in the call, then the object, key and element. The walk that offered them has moved
+// the cursor of rt_rand_at, which the solve in progress reads; this puts it back.
+extern "C" uint64_t rt_rand_alias(uint64_t token, uint64_t which) {
+    Session& s = session(token);
+    s.at       = s.alias_cursor;
+    return s.alias_at[which];
 }
 
 // Exchange `rng`, an object's generator, with the call's, around the draws of that

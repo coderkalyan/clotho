@@ -4926,6 +4926,9 @@ Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`, `src/runtime/Constra
 - A property that a name of the caller's reaches, as `local::x`, is a random variable of the call
   only where its object is one that the call randomizes, and else a state variable (18.5.8,
   18.7.1).
+- A `ref` formal in the block is such a variable where what it refers to is one, its elements
+  included, and else state: random is a property of the variable, not of its name (13.5.2,
+  18.5.8, 18.7). Against it, 18.7 presents the arguments of the calling subroutine as local state.
 - `super.randomize() with` is legal (A.8.2). Against it, 18.7 also writes the call as
   `class_variable_identifier . randomize`, and `super` is no object.
 - `super.randomize()` randomizes the whole object, with the derived class's variables and

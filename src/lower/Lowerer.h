@@ -717,6 +717,10 @@ struct RngClasses {
     // call, null for `this`. A process that waits on what a block reads evaluates the
     // receiver for it, outside the call.
     ankerl::unordered_dense::map<const slang::ast::Symbol*, const Expression*> inline_objects;
+    // The types of the rand properties of the design, and of the `ref` formals that inline
+    // blocks read, each of which may refer to such a variable (LRM 13.5.2).
+    std::vector<const slang::ast::Type*> rand_types;
+    std::vector<const slang::ast::Type*> block_ref_types;
     // A constraint_mode call through `super` or a class scope, in a method of a class that a class below it
     // replaces the name in (LRM 8.15, 18.5.2): those classes. The call is a run-time error in an object of one
     // of them, so only such a call is checked at run time (lower_constraint_mode_call).
@@ -2168,6 +2172,8 @@ private:
         std::function<void()>      describe;
         std::function<ir::Index()> solve;
         ir::Index                  session{}; // the call's
+        // Asks the call's objects which of their variables is at `place` (RandOp::Alias).
+        std::function<void(ir::Place place)> find;
     };
     // Where a solve is emitted.
     struct ConstraintSite {
@@ -6928,6 +6934,23 @@ private:
         return it != rng_classes_->inline_objects.end() ? std::optional(it->second) : std::nullopt;
     }
 
+    // Whether a `ref` of type `type` can refer to a rand variable, or to an element of one: its
+    // type is that of the actual (LRM 13.5.2). A handle is followed instead.
+    bool may_alias_rand(const slang::ast::Type& type) const {
+        const slang::ast::Type& leaf = *rand_shape(type).leaf;
+        return rng_classes_ != nullptr && !leaf.isClass() &&
+               std::ranges::any_of(rng_classes_->rand_types,
+                                   [&](const auto* rand) { return rand_shape(*rand).leaf->isEquivalent(leaf); });
+    }
+    // Whether an inline block of the design reads such a `ref`, so that every class answers
+    // which of its variables is at an address.
+    bool asks_for_aliases() const {
+        return rng_classes_ != nullptr && std::ranges::any_of(rng_classes_->block_ref_types,
+                                                              [&](const auto* ref) { return may_alias_rand(*ref); });
+    }
+    // `$rand.alias(session)`: asks every object of the call about the address that the
+    // session was given (RandOp::AliasAsk).
+    ir::FunctionId rand_alias(ir::Ref any_ref);
     // Whether an object of `clt` can be the one a call with inline constraints is made on, so
     // that the class takes the steps of such a call.
     bool receives_inline(const slang::ast::ClassType& clt) const {
@@ -7923,8 +7946,10 @@ private:
     static constexpr uint64_t kRandStepBind           = 7;  // give the session the object's generator
     static constexpr uint64_t kRandStepDescribe       = 8;  // describe the class's parts of the solve
     static constexpr uint64_t kRandStepSolveDescribed = 9;  // solve the parts described
-    static constexpr uint64_t kRandStepActive         = 10; // plus w: which of ordinals 32w.. are random
+    static constexpr uint64_t kRandStepAlias          = 10; // offer each variable's address
+    static constexpr uint64_t kRandStepActive         = 11; // plus w: which of ordinals 32w.. are random
     std::optional<ir::FunctionId>                                         rand_driver_;
+    std::optional<ir::FunctionId>                                         rand_alias_;
     std::optional<ir::FunctionId>                                         rand_gather_;
     std::optional<ir::FunctionId>                                         rand_finish_;
     std::optional<ir::FunctionId>                                         rand_check_;

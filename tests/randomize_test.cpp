@@ -1973,6 +1973,52 @@ TEST_CASE("a name of the caller's that reaches a variable of the call stops the 
     stops("rand int i; rand int x; int a[2];",
           "randomize() with (x) { x == a[i]; }",
           "'i' is a rand variable of the object randomized");
+    // A `ref` formal (13.5.2) reaches whatever variable it refers to.
+    const auto through_ref = [&](std::string_view members,
+                                 std::string_view formal,
+                                 std::string_view actual,
+                                 std::string_view block,
+                                 std::string_view message) {
+        stops(fmt::format(
+                "{} function int f(ref {}); return randomize() with {{ {} }}; endfunction", members, formal, block),
+              fmt::format("f({})", actual),
+              message);
+    };
+    through_ref("rand int x; rand Inner e = new;",
+                "int r",
+                "c.e.v",
+                "x == r;",
+                "'r' is a rand variable of another object that this call randomizes");
+    through_ref("rand int q[$]; rand int x; function new; q = '{1, 2}; endfunction",
+                "int r",
+                "q[1]",
+                "x == r;",
+                "'r' refers to an element of a rand dynamic array");
+    through_ref(
+      "rand int q[$]; rand int x;", "int r[$]", "q", "x == r.size();", "'r' is a rand variable of the object");
+    through_ref("rand int q[$]; rand int x; function new; q = '{1, 2}; endfunction",
+                "int r[$]",
+                "q",
+                "foreach (r[i]) x != r[i];",
+                "'r' is a rand variable of the object randomized");
+    through_ref(
+      "static rand int s; rand int x;", "int r", "s", "x == r;", "static rand variable of the object randomized");
+    through_ref("randc bit [1:0] n; rand bit [1:0] x;",
+                "bit [1:0] r",
+                "n",
+                "x == r;",
+                "'r' is a randc variable of the object randomized");
+    through_ref("rand int i; rand int x; int a[2];",
+                "int r",
+                "i",
+                "x == a[r];",
+                "'r' is a rand variable of the object randomized");
+    // An array read whole.
+    through_ref("rand int x; rand bit [3:0] a[2];",
+                "bit [3:0] r[2]",
+                "a",
+                "x == $countones(r);",
+                "'r' is a rand variable of the object randomized");
 }
 
 // The same names are the object's random variables where the object is the one randomized
