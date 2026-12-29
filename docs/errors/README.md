@@ -7,7 +7,13 @@ name is the code the compiler prints in brackets: `E0012.md` for an error,
 has a page. slang's diagnostics have no codes here.
 
 A new diagnostic takes the next free number. Several places that report the same
-rule share one code. A number is never reused: the page of a retired code stays.
+rule share one code. A number is never reused.
+
+Someone with an older Clotho looks up the message it printed. So when the last use
+of a code is removed, its page keeps its title, summary and text. Only the front
+matter changes: add `status: retired` and a `status_note`, and remove `code` and
+`tests`. When the message of a code that is still used changes, its old wording
+goes under `## Earlier messages`, at the end of the page.
 
 An error that is reported as a warning, such as one in a method compiled to a
 run-time stub, keeps its `E` code.
@@ -20,6 +26,8 @@ severity: warning                    # error | warning
 reason: illegal                      # errors only: illegal | unsupported |
                                      # disabled-by-default | internal | invocation
 origin: clotho                       # whose diagnostic it is: clotho | slang
+status: active                       # optional: active (the default) | retired
+status_note: What newer versions do. # retired codes only
 clauses: ["12.7.3"]                  # optional; quoted
 code: [src/lower/Statements.cpp]     # optional
 tests: [tests/loop_test.cpp]         # optional
