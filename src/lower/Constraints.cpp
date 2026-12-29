@@ -2784,20 +2784,85 @@ private:
     ankerl::unordered_dense::map<std::pair<const Expression*, size_t>, Term> inputs_;
 };
 
-// One solve of the constraints of the object `self` of class `clt`: describe the parts of
-// this call to the runtime and solve. `active` says whether a random variable is random in
-// this call (LRM 18.8, 18.11). The constraints are those of the class's blocks, or, at a call
-// with inline constraints (`site.call`), those of its inline block: the object's $randomize
-// then describes the class's parts between the two halves of the block's, and solves.
+// What the parts of a solve are described from.
+struct Lowerer::ConstraintParts {
+    std::string_view                    name; // of the model
+    ir::SourceLoc                       loc;
+    std::span<const ConstraintVariable> variables;
+    std::span<const ConstraintSource>   sources;
+    const ConstraintBuilder::Naming&    naming;
+    const ConstraintBuilder::Sizes*     sizes = nullptr;
+    const std::vector<ir::Index>*       flags = nullptr; // of each source, or all are in force
+    const InlineCall*                   call  = nullptr;
+};
+
+void Lowerer::in_constraint_block(const slang::ast::ConstraintBlockSymbol* block,
+                                  hir::Builder&                            b,
+                                  slang::function_ref<void()>              emit) {
+    // A refused block is one error at its declaration, whichever class inherits the block and
+    // whichever top lowers it (recover). The other blocks still lower, so each refusal of the
+    // class is reported; the body is poisoned all the same.
+    if (block == nullptr) {
+        emit();
+        return;
+    }
+    const hir::Builder::Mark at = b.mark();
+    recover([&] {
+        try {
+            emit();
+        } catch (LowerError& e) {
+            e.decl = block;
+            b.rollback(at);
+            throw;
+        }
+    });
+}
+
+ir::Index Lowerer::solve_until_done(bool                                       may_repeat,
+                                    slang::function_ref<void(ir::Index first)> describe,
+                                    slang::function_ref<ir::Index()>           solve,
+                                    hir::Builder&                              b,
+                                    ir::SourceLoc                              l) {
+    const ir::Ref u64  = make_int_type(64, false);
+    const auto    word = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
+    if (!may_repeat) {
+        describe(word(1));
+        return solve();
+    }
+    // Describe and solve until a solve takes every constraint (rt_crv_solve returns 2 while it
+    // has only chosen sizes).
+    const TempCell first  = make_temp_cell(u64, "crv_first");
+    const TempCell status = make_temp_cell(u64, "crv_status");
+    b.assign(first.lv(b, l), word(1), l);
+    b.open_region();
+    const ir::Index      again = b.binary(hir::Inst::Tag::Eq, b.load(status.lv(b, l), l), word(2), l);
+    const ir::ExtraSlice cond  = b.close_region();
+    b.open_region();
+    describe(b.load(first.lv(b, l), l));
+    const ir::Index ok = solve();
+    b.assign(first.lv(b, l), word(0), l);
+    b.assign(status.lv(b, l), ok, l);
+    const ir::ExtraSlice each = b.close_region();
+    b.open_region();
+    const ir::ExtraSlice step = b.close_region();
+    b.loop(cond, again, each, step, /*bottom_test*/ true, l);
+    return b.load(status.lv(b, l), l);
+}
+
+// The constraints of the object `self` of class `clt` in one solve. `active` says whether a
+// random variable is random in this call (LRM 18.8, 18.11). The constraints are those of the
+// class's blocks, or, at a call with inline constraints (`call`), those of its inline block:
+// the object's $randomize then describes the class's parts between the two halves of the
+// block's. `run` emits the solve, from the code that describes its parts once, and says
+// whether it may take more than one.
 Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassType&                     clt,
                                                         const ClassRand&                                 rd,
                                                         ir::Index                                        self,
                                                         ir::Ref                                          class_ref,
-                                                        ir::Index                                        session,
                                                         const std::function<ir::Index(const RandProp&)>& active,
                                                         hir::Builder&                                    b,
-                                                        const ConstraintSite&                            site) {
-    const InlineCall* const       call = site.call;
+                                                        const InlineCall*                                call,
+                                                        SolveRun                                         run) {
     const ir::SourceLoc           l    = to_source_loc(clt.location);
     const ir::Ref                 u64  = make_int_type(64, false);
     const auto                    word = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
@@ -2813,37 +2878,6 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
             }
         }
     }
-    // Where the names in `from` are declared: its block, or, inline, where the call is.
-    const auto scope_of = [&](const ConstraintSource& from) {
-        return from.block != nullptr ? static_cast<const slang::ast::Scope*>(from.block) : scope_;
-    };
-    const auto where = [&](ir::Index cond, auto&& emit) {
-        b.open_region();
-        emit();
-        const ir::ExtraSlice then = b.close_region();
-        b.open_region();
-        const ir::ExtraSlice other = b.close_region();
-        b.cond(cond, then, other, l);
-    };
-    // A refused block is one error at its declaration, whichever class inherits the block and
-    // whichever top lowers it (recover). The other blocks still lower, so each refusal of the
-    // class is reported; the body is poisoned all the same.
-    const auto refusable = [&](const slang::ast::ConstraintBlockSymbol* block, auto&& emit) {
-        if (block == nullptr) {
-            emit();
-            return;
-        }
-        const hir::Builder::Mark at = b.mark();
-        recover([&] {
-            try {
-                emit();
-            } catch (LowerError& e) {
-                e.decl = block;
-                b.rollback(at);
-                throw;
-            }
-        });
-    };
     // A size cannot be chosen after the elements of an array whose own size waits for it (LRM
     // 18.5.11): constraints that would order them so are not supported.
     const auto check_size_order = [&](const ConstraintBuilder::Sizes& found) {
@@ -2859,7 +2893,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
                     visit(e.sets);
                     continue;
                 }
-                refusable(e.from->block, [&] {
+                in_constraint_block(e.from->block, b, [&] {
                     cur_range_ = e.range;
                     unsupported(E(419),
                                 fmt::format("array sizes that wait for each other are not supported: a constraint on "
@@ -2958,7 +2992,40 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
             sizes->group();
         }
     }
-    const ConstraintBuilder::Sizes* const size_uses = sizes ? &*sizes : nullptr;
+    const ConstraintParts parts{ .name      = clt.name,
+                                 .loc       = l,
+                                 .variables = variables,
+                                 .sources   = sources,
+                                 .naming    = naming,
+                                 .sizes     = sizes ? &*sizes : nullptr,
+                                 .flags     = flag_of,
+                                 .call      = call };
+    // A call with inline constraints may choose sizes that only the class of the object has.
+    solve.ok = run(sizes || call != nullptr, [&] { describe_parts(parts, solve, b); });
+    if (sizes) {
+        solve.sized = std::move(sizes->set);
+    }
+    return solve;
+}
+
+// Describes to the runtime the parts of one solve: those of the sources and of their
+// `foreach` loops, and between them the class's parts of a call with inline constraints.
+void Lowerer::describe_parts(const ConstraintParts& of, ConstraintSolve& solve, hir::Builder& b) {
+    const auto& [name, l, variables, sources, naming, size_uses, flag_of, call] = of;
+    const ir::Ref u64                                                           = make_int_type(64, false);
+    const auto    word = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
+    // Where the names in `from` are declared: its block, or, inline, where the call is.
+    const auto scope_of = [&](const ConstraintSource& from) {
+        return from.block != nullptr ? static_cast<const slang::ast::Scope*>(from.block) : scope_;
+    };
+    const auto where = [&](ir::Index cond, auto&& emit) {
+        b.open_region();
+        emit();
+        const ir::ExtraSlice then = b.close_region();
+        b.open_region();
+        const ir::ExtraSlice other = b.close_region();
+        b.cond(cond, then, other, l);
+    };
     // Closes the part of `sheet`, whose inputs have their values, that of iteration
     // `iteration` of its foreach. The class's part gives the flags of its source blocks.
     const auto part = [&](ConstraintBuilder& sheet, ir::Index iteration, const std::vector<ir::Index>* source_flags) {
@@ -2976,7 +3043,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
             }
         }
         const std::array<ir::Operand, 1> args{ iteration };
-        b.rand_model(ir::RandOp::CrvPart, args, sheet.finish(clt.name), ir::Ref::Invalid, l);
+        b.rand_model(ir::RandOp::CrvPart, args, sheet.finish(name), ir::Ref::Invalid, l);
     };
     // Whether the condition of `cell` and those around it hold.
     const auto holding = [&](const TempCell& cell) {
@@ -3005,7 +3072,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
                 ConstraintBuilder               guard(*this, variables, b, naming, nullptr, call);
                 const Restore<ConstraintScope*> scope(constraint_scope_, &guard);
                 guard.only(condition);
-                b.assign(cell.lv(b, l), b.rand_model(ir::RandOp::CrvHolds, {}, guard.finish(clt.name), u64, l), l);
+                b.assign(cell.lv(b, l), b.rand_model(ir::RandOp::CrvHolds, {}, guard.finish(name), u64, l), l);
             };
             if (condition.outer) {
                 where(holding(*cells[*condition.outer]), ask);
@@ -3067,104 +3134,47 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
               }
           });
       };
-    // Describes the parts of one solve, and solves them unless only the class's parts are
-    // wanted. `first` is 1 for the first solve of the call.
-    const auto describe = [&](ir::Index first) {
-        const auto begin = [&] {
-            const std::array<ir::Operand, 1> args{ first };
-            b.rand_ctl(ir::RandOp::CrvBegin, args, l);
-        };
-        if (site.describe_only) {
-            where(b.unary(hir::Inst::Tag::Lnot, *site.describe_only, l), begin);
-        } else {
-            begin();
-        }
-        ConstraintBuilder model(*this, variables, b, naming, size_uses, call);
-        {
-            const Restore<ConstraintScope*> scope(constraint_scope_, &model);
-            for (size_t k = 0; k < sources.size(); ++k) {
-                const DeclScope decl(*this, scope_of(sources[k]));
-                const size_t    loops      = model.loops.size();
-                bool            translated = false;
-                model.select_block(flag_of != nullptr ? k : 0,
-                                   flag_of != nullptr ? std::optional(flags[k]) : std::nullopt);
-                refusable(sources[k].block, [&] {
-                    model.block(sources[k]);
-                    translated = true;
-                });
-                // The loops of a refused block do not run: their fault values are rolled back.
-                if (!translated) {
-                    model.loops.erase(model.loops.begin() + static_cast<ptrdiff_t>(loops), model.loops.end());
-                }
+    ConstraintBuilder model(*this, variables, b, naming, size_uses, call);
+    {
+        const Restore<ConstraintScope*> scope(constraint_scope_, &model);
+        for (size_t k = 0; k < sources.size(); ++k) {
+            const DeclScope decl(*this, scope_of(sources[k]));
+            const size_t    loops      = model.loops.size();
+            bool            translated = false;
+            model.select_block(flag_of != nullptr ? k : 0,
+                               flag_of != nullptr ? std::optional((*flag_of)[k]) : std::nullopt);
+            in_constraint_block(sources[k].block, b, [&] {
+                model.block(sources[k]);
+                translated = true;
+            });
+            // The loops of a refused block do not run: their fault values are rolled back.
+            if (!translated) {
+                model.loops.erase(model.loops.begin() + static_cast<ptrdiff_t>(loops), model.loops.end());
             }
         }
-        // Snapshot before the loops, whose bodies may not run.
-        solve.certain = solve.named;
-        for (size_t k = 0; k < rd.props.size(); ++k) {
-            if (!Lowerer::rand_shape(rd.props[k].sym->getType()).dims.empty()) {
-                solve.certain[k] = false;
-            }
-        }
-        if (size_uses != nullptr) {
-            model.describe_class();
-        }
-        part(model, word(ir::kCrvRootPart), flag_of);
-        const Cells cells = evaluate(model, flag_of);
-        if (call != nullptr) {
-            call->describe();
-        }
-        {
-            // A loop reads how many elements its array has, and names it as its block does.
-            const Restore<ConstraintScope*> scope(constraint_scope_, call != nullptr ? &model : constraint_scope_);
-            for (const ConstraintBuilder::Loop& loop : model.loops) {
-                refusable(loop.from->block, [&] { run(loop, cells, flag_of); });
-            }
-        }
-        const auto run_solve = [&] {
-            const ir::Place rng = b.member_select(b.handle_deref(self, class_ref, l), rd.rng_field, class_ref, l);
-            const std::array<ir::Operand, 2> args{ session, rng };
-            return b.rand_query(ir::RandOp::CrvSolve, args, u64, l);
-        };
-        if (call != nullptr) {
-            solve.ok = call->solve();
-        } else if (!site.describe_only) {
-            solve.ok = run_solve();
-        } else {
-            b.open_region();
-            const ir::Index      solved = run_solve();
-            const ir::ExtraSlice then   = b.close_region();
-            b.open_region();
-            const ir::ExtraSlice other = b.close_region();
-            solve.ok =
-              b.select_lazy(b.unary(hir::Inst::Tag::Lnot, *site.describe_only, l), then, solved, other, word(1), l);
-        }
-    };
-    // A call with inline constraints may choose sizes that only the class of the object has.
-    if (!sizes && call == nullptr) {
-        describe(word(1));
-        return solve;
     }
-    // Describe and solve until a solve takes every constraint (rt_crv_solve returns 2 while it
-    // has only chosen sizes).
-    const TempCell first  = make_temp_cell(u64, "crv_first");
-    const TempCell status = make_temp_cell(u64, "crv_status");
-    b.assign(first.lv(b, l), word(1), l);
-    b.open_region();
-    const ir::Index      again = b.binary(hir::Inst::Tag::Eq, b.load(status.lv(b, l), l), word(2), l);
-    const ir::ExtraSlice cond  = b.close_region();
-    b.open_region();
-    describe(b.load(first.lv(b, l), l));
-    b.assign(first.lv(b, l), word(0), l);
-    b.assign(status.lv(b, l), solve.ok, l);
-    const ir::ExtraSlice each = b.close_region();
-    b.open_region();
-    const ir::ExtraSlice step = b.close_region();
-    b.loop(cond, again, each, step, /*bottom_test*/ true, l);
-    solve.ok = b.load(status.lv(b, l), l);
-    if (sizes) {
-        solve.sized = std::move(sizes->set);
+    // Snapshot before the loops, whose bodies may not run.
+    solve.certain = solve.named;
+    for (size_t k = 0; k < variables.size(); ++k) {
+        if (!Lowerer::rand_shape(*variables[k].type).dims.empty()) {
+            solve.certain[k] = false;
+        }
     }
-    return solve;
+    if (size_uses != nullptr) {
+        model.describe_class();
+    }
+    part(model, word(ir::kCrvRootPart), flag_of);
+    const Cells cells = evaluate(model, flag_of);
+    if (call != nullptr) {
+        call->describe();
+    }
+    {
+        // A loop reads how many elements its array has, and names it as its block does.
+        const Restore<ConstraintScope*> scope(constraint_scope_, call != nullptr ? &model : constraint_scope_);
+        for (const ConstraintBuilder::Loop& loop : model.loops) {
+            in_constraint_block(loop.from->block, b, [&] { run(loop, cells, flag_of); });
+        }
+    }
 }
 
 void Lowerer::if_known(hir::Builder&                         b,

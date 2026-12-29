@@ -2464,15 +2464,53 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
             when(at, [&] {
                 const Random random = random_variables(is_value);
                 swap_call_rng();
-                ConstraintSolve solve =
-                  emit_constraint_solve(clt,
-                                        rd,
-                                        self,
-                                        class_ref,
-                                        session(),
-                                        [&](const RandProp& p) { return active(p, random); },
-                                        b,
-                                        { .describe_only = inlines ? std::optional(describing) : std::nullopt });
+                const ir::Index token = session();
+                // In a design with inline constraints the step that only describes the class's
+                // parts, for a solve that the call site runs, neither begins a solve nor solves.
+                const auto begin = [&](ir::Index first) {
+                    const std::array<ir::Operand, 1> args{ first };
+                    b.rand_ctl(ir::RandOp::CrvBegin, args, l);
+                };
+                const auto crv_solve = [&] {
+                    const std::array<ir::Operand, 2> args{
+                        token, b.member_select(b.handle_deref(self, class_ref, l), rd.rng_field, class_ref, l)
+                    };
+                    return b.rand_query(ir::RandOp::CrvSolve, args, u64, l);
+                };
+                const auto solve_here = [&] {
+                    if (!inlines) {
+                        return crv_solve();
+                    }
+                    b.open_region();
+                    const ir::Index      solved = crv_solve();
+                    const ir::ExtraSlice then   = b.close_region();
+                    b.open_region();
+                    const ir::ExtraSlice other = b.close_region();
+                    return b.select_lazy(b.unary(hir::Inst::Tag::Lnot, describing, l), then, solved, other, word(1), l);
+                };
+                ConstraintSolve solve = emit_constraint_solve(
+                  clt,
+                  rd,
+                  self,
+                  class_ref,
+                  [&](const RandProp& p) { return active(p, random); },
+                  b,
+                  /*call=*/nullptr,
+                  [&](bool may_repeat, slang::function_ref<void()> describe) {
+                      return solve_until_done(
+                        may_repeat,
+                        [&](ir::Index first) {
+                            if (inlines) {
+                                when(b.unary(hir::Inst::Tag::Lnot, describing, l), [&] { begin(first); });
+                            } else {
+                                begin(first);
+                            }
+                            describe();
+                        },
+                        solve_here,
+                        b,
+                        l);
+                  });
                 swap_call_rng();
                 named   = std::move(solve.named);
                 sized   = std::move(solve.sized);
@@ -3282,15 +3320,27 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
         // The block sees the variables of the handle's class; an interface class has none.
         const auto            found = class_rand_.find(&clt);
         const ClassRand       rd    = found != class_rand_.end() ? found->second : ClassRand{}; // a copy
-        const ConstraintSolve solve =
-          emit_constraint_solve(clt,
-                                rd,
-                                b.load(object.lv(b, l), l),
-                                class_ref,
-                                session,
-                                [&](const RandProp& p) { return inline_call.active(*p.sym); },
-                                b,
-                                { .call = &inline_call });
+        const ConstraintSolve solve = emit_constraint_solve(
+          clt,
+          rd,
+          b.load(object.lv(b, l), l),
+          class_ref,
+          [&](const RandProp& p) { return inline_call.active(*p.sym); },
+          b,
+          &inline_call,
+          [&](bool may_repeat, slang::function_ref<void()> describe) {
+              const ir::SourceLoc at = to_source_loc(clt.location); // of the class's constraints
+              return solve_until_done(
+                may_repeat,
+                [&](ir::Index first) {
+                    const std::array<ir::Operand, 1> args{ first };
+                    b.rand_ctl(ir::RandOp::CrvBegin, args, at);
+                    describe();
+                },
+                inline_call.solve,
+                b,
+                at);
+          });
 
         const TempCell result = make_temp_cell(i32, "rand_solved");
         b.assign(result.lv(b, l), b.constant(module_.pool.put_int(i32, 0), l), l);
