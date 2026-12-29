@@ -210,8 +210,8 @@ pub enum Item {
     /// each if it is still live when its turn comes; what runs make pending in
     /// the cell meanwhile waits for a later item or wave.
     Run(CellId),
-    /// Runs the updates the log holds when the item starts, in creation order
-    /// (4.6 b).
+    /// Runs the events the log holds when the item starts, in creation order
+    /// (4.6 b). They are of no process, so all are live.
     Log(CellId),
     /// Repeats the walk at most `settle` times, testing before each time
     /// whether one of its cells, nested loops' included, holds a live event,

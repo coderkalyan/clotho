@@ -1450,3 +1450,34 @@ fn an_instance_a_test_placed_may_still_be_moved_by_another_timeline() {
     assert_eq!(run.compute.log, [("e", 3)]);
     assert_eq!((run.result, run.time), (Ok(End::Quiescent), 3));
 }
+
+/// Two events of no process in the nonblocking assignment region move p: the
+/// first to a segment that forks a displaying process, the second to one that
+/// ends. 4.6 b: they run in creation order, so the second leaves the first's
+/// move stale and nothing displays, whichever comes first in node order.
+#[test]
+fn a_fork_an_update_moves_to_is_not_sure_when_a_later_one_moves_on() {
+    for forking_first in [true, false] {
+        let mut tb = Tb::default();
+        let never = tb.event();
+        let [c0] = tb.template();
+        tb.def(c0, &[Act::Log("c")], Exit::End, &[]);
+        let (a, b) = (tb.node(None), tb.node(None));
+        let (forking, ending) = if forking_first { (a, b) } else { (b, a) };
+        let [p0, p1, p2, p3] = tb.process();
+        let p = tb.design.nodes[p0.0 as usize].process.expect("a process");
+        let on_never = tb.control(never, EdgeSet::ANY, p3);
+        tb.def(p0, &[], Exit::Wait(on_never), &[]);
+        tb.def(p1, &[Act::Spawn(c0)], Exit::End, &[]);
+        tb.def(p2, &[], Exit::End, &[]);
+        tb.def(p3, &[], Exit::End, &[]);
+        tb.def(forking, &[Act::Move(p, p1)], Exit::End, &[]);
+        tb.def(ending, &[Act::Move(p, p2)], Exit::End, &[]);
+        let [q0] = tb.process();
+        let update = |n| Act::Sched(n, 0, Region::Nba, None);
+        tb.def(q0, &[update(forking), update(ending)], Exit::End, &[]);
+        let run = replayed(&tb, &explore(&tb, &WIDE));
+        assert!(run.compute.log.is_empty());
+        assert_eq!((run.result, run.time), (Ok(End::Quiescent), 0));
+    }
+}

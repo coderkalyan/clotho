@@ -1449,3 +1449,14 @@ fn a_process_continuing_in_a_nonblocking_assignment_region_is_refused() {
     tb.def(p1, &[], Exit::End);
     tb.design.validate();
 }
+
+/// 4.4.2.8: the same for its reactive dual.
+#[test]
+#[should_panic(expected = "continues its process")]
+fn a_process_continuing_in_a_reactive_nonblocking_assignment_region_is_refused() {
+    let mut tb = Tb::default();
+    let [p0, p1] = tb.segments(Region::Reactive);
+    tb.def(p0, &[Sched(p1, 1, Region::ReNba, None)], Exit::Yield);
+    tb.def(p1, &[], Exit::End);
+    tb.design.validate();
+}

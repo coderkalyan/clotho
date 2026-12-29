@@ -1015,9 +1015,9 @@ impl Explorer<'_> {
             );
         }
         let entries: Vec<NodeId> = entries.into_iter().collect();
-        // The log's updates run first, in creation order, which the facts do
-        // not give. An update leaves no instance waiting and no source started,
-        // so none adds to what another does, or to what other timelines may do
+        // The log's events run first, in creation order, which the facts do
+        // not give. They are of no process: none leaves an instance waiting or
+        // a source started, so none adds to what another does, or to what other timelines may do
         // in between: each once, in any order, is what every order leaves. The
         // events stay in the state, as one may be made pending again in the
         // region the pass runs in, where nothing tells the two apart.
