@@ -54,8 +54,8 @@ pub(crate) struct Open {
     /// The enabled constraints that depend on random variables, in the order they were
     /// made, then the declarations in force.
     pub(crate) constraints: Vec<Expr>,
-    /// The distribution that weighs values of random variables, if there is one.
-    pub(crate) dist: Option<ConstraintId>,
+    /// The distributions that weigh values of random variables.
+    pub(crate) dists: Vec<ConstraintId>,
 }
 
 /// The expressions and constraints of a part of a model.
@@ -82,13 +82,12 @@ pub(crate) fn settle_within(
     evaluate_states(model, variables, expressions, values);
     let mut constraints = Vec::new();
     let mut is_false = false;
-    let mut distribution = None;
+    let mut dists = Vec::new();
     for &(id, expr) in within.constraints {
         if let Some(dist) = model.dist(id)
             && weighs(dist, values).map_err(|Invalid| Unsettled::Constraint(id))?
-            && distribution.replace(id).is_some()
         {
-            return Err(Unsettled::Unsupported(id));
+            dists.push(id);
         }
         match values[expr.index()] {
             Value::Error => return Err(Unsettled::Constraint(id)),
@@ -98,10 +97,7 @@ pub(crate) fn settle_within(
         }
     }
     constraints.extend_from_slice(within.declared);
-    Ok((!is_false).then_some(Open {
-        constraints,
-        dist: distribution,
-    }))
+    Ok((!is_false).then_some(Open { constraints, dists }))
 }
 
 /// A distribution reads an error.

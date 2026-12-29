@@ -7,8 +7,8 @@
 //! None of it takes the caller's random words.
 
 use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
-use crate::dist::{self, First, Pending};
-use crate::model::{ConstraintId, Expr, Model, Node};
+use crate::dist::{self, Pending};
+use crate::model::{ConstraintId, Distribution, Expr, Model, Node};
 use crate::narrow::{DisjointSets, Group, Narrowed};
 use crate::plan::Plan;
 use crate::plan::split::{Outcome, Split};
@@ -242,9 +242,9 @@ pub(crate) struct Ready {
     /// The number and value of each random variable with one possible value.
     pub(crate) decided: Vec<(usize, u64)>,
     pub(crate) groups: Vec<GroupPlan>,
-    /// The distribution of the component, which a draw has to start with; there are
-    /// then no values or groups yet.
-    pub(crate) dist: Option<Box<Pending>>,
+    /// The distributions of the component, each on variables of its own, which the
+    /// values and groups leave out.
+    pub(crate) dists: Vec<Pending>,
 }
 
 /// How a group is drawn.
@@ -290,12 +290,12 @@ impl Ready {
         let within = &component.within;
         let constraints = &open.constraints;
         let mut work = Budget::new(DRAW_LIMIT);
-        let dist = open
-            .dist
-            .map(|id| (id, model.dist(id).expect("a distribution")));
+        let dists: Vec<(ConstraintId, &Distribution)> = (open.dists.iter())
+            .map(|&id| (id, model.dist(id).expect("a distribution")))
+            .collect();
         // A value is chosen by narrowing further, which takes domains for what says
         // that an item matches.
-        let others: Vec<Expr> = dist.iter().flat_map(|(_, dist)| dist.parts()).collect();
+        let others: Vec<Expr> = dists.iter().flat_map(|(_, dist)| dist.parts()).collect();
         let narrowing = Narrowed::within(model, states, constraints, &others, within, &mut work);
         let Some(narrowed) = narrowing else {
             return Prepared::Unsatisfiable;
@@ -308,45 +308,23 @@ impl Ready {
                     if request.values[number] == Value::Random)
             })
             .collect();
-        if let Some((constraint, dist)) = dist {
-            let states = &scratch.states;
-            let random = dist.inputs().any(|e| states[e.index()] == Value::Random);
-            let mut pending = Pending {
-                constraint,
-                narrowed,
-                variables,
-                items: Vec::new(),
-                first: None,
-            };
-            if random {
-                let cone = First::cone(model, dist, states);
-                let mut splitting = Budget::new(SPLIT_LIMIT);
-                let (narrowed, variables) = (&pending.narrowed, &pending.variables);
-                let ready = Ready::of(model, narrowed, variables, &mut splitting, scratch);
-                let Some(ready) = ready else {
-                    return Prepared::Unsatisfiable;
-                };
-                pending.first = Some(Box::new(First { ready, cone }));
-            } else {
-                pending.items = dist::weighted(model, dist, |expr| {
-                    let Value::Known(value) = states[expr.index()] else {
-                        unreachable!("a state value, without an error")
-                    };
-                    value
-                });
-            }
-            return Prepared::Ready(Box::new(Ready {
-                work: work.used(),
-                decided: Vec::new(),
-                groups: Vec::new(),
-                dist: Some(Box::new(pending)),
-            }));
-        }
+        let (own, rest) = match dist::separate(model, &dists, &narrowed, states, variables) {
+            Ok(separated) => separated,
+            Err(second) => return Prepared::Failed(Unsettled::Unsupported(second)),
+        };
+        let dists = dists
+            .iter()
+            .zip(own)
+            .map(|(&(id, _), own)| Pending::new(model, id, narrowed.clone(), own, scratch));
+        let Some(dists) = dists.collect::<Option<Vec<Pending>>>() else {
+            return Prepared::Unsatisfiable;
+        };
         let mut splitting = Budget::new(SPLIT_LIMIT);
-        let ready = Ready::of(model, &narrowed, &variables, &mut splitting, scratch);
+        let ready = Ready::of(model, &narrowed, &rest, &mut splitting, scratch);
         match ready {
             Some(mut ready) => {
                 ready.work = work.used();
+                ready.dists = dists;
                 Prepared::Ready(Box::new(ready))
             }
             None => Prepared::Unsatisfiable,
@@ -386,7 +364,7 @@ impl Ready {
             work: 0,
             decided,
             groups: plans.collect::<Option<_>>()?,
-            dist: None,
+            dists: Vec::new(),
         })
     }
 }

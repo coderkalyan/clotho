@@ -736,19 +736,32 @@ impl ModelBuilder {
                 DistItem::Default { .. } => unlisted,
             })
             .collect();
-        // An undefined expression matches nothing, whatever the items say.
-        let mut member = self.constant(Width::BOOLEAN, 0);
+        // Only what narrowing cannot do without, as it goes through the constraint
+        // more than once in a call: nothing to test a constant weight, or that a
+        // variable is defined.
+        let mut member = None;
         for (item, &matches) in items.iter().zip(&matched) {
             let (DistItem::Matching { weight, .. } | DistItem::Default { weight }) = *item;
-            let zero = self.constant(self.width(weight), 0);
-            let weighs = self.not_equal(weight, zero);
-            let part = self.logical_and(matches, weighs);
-            member = self.logical_or(member, part);
+            let part = match *self.model.node(weight) {
+                Node::Constant(0) => continue,
+                Node::Constant(_) => matches,
+                _ => {
+                    let zero = self.constant(self.width(weight), 0);
+                    let weighs = self.not_equal(weight, zero);
+                    self.logical_and(matches, weighs)
+                }
+            };
+            member = Some(match member {
+                Some(before) => self.logical_or(before, part),
+                None => part,
+            });
         }
-        // Random values that leave one of these undefined are no solution (18.3), also
-        // where another item matches. A constant is defined.
+        let mut member = member.unwrap_or_else(|| self.constant(Width::BOOLEAN, 0));
+        // An undefined expression matches nothing, whatever the items say, and random
+        // values that leave a weight or a bound undefined are no solution (18.3), also
+        // where another item matches.
         for part in std::iter::once(expr).chain(items.iter().flat_map(DistItem::numbers)) {
-            if !matches!(self.model.node(part), Node::Constant(_)) {
+            if !matches!(self.model.node(part), Node::Variable(_) | Node::Constant(_)) {
                 let defined = self.equal(part, part);
                 member = self.logical_and(member, defined);
             }
