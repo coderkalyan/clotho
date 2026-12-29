@@ -49,8 +49,8 @@ use sched_model::{
 };
 
 use crate::ir::{
-    Advance, Cell, CellId, Dynamic, Graph, GraphId, Item, Next, Pass, Presence, Schedule, State,
-    StateId, Step, Walk, WalkId, lands,
+    Advance, Cell, CellId, Dynamic, Graph, GraphId, Item, Next, Pass, Presence, Reached, Schedule,
+    State, StateId, Step, Walk, WalkId, lands,
 };
 use crate::plan::{Plan, starts};
 use crate::sources::{Origin, Sources};
@@ -84,6 +84,21 @@ pub struct Settings {
     /// that runs it. What a site starts past the limit joins its target's
     /// spawned class.
     pub sources: usize,
+}
+
+impl Settings {
+    /// The default for [`Settings::sources`] with `settle` and `cap`: enough
+    /// for the forks of a testbench, and a bound where sites multiply, as each
+    /// takes a source for each source of the instance that runs it. A state
+    /// holds a position for each, so exploring takes memory in proportion to
+    /// the states times the sources.
+    pub const fn new(settle: u32, cap: usize) -> Self {
+        Self {
+            settle,
+            cap,
+            sources: 4096,
+        }
+    }
 }
 
 /// Where an event may be pending, relative to the timeline's current slot.
@@ -303,6 +318,8 @@ struct Explorer<'a> {
     /// one was.
     refining: bool,
     refined: bool,
+    /// Whether a state was merged into a different one.
+    merged: bool,
     /// For the root timeline's graph and for every other one.
     interference: [Option<Interference>; 2],
     graphs: Vec<Building>,
@@ -415,6 +432,7 @@ impl<'a> Explorer<'a> {
             sources,
             refining: precise,
             refined: false,
+            merged: false,
             interference: [None, None],
             graphs: Vec::new(),
             by_start: HashMap::new(),
@@ -473,6 +491,11 @@ impl<'a> Explorer<'a> {
             x.queued.remove(&(g, s));
             x.process(g, s);
         }
+        let reached = Reached {
+            sources: precise && x.sources.dropped,
+            untracked: !precise,
+            merged: x.merged,
+        };
         let graphs = x
             .graphs
             .into_iter()
@@ -491,6 +514,7 @@ impl<'a> Explorer<'a> {
             graphs,
             dynamic,
             far,
+            reached,
         })
     }
 }
@@ -718,6 +742,7 @@ impl Explorer<'_> {
             _ => b.kinds.get(&kind).copied(),
         };
         if let Some(s) = into {
+            self.merged = true;
             // Found again by shape or kind, so neither the merged state nor
             // what merged into it is kept as a key.
             if b.states[s.0 as usize].0.join(&abs) {
