@@ -9,9 +9,9 @@ use std::collections::BTreeMap;
 use super::direct::at_least_taken;
 use super::*;
 use crate::budget::Budget;
-use crate::model::{Model, ModelBuilder};
+use crate::model::{Expr, Model, ModelBuilder};
 use crate::narrow::{Group, Narrowed};
-use crate::random::{Choose, Uniform};
+use crate::random::{Choose, SplitMix64, Uniform};
 use crate::reference::{Problem, group_solutions, require, settle};
 use crate::request::{Request, Value};
 use crate::rules::Domain;
@@ -2571,5 +2571,298 @@ fn drawn_nodes_beside_divisions_are_exact() {
         for group in narrowed.groups(&model) {
             check_group(&model, &narrowed, &group, &format!("seed {seed}"));
         }
+    }
+}
+
+/// Random chains of conditions on `op` over small variables, lists of `->`, and
+/// constraints outside them, with parts that no step understands: a second selector,
+/// comparisons of variables, other widths and signs, sums that wrap and divisions
+/// by zero.
+pub(crate) struct Chains {
+    random: SplitMix64,
+    pub(crate) m: ModelBuilder,
+    /// `op`, `x`, `y` and `mode`.
+    v: [Expr; 4],
+}
+
+impl Chains {
+    pub(crate) fn model(seed: u64) -> Model {
+        let mut random = SplitMix64(seed);
+        let mut m = ModelBuilder::new();
+        let op = 2 + random.next() % 2;
+        let widths = [op as u32, 3, 2, 1];
+        let v = widths.map(|bits| m.variable(Width::new(bits).expect("a width")).expr());
+        let mut chains = Chains { random, m, v };
+        chains.constraints();
+        chains.m.finish()
+    }
+
+    fn below(&mut self, count: u64) -> u64 {
+        self.random.next() % count
+    }
+
+    fn max(&self, x: Expr) -> u64 {
+        self.m.width(x).max_value()
+    }
+
+    fn number(&mut self, like: Expr) -> Expr {
+        let value = self.below(self.max(like) + 1);
+        number(&mut self.m, like, value)
+    }
+
+    /// A test of `x`, mostly against constants.
+    fn test(&mut self, x: Expr) -> Expr {
+        let [_, _, y, _] = self.v;
+        let constant = self.number(x);
+        match self.below(12) {
+            0..=2 => self.m.equal(x, constant),
+            3 => {
+                let low = self.below(self.max(x) + 1);
+                let high = low + self.below(3);
+                let second = self.below(self.max(x) + 1);
+                let high = high.min(self.max(x));
+                self.m.inside(x, &[low..=high, second..=second])
+            }
+            4 => self.m.less(x, constant),
+            5 => self.m.less(constant, x),
+            6 => self.m.less_signed(x, constant),
+            7 => self.m.less_signed(constant, x),
+            8 => {
+                // At a wider width, with constants that `x` cannot have.
+                let wide = Width::new(5).expect("a width");
+                let value = self.below(32);
+                let value = self.m.constant(wide, value);
+                let x = self.m.zero_extend(x, wide);
+                match self.below(2) {
+                    0 => self.m.equal(x, value),
+                    _ => self.m.less(value, x),
+                }
+            }
+            9 => {
+                let one = number(&mut self.m, x, 1);
+                let next = self.m.add(x, one);
+                self.m.equal(next, constant)
+            }
+            10 => {
+                let width = self.m.width(x);
+                let y = self.m.zero_extend(y, width.max(self.m.width(y)));
+                let x = self.m.zero_extend(x, self.m.width(y));
+                self.m.less(x, y)
+            }
+            _ => {
+                // By 0 where `y` is 0, or always.
+                let width = self.m.width(x).max(self.m.width(y));
+                let x = self.m.zero_extend(x, width);
+                let divisor = match self.below(4) {
+                    0 => self.m.constant(width, 0),
+                    _ => self.m.zero_extend(y, width),
+                };
+                let quotient = self.m.divide_unsigned(x, divisor);
+                let one = self.m.constant(width, 1);
+                self.m.equal(quotient, one)
+            }
+        }
+    }
+
+    fn condition(&mut self, depth: u32) -> Expr {
+        let [op, x, y, mode] = self.v;
+        match self.below(if depth == 0 { 6 } else { 10 }) {
+            0..=2 => {
+                let k = self.number(op);
+                self.m.equal(op, k)
+            }
+            3 => self.test(op),
+            4 => mode,
+            5 => {
+                let of = [x, y][self.below(2) as usize];
+                self.test(of)
+            }
+            6 => {
+                let of = self.condition(depth - 1);
+                self.m.not(of)
+            }
+            7 | 8 => {
+                let [a, b] = [(); 2].map(|()| self.condition(depth - 1));
+                self.m.logical_and(a, b)
+            }
+            _ => {
+                let [a, b] = [(); 2].map(|()| self.condition(depth - 1));
+                self.m.logical_or(a, b)
+            }
+        }
+    }
+
+    fn body(&mut self, depth: u32) -> Expr {
+        let [_, x, y, _] = self.v;
+        match self.below(if depth == 0 { 5 } else { 10 }) {
+            0..=3 => self.test(x),
+            4 => self.test(y),
+            5 => {
+                let of = self.body(depth - 1);
+                self.m.not(of)
+            }
+            6 => {
+                let [a, b] = [(); 2].map(|()| self.body(depth - 1));
+                self.m.logical_and(a, b)
+            }
+            7 => {
+                let [a, b] = [(); 2].map(|()| self.body(depth - 1));
+                self.m.logical_or(a, b)
+            }
+            _ => self.chain(depth - 1),
+        }
+    }
+
+    fn chain(&mut self, depth: u32) -> Expr {
+        let arms = 1 + self.below(4);
+        let mut chain = match self.below(3) {
+            0 => self.m.constant(Width::BOOLEAN, 1),
+            _ => self.body(depth),
+        };
+        for _ in 0..arms {
+            let condition = self.condition(depth);
+            let then = self.body(depth);
+            chain = self.m.select(condition, then, chain);
+        }
+        chain
+    }
+
+    fn constraints(&mut self) {
+        let [op, x, ..] = self.v;
+        match self.below(3) {
+            0 => {
+                let chain = self.chain(2);
+                require(&mut self.m, chain);
+            }
+            // One constraint for each value of `op`.
+            _ => {
+                for k in 0..1 + self.below(self.max(op) + 1) {
+                    let k = number(&mut self.m, op, k);
+                    let is = self.m.equal(op, k);
+                    let then = self.body(1);
+                    let constraint = self.m.implies(is, then);
+                    require(&mut self.m, constraint);
+                }
+            }
+        }
+        for _ in 0..self.below(3) {
+            let constraint = match self.below(3) {
+                0 => {
+                    let k = self.number(op);
+                    self.m.less(op, k)
+                }
+                1 => self.chain(1),
+                _ => self.test(x),
+            };
+            require(&mut self.m, constraint);
+        }
+    }
+}
+
+/// Checks every try of the plans of the groups of `model`, and returns how many of
+/// those walked draw from a selector.
+fn check_cases(model: &Model, description: &str) -> (usize, usize) {
+    let values = vec![Value::Random; model.variables().len()];
+    let enabled = vec![true; model.blocks()];
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let Some(narrowed) = narrow(model, request) else {
+        return (0, 0);
+    };
+    let (mut walked, mut cased) = (0, 0);
+    for group in narrowed.groups(model) {
+        let selects = Plan::new(model, &narrowed, &group).is_some_and(|plan| plan.cased());
+        if check_group(model, &narrowed, &group, description).is_some() {
+            walked += 1;
+            cased += usize::from(selects);
+        }
+    }
+    (walked, cased)
+}
+
+#[test]
+fn every_solution_of_a_chain_is_equally_likely() {
+    let (mut walked, mut cased) = (0, 0);
+    for seed in 0..3000 {
+        let model = Chains::model(seed);
+        let description = format!("chain {seed}: {:?}", model.nodes());
+        let (w, c) = check_cases(&model, &description);
+        walked += w;
+        cased += c;
+    }
+    println!("{walked} plans walked, {cased} with a selector");
+    assert!(
+        cased > 500,
+        "{walked} plans walked, {cased} with a selector"
+    );
+}
+
+/// Conditions that are understood in part, under a negation and before an else,
+/// nested both ways: what is not understood may only widen.
+#[test]
+fn a_part_that_is_not_understood_is_not_taken_to_be_true() {
+    let width = Width::new(3).expect("a width");
+    for shape in 0..6 {
+        let mut m = ModelBuilder::new();
+        let [op, x, y] = [(); 3].map(|()| m.variable(width).expr());
+        let [zero, two, three, five] = [0, 2, 3, 5].map(|v| m.constant(width, v));
+        let is_three = m.equal(op, three);
+        let is_two = m.equal(op, two);
+        let is_five = m.equal(x, five);
+        let less = m.less(x, y);
+        let no_y = m.equal(y, zero);
+        let constraint = match shape {
+            // !(op == 3 && x < y)
+            0 => {
+                let both = m.logical_and(is_three, less);
+                m.not(both)
+            }
+            // !(op == 3 && !(x < y && x != 5))
+            1 => {
+                let other = m.not(is_five);
+                let part = m.logical_and(less, other);
+                let part = m.not(part);
+                let both = m.logical_and(is_three, part);
+                m.not(both)
+            }
+            // if (op == 3 && x < y) x == 5; else if (op == 2) x == 0; else x == 2;
+            2 | 3 => {
+                let guard = match shape {
+                    2 => m.logical_and(is_three, less),
+                    _ => {
+                        let either = m.logical_or(is_three, less);
+                        m.not(either)
+                    }
+                };
+                let zeroed = m.equal(x, zero);
+                let twoed = m.equal(x, two);
+                let rest = m.select(is_two, zeroed, twoed);
+                m.select(guard, is_five, rest)
+            }
+            // A chain on each side of an else after such a condition.
+            _ => {
+                let zeroed = m.equal(x, zero);
+                let twoed = m.equal(x, two);
+                let first = m.select(is_three, is_five, zeroed);
+                let either = m.logical_or(is_two, no_y);
+                let second = m.select(either, twoed, is_five);
+                let guard = match shape {
+                    4 => m.logical_and(is_two, less),
+                    _ => m.logical_or(is_three, less),
+                };
+                let inner = m.select(guard, first, second);
+                m.not(inner)
+            }
+        };
+        require(&mut m, constraint);
+        let is_zero = m.equal(op, zero);
+        let not_five = m.not(is_five);
+        let outside = m.implies(is_zero, not_five);
+        require(&mut m, outside);
+        let model = m.finish();
+        let (walked, _) = check_cases(&model, &format!("shape {shape}"));
+        assert!(walked > 0, "shape {shape}");
     }
 }

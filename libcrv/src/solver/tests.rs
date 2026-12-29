@@ -9,6 +9,7 @@ use super::*;
 use crate::budget::{SPLIT_LIMIT, with_limits_divided};
 use crate::model::{Expr, Model, ModelBuilder};
 use crate::plan::split::tests::values_below;
+use crate::plan::tests::Chains;
 use crate::prepare::GroupPlan;
 use crate::random::{Choose, Uniform};
 use crate::reference::{Answer, One, Problem, SplitMix64, answer, require};
@@ -1802,4 +1803,168 @@ fn an_undefined_product_is_not_factored() {
         (f64::from(zero) - expected).abs() < 160.0,
         "{zero} of 4000 with y == 0, expected {expected}"
     );
+}
+
+/// The random chains of the plans, with splitting, drawn often.
+#[test]
+fn chains_of_conditions_are_drawn_evenly() {
+    let mut checked = 0;
+    for seed in 0..200 {
+        let model = Chains::model(seed);
+        let (values, enabled) = all_random(&model);
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        // A division by the constant 0 can make a constraint invalid.
+        let Answer::Solutions(solutions) = answer(&model, request) else {
+            continue;
+        };
+        if solutions.len() < 2 || solutions.len() > 64 {
+            continue;
+        }
+        checked += 1;
+        assert_uniform(model, &format!("chain {seed}"));
+    }
+    assert!(checked > 20, "{checked}");
+}
+
+/// Where the chain of `opcodes` gets its values of `x` from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Opcodes {
+    /// `if (op == 0) x == 0; else if (op == 1) x == 16; ...`
+    Chain,
+    /// `op == k -> x == 16 * k`, one constraint each.
+    Implications,
+    /// `if (op == 0) op < arms + 1; else if (op == k) x == k; ... else x inside
+    /// {5, 6};` and `op == 0 -> x inside {5, 6};`
+    Guarded,
+    /// The same with `x inside {5, 6}` as the first arm.
+    Listed,
+    /// `op == k -> x inside [1000 * k : 1000 * k + 7]; op == 0 -> x < 4`
+    Ranges,
+    /// An arm `x < y`, one `op == 3 && mode`, and `y != z`.
+    Mixed,
+}
+
+/// A chain of `arms` values of a 16-bit `op` that each say what `x` is.
+fn opcodes(shape: Opcodes, arms: u64, bits: u32) -> Model {
+    use Opcodes::*;
+    let mut m = ModelBuilder::new();
+    let op = m.variable(width(16)).expr();
+    let x = m.variable(width(bits)).expr();
+    let [y, z] = [(); 2].map(|()| m.variable(width(bits)).expr());
+    let mode = m.variable(width(1)).expr();
+    let guarded = matches!(shape, Guarded | Listed);
+    let bound = m.constant(width(16), arms + u64::from(guarded));
+    let below = m.less(op, bound);
+    require(&mut m, below);
+    let is: Vec<Expr> = (0..arms)
+        .map(|k| {
+            let k = m.constant(width(16), k);
+            m.equal(op, k)
+        })
+        .collect();
+    let (low, high) = (5, 6);
+    let listed = m.inside(x, std::slice::from_ref(&(low..=high)));
+    let values: Vec<Expr> = (0..arms)
+        .map(|k| match shape {
+            Chain | Implications | Mixed => {
+                let value = m.constant(width(bits), 16 * k);
+                m.equal(x, value)
+            }
+            Guarded | Listed => {
+                let value = m.constant(width(bits), k);
+                m.equal(x, value)
+            }
+            Ranges => m.inside(x, std::slice::from_ref(&(1000 * k..=1000 * k + 7))),
+        })
+        .collect();
+    match shape {
+        Implications | Ranges => {
+            for (&is, &value) in is.iter().zip(&values) {
+                let constraint = m.implies(is, value);
+                require(&mut m, constraint);
+            }
+            if shape == Ranges {
+                let four = m.constant(width(bits), 4);
+                let small = m.less(x, four);
+                let odd = m.constant(width(16), 1);
+                let first = m.equal(op, odd);
+                let constraint = m.implies(first, small);
+                let low = m.constant(width(bits), 1000);
+                let above = m.less_equal(low, x);
+                let other = m.not(first);
+                let constraint = m.logical_or(constraint, above);
+                let constraint = m.logical_or(constraint, other);
+                require(&mut m, constraint);
+            }
+        }
+        _ => {
+            let mut chain = match shape {
+                Guarded | Listed => listed,
+                _ => m.constant(Width::BOOLEAN, 1),
+            };
+            for k in (1..arms as usize).rev() {
+                let (mut condition, mut then) = (is[k], values[k]);
+                if shape == Mixed && k == 2 {
+                    then = m.less(x, y);
+                }
+                if shape == Mixed && k == 3 {
+                    condition = m.logical_and(condition, mode);
+                }
+                chain = m.select(condition, then, chain);
+            }
+            let first = match shape {
+                Guarded => below,
+                Listed => listed,
+                _ => values[0],
+            };
+            chain = m.select(is[0], first, chain);
+            require(&mut m, chain);
+            if guarded {
+                let constraint = m.implies(is[0], listed);
+                require(&mut m, constraint);
+            }
+            if shape == Mixed {
+                let differ = m.not_equal(y, z);
+                require(&mut m, differ);
+            }
+        }
+    }
+    m.finish()
+}
+
+/// Instruction generators write what an operand may be for each opcode. Every call
+/// finds a solution, at any number of opcodes (#1190).
+#[test]
+fn long_chains_over_an_opcode_are_solved() {
+    use Opcodes::*;
+    for (shape, bits) in [
+        (Chain, 32),
+        (Implications, 32),
+        (Guarded, 16),
+        (Listed, 32),
+        (Ranges, 32),
+        (Mixed, 32),
+    ] {
+        for arms in [100, 200, 500] {
+            let model = opcodes(shape, arms, bits);
+            let (values, enabled) = all_random(&model);
+            let request = Request {
+                values: &values,
+                enabled: &enabled,
+            };
+            let mut solver = One::new(model.clone());
+            let mut random = seeded(1);
+            for call in 0..200 {
+                let drawn = solver.solve(request, &mut random);
+                let drawn = drawn.unwrap_or_else(|error| {
+                    panic!("{shape:?} with {arms} arms, call {call}: {error}")
+                });
+                let drawn = drawn.expect("there are solutions");
+                assert!(model.accepts(drawn), "{shape:?}, {arms}: {drawn:?}");
+            }
+        }
+    }
 }
