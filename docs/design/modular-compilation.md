@@ -43,7 +43,8 @@ backend consumes (`clotho run --stat=units` reports what is still split).
   (`<port>$port`). A port keeps storage and a copy where one storage cannot
   stand for both sides (program or interface ports, select ports,
   non-integral types, resolving, pulling or delaying nets, an input something
-  else drives, a forced input variable). `lint`, `synth`, `--as-written` and an
+  else drives, a forced input variable, a variable port where a `std::randomize`
+  block of the design involves a `ref`). `lint`, `synth`, `--as-written` and an
   editor's partial design bind none.
 - Facts from outside a definition reach its code as data or as joined summary
   entries. A bound signal has one uniform shape and port layout
@@ -116,7 +117,8 @@ backend consumes (`clotho run --stat=units` reports what is still split).
   time zero (LRM 10.3.2) in an order LRM 4.7 allows. Required: the copy is the
   target's only write anywhere; it is a plain continuous assignment (no delay,
   strength or conversion; not `always_comb`, LRM 9.2.2.2, nor a program's,
-  LRM 24.3.1); a port never becomes an alias. The alias has its target's
+  LRM 24.3.1); a port never becomes an alias; neither end is a variable where a
+  `std::randomize` block involves a `ref`. The alias has its target's
   power-on value, so a process waiting on it sees no time-zero change. It
   keeps its scope entry so VCD lists it on its target's code (LRM 21.7.2.3).
 - `remove_unread_processes` (`src/ir/UnreadProcesses.cpp`) deletes a process

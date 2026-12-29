@@ -1076,7 +1076,9 @@ void Lowerer::bind_value_port(const InstanceSymbol& inst, const PortConnection& 
 //  - an input the child or anything else drives besides its port;
 //  - a forced or procedurally assigned port variable (LRM 10.6): a forced input
 //    must not reach the parent, and the force state lives with the storage;
-//  - an output net with more than one driver, which resolves in the child.
+//  - an output net with more than one driver, which resolves in the child;
+//  - a variable port where one storage for two variables could be seen
+//    (RngClasses::scope_refs).
 bool Lowerer::value_port_bindable(const InstanceSymbol& inst, const PortSymbol& p) {
     const bool input = p.direction == slang::ast::ArgumentDirection::In;
     if ((!input && p.direction != slang::ast::ArgumentDirection::Out) ||
@@ -1089,6 +1091,9 @@ bool Lowerer::value_port_bindable(const InstanceSymbol& inst, const PortSymbol& 
     }
     const ValueSymbol&      v = p.internalSymbol->as<ValueSymbol>();
     const slang::ast::Type& t = p.getType();
+    if (v.kind == SymbolKind::Variable && rng_classes_ != nullptr && rng_classes_->scope_refs) {
+        return false;
+    }
     if (!t.isIntegral() || v.getType().isEvent() || lower_type(v.getType()) != lower_type(t)) {
         return false;
     }

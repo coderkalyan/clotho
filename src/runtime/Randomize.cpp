@@ -53,6 +53,7 @@ struct Aliased {
     uint64_t  object     = 0;
     uint64_t  key        = 0;
     size_t    offer      = 0; // its place in the order of the offers
+    uintptr_t reach      = 0; // arguments, sorted: the highest end of this one and those before it
     uint64_t  type       = 0; // of an argument of std::randomize (ScopeCall::type_code)
 };
 
@@ -128,14 +129,13 @@ void add_alias(Session& s, const void* variable, int64_t step, uint64_t count, A
     of.step       = static_cast<uint64_t>(step < 0 ? -step : step);
     of.count      = count;
     of.low        = reinterpret_cast<uintptr_t>(variable) - (of.descending ? (count - 1) * of.step : 0);
+    std::vector<Aliased>& into = of.object == 0 ? s.argument_aliases : s.aliases;
     if (of.object == 0) {
         of.type = of.state >> 8;
         of.state &= 0xff;
-        s.argument_aliases.push_back(of);
-        return;
     }
-    of.offer = s.aliases.size();
-    s.aliases.push_back(of);
+    of.offer = into.size();
+    into.push_back(of);
     s.aliases_sorted = false;
 }
 
@@ -420,29 +420,39 @@ extern "C" uint64_t rt_rand_alias(uint64_t token, uint64_t which) {
         const uint64_t element = a.first + (a.descending ? a.count - 1 - i : i);
         return std::array{ a.state, a.object, a.key, element }[which];
     };
+    if (!s.aliases_sorted) {
+        // Of a static variable, which every object offers, the last offer is found. Not
+        // std::stable_sort, which needs a nothrow `new` that the runtime is linked without.
+        const auto by_address = [](const Aliased& a) { return std::pair{ a.low, a.offer }; };
+        std::ranges::sort(s.aliases, {}, by_address);
+        std::ranges::sort(s.argument_aliases, {}, by_address);
+        uintptr_t reach = 0;
+        for (Aliased& a : s.argument_aliases) {
+            reach   = std::max(reach, a.low + a.count * a.step);
+            a.reach = reach;
+        }
+        s.aliases_sorted = true;
+    }
     if (!s.argument_aliases.empty()) {
         // What is read is an argument only as one whole element of it, of its type. Reaching
-        // any other byte of an argument is state 4, so that no overlap is read as state.
-        std::optional<uint64_t> found;
-        for (const Aliased& a : s.argument_aliases) {
-            if (address >= a.low + a.count * a.step || address + s.alias_bytes <= a.low) {
+        // any other byte of an argument is state 4, so that no overlap is read as state. Of
+        // arguments that overlap, the one offered first is found.
+        const Aliased* found = nullptr;
+        auto           next  = std::ranges::lower_bound(s.argument_aliases, address + s.alias_bytes, {}, &Aliased::low);
+        while (next != s.argument_aliases.begin() && std::prev(next)->reach > address) {
+            const Aliased& a = *--next;
+            if (address >= a.low + a.count * a.step) {
                 continue;
             }
             if (address < a.low || (address - a.low) % a.step != 0 || a.step != s.alias_bytes ||
                 a.type != s.alias_type) {
                 return which == 0 ? 4 : 0;
             }
-            if (!found) {
-                found = word_of(a);
+            if (found == nullptr || a.offer < found->offer) {
+                found = &a;
             }
         }
-        return found.value_or(0);
-    }
-    if (!s.aliases_sorted) {
-        // Of a static variable, which every object offers, the last offer is found. Not
-        // std::stable_sort, which needs a nothrow `new` that the runtime is linked without.
-        std::ranges::sort(s.aliases, {}, [](const Aliased& a) { return std::pair{ a.low, a.offer }; });
-        s.aliases_sorted = true;
+        return found != nullptr ? word_of(*found).value_or(0) : 0;
     }
     const auto after = std::ranges::upper_bound(s.aliases, address, {}, &Aliased::low);
     return after == s.aliases.begin() ? 0 : word_of(*std::prev(after)).value_or(0);

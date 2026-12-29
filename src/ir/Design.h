@@ -332,8 +332,9 @@ void remove_processes(Unit& u, const std::vector<uint8_t>& drop);
 // the other's storage, and record that alias (UnitSignal::alias). Unit-local:
 // a unit's result depends on its own bodies, plus the names other units write
 // through imports, which only ever block an alias. See
-// docs/design/modular-compilation.md, "Copy aliasing".
-void alias_copies(Design& design);
+// docs/design/modular-compilation.md, "Copy aliasing". With `keep_variables` no variable becomes a name for
+// another's storage.
+void alias_copies(Design& design, bool keep_variables);
 
 // Remove every process of a module unit whose only effect is storing into the
 // unit's own signals that nothing reads, directly or through other such

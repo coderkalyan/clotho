@@ -1155,6 +1155,18 @@ static void collect_ref_types(const slang::ast::Constraint& block, std::vector<c
     block.visit(scan);
 }
 
+namespace {
+
+struct RefNames : slang::ast::ASTVisitor<RefNames, VisitFlags::AllGood> {
+    bool found = false;
+
+    void handle(const slang::ast::ValueExpressionBase& e) {
+        found |= is_ref_variable(e.symbol);
+    }
+};
+
+} // namespace
+
 void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
     bool scope_randomize = false;
     bool inlined         = false;
@@ -1181,6 +1193,12 @@ void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
           std::get_if<slang::ast::CallExpression::RandomizeCallInfo>(&std::get<1>(call.subroutine).extraInfo);
         if (scope_randomize && info != nullptr && info->inlineConstraints != nullptr) {
             out->constraints = true;
+            RefNames names;
+            for (const Expression* argument : call.arguments()) {
+                argument->visit(names);
+            }
+            info->inlineConstraints->visit(names);
+            out->scope_refs |= names.found;
         } else if (info != nullptr && info->inlineConstraints != nullptr) {
             inlined          = true;
             out->constraints = true;

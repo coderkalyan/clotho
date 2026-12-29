@@ -142,7 +142,7 @@ uint32_t find(std::vector<uint32_t>& parent, uint32_t h) {
 
 } // namespace
 
-void alias_copies(Design& design) {
+void alias_copies(Design& design, bool keep_variables) {
     const InternPool& pool = *design.pool;
     std::vector<std::vector<uint32_t>> writes(design.units.size());
     for (uint32_t ui = 0; ui < design.units.size(); ++ui) {
@@ -232,7 +232,7 @@ void alias_copies(Design& design) {
         bool any = false;
         for (uint32_t k = 0; k < u.processes.size(); ++k) {
             const std::optional<Copy> c = flushes[k] != 0 ? std::nullopt : pure_copy(pool, u, k);
-            if (!c) {
+            if (!c || (keep_variables && !(u.signals[c->target].info.is_net && u.signals[c->source].info.is_net))) {
                 continue;
             }
             const uint32_t rt = find(parent, c->target);

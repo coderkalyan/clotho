@@ -228,6 +228,114 @@ TEST_CASE("std::randomize stops where its block reaches part of an argument") {
     stops("module m; int d[] = new[2]; initial void'(std::randomize(d) with { m.d.size() == 2; }); endmodule");
 }
 
+// An input or output port is another variable than its connection (LRM 23.3.3), though the
+// two may be stored as one: a name of the block reads the variable it names, which is the
+// argument only if it is that variable or a `ref` to it.
+TEST_CASE("the block of std::randomize takes a value port for a variable of its own") {
+    constexpr std::string_view names = R"(
+        interface ifc; int v; endinterface
+        module pin(input int i, output int o);
+            virtual ifc vif;
+            function automatic void go(input int want);
+                bit ok;
+                ok = std::randomize(o) with { o == want; };
+                $display("%0d %0d", ok, o);
+            endfunction
+        endmodule
+        module two(input int i);
+            int unused;
+            pin leaf(.i(i), .o(unused));
+        endmodule
+        module gen(input int cur, output int next);
+            bit ok;
+            initial begin next = 3; #1; ok = std::randomize(next) with { next == cur + 1; }; $display("%0d %0d", ok, next); end
+        endmodule
+        module m;
+            int v, w, count, out;
+            bit ok;
+            ifc i0();
+            virtual ifc vi = i0;
+            two t(.i(v));
+            gen g(.next(count), .cur(count));
+            pin p(.i(w), .o(out));
+            initial begin
+                v = 3; w = 3; i0.v = 7; p.vif = i0; #2;
+                ok = std::randomize(v) with { t.leaf.i == 9; }; $display("%0d %0d", ok, v);
+                ok = std::randomize(v) with { v == t.i + 4 && w == 3 && vi.v == 7; }; $display("%0d %0d", ok, v);
+                p.go(out + 1);
+                p.o = 0; p.vif.v = 5; ok = std::randomize(w) with { w == p.i + p.vif.v; }; $display("%0d %0d", ok, w);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(names) == "1 4\n0 3\n1 7\n1 1\n1 8\n");
+
+    // Through a `ref`, the two are told apart by where they are stored.
+    constexpr std::string_view refs = R"(
+        module pin(input int i);
+        endmodule
+        module m;
+            int v, w;
+            bit ok;
+            assign w = v;
+            pin s(.i(v));
+            function automatic void port(const ref int r);
+                ok = std::randomize(v) with { r == 9; }; $display("%0d %0d", ok, v);
+            endfunction
+            function automatic void argument(ref int r);
+                ok = std::randomize(r) with { s.i == 9; }; $display("%0d %0d", ok, v);
+            endfunction
+            function automatic void itself(ref int r);
+                ok = std::randomize(v) with { r == 9; }; $display("%0d %0d", ok, v);
+            endfunction
+            initial begin
+                v = 3; #1;
+                port(s.i);
+                port(w);
+                argument(v);
+                itself(v);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(refs) == "0 3\n0 3\n0 3\n1 9\n");
+}
+
+TEST_CASE("foreach over the bits of an argument of std::randomize reads none of them") {
+    constexpr std::string_view src = R"(
+        module m;
+            class C;
+                bit [7:0] v, w;
+                function void go();
+                    bit ok = std::randomize(v, w) with { foreach (v[i]) v[i] == (i % 2 == 0); w == ~v; };
+                    $display("%0d %b %b", ok, v, w);
+                endfunction
+            endclass
+            C c = new;
+            bit [3:0] n;
+            function automatic bit through(ref bit [3:0] r);
+                return std::randomize(r) with { foreach (r[i]) r[i] == (i < 2); };
+            endfunction
+            initial begin
+                bit ok;
+                c.go();
+                ok = through(n); $display("%0d %b", ok, n);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 01010101 10101010\n1 0011\n");
+}
+
+// `local::` appears only within an inline constraint block (LRM A.10 footnote 48).
+TEST_CASE("local:: among the arguments of randomize is an error") {
+    for (const std::string_view call :
+         { "std::randomize(local::x)", "std::randomize(a[local::x])", "o.randomize(local::x)" }) {
+        CAPTURE(call);
+        const LowerResult r = lower_text("class C; rand int x; endclass module m; int x, a[2]; C o = new;"
+                                         " initial void'(" +
+                                         std::string(call) + "); endmodule");
+        clotho::test::check_error(r, ErrorReason::Illegal, "not allowed here");
+    }
+}
+
 // An argument whose index is invalid is no variable to set, so the call returns 0 and assigns
 // nothing; a new key of an associative array is a variable it creates (LRM_NOTES 162).
 TEST_CASE("std::randomize with a block and an invalid argument index") {

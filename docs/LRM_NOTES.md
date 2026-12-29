@@ -2815,7 +2815,8 @@ Ruled by the LRM judges (Inferred).
   to bypass an object's class, and there is none.
 - A name in the `with` block is random if, when the constraints are solved, it refers to an
   argument's storage: by `ref`, `const ref` or a `ref` port, a hierarchical name, `this.x`, a
-  union member or an index. An argument's own index is evaluated at the call, and other
+  union member or an index. A value port is another variable than its connection (23.3.3),
+  though the two may be stored as one. An argument's own index is evaluated at the call, and other
   elements are state. 18.12.1 makes the arguments random "variables", and a name only selects
   one. Against it, it speaks of "the arguments".
 - An argument whose index is invalid makes the call return 0 and assign nothing: 18.12

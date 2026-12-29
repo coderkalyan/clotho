@@ -242,6 +242,9 @@ bool subroutine_has_real_delay(const SubroutineSymbol& sub);
 // the variables named as its arguments, if any, and on no object.
 bool is_scope_randomize(const slang::ast::CallExpression& call);
 
+// A `ref` formal or port is another name for the variable it is bound to (LRM 13.5.2, 23.3.3).
+bool is_ref_variable(const slang::ast::ValueSymbol& v);
+
 // The `pre_randomize` / `post_randomize` that `clt` runs: the nearest one a class
 // of its chain declares, or null (LRM 18.6.2).
 const slang::ast::SubroutineSymbol* find_rand_hook(const slang::ast::ClassType& clt, std::string_view name);
@@ -705,6 +708,10 @@ struct RngClasses {
     bool constraints = false;
     // Some call of the design is constraint_mode (LRM 18.9).
     bool constraint_modes = false;
+    // Some std::randomize with a block randomizes or reads a `ref`. A name is then looked up by
+    // address among variables that may share storage without being one, so none may: variable
+    // ports and copy aliases keep storage of their own, design-wide.
+    bool scope_refs = false;
     // The classes that calls with inline constraints are made on (LRM 18.7).
     ankerl::unordered_dense::set<const ClassType*> inline_receivers;
     // The rand properties that some inline constraint block names, and those whose size() some
@@ -6217,6 +6224,7 @@ private:
     static bool selects_property(const Expression& e);
 
     bool may_share_storage(const Expression& a, const Expression& b);
+    bool may_be_one_variable(const Expression& a, const Expression& b);
 
     ir::Place lower_packed_element_lvalue(const ElementSelectExpression& es,
                                           ir::Place                      base,

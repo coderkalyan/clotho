@@ -1859,6 +1859,45 @@ bool Lowerer::may_share_storage(const Expression& a, const Expression& b) {
     return (x_port || y_port) && !(x_port != y_port && x.getParentScope() == y.getParentScope());
 }
 
+namespace {
+
+bool declared_in_interface(const slang::ast::Symbol& s) {
+    const Scope* owner = s.getParentScope();
+    while (owner != nullptr && owner->asSymbol().kind != SymbolKind::InstanceBody) {
+        owner = owner->asSymbol().getParentScope();
+    }
+    return owner != nullptr && owner->asSymbol().as<slang::ast::InstanceBodySymbol>().getDefinition().definitionKind ==
+                                 slang::ast::DefinitionKind::Interface;
+}
+
+} // namespace
+
+bool is_ref_variable(const ValueSymbol& v) {
+    const auto* port = v.getFirstPortBackref();
+    return SpeculationScan::is_ref_formal(v) ||
+           (port != nullptr && port->port->direction == slang::ast::ArgumentDirection::Ref);
+}
+
+// Whether `a` and `b` can name one variable of the language. Storage that Clotho shares
+// between two variables, as a value port and its connection (23.3.3), does not make them
+// one. A virtual interface reaches the variables of interfaces only (25.9).
+bool Lowerer::may_be_one_variable(const Expression& a, const Expression& b) {
+    const ValueSymbol* ar = lvalue_root(a);
+    const ValueSymbol* br = lvalue_root(b);
+    if (ar == nullptr || br == nullptr) {
+        return true;
+    }
+    const ValueSymbol& x = canonical_value_symbol(*ar);
+    const ValueSymbol& y = canonical_value_symbol(*br);
+    if (&x == &y || is_ref_variable(x) || is_ref_variable(y) || (selects_property(a) && selects_property(b))) {
+        return true;
+    }
+    const bool through_a = vif_member_access(a) != nullptr;
+    const bool through_b = vif_member_access(b) != nullptr;
+    return (through_a || through_b) && (through_a || declared_in_interface(x)) &&
+           (through_b || declared_in_interface(y));
+}
+
 // Lower an element select on a packed place. A 1-bit
 // element (ordinary vector `v[i]`) is a BitSelect. A wide element (a
 // multi-dim packed array `a[i]`, LRM 7.4.5) selects the whole W-wide element

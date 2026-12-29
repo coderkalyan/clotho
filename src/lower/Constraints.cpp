@@ -960,7 +960,15 @@ private:
         }
         const auto read = [&] {
             return attempt(l, [&] {
-                lower_state(array, [&](const Expression& state) { read_array(state, l); });
+                if (scope() != nullptr && array.type->isIntegral()) {
+                    // The number of its bits is fixed: only the indexes on the way to it are read.
+                    for (const slang::ast::ElementSelectExpression* select : chain_selects(array)) {
+                        check_caller_state(select->selector());
+                    }
+                    read_array(array, l);
+                } else {
+                    lower_state(array, [&](const Expression& state) { read_array(state, l); });
+                }
                 const ir::Index one = out_.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 1), l);
                 l_.give_value(out_, word(number, l), one, l);
             });
@@ -1234,7 +1242,7 @@ private:
     bool shares_argument(const Expression& e, Of&& of) {
         return storage_read(e) != nullptr &&
                std::ranges::any_of(scope()->arguments, [&](const Lowerer::ScopeArgument& argument) {
-                   return of(argument) && l_.may_share_storage(e, *argument.expr);
+                   return of(argument) && l_.may_be_one_variable(e, *argument.expr);
                });
     }
 
