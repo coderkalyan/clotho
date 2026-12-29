@@ -561,6 +561,62 @@ fn scaled(m: &mut ModelBuilder, x: Expr, factor: u64, shift: u64) -> Expr {
     m.shift_left(product, shift)
 }
 
+/// A product that is bounded where its factor's set cannot say so: the try draws the
+/// product and computes the factor from it, so `U` counts the product's values and
+/// those of the lost bits, not the factor's. At 8 bits `v * 12 < 200` leaves more
+/// values of `v` apart than a set holds ranges.
+#[test]
+fn a_variable_is_computed_from_a_drawn_product() {
+    // `v * 3 < 100`: every product has one `v`.
+    let odd = check_computed(8, 1, |m, x| {
+        let value = scaled(m, x[0], 3, 0);
+        let hundred = number(m, x[0], 100);
+        vec![m.less(value, hundred)]
+    });
+    assert_eq!(odd, (1, 100));
+    // `v * 12 < 200`: 50 multiples of 4, each with four `v`.
+    let even = check_computed(8, 1, |m, x| {
+        let value = scaled(m, x[0], 12, 0);
+        let bound = number(m, x[0], 200);
+        vec![m.less(value, bound)]
+    });
+    assert_eq!(even, (1, 200));
+    // Above the product, a sum that not every drawn product leaves in bounds.
+    let under_a_sum = check_computed(8, 1, |m, x| {
+        let value = scaled(m, x[0], 12, 0);
+        let five = number(m, x[0], 5);
+        let sum = m.add(value, five);
+        let bound = number(m, x[0], 200);
+        vec![m.less(sum, bound)]
+    });
+    assert_eq!(under_a_sum.0, 1);
+    // Below it, another operand, which is drawn: `(u + v) * 3 < 20`.
+    let below = check_computed(6, 2, |m, x| {
+        let sum = m.add(x[0], x[1]);
+        let value = scaled(m, sum, 3, 0);
+        let twenty = number(m, x[0], 20);
+        vec![m.less(value, twenty)]
+    });
+    assert_eq!(below, (1, 20 * 64));
+    // Two products of one variable: one gives it, the other is only checked.
+    let two = check_computed(8, 1, |m, x| {
+        let (first, second) = (scaled(m, x[0], 3, 0), scaled(m, x[0], 5, 0));
+        let hundred = number(m, x[0], 100);
+        vec![m.less(first, hundred), m.less(second, hundred)]
+    });
+    assert_eq!(two, (1, 100));
+    // Beside an equality that needs the drawn product, `w == v * 12 + u`: `w` is
+    // computed from it, and `v` from its draw.
+    let beside_an_equality = check_computed(7, 3, |m, x| {
+        let value = scaled(m, x[0], 12, 0);
+        let sum = m.add(value, x[1]);
+        let bound = number(m, x[0], 100);
+        let two = number(m, x[0], 2);
+        vec![m.less(value, bound), m.less(x[1], two), m.equal(x[2], sum)]
+    });
+    assert_eq!(beside_an_equality, (2, 25 * 4 * 2));
+}
+
 /// `x0 < x1 < x2 < x3` with `x2 << 1 == x0 * x1`: computing `x2` would take it out
 /// of the chain, which leaves `U` larger than drawing all of it.
 #[test]

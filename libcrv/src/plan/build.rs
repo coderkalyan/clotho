@@ -329,16 +329,21 @@ impl<'a> Builder<'a> {
         let members = paths.iter().flat_map(|path| &path.items);
         members.for_each(|&(at, _)| marks[at].1 = true);
 
-        let starts: Vec<Expr> = self
-            .group
-            .unsettled
-            .iter()
-            .copied()
-            .filter(|&expr| {
-                self.listed.binary_search(&expr.index()).is_err()
-                    && self.narrowed.decided(expr).flatten().is_some()
-            })
-            .collect();
+        let decided = self.group.unsettled.iter().copied().filter(|&expr| {
+            self.listed.binary_search(&expr.index()).is_err()
+                && self.narrowed.decided(expr).flatten().is_some()
+        });
+        let drawable = self.group.evaluated.iter().copied().filter(|&expr| {
+            let scaled = matches!(
+                self.model.node(expr),
+                Node::Binary {
+                    operator: BinaryOperator::Multiply | BinaryOperator::ShiftLeft,
+                    ..
+                }
+            );
+            scaled && self.narrowed.decided(expr).is_none()
+        });
+        let starts: Vec<Expr> = decided.chain(drawable).collect();
         // The bit length of the number of values of a variable.
         let length = |count: u128| u128::BITS - count.saturating_sub(1).leading_zeros();
         // Being in a path counts between variables of one length only, so without
@@ -372,7 +377,7 @@ impl<'a> Builder<'a> {
                 draws,
             );
             // With as many draws as the variable has values, drawing it is better.
-            (!self.claimed[at] && (draws == 1 || lossy && gain > 1)).then_some(rank)
+            (!self.claimed[at] && (draws == 1 || lossy && draws < count)).then_some(rank)
         };
         let computations = computed::choose(
             self.model,
@@ -606,6 +611,16 @@ impl<'a> Builder<'a> {
         // A step runs as soon as what it needs is there, so that a failed check
         // spares as much as possible; the next variable is drawn only when no other
         // step can run.
+        // A node that a computation starts from without a value is drawn like a
+        // variable.
+        for computation in computations.iter().flatten() {
+            if computation.value.is_none() {
+                let from = computation.path[0].0;
+                let at = self.item(from).expect("an evaluated node");
+                let values = &self.narrowed.domain(from).values;
+                self.choices[at] = Some(parts(values, None));
+            }
+        }
         let mut users = vec![Needs::new(); self.items.len()];
         let mut waiting = Vec::with_capacity(self.items.len());
         let mut ready = VecDeque::new();

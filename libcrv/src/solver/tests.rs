@@ -1605,3 +1605,47 @@ fn many_sets_of_many_ranges_leave_work_for_the_draws() {
         assert!(drawn.is_some(), "call {call}");
     }
 }
+
+/// Bounds on a product at 32 bits, which leave the factor more values apart than a
+/// set holds ranges: every call is solved, and the solutions are equally likely.
+/// `v * 3 < 300` has 300 and `v * 12 < 192` has 192, four for each product.
+/// `v * 12 + 5 < 197` has four more, those where the sum wraps to 1.
+#[test]
+fn bounded_products_are_solved_evenly_at_32_bits() {
+    for (factor, added, below, solutions) in
+        [(3, 0, 300, 300), (12, 0, 192, 192), (12, 5, 197, 196)]
+    {
+        let word = width(32);
+        let mut m = ModelBuilder::new();
+        let v = m.variable(word).expr();
+        let factor_of = m.constant(word, factor);
+        let product = m.multiply(v, factor_of);
+        let added_to = m.constant(word, added);
+        let sum = m.add(product, added_to);
+        let bound = m.constant(word, below);
+        let constraint = m.less(sum, bound);
+        require(&mut m, constraint);
+        let model = m.finish();
+        let values = [Value::Random];
+        let request = Request {
+            values: &values,
+            enabled: &[true],
+        };
+        let mut solver = One::new(model);
+        let mut random = seeded(1);
+        let draws = 100 * solutions;
+        let mut counts: BTreeMap<Vec<u64>, u32> = BTreeMap::new();
+        for _ in 0..draws {
+            let drawn = solver
+                .solve(request, &mut random)
+                .expect("within the limit");
+            let drawn = drawn.expect("there are solutions");
+            let value = (drawn[0].wrapping_mul(factor) + added) & word.max_value();
+            assert!(value < below, "{drawn:?}");
+            *counts.entry(drawn.to_vec()).or_default() += 1;
+        }
+        let name = format!("v * {factor} + {added} < {below}");
+        assert_eq!(counts.len(), solutions, "{name}");
+        assert_even(&counts, draws, &name);
+    }
+}
