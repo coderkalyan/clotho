@@ -125,7 +125,7 @@ diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/express
 +++ b/source/ast/expressions/OperatorExpressions.cpp
 @@ -1848,12 +1848,13 @@
  // bind to numbers, or is a tolerance range, has none. The value is bound again for each comparison, so a set
- // nested in the value or a member is bound once per comparison: its binding cost grows about fivefold per level.
+ // nested in the value or a member is bound once per comparison: its binding cost is exponential in the nesting.
  std::span<const SetMember> InsideExpression::bindMembers(
 -    Compilation& compilation, const InsideExpressionSyntax& syntax, const ASTContext& context) {
 +    Compilation& compilation, const ExpressionSyntax& value,

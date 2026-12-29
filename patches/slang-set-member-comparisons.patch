@@ -19,10 +19,10 @@ diff --git a/include/slang/ast/ASTContext.h b/include/slang/ast/ASTContext.h
 diff --git a/include/slang/ast/expressions/OperatorExpressions.h b/include/slang/ast/expressions/OperatorExpressions.h
 --- a/include/slang/ast/expressions/OperatorExpressions.h
 +++ b/include/slang/ast/expressions/OperatorExpressions.h
-@@ -201,11 +201,45 @@
+@@ -200,12 +200,46 @@
+     bool isTrue;
  };
  
- /// Represents a set membership operator expression.
 +/// What a constraint compares for one member of a set (LRM 11.4.13), each comparison in the
 +/// types of its own operands.
 +struct SetMember {
@@ -55,6 +55,7 @@ diff --git a/include/slang/ast/expressions/OperatorExpressions.h b/include/slang
 +    std::optional<const Expression*> nonEmpty;
 +};
 +
+ /// Represents a set membership operator expression.
  class SLANG_EXPORT InsideExpression final : public Expression {
  public:
      InsideExpression(const Type& type, const Expression& left,
@@ -135,7 +136,7 @@ diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/express
 +// In a constraint, the comparisons of each member with the value (LRM 11.4.13), each bound from the syntax
 +// so that it keeps the types of its own operands. A `$` bound has no comparison, and a member that does not
 +// bind to numbers, or is a tolerance range, has none. The value is bound again for each comparison, so a set
-+// nested in the value or a member is bound once per comparison: its binding cost grows about fivefold per level.
++// nested in the value or a member is bound once per comparison: its binding cost is exponential in the nesting.
 +std::span<const SetMember> InsideExpression::bindMembers(
 +    Compilation& compilation, const InsideExpressionSyntax& syntax, const ASTContext& context) {
 +    const auto create = [&](const ExpressionSyntax& s) -> Expression& {
