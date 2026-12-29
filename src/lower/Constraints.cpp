@@ -212,23 +212,23 @@ public:
         std::function<void(uint32_t variable, uint32_t prop, ir::CrvDepKind kind)> dep;
     };
 
-    ConstraintBuilder(Lowerer&                              lowerer,
-                      const std::vector<Lowerer::RandProp>& props,
-                      hir::Builder&                         out,
-                      const Naming&                         naming,
-                      const Sizes*                          sizes = nullptr,
-                      const Lowerer::InlineCall*            call  = nullptr)
+    ConstraintBuilder(Lowerer&                                     lowerer,
+                      std::span<const Lowerer::ConstraintVariable> vars,
+                      hir::Builder&                                out,
+                      const Naming&                                naming,
+                      const Sizes*                                 sizes = nullptr,
+                      const Lowerer::InlineCall*                   call  = nullptr)
       : l_(lowerer)
       , call_(call)
-      , props_(props)
+      , vars_(vars)
       , out_(out)
       , naming_(naming)
       , sizes_(sizes)
       , scratch_builder_(lowerer.module_) {
         scratch = &scratch_builder_;
-        for (uint32_t k = 0; k < props.size(); ++k) {
-            if (classify(*props[k].sym, true) == Property::Random) {
-                prop_index_.emplace(props[k].sym, k);
+        for (uint32_t k = 0; k < vars.size(); ++k) {
+            if (classify(*vars[k].symbol, true) == Property::Random) {
+                prop_index_.emplace(vars[k].symbol, k);
             }
         }
     }
@@ -308,8 +308,8 @@ public:
         // is that.
         const auto maybe = [&](const Expression& n) {
             const std::optional<RandRef> ref = resolve(n);
-            return ref && (!ref->callers ||
-                           (!in_state_ && linkable(*ref) && (ref->prop != nullptr || !n.type->isUnpackedArray())));
+            return ref &&
+                   (ref->own() || (!in_state_ && linkable(*ref) && (!ref->formal() || !n.type->isUnpackedArray())));
         };
         auto scan = slang::ast::makeVisitor(
           [&](auto&, const slang::ast::NamedValueExpression& n) { found |= maybe(n); },
@@ -381,13 +381,12 @@ public:
     // and queues, by the key of each, for reports, and the loops over one array that use the size of another,
     // which then waits also while the array has no element to iterate.
     void describe_class() {
-        for (const Lowerer::RandProp& p : props_) {
-            if (!Lowerer::rand_shape(p.sym->getType()).dynamic()) {
+        for (const Lowerer::ConstraintVariable& v : vars_) {
+            if (!Lowerer::rand_shape(*v.type).dynamic()) {
                 continue;
             }
-            const uint32_t at = Lowerer::rand_key(p.ordinal, !p.fields);
-            table_.names.resize(std::max<size_t>(table_.names.size(), at + 1));
-            table_.names[at] = p.sym->name;
+            table_.names.resize(std::max<size_t>(table_.names.size(), v.key + 1));
+            table_.names[v.key] = v.name;
         }
         table_.chooses_sizes = true;
     }
@@ -410,7 +409,7 @@ public:
         if (const std::optional<uint32_t> prop = size_use(e)) {
             return stand_in(size_of(*prop), l_.make_int_type(32, e.type->isFourState()), l_.loc(e));
         }
-        if (const std::optional<RandRef> ref = resolve(e); ref && (!ref->callers || linkable(*ref))) {
+        if (const std::optional<RandRef> ref = resolve(e); ref && (ref->own() || linkable(*ref))) {
             return scratch->load(array_stand_in(*ref, *e.type, l_.loc(e)), l_.loc(e));
         }
         // An input is a largest state expression without a connective: the connectives
@@ -442,7 +441,7 @@ public:
         if (sizes_ != nullptr && sizes_->set[prop] && !std::ranges::binary_search(kind_->needs, prop)) {
             l_.internal_error(fmt::format("internal: a constraint uses the elements of '{}', which its analysis did "
                                           "not find",
-                                          props_[prop].sym->name));
+                                          vars_[prop].name));
         }
     }
 
@@ -477,19 +476,18 @@ public:
         const auto it = prop_index_.find(&vs);
         // In an inline block a bare name of a property is the caller's, save a static one,
         // which is one variable for all.
-        if (&b != scratch || it == prop_index_.end() || (call_ != nullptr && props_[it->second].fields)) {
+        if (&b != scratch || it == prop_index_.end() || (call_ != nullptr && !vars_[it->second].shared)) {
             return std::nullopt;
         }
-        return array_stand_in(RandRef{ .prop = &vs.as<slang::ast::ClassPropertySymbol>(), .own = it->second },
-                              vs.getType(),
-                              to_source_loc(vs.location));
+        const RandRef::Own own{ &vs.as<slang::ast::ClassPropertySymbol>(), it->second };
+        return array_stand_in(RandRef{ .holder = own }, vs.getType(), to_source_loc(vs.location));
     }
 
     std::optional<ir::Place> lvalue(const Expression& e, hir::Builder& b) override {
         if (&b != scratch) {
             return std::nullopt;
         }
-        if (const std::optional<RandRef> ref = resolve(e); ref && (!ref->callers || linkable(*ref))) {
+        if (const std::optional<RandRef> ref = resolve(e); ref && (ref->own() || linkable(*ref))) {
             return array_stand_in(*ref, *e.type, l_.loc(e));
         }
         return std::nullopt;
@@ -505,19 +503,42 @@ private:
     // it, if one does, is known only in the call, and with it whether the value is random
     // there (LRM 18.5.8, 18.7.1).
     struct RandRef {
-        // How a name of the caller's reaches the object: through `handle`, or where it has
-        // none as a property of the caller's own.
-        struct Callers {
-            const Expression* handle = nullptr;
-            // Or a `ref` formal (LRM 13.5.2), which is a rand value only where what it refers
-            // to is one in the call. There is no property then.
-            const slang::ast::FormalArgumentSymbol* formal = nullptr;
+        // A property of the object, by a name of its own.
+        struct Own {
+            const slang::ast::ClassPropertySymbol* prop;
+            uint32_t                               index = 0; // among vars_
         };
-        const slang::ast::ClassPropertySymbol* prop;
-        std::optional<Callers>                 callers{};
-        uint32_t                               own   = 0;       // among props_, for an own name
-        const Expression*                      whole = nullptr; // reads it, for a caller's
-        Selects                                selects{};
+        // A property that a name of the caller's reaches: through `handle`, or where it has
+        // none as a property of the caller's own.
+        struct Caller {
+            const slang::ast::ClassPropertySymbol* prop;
+            const Expression*                      handle = nullptr;
+        };
+        // A `ref` formal of the caller's (LRM 13.5.2), which is a rand value only where what
+        // it refers to is one in the call.
+        struct Formal {
+            const slang::ast::FormalArgumentSymbol* symbol;
+        };
+        std::variant<Own, Caller, Formal> holder;
+        const Expression*                 whole = nullptr; // reads it, for a caller's
+        Selects                           selects{};
+
+        const Own* own() const {
+            return std::get_if<Own>(&holder);
+        }
+        const Caller* caller() const {
+            return std::get_if<Caller>(&holder);
+        }
+        const Formal* formal() const {
+            return std::get_if<Formal>(&holder);
+        }
+        // The property or formal that is named.
+        const slang::ast::ValueSymbol& symbol() const {
+            if (const Formal* by = formal()) {
+                return *by->symbol;
+            }
+            return own() != nullptr ? *own()->prop : *caller()->prop;
+        }
     };
     // What a local of the scratch builder stands for.
     using StandIn = std::variant<Term, RandRef>;
@@ -626,7 +647,7 @@ private:
     }
 
     bool resizable(uint32_t prop) const {
-        return Lowerer::rand_shape(props_[prop].sym->getType()).dynamic();
+        return Lowerer::rand_shape(*vars_[prop].type).dynamic();
     }
 
     // The rand dynamic array or queue of the object, of elements that are not class handles,
@@ -657,20 +678,20 @@ private:
             }
         }
         uint64_t                bound = INT32_MAX;
-        const slang::ast::Type& type  = props_[prop].sym->getType().getCanonicalType();
+        const slang::ast::Type& type  = vars_[prop].type->getCanonicalType();
         if (const auto* queue = type.as_if<slang::ast::QueueType>(); queue != nullptr && queue->maxBound != 0) {
             bound = queue->maxBound + uint64_t{ 1 };
         }
         const crv::Range range[] = { { 0, bound } };
         ++variables_;
         const crv::Variable var = model_.variable_in(32, range);
-        name_size(prop, var.index, to_source_loc(props_[prop].sym->location));
+        name_size(prop, var.index, to_source_loc(vars_[prop].symbol->location));
         return size_vars_.emplace_back(prop, Term{ var.expr, 32 }).second;
     }
 
     // The key of the random variables of `prop` in the runtime (rand_key).
     uint32_t key(uint32_t prop) const {
-        return Lowerer::rand_key(props_[prop].ordinal, !props_[prop].fields);
+        return vars_[prop].key;
     }
 
     // The block of the model for the next constraint: a new one in a class that uses a size,
@@ -710,7 +731,7 @@ private:
                   if (n.getSubroutineName() == "size") {
                       around.sets.push_back(*prop);
                       found.set[*prop] = true;
-                  } else if (props_[*prop].fields) {
+                  } else if (!vars_[*prop].shared) {
                       around.needs.push_back(*prop);
                   }
               } else if (!is_query_call(n)) {
@@ -1008,13 +1029,12 @@ private:
     // In an inline block a bare name is the caller's, save that of a static property, which
     // is one variable for all.
     std::optional<RandRef> named_property(const Expression& e) {
-        const slang::ast::Symbol*       symbol = nullptr;
-        std::optional<RandRef::Callers> callers;
+        const slang::ast::Symbol* symbol  = nullptr;
+        bool                      callers = false;
+        const Expression*         handle  = nullptr;
         if (const auto* named = e.as_if<slang::ast::NamedValueExpression>()) {
-            symbol = &named->symbol;
-            if (call_ != nullptr) {
-                callers = RandRef::Callers{};
-            }
+            symbol  = &named->symbol;
+            callers = call_ != nullptr;
         } else if (const auto* member = e.as_if<slang::ast::MemberAccessExpression>()) {
             symbol = &member->member;
             if (!is_own_object(member->value())) {
@@ -1022,17 +1042,18 @@ private:
                 if (call_ == nullptr || from_object(member->value())) {
                     return std::nullopt;
                 }
-                callers = RandRef::Callers{ &member->value() };
+                callers = true;
+                handle  = &member->value();
             }
         }
         const auto* prop = symbol != nullptr ? symbol->as_if<slang::ast::ClassPropertySymbol>() : nullptr;
         if (prop == nullptr) {
             return std::nullopt;
         }
-        if (callers && callers->handle == nullptr && prop->lifetime == slang::ast::VariableLifetime::Static) {
-            callers.reset();
+        if (callers && (handle != nullptr || prop->lifetime != slang::ast::VariableLifetime::Static)) {
+            return RandRef{ .holder = RandRef::Caller{ prop, handle } };
         }
-        return RandRef{ .prop = prop, .callers = callers };
+        return RandRef{ .holder = RandRef::Own{ prop } };
     }
 
     // The `ref` formal that `e` names in an inline block, if a rand variable can be its
@@ -1044,7 +1065,7 @@ private:
             !l_.may_alias_rand(formal->getType())) {
             return std::nullopt;
         }
-        return RandRef{ .prop = nullptr, .callers = RandRef::Callers{ .formal = formal } };
+        return RandRef{ .holder = RandRef::Formal{ formal } };
     }
 
     // The rand variable or rand value that `e` reaches, if it reaches one: the one rule for
@@ -1070,43 +1091,44 @@ private:
         }
         ref->whole   = &e;
         ref->selects = std::move(selects);
-        if (ref->callers && ref->prop == nullptr) {
+        if (ref->formal()) {
             return ref;
         }
-        if (ref->callers) {
-            const bool shared = ref->prop->lifetime == slang::ast::VariableLifetime::Static;
-            return shared || classify(*ref->prop, false) == Property::State ? std::nullopt : ref;
+        if (const RandRef::Caller* by = ref->caller()) {
+            const bool shared = by->prop->lifetime == slang::ast::VariableLifetime::Static;
+            return shared || classify(*by->prop, false) == Property::State ? std::nullopt : ref;
         }
-        const auto it = prop_index_.find(ref->prop);
+        auto&      own = std::get<RandRef::Own>(ref->holder);
+        const auto it  = prop_index_.find(own.prop);
         // A part of an array that is an array itself is no variable: the array is refused.
         if (it == prop_index_.end() || (!ref->selects.empty() && e.type->isUnpackedArray())) {
             return std::nullopt;
         }
-        ref->own = it->second;
+        own.index = it->second;
         return ref;
     }
 
     // The random variable of the object that `e` names as a whole, by a name of its own.
     std::optional<uint32_t> property_of(const Expression& e) {
         const std::optional<RandRef> ref = resolve(e);
-        return ref && !ref->callers && ref->selects.empty() ? std::optional(ref->own) : std::nullopt;
+        return ref && ref->own() && ref->selects.empty() ? std::optional(ref->own()->index) : std::nullopt;
     }
 
     // The random array of the object that `e` selects an element of, through every unpacked
     // dimension, by a name of its own. `selects` is given the selects.
     std::optional<uint32_t> element_of(const Expression& e, Selects& selects) {
         std::optional<RandRef> ref = resolve(e);
-        if (!ref || ref->callers || ref->selects.empty()) {
+        if (!ref || !ref->own() || ref->selects.empty()) {
             return std::nullopt;
         }
         selects = std::move(ref->selects);
-        return ref->own;
+        return ref->own()->index;
     }
 
     // The rand value that `e` reaches by a name of the caller's, if it does.
     std::optional<RandRef> caller_ref(const Expression& e) {
         std::optional<RandRef> ref = resolve(e);
-        return ref && ref->callers ? ref : std::nullopt;
+        return ref && !ref->own() ? ref : std::nullopt;
     }
 
     // The rand array of a name of the caller's whose number of elements `call` reads. The size
@@ -1120,11 +1142,12 @@ private:
             return ref;
         }
         std::optional<RandRef> ref = named_property(*read->array);
-        if (!ref || !ref->callers || ref->prop->randMode == slang::ast::RandMode::None ||
-            ref->prop->lifetime == slang::ast::VariableLifetime::Static) {
+        const RandRef::Caller* by  = ref ? ref->caller() : nullptr;
+        if (by == nullptr || by->prop->randMode == slang::ast::RandMode::None ||
+            by->prop->lifetime == slang::ast::VariableLifetime::Static) {
             return std::nullopt;
         }
-        const Lowerer::RandShape shape = Lowerer::rand_shape(ref->prop->getType());
+        const Lowerer::RandShape shape = Lowerer::rand_shape(by->prop->getType());
         if (!shape.dynamic() || !shape.leaf->isClass()) {
             return std::nullopt;
         }
@@ -1132,17 +1155,10 @@ private:
         return ref;
     }
 
-    static const slang::ast::ValueSymbol& symbol_of(const RandRef& ref) {
-        if (ref.prop != nullptr) {
-            return *ref.prop;
-        }
-        return *ref.callers->formal;
-    }
-
     // Whether a rand value of the caller's can be made a variable of the model: else it is
     // read as state, and the call checks that it is that.
     static bool linkable(const RandRef& ref) {
-        const slang::ast::Type& leaf = *Lowerer::rand_shape(symbol_of(ref).getType()).leaf;
+        const slang::ast::Type& leaf = *Lowerer::rand_shape(ref.symbol().getType()).leaf;
         return leaf.isIntegral() && leaf.getBitWidth() <= 64;
     }
 
@@ -1163,7 +1179,7 @@ private:
         const slang::ast::ClassType* cls = nullptr;
     };
     Holder holder_of(const RandRef& ref, ir::SourceLoc l) {
-        const Expression* handle = ref.callers->handle;
+        const Expression* handle = ref.caller()->handle;
         if (handle == nullptr) {
             const auto [held, cls] = l_.implicit_this(out_, l);
             return { held, cls };
@@ -1184,10 +1200,10 @@ private:
         const Lowerer::TempCell on = l_.make_temp_cell(l_.make_int_type(64, false), "rand_on");
         out_.assign(on.lv(out_, l), word(0, l), l);
         when(out_.binary(hir::Inst::Tag::Eq, kind, word(1, l), l), l, [&] {
-            out_.assign(on.lv(out_, l), call_->active(*ref.prop), l);
+            out_.assign(on.lv(out_, l), call_->active(*ref.caller()->prop), l);
         });
         when(out_.binary(hir::Inst::Tag::Eq, kind, word(2, l), l), l, [&] {
-            out_.assign(on.lv(out_, l), call_->active_of(of.held, *of.cls, *ref.prop), l);
+            out_.assign(on.lv(out_, l), call_->active_of(of.held, *of.cls, *ref.caller()->prop), l);
         });
         return out_.load(on.lv(out_, l), l);
     }
@@ -1200,7 +1216,7 @@ private:
             l_.emit_report(out_,
                            static_cast<uint32_t>(ir::Severity::Fatal),
                            banner,
-                           fmt::format("randomize() with: '{}' {}", symbol_of(ref).name, why),
+                           fmt::format("randomize() with: '{}' {}", ref.symbol().name, why),
                            {},
                            l);
             out_.finish(banner + "randomize", 1, l);
@@ -1239,7 +1255,7 @@ private:
         const auto require_state = [&](const RandRef& ref, bool values = false) {
             // A fixed-size array has its number of elements in every call.
             if (ref.selects.empty() && ref.whole->type->isUnpackedArray() &&
-                !Lowerer::rand_shape(symbol_of(ref).getType()).dynamic() && !(values && ref.prop == nullptr)) {
+                !Lowerer::rand_shape(ref.symbol().getType()).dynamic() && !(values && ref.formal())) {
                 return;
             }
             const ir::SourceLoc l     = l_.loc(*ref.whole);
@@ -1304,7 +1320,7 @@ private:
                     ref,
                     kOtherObject);
             out_.open_region();
-            if (ref.prop != nullptr) {
+            if (ref.caller() != nullptr) {
                 name_own(ref, var.index, l);
             } else {
                 link(ref, found, var.index, l);
@@ -1337,7 +1353,7 @@ private:
     };
 
     InCall find_in_call(const RandRef& ref, ir::SourceLoc l) {
-        if (ref.prop != nullptr) {
+        if (ref.caller() != nullptr) {
             const Holder    of   = holder_of(ref, l);
             const ir::Index kind = member_of_call(of.held, l);
             return { out_.binary(hir::Inst::Tag::Ne, active_in_call(ref, of, kind, l), word(0, l), l), kind };
@@ -1388,8 +1404,9 @@ private:
     // the variable, so its old value is not read: x or z in it is no error (18.3).
     void name_own(const RandRef& ref, uint32_t variable, ir::SourceLoc l) {
         const ir::Index          yes   = out_.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 1), l);
-        const Lowerer::RandShape shape = Lowerer::rand_shape(ref.prop->getType());
-        if (ref.prop->randMode == slang::ast::RandMode::RandC) {
+        const slang::ast::ClassPropertySymbol& prop  = *ref.caller()->prop;
+        const Lowerer::RandShape               shape = Lowerer::rand_shape(prop.getType());
+        if (prop.randMode == slang::ast::RandMode::RandC) {
             stop_if(yes, ref, kCyclic);
         }
         if (!ref.selects.empty() && shape.dynamic()) {
@@ -1410,7 +1427,7 @@ private:
         if (!ref.selects.empty()) {
             require(out_, out_.unary(hir::Inst::Tag::Lnot, at.valid, l), ref.selects.front()->selector());
         }
-        const uint32_t key = Lowerer::rand_key(l_.rand_ordinal_.at(ref.prop), false);
+        const uint32_t key = Lowerer::rand_key(l_.rand_ordinal_.at(&prop), false);
         l_.emit_crv_ref(out_,
                         { .variable = word(variable, l),
                           .object   = out_.load(call_->self->lv(out_, l), l),
@@ -1645,7 +1662,7 @@ private:
             return;
         }
         check_random_property(it->second, e);
-        if (props_[it->second].sym->getType().getCanonicalType().isUnpackedArray()) {
+        if (vars_[it->second].type->getCanonicalType().isUnpackedArray()) {
             refuse(E(412), e, "a whole random array in a constraint is not supported");
         }
     }
@@ -1653,11 +1670,10 @@ private:
     // The random variables of `prop`, which `e` names, may be in a model: not randc and not
     // static.
     void check_random_property(uint32_t prop, const Expression& e) {
-        const Lowerer::RandProp& p = props_[prop];
-        if (p.cyclic) {
+        if (vars_[prop].cyclic) {
             refuse(E(410), e, "a randc variable in a constraint is not supported");
         }
-        if (!p.fields) {
+        if (vars_[prop].shared) {
             refuse(E(411), e, "a static rand variable in a constraint is not supported");
         }
     }
@@ -1665,9 +1681,10 @@ private:
     // The rand dynamic array or queue of the object, of whatever elements, that `e` names.
     const slang::ast::ClassPropertySymbol* resizable_of(const Expression& e) {
         const std::optional<RandRef> ref = named_property(e);
-        return ref && !ref->callers && ref->prop->randMode != slang::ast::RandMode::None &&
-                   Lowerer::rand_shape(ref->prop->getType()).dynamic()
-                 ? ref->prop
+        const RandRef::Own*          own = ref ? ref->own() : nullptr;
+        return own != nullptr && own->prop->randMode != slang::ast::RandMode::None &&
+                   Lowerer::rand_shape(own->prop->getType()).dynamic()
+                 ? own->prop
                  : nullptr;
     }
 
@@ -1823,8 +1840,8 @@ private:
                       }
                       select->selector().visit(v);
                   }
-                  if (ref->callers->handle != nullptr) {
-                      ref->callers->handle->visit(v);
+                  if (const RandRef::Caller* by = ref->caller(); by != nullptr && by->handle != nullptr) {
+                      by->handle->visit(v);
                   }
                   return;
               }
@@ -1861,7 +1878,7 @@ private:
               v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::NamedValueExpression& n) {
-              if (const std::optional<RandRef> ref = caller_ref(n); ref && ref->prop != nullptr) {
+              if (const std::optional<RandRef> ref = caller_ref(n); ref && ref->caller()) {
                   check_caller_whole(n);
               } else {
                   check_own_variable(n, n.symbol);
@@ -1882,8 +1899,8 @@ private:
               // The number of elements of an array of the caller's is state (see
               // check_caller_state), and reads the array for that alone.
               if (const std::optional<RandRef> ref = caller_count(n)) {
-                  if (ref->callers->handle != nullptr) {
-                      ref->callers->handle->visit(v);
+                  if (const RandRef::Caller* by = ref->caller(); by != nullptr && by->handle != nullptr) {
+                      by->handle->visit(v);
                   }
                   return;
               }
@@ -2244,8 +2261,8 @@ private:
         // A copy: translating an index makes further stand-ins.
         const StandIn what = standins_[local - kStandIn];
         Term          value = std::holds_alternative<Term>(what) ? std::get<Term>(what)
-                              : std::get<RandRef>(what).callers  ? caller_variable(std::get<RandRef>(what), at)
-                                                                 : variable(std::get<RandRef>(what), at);
+                              : std::get<RandRef>(what).own()    ? variable(std::get<RandRef>(what), at)
+                                                                 : caller_variable(std::get<RandRef>(what), at);
         for (const Step& step : steps) {
             value = packed_select(value, step, at);
         }
@@ -2275,7 +2292,8 @@ private:
     // Whether `a` and `b` are one random variable in every call: indexes that are equivalent
     // expressions select one element.
     static bool same(const RandRef& a, const RandRef& b) {
-        return a.own == b.own && std::ranges::equal(a.selects, b.selects, [](const auto* x, const auto* y) {
+        return a.own()->index == b.own()->index &&
+               std::ranges::equal(a.selects, b.selects, [](const auto* x, const auto* y) {
                    return x->selector().isEquivalentTo(y->selector());
                });
     }
@@ -2283,11 +2301,12 @@ private:
     // The variable of the model that stands for `ref`, which `at` reads. The first read makes
     // it and says which random variable it is.
     Term variable(const RandRef& ref, const Expression& at) {
-        if (!ref.selects.empty() && resizable(ref.own)) {
-            listed(ref.own);
+        const uint32_t own = ref.own()->index;
+        if (!ref.selects.empty() && resizable(own)) {
+            listed(own);
         }
         const slang::ast::Type& ty =
-          (ref.selects.empty() ? props_[ref.own].sym->getType() : *ref.selects.back()->type).getCanonicalType();
+          (ref.selects.empty() ? *vars_[own].type : *ref.selects.back()->type).getCanonicalType();
         for (const auto& [other, var] : random_) {
             if (same(other, ref)) {
                 return { var.expr, static_cast<uint32_t>(ty.getBitWidth()) };
@@ -2307,21 +2326,22 @@ private:
     // Says which random variable `variable` stands for, with the indexes of this call. An
     // index that is unknown or out of range ends the attempt (LRM 18.5.12).
     void name(const RandRef& ref, uint32_t variable, ir::SourceLoc l) {
+        const uint32_t own = ref.own()->index;
         // Said whether or not the element can be named: a size the array has yet to get can
         // put the index out of range.
-        if (sizes_ != nullptr && !ref.selects.empty() && resizable(ref.own) && sizes_->set[ref.own]) {
-            naming_.dep(variable, ref.own, ir::CrvDepKind::Read);
+        if (sizes_ != nullptr && !ref.selects.empty() && resizable(own) && sizes_->set[own]) {
+            naming_.dep(variable, own, ir::CrvDepKind::Read);
         }
         counted_.clear();
         attempt(l, [&] {
-            const Lowerer::RandShape shape = Lowerer::rand_shape(props_[ref.own].sym->getType());
-            const ir::Place          place = naming_.place(ref.own);
+            const Lowerer::RandShape shape = Lowerer::rand_shape(*vars_[own].type);
+            const ir::Place          place = naming_.place(own);
             // In the index of a queue, `$` is its last element (LRM 7.10.4), of the size it has
             // in this solve.
             const Lowerer::Restore<std::optional<Lowerer::QueueDollarCtx>> dollar(l_.queue_dollar_);
             std::optional<ir::Index>                                       count;
             if (!ref.selects.empty() && shape.dynamic()) {
-                count = sizes_ != nullptr ? naming_.extent(ref.own, false) : naming_.current(ref.own);
+                count = sizes_ != nullptr ? naming_.extent(own, false) : naming_.current(own);
                 if (shape.dims.front().array->kind == slang::ast::SymbolKind::QueueType) {
                     l_.queue_dollar_ =
                       Lowerer::QueueDollarCtx{ place, l_.lower_type(*shape.dims.front().array), count };
@@ -2337,7 +2357,7 @@ private:
             if (!ref.selects.empty()) {
                 require(out_, out_.unary(hir::Inst::Tag::Lnot, element.valid, l), ref.selects.front()->selector());
             }
-            naming_.name(ref.own, variable, element.number, false, element.held);
+            naming_.name(own, variable, element.number, false, element.held);
         });
         if (sizes_ != nullptr) {
             depends_on_counted(variable);
@@ -2675,9 +2695,9 @@ private:
                 const std::optional<uint32_t> prop = property_of(item.arrayRef);
                 if (prop) {
                     check_random_property(*prop, item.arrayRef);
-                } else if (const std::optional<RandRef> ref = caller_ref(item.arrayRef); ref && ref->prop) {
-                    if (ref->callers->handle != nullptr) {
-                        check(*ref->callers->handle);
+                } else if (const std::optional<RandRef> ref = caller_ref(item.arrayRef); ref && ref->caller()) {
+                    if (ref->caller()->handle != nullptr) {
+                        check(*ref->caller()->handle);
                     }
                 } else {
                     check(item.arrayRef);
@@ -2717,7 +2737,7 @@ private:
     Lowerer&                                                          l_;
     // The call whose inline block is translated, or null for the constraints of a class.
     const Lowerer::InlineCall*                                        call_;
-    const std::vector<Lowerer::RandProp>&                             props_;
+    std::span<const Lowerer::ConstraintVariable>                      vars_;
     hir::Builder&                                                     out_;
     const Naming&                                                     naming_;
     const Sizes*                                                      sizes_;
@@ -2856,6 +2876,16 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
             }
         }
     };
+    std::vector<ConstraintVariable> variables;
+    variables.reserve(rd.props.size());
+    for (const RandProp& p : rd.props) {
+        variables.push_back({ .symbol = p.sym,
+                              .type   = &p.sym->getType(),
+                              .name   = p.sym->name,
+                              .key    = rand_key(p.ordinal, !p.fields),
+                              .cyclic = p.cyclic,
+                              .shared = !p.fields });
+    }
     ConstraintSolve solve;
     solve.named.resize(rd.props.size());
     solve.sized.resize(rd.props.size());
@@ -2906,7 +2936,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
     if (std::ranges::any_of(rd.props, [](const RandProp& p) { return rand_shape(p.sym->getType()).dynamic(); })) {
         sizes.emplace();
         sizes->set.resize(rd.props.size());
-        ConstraintBuilder found(*this, rd.props, b, naming, nullptr, call);
+        ConstraintBuilder found(*this, variables, b, naming, nullptr, call);
         for (const ConstraintSource& from : sources) {
             found.analyze(from, *sizes);
         }
@@ -2972,7 +3002,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
             b.assign(cell.lv(b, l), word(0), l);
             const auto ask = [&] {
                 const DeclScope                 decl(*this, scope_of(*condition.from));
-                ConstraintBuilder               guard(*this, rd.props, b, naming, nullptr, call);
+                ConstraintBuilder               guard(*this, variables, b, naming, nullptr, call);
                 const Restore<ConstraintScope*> scope(constraint_scope_, &guard);
                 guard.only(condition);
                 b.assign(cell.lv(b, l), b.rand_model(ir::RandOp::CrvHolds, {}, guard.finish(clt.name), u64, l), l);
@@ -3001,7 +3031,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
                                .range = loop.node->arrayRef.sourceRange,
                                .loc   = this->loc(loop.node->arrayRef),
                                .body  = [&](hir::Builder&) {
-                            ConstraintBuilder               sheet(*this, rd.props, b, naming, size_uses, call);
+                            ConstraintBuilder               sheet(*this, variables, b, naming, size_uses, call);
                             const Restore<ConstraintScope*> scope(constraint_scope_, &sheet);
                             sheet.body(loop);
                             const ir::Index at = b.load(count.lv(b, l), l);
@@ -3049,7 +3079,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
         } else {
             begin();
         }
-        ConstraintBuilder model(*this, rd.props, b, naming, size_uses, call);
+        ConstraintBuilder model(*this, variables, b, naming, size_uses, call);
         {
             const Restore<ConstraintScope*> scope(constraint_scope_, &model);
             for (size_t k = 0; k < sources.size(); ++k) {

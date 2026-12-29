@@ -2129,6 +2129,15 @@ private:
         // succeeds has their values.
         std::vector<bool> certain;
     };
+    // A random variable that constraints can name.
+    struct ConstraintVariable {
+        const slang::ast::Symbol* symbol = nullptr; // what a name of its own resolves to
+        const slang::ast::Type*   type   = nullptr;
+        std::string_view          name;
+        uint32_t                  key    = 0;     // in the runtime (rand_key)
+        bool                      cyclic = false; // randc (LRM 18.4.2)
+        bool                      shared = false; // static: one for all objects (18.6.3)
+    };
     static std::vector<const slang::ast::ConstraintBlockSymbol*> constraint_blocks(const slang::ast::ClassType& clt);
     // The signal of each static constraint block's mode (static_constraint_state).
     ankerl::unordered_dense::map<const slang::ast::ConstraintBlockSymbol*, ir::Signal> constraint_off_;
