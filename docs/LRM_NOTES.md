@@ -4779,9 +4779,10 @@ Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tes
 ## 275. How libcrv draws a `dist` (18.5.3, 18.3)
 
 - A call first chooses an item, in proportion to its weight, among those that some solution matches.
-  Then it chooses a value of the expression among those of the item, all equally likely, and then the
-  other variables. So an item keeps its weight while one of its values is possible, and a value that
-  two items match has the shares of both.
+  Then it chooses among the solutions that match the item, all equally likely (18.5.9). So a `dist`
+  sets the probability of each item only: with `x < y; x dist {[0:99] := 1}` every pair (x, y) is
+  equally likely, and small values of x, which have more values of y above them, are more frequent.
+  A value that two items match has the shares of both.
 - `:=` on a range gives the weight to each value between the bounds as written, also to the values
   that other constraints exclude. A range with its bounds reversed matches nothing.
 - A weight is read as unsigned. When the expression depends on no random variable, a `dist` only
@@ -4789,7 +4790,7 @@ Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tes
 - An x or z bit in the condition, the expression or any item is an error of the call, also where
   another item matches. A `dist` under a condition that is false is not read.
 
-Ruled by the LRM judges (Inferred).
+Ruled by the LRM judges: Inferred, but for what happens within an item (Open).
 
 Code: `libcrv/src/dist.rs`, `libcrv/src/settle.rs` (`weighs`), `libcrv/src/steps.rs` (`distributed`).
 Tests: `libcrv/src/dist/tests.rs`.

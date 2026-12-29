@@ -218,7 +218,8 @@ pub unsafe extern "C" fn crv_solver_error(solver: *const CrvSolver) -> *const c_
 }
 
 /// Draws values that satisfy the enabled constraints of all parts together, all
-/// solutions equally likely. The parts and their arrays are read before the first call
+/// solutions equally likely but for what a
+/// `dist` weighs. The parts and their arrays are read before the first call
 /// of `next_random`, which returns 64 uniform random bits. It must not unwind or use
 /// the solver.
 ///

@@ -4,10 +4,9 @@
 //! the other variables.
 //!
 //! An item is chosen with a probability proportional to its weight, among the items
-//! that some solution matches, then a value of the expression among those of the
-//! item, all equally likely, then the rest uniformly. So an item keeps its whole
-//! weight while one of its values is possible, and a value that two items match has
-//! the shares of both.
+//! that some solution matches, then a solution that matches it, all equally likely
+//! (18.5.9). So an item keeps its whole weight however few solutions it has, and a
+//! value that two items match has the shares of both.
 
 use std::collections::HashSet;
 
@@ -23,8 +22,6 @@ pub(crate) struct Pending {
     pub(crate) narrowed: Narrowed,
     /// The random variables of the component, ascending.
     pub(crate) variables: Vec<Expr>,
-    /// What the weights are on.
-    pub(crate) expr: Expr,
     /// For each item with a weight above 0: what says that the expression matches
     /// it, and what it weighs.
     pub(crate) items: Vec<(Expr, Weight)>,
@@ -72,7 +69,6 @@ impl Pending {
         Pending {
             narrowed,
             variables,
-            expr: dist.expr,
             items: weighed.collect(),
         }
     }

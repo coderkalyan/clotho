@@ -269,6 +269,22 @@ fn other_constraints_leave_an_item_its_weight() {
     );
 }
 
+/// A `dist` sets the probability of an item only; within one, the solutions are
+/// equally likely (18.5.9), so x has as many shares as there are values of y above
+/// it.
+#[test]
+fn within_an_item_the_solutions_are_equally_likely() {
+    let mut m = ModelBuilder::new();
+    let [x, y] = [(); 2].map(|()| m.variable(width(2)).expr());
+    let less = m.less(x, y);
+    require(&mut m, less);
+    dist(&mut m, x).range(0, 3, 1, false).require();
+    let pairs = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)];
+    let expected: Vec<_> = pairs.map(|(x, y)| (vec![x, y], 1.0 / 6.0)).to_vec();
+    let values = [Value::Random; 2];
+    assert_distribution("x < y", m.finish(), &values, &expected, 6000);
+}
+
 #[test]
 fn default_holds_what_no_item_matches() {
     let sixteenths: Vec<_> = (0..16).map(|v| (v, 1. / 16.)).collect();
