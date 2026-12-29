@@ -2935,11 +2935,6 @@ ir::Index Lowerer::solve_until_done(bool                             may_repeat,
     return b.load(status.lv(b, l), l);
 }
 
-// The constraints of the object `self` of class `clt` in one solve. `active` says whether a
-// random variable is random in this call (LRM 18.8, 18.11). The constraints are those of the
-// class's blocks, or, at a call with inline constraints (`call`), those of its inline block:
-// the object's $randomize then describes the class's parts between the two halves of the
-// block's. `describing` and `solve_step` are those of solve_until_done.
 bool Lowerer::is_rand_value(const slang::ast::ClassPropertySymbol& prop) {
     if (prop.randMode == slang::ast::RandMode::None) {
         return false;
@@ -2948,6 +2943,11 @@ bool Lowerer::is_rand_value(const slang::ast::ClassPropertySymbol& prop) {
     return !leaf.isClass() && rand_domain(leaf).kind != RandDomain::Kind::None;
 }
 
+// The constraints of the object `self` of class `clt` in one solve. `active` says whether a
+// random variable is random in this call (LRM 18.8, 18.11). The constraints are those of the
+// class's blocks, or, at a call with inline constraints (`call`), those of its inline block:
+// the object's $randomize then describes the class's parts between the two halves of the
+// block's. `describing` and `solve_step` are those of solve_until_done.
 Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassType&                     clt,
                                                         const ClassRand&                                 rd,
                                                         ir::Index                                        self,
