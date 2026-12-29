@@ -308,6 +308,120 @@ impl Node {
     }
 }
 
+/// One item of a distribution (18.5.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DistItem {
+    /// The values for which `matches`, a Boolean, holds: the value or range of the
+    /// item, compared with the expression as `inside` compares.
+    Matching {
+        /// Whether the expression matches the item.
+        matches: Expr,
+        /// The weight, of any width, read as unsigned. All items with one weight for
+        /// all their values have it here.
+        weight: Expr,
+        /// What `matches` compares with, as written: the bounds of a range, or the
+        /// value of the item twice. Both of one width.
+        bounds: (Expr, Expr),
+        /// Whether `weight` is that of each value of the range (`:=`); the range is
+        /// empty if `matches` never holds.
+        each: bool,
+    },
+    /// `default :/ weight`: the values that no other item matches.
+    Default {
+        /// The weight of all these values together, read as unsigned.
+        weight: Expr,
+    },
+}
+
+/// What a model keeps of a distribution, beside the constraint that says an item of
+/// it with a weight above 0 matches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Distribution {
+    /// The condition under which the distribution applies.
+    pub(crate) guard: Option<Expr>,
+    /// What the weights are on.
+    pub(crate) expr: Expr,
+    pub(crate) items: Box<[DistItem]>,
+    /// Whether the expression matches each item, the default's included.
+    pub(crate) matches: Box<[Expr]>,
+}
+
+impl Distribution {
+    /// Every expression that the distribution reads.
+    pub(crate) fn parts(&self) -> impl Iterator<Item = Expr> {
+        let own = self.guard.into_iter().chain([self.expr]);
+        let numbers = self.items.iter().flat_map(DistItem::numbers);
+        own.chain(self.matches.iter().copied()).chain(numbers)
+    }
+
+    /// What a call has to have a value for before the distribution can weigh: the
+    /// condition, and the weights and bounds of the items.
+    pub(crate) fn inputs(&self) -> impl Iterator<Item = Expr> {
+        let numbers = self.items.iter().flat_map(DistItem::numbers);
+        self.guard.into_iter().chain(numbers)
+    }
+}
+
+impl DistItem {
+    /// The weight and, unless the item is the default, the bounds.
+    fn numbers(&self) -> impl Iterator<Item = Expr> + use<> {
+        let (weight, bounds) = match *self {
+            DistItem::Matching { weight, bounds, .. } => (weight, Some(bounds)),
+            DistItem::Default { weight } => (weight, None),
+        };
+        let bounds = bounds.into_iter().flat_map(|(low, high)| [low, high]);
+        std::iter::once(weight).chain(bounds)
+    }
+
+    /// The item with each of its expressions replaced.
+    pub(crate) fn map(&self, map: impl Fn(Expr) -> Expr) -> DistItem {
+        match *self {
+            DistItem::Matching {
+                matches,
+                weight,
+                bounds: (low, high),
+                each,
+            } => DistItem::Matching {
+                matches: map(matches),
+                weight: map(weight),
+                bounds: (map(low), map(high)),
+                each,
+            },
+            DistItem::Default { weight } => DistItem::Default {
+                weight: map(weight),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Constraint {
+    expr: Expr,
+    block: BlockId,
+    kind: Kind,
+    dist: Option<Box<Distribution>>,
+}
+
+/// What a constraint is beside what it requires.
+#[derive(Clone, Debug)]
+pub(crate) enum Kind {
+    Hard,
+    /// Soft (18.5.13): `guard -> expr`, as the constraint has it, or the
+    /// distribution on `expr` under `guard`.
+    Soft {
+        guard: Option<Expr>,
+        expr: Expr,
+    },
+    /// A `disable soft` (18.5.13.2), which requires only that its condition can be
+    /// evaluated. `covers` are the earlier soft constraints that read one of the
+    /// `variables`, ascending.
+    DisableSoft {
+        guard: Option<Expr>,
+        variables: Box<[Expr]>,
+        covers: Box<[ConstraintId]>,
+    },
+}
+
 /// The variables and constraints of a problem. It does not change and says nothing
 /// about how values are drawn.
 #[derive(Clone, Debug, Default)]
@@ -318,7 +432,7 @@ pub struct Model {
     /// The number of each variable made with [`ModelBuilder::variable_in`] and the
     /// Boolean that says whether it has one of its values, ascending.
     pub(crate) declared: Vec<(usize, Expr)>,
-    constraints: Vec<(Expr, BlockId)>,
+    constraints: Vec<Constraint>,
     /// The number of blocks.
     blocks: usize,
 }
@@ -362,12 +476,27 @@ impl Model {
     /// The constraints, in the order they were made.
     pub(crate) fn constraints(&self) -> impl Iterator<Item = (ConstraintId, Expr)> {
         let constraints = self.constraints.iter().enumerate();
-        constraints.map(|(number, &(expr, _))| (ConstraintId(number), expr))
+        constraints.map(|(number, constraint)| (ConstraintId(number), constraint.expr))
     }
 
     /// The block of a constraint.
     pub(crate) fn block(&self, constraint: ConstraintId) -> BlockId {
-        self.constraints[constraint.0].1
+        self.constraints[constraint.0].block
+    }
+
+    /// Whether a constraint is soft.
+    pub(crate) fn is_soft(&self, constraint: ConstraintId) -> bool {
+        matches!(self.kind(constraint), Kind::Soft { .. })
+    }
+
+    /// What a constraint is beside what it requires.
+    pub(crate) fn kind(&self, constraint: ConstraintId) -> &Kind {
+        &self.constraints[constraint.0].kind
+    }
+
+    /// The distribution of a constraint that [`ModelBuilder::dist`] made.
+    pub(crate) fn dist(&self, constraint: ConstraintId) -> Option<&Distribution> {
+        self.constraints[constraint.0].dist.as_deref()
     }
 
     /// The number of blocks.
@@ -375,8 +504,8 @@ impl Model {
         self.blocks
     }
 
-    /// Whether every constraint holds, that is, is defined and 1, for these values of
-    /// the variables, given in the order they were made.
+    /// Whether every constraint that is not soft holds, that is, is defined and 1, for
+    /// these values of the variables, given in the order they were made.
     ///
     /// This is the answer of a call in which no variable is random, such as
     /// `randomize(null)` (18.11.1), so the values declared with
@@ -398,7 +527,42 @@ impl Model {
         }
         self.constraints
             .iter()
-            .all(|(expr, _)| results[expr.index()] == Some(1))
+            .filter(|constraint| !matches!(constraint.kind, Kind::Soft { .. }))
+            .all(|constraint| results[constraint.expr.index()] == Some(1))
+    }
+}
+
+impl Model {
+    /// This model in which each soft constraint listed in `lifted` also holds where
+    /// the condition listed with it is 1, and a distribution of one weighs only where
+    /// it is not: `soft (condition || constraint)`, which is what a `disable soft`
+    /// under a random condition makes of the constraints it covers (18.5.13.2). A
+    /// constraint can be listed more than once.
+    pub(crate) fn relaxed(&self, lifted: &[(ConstraintId, Expr)]) -> Model {
+        let nodes = self.nodes.iter().enumerate();
+        // There are fewer than 2^32 expressions.
+        let shared = nodes.map(|(number, node)| (node.clone(), Expr(number as u32)));
+        let mut builder = ModelBuilder {
+            model: self.clone(),
+            shared: shared.collect(),
+        };
+        for &(id, condition) in lifted {
+            let required = builder.model.constraints[id.0].expr;
+            builder.model.constraints[id.0].expr = builder.logical_or(condition, required);
+            let Some(dist) = &builder.model.constraints[id.0].dist else {
+                continue;
+            };
+            let guard = dist.guard;
+            let outside = builder.logical_not(condition);
+            let guard = match guard {
+                Some(guard) => builder.logical_and(guard, outside),
+                None => outside,
+            };
+            if let Some(dist) = &mut builder.model.constraints[id.0].dist {
+                dist.guard = Some(guard);
+            }
+        }
+        builder.model
     }
 }
 
@@ -578,8 +742,207 @@ impl ModelBuilder {
     pub fn constraint(&mut self, block: BlockId, expr: Expr) -> ConstraintId {
         assert!(block.0 < self.model.blocks, "a block of another builder");
         self.require("constraint", 0, expr, Width::BOOLEAN);
-        self.model.constraints.push((expr, block));
+        self.model.constraints.push(Constraint {
+            expr,
+            block,
+            kind: Kind::Hard,
+            dist: None,
+        });
         ConstraintId(self.model.constraints.len() - 1)
+    }
+
+    /// A [`constraint`](Self::constraint) that is soft (18.5.13): `guard -> expr`, or
+    /// `expr` without a guard, holds unless that contradicts the hard constraints or
+    /// soft ones of higher priority, and is left out otherwise. A soft constraint made
+    /// later has a higher priority than one made earlier (18.5.13.1), and the parts of
+    /// a call come in ascending priority.
+    ///
+    /// Panics as [`constraint`](Self::constraint) does, or if the guard is not a
+    /// Boolean.
+    #[track_caller]
+    pub fn soft(&mut self, block: BlockId, guard: Option<Expr>, expr: Expr) -> ConstraintId {
+        self.require("soft", 0, expr, Width::BOOLEAN);
+        let implied = match guard {
+            Some(guard) => self.implies(guard, expr),
+            None => expr,
+        };
+        let constraint = self.constraint(block, implied);
+        self.model.constraints[constraint.0].kind = Kind::Soft { guard, expr };
+        constraint
+    }
+
+    /// A [`dist`](Self::dist) that is soft: where what it requires of the expression
+    /// cannot be kept, it is left out as a whole, weights included.
+    ///
+    /// Panics as [`dist`](Self::dist) does.
+    #[track_caller]
+    pub fn soft_dist(
+        &mut self,
+        block: BlockId,
+        guard: Option<Expr>,
+        expr: Expr,
+        items: &[DistItem],
+    ) -> ConstraintId {
+        let constraint = self.dist(block, guard, expr, items);
+        self.model.constraints[constraint.0].kind = Kind::Soft { guard, expr };
+        constraint
+    }
+
+    /// `disable soft` (18.5.13.2) for each of the `variables`: while `block` is
+    /// enabled and `guard`, if there is one, is 1, the soft constraints made before
+    /// this one, and those of earlier parts of a call, that read one of them are left
+    /// out. What the condition of a soft constraint reads does not count.
+    ///
+    /// Panics if the guard is not a Boolean, one of `variables` is not a variable or
+    /// the builder does not have the block.
+    #[track_caller]
+    pub fn disable_soft(
+        &mut self,
+        block: BlockId,
+        guard: Option<Expr>,
+        variables: &[Expr],
+    ) -> ConstraintId {
+        // Whether each expression reads one of the variables.
+        let mut reads = vec![false; self.model.nodes.len()];
+        for (position, &variable) in variables.iter().enumerate() {
+            let is_variable = matches!(self.model.node(variable), Node::Variable(_));
+            assert!(
+                is_variable,
+                "`disable_soft`, operand {position}: not a variable"
+            );
+            reads[variable.index()] = true;
+        }
+        for (at, (node, _)) in self.model.nodes.iter().enumerate() {
+            reads[at] |= node.operands().any(|operand| reads[operand.index()]);
+        }
+        let constraints = self.model.constraints.iter().enumerate();
+        let covers = constraints
+            .filter_map(|(number, constraint)| {
+                let Kind::Soft { expr, .. } = constraint.kind else {
+                    return None;
+                };
+                let items = constraint.dist.iter().flat_map(|dist| {
+                    let numbers = dist.items.iter().flat_map(DistItem::numbers);
+                    dist.matches.iter().copied().chain(numbers)
+                });
+                let mut read = std::iter::once(expr).chain(items);
+                read.any(|expr| reads[expr.index()])
+                    .then_some(ConstraintId(number))
+            })
+            .collect();
+        let required = match guard {
+            Some(guard) => {
+                self.require("disable_soft", 0, guard, Width::BOOLEAN);
+                // Fails only where the guard cannot be evaluated.
+                self.equal(guard, guard)
+            }
+            None => self.constant(Width::BOOLEAN, 1),
+        };
+        let constraint = self.constraint(block, required);
+        self.model.constraints[constraint.0].kind = Kind::DisableSoft {
+            guard,
+            variables: variables.into(),
+            covers,
+        };
+        constraint
+    }
+
+    /// Requires, while `block` is enabled and `guard`, if there is one, is 1, that
+    /// `expr` matches one of the `items` with a weight that is not 0, and weighs its
+    /// values as `expr dist { items }` does (18.5.3): an item is chosen in proportion
+    /// to its weight among those that some solution matches, then one of the values
+    /// of `expr` in it, all equally likely. The `matches` of each item have to be
+    /// about `expr`.
+    ///
+    /// The guard, weights and bounds may depend on random variables. A call then
+    /// draws a solution of the constraints without weighing anything, and the
+    /// distribution weighs with the values that these have in it. Distributions
+    /// that share random variables, directly or through other constraints, weigh
+    /// together: every one has its weights if some way of drawing gives them all,
+    /// and else they are taken one after the other in the order of their
+    /// constraints. A call reaches its limit if their expressions have more than
+    /// 256 combinations of values with a solution.
+    ///
+    /// Panics if the builder does not have the block, there is no item or more than
+    /// one default, the guard or a `matches` is not a Boolean, or two bounds differ
+    /// in width.
+    #[track_caller]
+    pub fn dist(
+        &mut self,
+        block: BlockId,
+        guard: Option<Expr>,
+        expr: Expr,
+        items: &[DistItem],
+    ) -> ConstraintId {
+        assert!(!items.is_empty(), "`dist`: the list of items is empty");
+        let defaults = |item: &&DistItem| matches!(item, DistItem::Default { .. });
+        assert!(
+            items.iter().filter(defaults).count() <= 1,
+            "`dist`: there is more than one default"
+        );
+        let mut listed = self.constant(Width::BOOLEAN, 0);
+        for (position, item) in items.iter().enumerate() {
+            if let DistItem::Matching {
+                matches,
+                bounds: (low, high),
+                ..
+            } = *item
+            {
+                self.require("dist", position, matches, Width::BOOLEAN);
+                let width = self.width(low);
+                self.require("dist", position, high, width);
+                listed = self.logical_or(listed, matches);
+            }
+        }
+        let unlisted = self.logical_not(listed);
+        let matched: Box<[Expr]> = items
+            .iter()
+            .map(|item| match *item {
+                DistItem::Matching { matches, .. } => matches,
+                DistItem::Default { .. } => unlisted,
+            })
+            .collect();
+        // Only what narrowing cannot do without, as it goes through the constraint
+        // more than once in a call: nothing to test a constant weight, or that a
+        // variable is defined.
+        let mut member = None;
+        for (item, &matches) in items.iter().zip(&matched) {
+            let (DistItem::Matching { weight, .. } | DistItem::Default { weight }) = *item;
+            let part = match *self.model.node(weight) {
+                Node::Constant(0) => continue,
+                Node::Constant(_) => matches,
+                _ => {
+                    let zero = self.constant(self.width(weight), 0);
+                    let weighs = self.not_equal(weight, zero);
+                    self.logical_and(matches, weighs)
+                }
+            };
+            member = Some(match member {
+                Some(before) => self.logical_or(before, part),
+                None => part,
+            });
+        }
+        let mut member = member.unwrap_or_else(|| self.constant(Width::BOOLEAN, 0));
+        // An undefined expression matches nothing, whatever the items say, and random
+        // values that leave a weight or a bound undefined are no solution (18.3), also
+        // where another item matches.
+        for part in std::iter::once(expr).chain(items.iter().flat_map(DistItem::numbers)) {
+            if !matches!(self.model.node(part), Node::Variable(_) | Node::Constant(_)) {
+                let defined = self.equal(part, part);
+                member = self.logical_and(member, defined);
+            }
+        }
+        if let Some(guard) = guard {
+            member = self.implies(guard, member);
+        }
+        let constraint = self.constraint(block, member);
+        self.model.constraints[constraint.0].dist = Some(Box::new(Distribution {
+            guard,
+            expr,
+            items: items.into(),
+            matches: matched,
+        }));
+        constraint
     }
 
     /// The model of the variables and constraints made.

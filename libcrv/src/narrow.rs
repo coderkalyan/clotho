@@ -18,10 +18,15 @@ use smallvec::SmallVec;
 use crate::budget::Budget;
 use crate::evaluate::evaluate;
 use crate::model::{Expr, Model, Node};
+use crate::plan::number;
 use crate::request::Value;
 use crate::rules::{Domain, Possibility, backward, cost, forward};
 use crate::set::Set;
 use crate::width::Width;
+
+/// The units of work by which a backward rule that adds a range to a set moves the
+/// point at which the narrowing stops, up to [`Budget::latest`].
+const PER_ADDED_RANGE: u64 = 8;
 
 /// The expressions that narrowing works on. An expression is referred to by its
 /// position in `expressions`.
@@ -42,8 +47,15 @@ struct Graph {
 
 impl Graph {
     /// The graph of the part of `model` in `within`: expressions in ascending order
-    /// that include the `constraints` and every operand of one of them.
-    fn new(model: &Model, values: &[Value], constraints: &[Expr], within: &[Expr]) -> Graph {
+    /// that include the `constraints`, the `others` that are needed beside what
+    /// those need, and every operand of one of these.
+    fn new(
+        model: &Model,
+        values: &[Value],
+        constraints: &[Expr],
+        others: &[Expr],
+        within: &[Expr],
+    ) -> Graph {
         // Indexed by position in `within`, so that the work does not grow with the rest
         // of the model, which may have many components.
         let at = |expr: Expr| {
@@ -58,7 +70,8 @@ impl Graph {
         let random = |expr: &&Expr| {
             matches!(model.node(**expr), Node::Variable(_)) && values[expr.index()] == Value::Random
         };
-        for expr in constraints.iter().chain(within.iter().filter(random)) {
+        let roots = constraints.iter().chain(others);
+        for expr in roots.chain(within.iter().filter(random)) {
             needed[at(*expr)] = true;
         }
         // Users come after their operands, so one pass downward reaches everything.
@@ -212,16 +225,18 @@ impl Narrowed {
     /// solution.
     ///
     /// Only the expressions of `within` are looked at: they are in ascending order and
-    /// include the `constraints` and every operand of one of them. `values` has an
+    /// include the `constraints`, the `others` to have a domain for, and every
+    /// operand of one of them. `values` has an
     /// element for every expression of the model, of which those of `within` count.
     pub(crate) fn within(
         model: &Model,
         values: &[Value],
         constraints: &[Expr],
+        others: &[Expr],
         within: &[Expr],
         work: &mut Budget,
     ) -> Option<Narrowed> {
-        let graph = Rc::new(Graph::new(model, values, constraints, within));
+        let graph = Rc::new(Graph::new(model, values, constraints, others, within));
         let used = work.used();
         let mut narrowed = Narrowed {
             domains: Vec::with_capacity(graph.expressions.len()),
@@ -264,7 +279,7 @@ impl Narrowed {
         let all: Vec<Expr> = (0..model.nodes().len())
             .map(|index| model.expression(index))
             .collect();
-        Narrowed::within(model, values, constraints, &all, work)
+        Narrowed::within(model, values, constraints, &[], &all, work)
     }
 
     /// Requires `expr`, one that [`domain`](Self::domain) accepts, to have a
@@ -329,6 +344,33 @@ impl Narrowed {
         }
         debug_assert!(search || !order::contradicts(model, self));
         Some(())
+    }
+
+    /// What is left to draw of `variables`, random ones in ascending order that no
+    /// group has together with others: the number and value of each that has one
+    /// possibility, and the groups of the rest.
+    pub(crate) fn remaining(
+        &self,
+        model: &Model,
+        variables: &[Expr],
+    ) -> (Vec<(usize, u64)>, Vec<Group>) {
+        let mut groups = self.groups(model);
+        // A group with one of the variables is made of them: narrowing only takes
+        // groups apart.
+        groups.retain(|group| {
+            let first = group.variables[0].index();
+            variables
+                .binary_search_by_key(&first, |v| v.index())
+                .is_ok()
+        });
+        let fixed: Vec<(usize, u64)> = variables
+            .iter()
+            .filter_map(|&v| Some((number(model, v), self.decided(v)??)))
+            .collect();
+        // A variable that was lost would not be drawn.
+        let drawn: usize = groups.iter().map(|group| group.variables.len()).sum();
+        assert_eq!(fixed.len() + drawn, variables.len(), "variables were lost");
+        (fixed, groups)
     }
 
     /// The number of expressions.
@@ -404,6 +446,7 @@ impl Narrowed {
         work: &mut Budget,
         stop: u64,
     ) -> Option<()> {
+        let (mut stop, latest) = (stop, work.latest(stop));
         while work.used() < stop
             && let Some(position) = queue.pop()
         {
@@ -425,7 +468,12 @@ impl Narrowed {
                 // each intersects what both allow.
                 let graph = Rc::clone(&self.graph);
                 for (&operand, allowed) in graph.operands[position].iter().zip(&operands) {
+                    let before = self.domains[operand].values.ranges().len();
                     self.restrict(operand, allowed, false, queue)?;
+                    let after = self.domains[operand].values.ranges().len();
+                    // Every rule that reads the set from now on reads that much more.
+                    let added = after.saturating_sub(before) as u64;
+                    stop = latest.min(stop + PER_ADDED_RANGE * added);
                 }
             }
         }
@@ -614,6 +662,8 @@ impl DisjointSets {
 }
 
 mod order;
+
+pub(crate) use order::link;
 
 #[cfg(test)]
 mod tests;

@@ -12,7 +12,7 @@ use crate::plan::split::tests::values_below;
 use crate::prepare::GroupPlan;
 use crate::random::{Choose, Uniform};
 use crate::reference::{Answer, One, Problem, SplitMix64, answer, require};
-use crate::request::{Request, Value};
+use crate::request::{Link, Part, Request, Value};
 use crate::width::Width;
 
 /// A random source with a fixed seed.
@@ -119,7 +119,12 @@ fn assert_uniform(model: Model, name: &str) {
         let count = counts.get_mut(drawn);
         *count.unwrap_or_else(|| panic!("{name}: {drawn:?} is no solution")) += 1;
     }
-    let expected = draws as f64 / solutions.len() as f64;
+    assert_even(&counts, draws, name);
+}
+
+/// Tests with Pearson's chi-square that the `draws` counted are spread evenly.
+fn assert_even(counts: &BTreeMap<Vec<u64>, u32>, draws: usize, name: &str) {
+    let expected = draws as f64 / counts.len() as f64;
     let statistic: f64 = counts
         .values()
         .map(|&count| (f64::from(count) - expected).powi(2) / expected)
@@ -127,7 +132,7 @@ fn assert_uniform(model: Model, name: &str) {
     // The Wilson-Hilferty approximation of the value that a chi-square variable
     // exceeds with probability 1e-6, which is 4.753 standard deviations of a normal
     // one.
-    let freedom = (solutions.len() - 1) as f64;
+    let freedom = (counts.len() - 1) as f64;
     let spread = 2.0 / (9.0 * freedom);
     let limit = freedom * (1.0 - spread + 4.753 * spread.sqrt()).powi(3);
     assert!(statistic < limit, "{name}: {statistic} exceeds {limit}");
@@ -940,7 +945,7 @@ fn a_split_that_costs_more_than_the_plan_is_not_kept() {
         values: &values,
         enabled: &enabled,
     };
-    let component = &Layout::new(&model, request).components[0];
+    let component = &Layout::new(&model, request, &[]).components[0];
     let prepared = prepare(&model, request, component, &mut Scratch::default());
     let Prepared::Ready(ready) = prepared else {
         panic!("there are solutions");
@@ -1050,4 +1055,798 @@ fn reach_stops_at_what_known_values_decide() {
     });
     found.sort_unstable();
     assert_eq!(found, [(1, 3), (2, 2), (3, 1), (4, 1), (5, 1), (5, 2)]);
+}
+
+/// A further constraint on each element, from its index and its value.
+type OnElement = fn(&mut ModelBuilder, Expr, Expr) -> Expr;
+
+/// `foreach (a[i]) g -> (i > 0 -> a[i] > a[i-1])` over `n` elements of `bits` bits,
+/// with `>=` if not `strict`, as the simulator describes it: a model of the class,
+/// then one part of the body's model for each iteration, in which `a[i-1]` is linked
+/// to the iteration before, and is an error in the first.
+struct Sorted {
+    solver: Solver,
+    class: ModelId,
+    body: ModelId,
+    values: Vec<[Value; 4]>,
+    links: Vec<[Link; 1]>,
+}
+
+impl Sorted {
+    fn new(n: usize, bits: u32, strict: bool, signed: bool, extra: Option<OnElement>) -> Sorted {
+        let mut solver = Solver::new();
+        let class = solver.add(ModelBuilder::new().finish());
+        let mut m = ModelBuilder::new();
+        let guard = m.variable(width(1)).expr();
+        let i = m.variable(width(32)).expr();
+        let here = m.variable(width(bits)).expr();
+        let before = m.variable(width(bits)).expr();
+        let zero = m.constant(width(32), 0);
+        let later = m.less_signed(zero, i);
+        let order = match (strict, signed) {
+            (true, false) => m.less(before, here),
+            (false, false) => m.less_equal(before, here),
+            (true, true) => m.less_signed(before, here),
+            (false, true) => m.less_equal_signed(before, here),
+        };
+        let order = m.implies(later, order);
+        let guarded = m.implies(guard, order);
+        let block = m.block();
+        m.constraint(block, guarded);
+        if let Some(extra) = extra {
+            let extra = extra(&mut m, i, here);
+            m.constraint(block, extra);
+        }
+        let body = solver.add(m.finish());
+        let values = (0..n).map(|k| {
+            let before = if k == 0 { Value::Error } else { Value::Random };
+            let k = Value::Known(k as u64);
+            [Value::Known(1), k, Value::Random, before]
+        });
+        // Part 0 is the class, so iteration `k` is part `k + 1`.
+        let links = (0..n).map(|part| {
+            [Link {
+                variable: 3,
+                part,
+                other: 2,
+            }]
+        });
+        Sorted {
+            solver,
+            class,
+            body,
+            values: values.collect(),
+            links: links.collect(),
+        }
+    }
+
+    /// The elements of one call.
+    fn solve(&mut self, random: &mut impl RandomSource) -> Result<Option<Vec<u64>>, SolveError> {
+        let mut parts = vec![Part {
+            model: self.class,
+            values: &[],
+            enabled: &[],
+            links: &[],
+        }];
+        let iterations = self.values.iter().zip(&self.links).enumerate();
+        parts.extend(iterations.map(|(k, (values, links))| Part {
+            model: self.body,
+            values,
+            enabled: &[true],
+            links: if k == 0 { &[] } else { links },
+        }));
+        let found = self.solver.solve(&parts, random)?;
+        Ok(found.map(|values| values.chunks(4).map(|part| part[2]).collect()))
+    }
+}
+
+/// Sorted arrays that arrive one element per part are solved, at any width and in
+/// either order of the numbers, also where one element has a bound of its own.
+#[test]
+fn sorted_arrays_of_linked_parts_are_solved() {
+    let mut random = seeded(1);
+    let bounded: OnElement = |m, i, here| {
+        let middle = m.constant(width(32), 8);
+        let middle = m.equal(i, middle);
+        let thousand = m.constant(width(32), 1000);
+        let below = m.less(here, thousand);
+        m.implies(middle, below)
+    };
+    for (n, bits, strict, signed, extra) in [
+        (100, 8, true, false, None),
+        (100, 16, false, true, None),
+        (100, 32, true, false, None),
+        (100, 32, true, true, None),
+        (1000, 32, true, false, None),
+        (16, 32, true, false, Some(bounded)),
+        (100, 32, false, false, Some(bounded)),
+    ] {
+        let mut sorted = Sorted::new(n, bits, strict, signed, extra);
+        let sign = if signed { 1u64 << (bits - 1) } else { 0 };
+        for _ in 0..3 {
+            let found = sorted.solve(&mut random).expect("within the limit");
+            let found = found.expect("there are solutions");
+            let ordered = found.windows(2).all(|two| {
+                let (before, here) = (two[0] ^ sign, two[1] ^ sign);
+                before < here || !strict && before == here
+            });
+            assert!(ordered, "{n} of {bits} bits: {found:?}");
+            assert!(extra.is_none() || found[8] < 1000, "{found:?}");
+        }
+    }
+}
+
+/// 256 values of 8 bits can be in strict order in one way, and 257 in none.
+#[test]
+fn a_sorted_array_fills_its_width_or_has_no_solution() {
+    let mut random = seeded(1);
+    let all = Sorted::new(256, 8, true, false, None).solve(&mut random);
+    assert_eq!(all, Ok(Some((0..256).collect())));
+    let more = Sorted::new(257, 8, true, false, None).solve(&mut random);
+    assert_eq!(more, Ok(None));
+}
+
+/// A guard that the call gives as false leaves the elements free.
+#[test]
+fn a_false_guard_makes_no_chain() {
+    let mut random = seeded(1);
+    let mut sorted = Sorted::new(16, 32, true, false, None);
+    for values in &mut sorted.values {
+        values[0] = Value::Known(0);
+    }
+    let found = sorted.solve(&mut random).expect("within the limit");
+    let found = found.expect("there are solutions");
+    assert!(!found.is_sorted(), "{found:?}");
+}
+
+/// Sorted arrays of 4 elements below 12, of which the third is not 5, all equally
+/// likely.
+#[test]
+fn sorted_arrays_of_linked_parts_are_equally_likely() {
+    let extra: OnElement = |m, i, here| {
+        let two = m.constant(width(32), 2);
+        let third = m.equal(i, two);
+        let five = m.constant(width(8), 5);
+        let other = m.not_equal(here, five);
+        let other = m.implies(third, other);
+        let twelve = m.constant(width(8), 12);
+        let below = m.less(here, twelve);
+        m.logical_and(below, other)
+    };
+    let mut counts = BTreeMap::new();
+    for a in 0..12 {
+        for b in a + 1..12 {
+            for c in (b + 1..12).filter(|&c| c != 5) {
+                for d in c + 1..12 {
+                    counts.insert(vec![a, b, c, d], 0);
+                }
+            }
+        }
+    }
+    let draws = 100 * counts.len();
+    let mut random = seeded(1);
+    let mut sorted = Sorted::new(4, 8, true, false, Some(extra));
+    for _ in 0..draws {
+        let found = sorted.solve(&mut random).expect("within the limit");
+        let found = found.expect("there are solutions");
+        *counts.get_mut(&found).expect("a solution") += 1;
+    }
+    assert_even(&counts, draws, "sorted arrays");
+}
+
+/// Chains of 32-bit variables beside equalities that compute a member, or bounds on
+/// all from one variable, are solved: a member stays computed where drawing it in
+/// order would seldom meet the equality, while the other members are drawn in order.
+#[test]
+fn chains_beside_computed_members_are_solved() {
+    type Build = fn(&mut ModelBuilder, &[Expr]) -> Vec<Expr>;
+    let cases: [(&[u32], Build); 3] = [
+        (&[32, 32, 32, 4], |m, x| {
+            let l = m.zero_extend(x[3], width(32));
+            let sum = m.add(x[0], l);
+            vec![
+                m.less(x[0], x[1]),
+                m.less_equal(x[1], x[2]),
+                m.equal(x[1], sum),
+            ]
+        }),
+        // 30 sorted elements, the last of which is the one before plus 4 bits.
+        (
+            &[
+                32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32,
+                32, 32, 32, 32, 32, 32, 32, 32, 32, 4,
+            ],
+            |m, x| {
+                let l = m.zero_extend(x[30], width(32));
+                let sum = m.add(x[28], l);
+                let mut all: Vec<Expr> = x[..30]
+                    .windows(2)
+                    .map(|two| m.less_equal(two[0], two[1]))
+                    .collect();
+                all.push(m.equal(x[29], sum));
+                all
+            },
+        ),
+        // `lo` and `hi`, then 30 sorted elements between them.
+        (&[32; 32], |m, x| {
+            let mut all = Vec::new();
+            for &each in &x[2..] {
+                all.push(m.less_equal(x[0], each));
+                all.push(m.less_equal(each, x[1]));
+            }
+            all.extend(x[2..].windows(2).map(|two| m.less(two[0], two[1])));
+            all
+        }),
+    ];
+    for (number, (widths, constrain)) in cases.into_iter().enumerate() {
+        let mut m = ModelBuilder::new();
+        let x: Vec<Expr> = widths
+            .iter()
+            .map(|&bits| m.variable(width(bits)).expr())
+            .collect();
+        for constraint in constrain(&mut m, &x) {
+            require(&mut m, constraint);
+        }
+        let model = m.finish();
+        let (values, enabled) = all_random(&model);
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        let mut solver = One::new(model);
+        let mut random = seeded(1);
+        for _ in 0..3 {
+            let found = solver.solve(request, &mut random);
+            assert!(matches!(found, Ok(Some(_))), "case {number}: {found:?}");
+        }
+    }
+}
+
+/// More sorted elements than a choice keeps in a list: 65 values below 66, which
+/// leave out one of them, each equally often.
+#[test]
+fn many_sorted_elements_leave_out_each_value_equally_often() {
+    let extra: OnElement = |m, _, here| {
+        let top = m.constant(width(8), 66);
+        m.less(here, top)
+    };
+    let mut counts: BTreeMap<Vec<u64>, u32> = (0..66).map(|left| (vec![left], 0)).collect();
+    let draws = 100 * counts.len();
+    let mut random = seeded(1);
+    let mut sorted = Sorted::new(65, 8, true, false, Some(extra));
+    for _ in 0..draws {
+        let found = sorted.solve(&mut random).expect("within the limit");
+        let found = found.expect("there are solutions");
+        let left = (0..66).find(|value| !found.contains(value));
+        let left = vec![left.expect("one value left out")];
+        *counts.get_mut(&left).expect("a value") += 1;
+    }
+    assert_even(&counts, draws, "65 sorted elements");
+}
+
+/// 32 regions of 4 bytes each, sorted by their start, none over the next: the starts
+/// are drawn in order and the ends computed from them.
+#[test]
+fn sorted_regions_of_one_size_are_solved() {
+    let mut m = ModelBuilder::new();
+    let regions: Vec<[Expr; 2]> = (0..32)
+        .map(|_| [(); 2].map(|()| m.variable(width(32)).expr()))
+        .collect();
+    let size = m.constant(width(32), 4);
+    for (number, &[start, end]) in regions.iter().enumerate() {
+        let past = m.add(start, size);
+        let constraint = m.equal(end, past);
+        require(&mut m, constraint);
+        if let Some(&[next, _]) = regions.get(number + 1) {
+            let sorted = m.less(start, next);
+            require(&mut m, sorted);
+            let apart = m.less_equal(end, next);
+            require(&mut m, apart);
+        }
+    }
+    let model = m.finish();
+    let (values, enabled) = all_random(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let mut solver = One::new(model);
+    let mut random = seeded(1);
+    for _ in 0..3 {
+        let found = solver.solve(request, &mut random);
+        assert!(matches!(found, Ok(Some(_))), "{found:?}");
+    }
+}
+
+/// A 4 x 4 square of values from 1 to 4, rows and columns and, with `boxed`, boxes
+/// all different, as the simulator describes a `foreach` over the pairs: a model of
+/// the class with the elements, then one part per pair, whose model has a guard that
+/// is true and the two elements, each linked to the class's. Every call is solved,
+/// which plain draws almost never do.
+#[test]
+fn grids_of_linked_pairs_are_solved() {
+    for boxed in [false, true] {
+        let cell = |at: usize| (at / 4, at % 4, (at / 8, at % 4 / 2));
+        let pairs: Vec<(usize, usize)> = (0..16)
+            .flat_map(|first| (first + 1..16).map(move |next| (first, next)))
+            .filter(|&(first, next)| {
+                let (a, b) = (cell(first), cell(next));
+                a.0 == b.0 || a.1 == b.1 || boxed && a.2 == b.2
+            })
+            .collect();
+        let mut solver = Solver::new();
+        let mut class = ModelBuilder::new();
+        for _ in 0..16 {
+            let element = class.variable(width(32)).expr();
+            let listed = class.inside(element, std::slice::from_ref(&(1..=4)));
+            let block = class.block();
+            class.constraint(block, listed);
+        }
+        let class = solver.add(class.finish());
+        let mut m = ModelBuilder::new();
+        let guard = m.variable(width(1)).expr();
+        let [a, b] = [(); 2].map(|()| m.variable(width(32)).expr());
+        let apart = m.not_equal(a, b);
+        let apart = m.implies(guard, apart);
+        let block = m.block();
+        m.constraint(block, apart);
+        let pair = solver.add(m.finish());
+        let links: Vec<[Link; 2]> = pairs
+            .iter()
+            .map(|&(first, next)| {
+                [(1, first), (2, next)].map(|(variable, other)| Link {
+                    variable,
+                    part: 0,
+                    other,
+                })
+            })
+            .collect();
+        let values = [Value::Random; 16];
+        let enabled = [true; 16];
+        let of_pair = [Value::Known(1), Value::Random, Value::Random];
+        let mut parts = vec![Part {
+            model: class,
+            values: &values,
+            enabled: &enabled,
+            links: &[],
+        }];
+        parts.extend(links.iter().map(|links| Part {
+            model: pair,
+            values: &of_pair,
+            enabled: &[true],
+            links,
+        }));
+        let mut random = seeded(1);
+        for _ in 0..50 {
+            let found = solver.solve(&parts, &mut random).expect("within the limit");
+            let found = found.expect("there are solutions");
+            let square = &found[..16];
+            assert!(square.iter().all(|value| (1..=4).contains(value)));
+            for &(first, next) in &pairs {
+                assert_ne!(square[first], square[next], "{square:?}");
+            }
+        }
+    }
+}
+
+/// Products by an even factor, constant or state, at the widths that testbenches use.
+/// `addr == index * factor; addr < 256` has 256 solutions, as with the shift that the
+/// factor contains: the multiples of `2^k` below 256, each with `2^k` indices. Every
+/// call is solved and they are equally likely.
+#[test]
+fn even_factors_are_solved_evenly_at_32_and_64_bits() {
+    for bits in [32, 64] {
+        let top = width(bits).max_value();
+        for (factor, state) in [(4, false), (12, false), (top - 7, false), (40, true)] {
+            let mut m = ModelBuilder::new();
+            let [addr, index, scale] = [(); 3].map(|()| m.variable(width(bits)).expr());
+            let by = if state {
+                scale
+            } else {
+                m.constant(width(bits), factor)
+            };
+            let product = m.multiply(index, by);
+            let equal = m.equal(addr, product);
+            require(&mut m, equal);
+            let bound = m.constant(width(bits), 256);
+            let below = m.less(addr, bound);
+            require(&mut m, below);
+            let model = m.finish();
+            let values = [Value::Random, Value::Random, Value::Known(factor)];
+            let request = Request {
+                values: &values,
+                enabled: &[true, true],
+            };
+            let mut solver = One::new(model);
+            let mut random = seeded(1);
+            let mut counts: BTreeMap<Vec<u64>, u32> = BTreeMap::new();
+            let draws = 100 * 256;
+            for _ in 0..draws {
+                let drawn = solver
+                    .solve(request, &mut random)
+                    .expect("within the limit");
+                let drawn = drawn.expect("there are solutions");
+                assert_eq!(drawn[0], drawn[1].wrapping_mul(factor) & top, "{drawn:?}");
+                assert!(drawn[0] < 256, "{drawn:?}");
+                *counts.entry(drawn[..2].to_vec()).or_default() += 1;
+            }
+            assert_eq!(counts.len(), 256, "{bits} bits by {factor}");
+            assert_even(&counts, draws, &format!("{bits} bits by {factor}"));
+        }
+    }
+}
+
+/// Constraints with a product by an even number, over `v` or over `v` and `w`, at
+/// `bits` bits. A constant that does not fit is the largest that does.
+fn even_factor_form(form: usize, bits: u32) -> Model {
+    let mut m = ModelBuilder::new();
+    let word = width(bits);
+    let v = m.variable(word).expr();
+    let number = |m: &mut ModelBuilder, value: u64| m.constant(word, value.min(word.max_value()));
+    let times = |m: &mut ModelBuilder, x: Expr, factor: u64| {
+        let factor = number(m, factor);
+        m.multiply(x, factor)
+    };
+    let is = |m: &mut ModelBuilder, x: Expr, value: u64| {
+        let value = number(m, value);
+        m.equal(x, value)
+    };
+    let below = |m: &mut ModelBuilder, x: Expr, value: u64| {
+        let value = number(m, value);
+        m.less(x, value)
+    };
+    let constraints = match form {
+        0..=5 => {
+            let product = times(&mut m, v, [2, 2, 2, 6, 3, 4][form]);
+            vec![match form {
+                0 => is(&mut m, product, 14),
+                1 => below(&mut m, product, 14),
+                2 => {
+                    let one = number(&mut m, 1);
+                    let sum = m.add(product, one);
+                    is(&mut m, sum, 15)
+                }
+                3 => is(&mut m, product, 42),
+                4 => {
+                    let one = number(&mut m, 1);
+                    let shifted = m.shift_left(product, one);
+                    is(&mut m, shifted, 42)
+                }
+                _ => {
+                    let max = word.max_value();
+                    let range = 100.min(max)..=200.min(max);
+                    m.inside(product, std::slice::from_ref(&range))
+                }
+            }]
+        }
+        _ => {
+            let w = m.variable(word).expr();
+            let product = times(&mut m, v, 12);
+            vec![m.equal(w, product), below(&mut m, w, 1200)]
+        }
+    };
+    for constraint in constraints {
+        require(&mut m, constraint);
+    }
+    m.finish()
+}
+
+/// At every width: up to 6 bits each solution of the reference is as likely as each
+/// other, and above that every call is solved.
+#[test]
+fn products_by_even_constants_are_solved_at_every_width() {
+    for bits in 1..=64 {
+        for form in 0..7 {
+            let model = even_factor_form(form, bits);
+            let values = vec![Value::Random; model.variables().len()];
+            let enabled = vec![true; model.blocks()];
+            let request = Request {
+                values: &values,
+                enabled: &enabled,
+            };
+            let name = format!("form {form} at {bits} bits");
+            if bits <= 6 {
+                let Answer::Solutions(solutions) = answer(&model, request) else {
+                    panic!("{name}: no constraint is invalid");
+                };
+                if solutions.len() > 1 {
+                    assert_uniform(model, &name);
+                    continue;
+                }
+                let mut solver = One::new(model);
+                let drawn = solver.solve(request, &mut seeded(1)).unwrap();
+                assert_eq!(drawn, solutions.first().map(Vec::as_slice), "{name}");
+                continue;
+            }
+            let mut solver = One::new(model);
+            let mut random = seeded(1);
+            let checked = even_factor_form(form, bits);
+            for _ in 0..50 {
+                let drawn = solver.solve(request, &mut random).expect(&name);
+                let drawn = drawn.expect(&name);
+                assert!(checked.accepts(drawn), "{name}: {drawn:?}");
+            }
+        }
+    }
+}
+
+/// `v * (3 << 32) == 5 * (3 << 32); v < 2^40` at 64 bits has 256 solutions: only the
+/// bits of `v` from 32 to 39 are free, and no other value of the lost ones is drawn.
+#[test]
+fn a_bound_of_the_operand_holds_for_the_drawn_bits() {
+    let word = width(64);
+    let mut m = ModelBuilder::new();
+    let v = m.variable(word).expr();
+    let factor = m.constant(word, 3 << 32);
+    let product = m.multiply(v, factor);
+    let value = m.constant(word, 15 << 32);
+    let equal = m.equal(product, value);
+    require(&mut m, equal);
+    let top = m.constant(word, 1 << 40);
+    let below = m.less(v, top);
+    require(&mut m, below);
+    let model = m.finish();
+    let values = [Value::Random];
+    let request = Request {
+        values: &values,
+        enabled: &[true, true],
+    };
+    let mut solver = One::new(model);
+    let mut random = seeded(1);
+    let draws = 100 * 256;
+    let mut counts: BTreeMap<Vec<u64>, u32> = BTreeMap::new();
+    for _ in 0..draws {
+        let drawn = solver
+            .solve(request, &mut random)
+            .expect("within the limit");
+        let drawn = drawn.expect("there are solutions");
+        assert_eq!((drawn[0] & 0xffff_ffff, drawn[0] >> 40), (5, 0));
+        *counts.entry(drawn.to_vec()).or_default() += 1;
+    }
+    assert_eq!(counts.len(), 256);
+    assert_even(&counts, draws, "a bounded operand");
+}
+
+/// Every product leaves its factor 64 values apart, in one set of connected
+/// variables. Narrowing may go on for the ranges that this adds, but not so long that
+/// no work is left to draw with.
+#[test]
+fn many_sets_of_many_ranges_leave_work_for_the_draws() {
+    let mut m = ModelBuilder::new();
+    let mut x = Vec::new();
+    let mut b = Vec::new();
+    for _ in 0..400 {
+        x.push(m.variable(width(32)).expr());
+        b.push(m.variable(width(6)).expr());
+    }
+    for (&x, &b) in x.iter().zip(&b) {
+        let factor = m.constant(width(32), 447036550);
+        let product = m.multiply(x, factor);
+        let extended = m.zero_extend(b, width(32));
+        let equal = m.equal(product, extended);
+        require(&mut m, equal);
+    }
+    let apart = m.constant(width(32), 12345);
+    for two in x.windows(2) {
+        let sum = m.add(two[0], two[1]);
+        let differ = m.not_equal(sum, apart);
+        require(&mut m, differ);
+    }
+    let mixed = m.xor(b[0], b[1]);
+    let eight = m.constant(width(6), 8);
+    let below = m.less(mixed, eight);
+    require(&mut m, below);
+    let model = m.finish();
+    let values = vec![Value::Random; model.variables().len()];
+    let enabled = vec![true; model.blocks()];
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let mut solver = One::new(model);
+    let mut random = seeded(1);
+    for call in 0..10 {
+        let drawn = solver
+            .solve(request, &mut random)
+            .expect("within the limit");
+        assert!(drawn.is_some(), "call {call}");
+    }
+}
+
+/// Bounds on a product at 32 bits, which leave the factor more values apart than a
+/// set holds ranges: every call is solved, and the solutions are equally likely.
+/// `v * 3 < 300` has 300 and `v * 12 < 192` has 192, four for each product.
+/// `v * 12 + 5 < 197` has four more, those where the sum wraps to 1.
+#[test]
+fn bounded_products_are_solved_evenly_at_32_bits() {
+    for (factor, added, below, solutions) in
+        [(3, 0, 300, 300), (12, 0, 192, 192), (12, 5, 197, 196)]
+    {
+        let word = width(32);
+        let mut m = ModelBuilder::new();
+        let v = m.variable(word).expr();
+        let factor_of = m.constant(word, factor);
+        let product = m.multiply(v, factor_of);
+        let added_to = m.constant(word, added);
+        let sum = m.add(product, added_to);
+        let bound = m.constant(word, below);
+        let constraint = m.less(sum, bound);
+        require(&mut m, constraint);
+        let model = m.finish();
+        let values = [Value::Random];
+        let request = Request {
+            values: &values,
+            enabled: &[true],
+        };
+        let mut solver = One::new(model);
+        let mut random = seeded(1);
+        let draws = 100 * solutions;
+        let mut counts: BTreeMap<Vec<u64>, u32> = BTreeMap::new();
+        for _ in 0..draws {
+            let drawn = solver
+                .solve(request, &mut random)
+                .expect("within the limit");
+            let drawn = drawn.expect("there are solutions");
+            let value = (drawn[0].wrapping_mul(factor) + added) & word.max_value();
+            assert!(value < below, "{drawn:?}");
+            *counts.entry(drawn.to_vec()).or_default() += 1;
+        }
+        let name = format!("v * {factor} + {added} < {below}");
+        assert_eq!(counts.len(), solutions, "{name}");
+        assert_even(&counts, draws, &name);
+    }
+}
+
+/// Computing `v` from a drawn `v << 2` would save a few values of 2^43, and leave
+/// `v` for splitting to halve last: it never gets to the value that the rest needs.
+#[test]
+fn a_drawn_value_that_saves_little_is_not_computed_from() {
+    let mut m = ModelBuilder::new();
+    let width = |bits| Width::new(bits).unwrap();
+    let v = m.variable(width(44)).expr();
+    let a = m.variable(width(20)).expr();
+    let b = m.variable(width(16)).expr();
+    let two = m.constant(width(44), 2);
+    let shifted = m.shift_left(v, two);
+    let same = m.equal(v, shifted);
+    let most = m.constant(width(44), 9_675_435_011_857);
+    let below = m.less_equal(v, most);
+    let low_a = m.truncate(a, width(16));
+    let sum = m.add(b, low_a);
+    let factor = m.constant(width(16), 42_194);
+    let product = m.multiply(sum, factor);
+    let limit = m.constant(width(16), 15_029);
+    let small = m.less(product, limit);
+    let low_v = m.truncate(v, width(16));
+    let bits = m.and(b, low_v);
+    let total = m.add(product, bits);
+    let limit = m.constant(width(16), 8_176);
+    let smaller = m.less(total, limit);
+    for constraint in [same, below, small, smaller] {
+        require(&mut m, constraint);
+    }
+    let mut solver = One::new(m.finish());
+    let values = [Value::Random; 3];
+    let request = Request {
+        values: &values,
+        enabled: &[true; 4],
+    };
+    for seed in 0..30 {
+        let solved = solve(&mut solver, request, seed);
+        assert!(matches!(solved, Ok(Some(_))), "seed {seed}: {solved:?}");
+    }
+}
+
+/// `a * b == 64` at 32 bits has `2^31` solutions for each number of trailing zeros
+/// of `a` from 0 to 6, `b` having as many lost bits.
+#[test]
+fn the_factors_of_a_product_come_out_uniformly() {
+    let mut m = ModelBuilder::new();
+    let width = Width::new(32).unwrap();
+    let [a, b] = [(); 2].map(|()| m.variable(width).expr());
+    let product = m.multiply(a, b);
+    let constant = m.constant(width, 64);
+    let equal = m.equal(product, constant);
+    require(&mut m, equal);
+    let mut solver = One::new(m.finish());
+    let values = [Value::Random; 2];
+    let request = Request {
+        values: &values,
+        enabled: &[true],
+    };
+    let mut random = seeded(1);
+    let mut zeros = BTreeMap::new();
+    for _ in 0..7000 {
+        let solved = solver.solve(request, &mut random);
+        let values = solved.expect("no limit").expect("a solution");
+        assert_eq!((values[0] as u32).wrapping_mul(values[1] as u32), 64);
+        *zeros
+            .entry(vec![values[0].trailing_zeros().into()])
+            .or_default() += 1;
+    }
+    assert_eq!(zeros.len(), 7);
+    assert_even(&zeros, 7000, "trailing zeros of a");
+}
+/// `v + u inside [1:3]; x inside [2:3]; y inside [0:1]; c || ((v + u + x / y) << 1) <
+/// 9`: the shift has few values although nothing requires it to be defined, which it
+/// is not for `y == 0`. Two of five solutions have that.
+#[test]
+fn an_undefined_node_with_few_values_is_not_drawn() {
+    let mut m = ModelBuilder::new();
+    let width = Width::new(8).unwrap();
+    let [v, u, x, y] = [(); 4].map(|()| m.variable(width).expr());
+    let c = m.variable(Width::BOOLEAN).expr();
+    let sum = m.add(v, u);
+    let quotient = m.divide_unsigned(x, y);
+    let total = m.add(sum, quotient);
+    let one = m.constant(width, 1);
+    let shifted = m.shift_left(total, one);
+    let nine = m.constant(width, 9);
+    let small = m.less(shifted, nine);
+    let either = m.logical_or(c, small);
+    let mut constraints = vec![either];
+    for (expr, range) in [(sum, 1..=3), (x, 2..=3), (y, 0..=1)] {
+        constraints.push(m.inside(expr, std::slice::from_ref(&range)));
+    }
+    for constraint in constraints {
+        require(&mut m, constraint);
+    }
+    let mut solver = One::new(m.finish());
+    let values = [Value::Random; 5];
+    let request = Request {
+        values: &values,
+        enabled: &[true; 4],
+    };
+    let mut random = seeded(1);
+    let mut zero = 0;
+    for _ in 0..4000 {
+        let solved = solver.solve(request, &mut random);
+        let values = solved.expect("no limit").expect("a solution");
+        zero += u32::from(values[3] == 0);
+    }
+    assert!((1400..1800).contains(&zero), "{zero} of 4000 with y == 0");
+}
+
+/// `c || (v + u) * (x / y) < 9` with the same ranges: the product has few values and
+/// is not required to be defined, so no factor of it is computed from it.
+#[test]
+fn an_undefined_product_is_not_factored() {
+    let mut m = ModelBuilder::new();
+    let width = Width::new(8).unwrap();
+    let [v, u, x, y] = [(); 4].map(|()| m.variable(width).expr());
+    let c = m.variable(Width::BOOLEAN).expr();
+    let sum = m.add(v, u);
+    let quotient = m.divide_unsigned(x, y);
+    let product = m.multiply(sum, quotient);
+    let nine = m.constant(width, 9);
+    let small = m.less(product, nine);
+    let either = m.logical_or(c, small);
+    let mut constraints = vec![either];
+    for (expr, range) in [(sum, 1..=3), (x, 2..=3), (y, 0..=1)] {
+        constraints.push(m.inside(expr, std::slice::from_ref(&range)));
+    }
+    for constraint in constraints {
+        require(&mut m, constraint);
+    }
+    let mut solver = One::new(m.finish());
+    let values = [Value::Random; 5];
+    let request = Request {
+        values: &values,
+        enabled: &[true; 4],
+    };
+    let mut random = seeded(1);
+    let mut zero = 0;
+    for _ in 0..4000 {
+        let solved = solver.solve(request, &mut random);
+        let values = solved.expect("no limit").expect("a solution");
+        zero += u32::from(values[3] == 0);
+    }
+    // `y == 0` needs `c`: 3 * 256 * 2 solutions of them. With `y == 1`, as many have
+    // `c`, and 5 * 256 more have a small product.
+    let share = 1536.0 / (3072.0 + 5.0 * 256.0);
+    let expected = 4000.0 * share;
+    assert!(
+        (f64::from(zero) - expected).abs() < 160.0,
+        "{zero} of 4000 with y == 0, expected {expected}"
+    );
 }

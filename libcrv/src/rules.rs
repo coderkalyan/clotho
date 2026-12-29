@@ -20,7 +20,9 @@ mod logic;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use inverse::{inverse, is_invertible};
+#[cfg(test)]
+use inverse::lost_bits;
+pub(crate) use inverse::{factor_bits, inverse, is_invertible, lost_values};
 
 use crate::model::{BinaryOperator, Node};
 use crate::set::{MAX_RANGES, Range, Set};

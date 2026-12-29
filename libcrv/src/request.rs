@@ -77,3 +77,15 @@ pub(crate) struct Request<'a> {
     /// As [`Part::enabled`].
     pub enabled: &'a [bool],
 }
+
+impl Request<'_> {
+    /// Writes into `solution` the value of each known variable, and 0 for the others.
+    pub(crate) fn write_known(&self, solution: &mut Vec<u64>) {
+        solution.clear();
+        solution.extend(self.values.iter().map(|&value| match value {
+            Value::Known(value) => value,
+            // Drawing writes the random ones.
+            Value::Random | Value::Error => 0,
+        }));
+    }
+}

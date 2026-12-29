@@ -408,6 +408,120 @@ void errors() {
 
 } // namespace
 
+// rand bit [3:0] x, w;  bit on;
+// constraint c { if (on) x dist {1 := 1, [4:5] := 1, [8:11] :/ 1}; }
+void distributions() {
+    Builder    m;
+    const Expr x       = m.variable(4).expr;
+    const Expr w       = m.variable(4).expr;
+    const Expr on      = m.variable(1).expr;
+    const auto number  = [&](std::uint64_t value) { return m.constant(4, value); };
+    const auto between = [&](std::uint64_t first, std::uint64_t last) {
+        const crv::Range range{ first, last };
+        return m.inside(x, { &range, 1 });
+    };
+    const Expr          one     = number(1);
+    const crv::DistItem items[] = {
+        crv::matching(m.equal(x, one), one, one),
+        crv::each_of(between(4, 5), one, number(4), number(5)),
+        crv::matching(between(8, 11), one, number(8), number(11)),
+    };
+    CHECK(m.dist(m.block(), on, x, items).index == 0);
+    // The same with a default, and a weight that connects it to the first.
+    const crv::DistItem weighted[] = { crv::matching(m.equal(w, one), x, one), crv::default_item(one) };
+    CHECK(m.dist(m.block(), std::nullopt, w, weighted).index == 1);
+    CHECK(m.error() == nullptr);
+    One                               solver = solver_for(m);
+    Random                            random;
+    std::array<crv::Value, 3>         values{ crv::random_value, crv::random_value, crv::known(1) };
+    const std::array<std::uint8_t, 2> first{ 1, 0 };
+    int                               counts[16] = {};
+    for (int call = 0; call < 400; ++call) {
+        const crv::SolveResult result = solver.solve(values, first, random);
+        CHECK(result.status == Status::Solved);
+        ++counts[result.values[0]];
+    }
+    // 1/4, 1/4 and 1/4 for 1, 4 and 5; 1/16 for each of 8 to 11.
+    CHECK(counts[1] > 60 && counts[4] > 60 && counts[5] > 60 && counts[8] < 60);
+    CHECK(counts[1] + counts[4] + counts[5] + counts[8] + counts[9] + counts[10] + counts[11] == 400);
+    // The second is connected to the first by its weight.
+    const std::array<std::uint8_t, 2> both{ 1, 1 };
+    CHECK(solver.solve(values, both, random).status == Status::Solved);
+
+    // `p dist {0 := q, 1 := 1}; q dist {0 := p, 1 := 2}` read each other.
+    Builder             cycle;
+    const Expr          p = cycle.variable(1).expr;
+    const Expr          q = cycle.variable(1).expr;
+    const Expr          zero = cycle.constant(1, 0);
+    const Expr          unit = cycle.constant(1, 1);
+    const Expr          two  = cycle.constant(2, 2);
+    const crv::DistItem items_p[] = { crv::matching(cycle.equal(p, zero), q, zero),
+                                     crv::matching(cycle.equal(p, unit), unit, unit) };
+    const crv::DistItem items_q[] = { crv::matching(cycle.equal(q, zero), p, zero),
+                                     crv::matching(cycle.equal(q, unit), two, unit) };
+    CHECK(cycle.dist(cycle.block(), std::nullopt, p, items_p).index == 0);
+    CHECK(cycle.dist(cycle.block(), std::nullopt, q, items_q).index == 1);
+    One                               refused = solver_for(cycle);
+    const std::array<crv::Value, 2>   both_random{ crv::random_value, crv::random_value };
+    const crv::SolveResult            answer = refused.solve(both_random, both, random);
+    CHECK(answer.status == Status::Unsupported && answer.constraint.index == 0);
+
+    Builder             wrong;
+    const Expr          y = wrong.variable(4).expr;
+    const crv::DistItem item{ 7, y, y, y, y };
+    wrong.dist(wrong.block(), std::nullopt, y, { &item, 1 });
+    CHECK(wrong.error() != nullptr);
+}
+
+// rand bit [3:0] x;
+// constraint c { soft x dist {1 := 1, 2 := 3}; soft x == 2; soft x == 9; }
+void soft_constraints() {
+    Builder             m;
+    const Expr          x       = m.variable(4).expr;
+    const auto          number  = [&](std::uint64_t value) { return m.constant(4, value); };
+    const Expr          one     = number(1);
+    const Expr          two     = number(2);
+    const crv::DistItem items[] = {
+        crv::matching(m.equal(x, one), one, one),
+        crv::matching(m.equal(x, two), number(3), two),
+    };
+    CHECK(m.soft_dist(m.block(), std::nullopt, x, items).index == 0);
+    CHECK(m.soft(m.block(), std::nullopt, m.equal(x, two)).index == 1);
+    CHECK(m.soft(m.block(), std::nullopt, m.equal(x, number(9))).index == 2);
+    CHECK(m.error() == nullptr);
+    One                               solver = solver_for(m);
+    Random                            random;
+    std::array<crv::Value, 1>         values{ crv::random_value };
+    const std::array<std::uint8_t, 3> all{ 1, 1, 1 };
+    const std::array<std::uint8_t, 3> without_last{ 1, 1, 0 };
+    // The last has priority and leaves the others out.
+    CHECK(solver.solve(values, all, random).values[0] == 9);
+    CHECK(solver.solve(values, without_last, random).values[0] == 2);
+}
+
+// rand bit [3:0] x;
+// constraint c { soft x == 2; if (on) disable soft x; }
+void disabling_soft() {
+    Builder    m;
+    const Expr x  = m.variable(4).expr;
+    const Expr on = m.variable(1).expr;
+    CHECK(m.soft(m.block(), std::nullopt, m.equal(x, m.constant(4, 2))).index == 0);
+    const Expr variables[] = { x };
+    CHECK(m.disable_soft(m.block(), on, variables).index == 1);
+    CHECK(m.error() == nullptr);
+    One                               solver = solver_for(m);
+    Random                            random;
+    const std::array<std::uint8_t, 2> both{ 1, 1 };
+    std::array<crv::Value, 2>         values{ crv::random_value, crv::known(0) };
+    CHECK(solver.solve(values, both, random).values[0] == 2);
+    values[1]   = crv::known(1);
+    bool others = false;
+    for (int call = 0; call < 20; ++call) {
+        others |= solver.solve(values, both, random).values[0] != 2;
+    }
+    CHECK(others);
+}
+
 int main() {
   model();
   example_and_statuses();
@@ -417,4 +531,7 @@ int main() {
   operators();
   declared_values();
   errors();
+  distributions();
+  soft_constraints();
+  disabling_soft();
 }

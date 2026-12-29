@@ -7,12 +7,14 @@
 //! None of it takes the caller's random words.
 
 use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
-use crate::model::{ConstraintId, Expr, Model, Node};
+use crate::dist::{self, Pending};
+use crate::model::{ConstraintId, Distribution, Expr, Model, Node};
 use crate::narrow::{DisjointSets, Group, Narrowed};
 use crate::plan::Plan;
 use crate::plan::split::{Outcome, Split};
 use crate::request::{Request, Value};
 use crate::settle::{self, Unsettled, Within, settle_within};
+use crate::soft;
 
 /// What preparing and drawing work in, kept to reuse the allocations.
 #[derive(Clone, Debug, Default)]
@@ -20,7 +22,7 @@ pub(crate) struct Scratch {
     /// What the plans work in. A try reads only what it has written.
     pub(crate) buffer: Vec<Option<u64>>,
     /// What settling gives each expression.
-    states: Vec<Value>,
+    pub(crate) states: Vec<Value>,
     /// What the tries of splitting draw, at the variables' numbers.
     drawn: Vec<u64>,
 }
@@ -34,9 +36,10 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    pub(crate) fn new(model: &Model, request: Request) -> Layout {
+    /// Without the constraints that `left_out` marks, if it has any marks.
+    pub(crate) fn new(model: &Model, request: Request, left_out: &[bool]) -> Layout {
         Layout {
-            components: Connections::find(model, request).components(model),
+            components: Connections::find(model, request, left_out).components(model),
         }
     }
 }
@@ -55,10 +58,12 @@ struct Connections {
 }
 
 impl Connections {
-    fn find(model: &Model, request: Request) -> Connections {
+    fn find(model: &Model, request: Request, left_out: &[bool]) -> Connections {
         let constraints: Vec<(ConstraintId, Expr)> = model
             .constraints()
-            .filter(|&(id, _)| request.enabled[model.block(id).index()])
+            .filter(|&(id, _)| {
+                request.enabled[model.block(id).index()] && left_out.get(id.index()) != Some(&true)
+            })
             .collect();
         let declared: Vec<(usize, Expr)> = (model.declared().iter())
             .filter(|&&(number, _)| request.values[number] == Value::Random)
@@ -67,8 +72,11 @@ impl Connections {
 
         let nodes = model.nodes().len();
         let mut reached = vec![false; nodes];
-        for &(_, expr) in &constraints {
+        for &(id, expr) in &constraints {
             reached[expr.index()] = true;
+            if let Some(dist) = model.dist(id) {
+                dist.parts().for_each(|part| reached[part.index()] = true);
+            }
         }
         for &(_, expr) in &declared {
             reached[expr.index()] = true;
@@ -93,6 +101,19 @@ impl Connections {
                     random[index] = true;
                     sets.join(index, operand.index());
                 }
+            }
+        }
+
+        // A distribution connects all that it reads, whether or not its constraint
+        // reads them.
+        for &(id, expr) in &constraints {
+            let Some(dist) = model.dist(id) else {
+                continue;
+            };
+            let parts = std::iter::once(expr).chain(dist.parts());
+            let mut parts = parts.filter(|part| random[part.index()]);
+            if let Some(first) = parts.next() {
+                parts.for_each(|part| sets.join(first.index(), part.index()));
             }
         }
 
@@ -141,7 +162,9 @@ impl Connections {
         let mut own = vec![Own::default(); linked.len()];
         let mut fixed = Own::default();
         for &(id, expr) in &constraints {
-            let into = component(expr).map_or(&mut fixed, |at| &mut own[at]);
+            // A distribution can be all that reads a random variable.
+            let at = component(expr).or_else(|| model.dist(id)?.parts().find_map(&mut component));
+            let into = at.map_or(&mut fixed, |at| &mut own[at]);
             into.constraints.push((id, expr));
         }
         for &(_, expr) in &declared {
@@ -155,6 +178,8 @@ impl Connections {
                 declared,
             } = own;
             roots.extend(constraints.iter().map(|&(_, expr)| expr));
+            let dists = constraints.iter().filter_map(|&(id, _)| model.dist(id));
+            dists.for_each(|dist| roots.extend(dist.parts()));
             roots.extend(&declared);
             let mut within = Vec::new();
             while let Some(expr) = roots.pop() {
@@ -211,6 +236,8 @@ pub(crate) enum Prepared {
     /// A constraint is false whatever the random variables are, or narrowing finds
     /// that there is no solution.
     Unsatisfiable,
+    /// Choosing the soft constraints to keep ran out of work.
+    OutOfWork,
     Ready(Box<Ready>),
 }
 
@@ -221,6 +248,9 @@ pub(crate) struct Ready {
     /// The number and value of each random variable with one possible value.
     pub(crate) decided: Vec<(usize, u64)>,
     pub(crate) groups: Vec<GroupPlan>,
+    /// The distributions of the component, each on variables of its own, which the
+    /// values and groups leave out.
+    pub(crate) dists: Vec<Pending>,
 }
 
 /// How a group is drawn.
@@ -248,14 +278,17 @@ pub(crate) fn prepare(
     match settle_within(model, request.values, &within, &mut scratch.states) {
         Err(failed) => Prepared::Failed(failed),
         Ok(None) => Prepared::Unsatisfiable,
-        Ok(Some(open)) => Ready::narrow(model, request, component, open, scratch),
+        Ok(Some(open)) if open.soft.is_empty() => {
+            Ready::narrow(model, request, component, open, scratch)
+        }
+        Ok(Some(open)) => soft::prepare(model, request, component, open, scratch),
     }
 }
 
 impl Ready {
     /// Narrows the component, which has a budget of [`Budget`] of its own, so that the
     /// result does not depend on the others.
-    fn narrow(
+    pub(crate) fn narrow(
         model: &Model,
         request: Request,
         component: &Component,
@@ -266,25 +299,73 @@ impl Ready {
         let within = &component.within;
         let constraints = &open.constraints;
         let mut work = Budget::new(DRAW_LIMIT);
-        let Some(narrowed) = Narrowed::within(model, states, constraints, within, &mut work) else {
+        let dists: Vec<(ConstraintId, &Distribution)> = (open.dists.iter())
+            .map(|&id| (id, model.dist(id).expect("a distribution")))
+            .collect();
+        // A value is chosen by narrowing further, which takes domains for what says
+        // that an item matches.
+        let others: Vec<Expr> = dists.iter().flat_map(|(_, dist)| dist.parts()).collect();
+        let narrowing = Narrowed::within(model, states, constraints, &others, within, &mut work);
+        let Some(narrowed) = narrowing else {
             return Prepared::Unsatisfiable;
         };
-        let decided = within
+        let variables: Vec<Expr> = within
             .iter()
-            .filter_map(|&expr| match *model.node(expr) {
-                Node::Variable(number) if request.values[number] == Value::Random => {
-                    let value = narrowed.decided(expr)??;
-                    Some((number, value))
-                }
-                _ => None,
+            .copied()
+            .filter(|&expr| {
+                matches!(*model.node(expr), Node::Variable(number)
+                    if request.values[number] == Value::Random)
             })
             .collect();
-        let groups = narrowed.groups(model);
-        // Each group that may be split has an equal share of the work of splitting
-        // that is left when its turn comes. Among many groups, a share can be too
-        // small to split one as far as its draws need.
-        let mut waiting = groups.iter().filter(|g| !g.unsettled.is_empty()).count() as u64;
+        let (clusters, rest) = dist::separate(model, &dists, &narrowed, states, variables);
+        // The constraints in force that are not distributions; a soft one that is left
+        // out links nothing.
+        let hard: Vec<Expr> = (component.constraints.iter())
+            .filter(|&&(id, expr)| {
+                model.dist(id).is_none() && (!model.is_soft(id) || constraints.contains(&expr))
+            })
+            .map(|&(_, expr)| expr)
+            .collect();
+        let mut staged = Vec::with_capacity(clusters.len());
+        for (ids, own) in clusters {
+            match dist::stages(model, &ids, &hard, states) {
+                Ok(stages) => staged.push((ids, own, stages)),
+                Err(constraint) => return Prepared::Failed(Unsettled::Unsupported(constraint)),
+            }
+        }
+        let dists = staged.into_iter().map(|(ids, own, stages)| {
+            Pending::new(model, (&ids, stages), narrowed.clone(), own, scratch)
+        });
+        let Some(dists) = dists.collect::<Option<Vec<Pending>>>() else {
+            return Prepared::Unsatisfiable;
+        };
         let mut splitting = Budget::new(SPLIT_LIMIT);
+        let ready = Ready::of(model, &narrowed, &rest, &mut splitting, scratch);
+        match ready {
+            Some(mut ready) => {
+                ready.work = work.used();
+                ready.dists = dists;
+                Prepared::Ready(Box::new(ready))
+            }
+            None => Prepared::Unsatisfiable,
+        }
+    }
+
+    /// The values and plans of what is left to draw of `variables` in `narrowed`, as
+    /// [`Narrowed::remaining`] has it, splitting on `splitting`. `None`: there is no
+    /// solution, which planning and splitting can prove where narrowing does not.
+    pub(crate) fn of(
+        model: &Model,
+        narrowed: &Narrowed,
+        variables: &[Expr],
+        splitting: &mut Budget,
+        scratch: &mut Scratch,
+    ) -> Option<Ready> {
+        let (decided, groups) = narrowed.remaining(model, variables);
+        // Each group that may be split has an equal share of the work of splitting that
+        // is left when its turn comes. Among many groups, a share can be too small to
+        // split one as far as its draws need.
+        let mut waiting = groups.iter().filter(|g| !g.unsettled.is_empty()).count() as u64;
         if scratch.buffer.len() < model.nodes().len() {
             scratch.buffer.resize(model.nodes().len(), None);
         }
@@ -296,18 +377,15 @@ impl Ready {
             let shares = waiting.max(1);
             waiting -= u64::from(!group.unsettled.is_empty());
             splitting.share(shares, |work| {
-                plan_group(model, &narrowed, group, work, buffers)
+                plan_group(model, narrowed, group, work, buffers)
             })
         });
-        // Planning and splitting can prove what narrowing does not.
-        let Some(groups) = plans.collect() else {
-            return Prepared::Unsatisfiable;
-        };
-        Prepared::Ready(Box::new(Ready {
-            work: work.used(),
+        Some(Ready {
+            work: 0,
             decided,
-            groups,
-        }))
+            groups: plans.collect::<Option<_>>()?,
+            dists: Vec::new(),
+        })
     }
 }
 

@@ -4893,3 +4893,71 @@ The LRM sets no limit on a size; Clotho stops the run with an error on one above
 
 Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`, `src/runtime/Constraints.cpp`. Tests:
 `tests/lrm/constraint_sizes`.
+
+## 275. How libcrv draws a `dist` (18.5.3, 18.3)
+
+- A call first chooses an item, in proportion to its weight, among those that some solution matches.
+  Then it chooses a value of the expression among those of the item, all equally likely, and then the
+  other variables. So an item keeps its weight while one of its values is possible, and a value that
+  two items match has the shares of both.
+- `:=` on a range gives the weight to each value between the bounds as written, also to the values
+  that other constraints exclude. A range with its bounds reversed matches nothing.
+- A weight is read as unsigned. When the expression depends on no random variable, a `dist` only
+  tests membership, where a value of total weight 0 fails.
+- A condition, weight or value of an item that depends on random variables is not solved first. A
+  call takes it from a solution in which only the `dist`s whose expressions have a part in it weigh,
+  and weighs with that. So the weights of a `dist` change neither how often its condition holds nor
+  how likely its weights are, and a `dist` that another one reads keeps its own.
+- A `dist` reads another whose expression has a part in its condition, weights or bounds: a
+  variable of it is one of theirs, or constraints connect the two other than through its own
+  expression. A call with `dist`s that read each other fails as unsupported.
+- An x or z bit in the condition, the expression or any item is an error of the call, also where
+  another item matches; random values that would give one are no solution. A `dist` under a
+  condition that is false is not read.
+- `dist`s on variables that constraints connect are drawn together. Each gives the items and values
+  the probabilities above, among the combinations of values of the expressions that nothing proves to
+  have no solution. Of the distributions over the combinations with all of these, the call takes the
+  one that scaling an even start comes to; where scaling does not reach them in its rounds, another
+  one that has them all, found by the linear program.
+- Where no distribution over the combinations has them all, the `dist`s are taken one after another,
+  in the order of their constraints, each among what those before it leave. 18.5.3 requires only that
+  the constraints hold there. A linear program decides this, and only after each combination has had
+  a solution drawn.
+- Probabilities are met to 1 part in 2^20. Where rounding cannot tell whether they can be met,
+  where no solution of a combination that is given a probability is found, and above 256
+  combinations, the call ends at its limit of work.
+
+Ruled by the LRM judges (Inferred), but for the last three, which are this implementation's choice,
+and `dist`s that read each other: the judges rule that the class is legal and that their weights
+shall be met where they can, which libcrv does not do yet.
+
+Code: `libcrv/src/dist.rs`, `libcrv/src/linked.rs`, `libcrv/src/settle.rs` (`weighs`),
+`libcrv/src/steps.rs` (`distributed`, `linked`).
+Tests: `libcrv/src/dist/tests.rs`, `libcrv/src/linked/tests.rs`.
+
+## 276. Which soft constraints libcrv keeps (18.5.13)
+
+- From the highest priority down, a soft constraint is kept if it has a solution together with the
+  hard constraints and the soft ones kept before it. `guard -> soft E` is `soft (guard -> E)`.
+- Of a `soft dist` only what it requires of the expression counts, not its weights, so `soft x == 5`
+  beside `x dist {0, 5}` is kept. A `soft dist` that is left out weighs nothing.
+- An x or z bit in a soft constraint is an error of the call, also where it would be left out.
+  Against it, 18.5.13 treats a discarded constraint as 1.
+
+Ruled by the LRM judges (Inferred).
+
+- Where neither a solution nor a proof that there is none is found, the call ends at its limit of
+  work: no soft constraint is left out without proof. This is the implementation's choice.
+
+- `disable soft x` covers the earlier soft constraints that read `x` also where `x` is not random in
+  the call. Against it, 18.5.13.2 defines the constraint "on a random variable", and an inactive one
+  is a state variable (18.8), so that the soft constraints on others would stay (Open).
+- A condition of a `disable soft` that depends on random variables is not chosen where it cannot be
+  evaluated. Against it, a `disable soft` cannot be violated, so that 18.5.5 would leave such values
+  in, with nothing left out (Open).
+- Under a condition that depends on random variables, a covered soft constraint is
+  `soft (condition || constraint)`, and a covered `soft dist` weighs only where the condition is 0
+  (18.5.13.2, 18.5.6).
+
+Code: `libcrv/src/soft.rs`, `libcrv/src/settle.rs`, `libcrv/src/model.rs` (`disable_soft`,
+`relaxed`). Tests: `libcrv/src/soft/tests.rs`.

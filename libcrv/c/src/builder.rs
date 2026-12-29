@@ -7,7 +7,7 @@ use std::mem;
 use std::ops::RangeInclusive;
 use std::ptr;
 
-use crv::{BlockId, Expr, ModelBuilder, Width};
+use crv::{BlockId, ConstraintId, DistItem, Expr, ModelBuilder, Width};
 
 use crate::{CrvBytes, Handle, array, enter, free, give};
 
@@ -65,6 +65,35 @@ pub struct CrvSignedRange {
     pub first: i64,
     /// The largest value.
     pub last: i64,
+}
+
+/// What the items of a distribution are.
+#[repr(u32)]
+#[derive(Clone, Copy)]
+pub enum CrvDistKind {
+    /// The values for which `matches` holds weigh `weight` together: a value, or a
+    /// range with `:/`. `low` and `high` are what `matches` compares with.
+    Matching,
+    /// A range with `:=`: each value from `low` to `high` weighs `weight`, and
+    /// `matches` holds for them.
+    EachOf,
+    /// `default :/ weight`; only `weight` is read.
+    Default,
+}
+
+/// One item of a distribution, as crv_builder_dist takes it.
+#[repr(C)]
+pub struct CrvDistItem {
+    /// A crv_dist_kind.
+    pub kind: u32,
+    /// Whether the expression matches the item, a Boolean.
+    pub matches: CrvExpr,
+    /// The weight, read as unsigned.
+    pub weight: CrvExpr,
+    /// The lower bound of a range, or the value of the item.
+    pub low: CrvExpr,
+    /// The upper bound of a range, or the value of the item.
+    pub high: CrvExpr,
 }
 
 /// An operator with one operand.
@@ -250,6 +279,26 @@ fn made_block(block: BlockId) -> u32 {
     u32::try_from(block.index()).expect("too many blocks")
 }
 
+fn dist_item(model: &ModelBuilder, position: usize, item: &CrvDistItem) -> DistItem {
+    const MATCHING: u32 = CrvDistKind::Matching as u32;
+    const EACH_OF: u32 = CrvDistKind::EachOf as u32;
+    const DEFAULT: u32 = CrvDistKind::Default as u32;
+    let read = |number: CrvExpr| expr(model, "dist", position, number);
+    let weight = read(item.weight);
+    let matching = |each| DistItem::Matching {
+        matches: read(item.matches),
+        weight,
+        bounds: (read(item.low), read(item.high)),
+        each,
+    };
+    match item.kind {
+        MATCHING => matching(false),
+        EACH_OF => matching(true),
+        DEFAULT => DistItem::Default { weight },
+        other => panic!("`dist`: no item has the kind {other}"),
+    }
+}
+
 fn unsigned_ranges(ranges: &[CrvRange]) -> Vec<RangeInclusive<u64>> {
     ranges
         .iter()
@@ -386,6 +435,153 @@ pub unsafe extern "C" fn crv_builder_constraint(
                 .block_id(block)
                 .unwrap_or_else(|| panic!("`constraint`: no block has the number {block}"));
             let constraint = m.constraint(block, condition).index();
+            u32::try_from(constraint).expect("too many constraints")
+        })
+    }
+}
+
+/// `disable soft` for each of the `count` variables: while the block is enabled and
+/// `guard`, unless null, is 1, the soft constraints made before this one, and those
+/// of earlier parts of a call, that read one of them are left out (18.5.13.2).
+/// Returns the number of the constraint.
+///
+/// # Safety
+///
+/// `builder` is null or from crv_builder_new, not yet freed and not in use. `guard`
+/// is null or points to an expression, and `variables` points to `count`
+/// expressions.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_disable_soft(
+    builder: *mut CrvBuilder,
+    block: u32,
+    guard: *const CrvExpr,
+    variables: *const CrvExpr,
+    count: usize,
+) -> u32 {
+    // SAFETY: the caller's guarantee about the builder, the guard and the array.
+    unsafe {
+        let guard = guard.as_ref().copied();
+        build(builder, |m| {
+            let variables = array(variables, count).iter().enumerate();
+            let variables: Vec<Expr> = variables
+                .map(|(position, &number)| expr(m, "disable_soft", position, number))
+                .collect();
+            let guard = guard.map(|guard| expr(m, "disable_soft", 0, guard));
+            let block = m
+                .block_id(block)
+                .unwrap_or_else(|| panic!("`disable_soft`: no block has the number {block}"));
+            let constraint = m.disable_soft(block, guard, &variables).index();
+            u32::try_from(constraint).expect("too many constraints")
+        })
+    }
+}
+
+/// A crv_builder_constraint that is soft (18.5.13): while the block is enabled,
+/// `condition` holds where `guard` is null or 1, unless that contradicts the hard
+/// constraints or soft ones made later, or in later parts of a call. Returns the
+/// number of the constraint.
+///
+/// # Safety
+///
+/// `builder` is null or from crv_builder_new, not yet freed and not in use. `guard`
+/// is null or points to an expression.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_soft(
+    builder: *mut CrvBuilder,
+    block: u32,
+    guard: *const CrvExpr,
+    condition: CrvExpr,
+) -> u32 {
+    // SAFETY: the caller's guarantee about the builder and the guard.
+    unsafe {
+        let guard = guard.as_ref().copied();
+        build(builder, |m| {
+            let guard = guard.map(|guard| expr(m, "soft", 0, guard));
+            let condition = expr(m, "soft", 0, condition);
+            let block = m
+                .block_id(block)
+                .unwrap_or_else(|| panic!("`soft`: no block has the number {block}"));
+            let constraint = m.soft(block, guard, condition).index();
+            u32::try_from(constraint).expect("too many constraints")
+        })
+    }
+}
+
+/// Requires, while `block` is enabled and `guard`, unless null, is 1, that `value`
+/// matches one of the items with a weight that is not 0, and weighs its values as
+/// `value dist { items }` does. Returns the number of the constraint. The guard,
+/// weights and bounds may depend on random variables.
+///
+/// # Safety
+///
+/// `builder` is null or from crv_builder_new, not yet freed and not in use. `guard`
+/// is null or points to an expression, and `items` points to `count` items.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_dist(
+    builder: *mut CrvBuilder,
+    block: u32,
+    guard: *const CrvExpr,
+    value: CrvExpr,
+    items: *const CrvDistItem,
+    count: usize,
+) -> u32 {
+    // SAFETY: the caller's guarantee.
+    unsafe {
+        let add = ModelBuilder::dist;
+        add_dist(builder, block, guard, value, (items, count), add)
+    }
+}
+
+/// A crv_builder_dist that is soft: where what it requires of `value` cannot be kept,
+/// it is left out as a whole, weights included.
+///
+/// # Safety
+///
+/// As crv_builder_dist.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_soft_dist(
+    builder: *mut CrvBuilder,
+    block: u32,
+    guard: *const CrvExpr,
+    value: CrvExpr,
+    items: *const CrvDistItem,
+    count: usize,
+) -> u32 {
+    // SAFETY: the caller's guarantee.
+    unsafe {
+        let add = ModelBuilder::soft_dist;
+        add_dist(builder, block, guard, value, (items, count), add)
+    }
+}
+
+/// [`ModelBuilder::dist`] or [`ModelBuilder::soft_dist`].
+type AddDist = fn(&mut ModelBuilder, BlockId, Option<Expr>, Expr, &[DistItem]) -> ConstraintId;
+
+/// # Safety
+///
+/// As crv_builder_dist.
+unsafe fn add_dist(
+    builder: *mut CrvBuilder,
+    block: u32,
+    guard: *const CrvExpr,
+    value: CrvExpr,
+    (items, count): (*const CrvDistItem, usize),
+    add: AddDist,
+) -> u32 {
+    // SAFETY: the caller's guarantee about the builder, the guard and the array.
+    unsafe {
+        let guard = guard.as_ref().copied();
+        build(builder, |m| {
+            let items = array(items, count).iter().enumerate();
+            let items: Vec<DistItem> = items
+                .map(|(position, item)| dist_item(m, position, item))
+                .collect();
+            let guard = guard.map(|guard| expr(m, "dist", 0, guard));
+            let value = expr(m, "dist", 0, value);
+            let block = m
+                .block_id(block)
+                .unwrap_or_else(|| panic!("`dist`: no block has the number {block}"));
+            let constraint = add(m, block, guard, value, &items).index();
             u32::try_from(constraint).expect("too many constraints")
         })
     }

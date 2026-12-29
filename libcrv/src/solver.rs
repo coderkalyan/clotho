@@ -12,6 +12,7 @@ use crate::prepare::{Layout, Prepared, Scratch, prepare};
 use crate::random::{RandomSource, Uniform};
 use crate::request::{ModelId, Part, Request, Value};
 use crate::settle::{Unsettled, evaluate_states};
+use crate::soft::Disabled;
 use crate::steps::{Drawing, Drawn};
 
 /// Why [`Solver::solve`] has no answer.
@@ -25,8 +26,18 @@ pub enum SolveError {
         /// The constraint of that part's model.
         constraint: ConstraintId,
     },
-    /// No solution was found within the limit of work, and none was ruled out.
+    /// No solution was found within the limit of work, and none was ruled out; or
+    /// whether a soft constraint can be kept was not decided within it.
     LimitReached,
+    /// The call needs distributions that this version does not draw: ones that read
+    /// each other, each having a part in the condition, a weight or a bound of
+    /// another.
+    Unsupported {
+        /// The number of the part in the call, from 0.
+        part: usize,
+        /// The constraint of one of them in that part's model.
+        constraint: ConstraintId,
+    },
 }
 
 impl fmt::Display for SolveError {
@@ -41,6 +52,12 @@ impl fmt::Display for SolveError {
             SolveError::LimitReached => {
                 f.write_str("no solution was found within the limit of work")
             }
+            SolveError::Unsupported { part, constraint } => write!(
+                f,
+                "constraint {} of part {part} is a distribution that is not supported: it \
+                 reads another that reads it",
+                constraint.index()
+            ),
         }
     }
 }
@@ -199,7 +216,7 @@ impl Solver {
 
     /// Values for every variable of the parts that satisfy the enabled constraints of
     /// all of them, all solutions equally likely (18.5.9); `None` if there is no
-    /// solution.
+    /// solution. Of the soft constraints, those that are kept count (18.5.13).
     ///
     /// The values are those of the variables of the first part in the order they were
     /// made, then those of the second, and so on; a linked variable has the value of
@@ -307,26 +324,31 @@ fn check_part(number: usize, model: &Model, part: &Part) {
 
 /// The error of the joined model in the numbers of the parts.
 fn in_parts(error: SolveError, models: &[Model], parts: &[Part]) -> SolveError {
+    // Each part has its constraints in the joined model after those before it.
+    let find = |constraint: ConstraintId| {
+        let mut number = constraint.index();
+        for (part, each) in parts.iter().enumerate() {
+            let count = models[each.model.0].constraints().count();
+            if number < count {
+                return (part, ConstraintId(number));
+            }
+            number -= count;
+        }
+        unreachable!("the joined model has what the parts have")
+    };
     match error {
         SolveError::InvalidConstraint { constraint, .. } => {
-            // Each part has its constraints in the joined model after those before it.
-            let mut number = constraint.index();
-            for (part, each) in parts.iter().enumerate() {
-                let count = models[each.model.0].constraints().count();
-                if number < count {
-                    let constraint = ConstraintId(number);
-                    return SolveError::InvalidConstraint { part, constraint };
-                }
-                number -= count;
-            }
-            unreachable!("the joined model has what the parts have")
+            let (part, constraint) = find(constraint);
+            SolveError::InvalidConstraint { part, constraint }
+        }
+        SolveError::Unsupported { constraint, .. } => {
+            let (part, constraint) = find(constraint);
+            SolveError::Unsupported { part, constraint }
         }
         SolveError::LimitReached => error,
     }
 }
 
-/// Writes into `solution` a value for every variable of `model`. `false`: there is no
-/// solution. The part that an error names is 0.
 fn solve_model(
     model: &Model,
     request: Request,
@@ -334,18 +356,13 @@ fn solve_model(
     scratch: &mut Scratch,
     solution: &mut Vec<u64>,
 ) -> Result<bool, SolveError> {
-    let layout = Layout::new(model, request);
+    let disabled = Disabled::new(model, request, &mut scratch.states);
+    let model = disabled.relaxed.as_deref().unwrap_or(model);
+    let layout = Layout::new(model, request, &disabled.out);
     let prepared: Vec<Prepared> = (layout.components.iter())
         .map(|component| prepare(model, request, component, scratch))
         .collect();
-    draw(
-        model,
-        &prepared,
-        request,
-        random,
-        &mut scratch.buffer,
-        solution,
-    )
+    draw(model, &prepared, request, random, scratch, solution)
 }
 
 /// Writes a solution of a prepared call into `solution`. `false`: there is no
@@ -355,7 +372,7 @@ fn draw(
     prepared: &[Prepared],
     request: Request,
     random: &mut impl RandomSource,
-    buffer: &mut Vec<Option<u64>>,
+    scratch: &mut Scratch,
     solution: &mut Vec<u64>,
 ) -> Result<bool, SolveError> {
     // Of the errors and the proofs that there is no solution, the first in this order
@@ -368,38 +385,44 @@ fn draw(
     if let Some(failed) = failed.min_by_key(Unsettled::rank) {
         return Err(failed.error());
     }
-    if !(prepared.iter()).all(|prepared| matches!(prepared, Prepared::Ready(_))) {
+    if (prepared.iter()).any(|prepared| matches!(prepared, Prepared::Unsatisfiable)) {
         return Ok(false);
     }
 
-    solution.clear();
-    let given = request.values.iter().map(|&value| match value {
-        Value::Known(value) => value,
-        // Drawing writes the random ones.
-        Value::Random | Value::Error => 0,
-    });
-    solution.extend(given);
+    request.write_known(solution);
     let mut drawing = Drawing {
         model,
         choose: Uniform::new(random),
         // Each component sets its own.
         work: Budget::default(),
-        buffer,
+        scratch,
         solution,
+        guarded: Default::default(),
     };
+    // A proof that there is no solution counts before a component that the work ran
+    // out for. Only drawing one with a distribution can still find such a proof.
+    let mut out_of_work = false;
     for prepared in prepared {
         let Prepared::Ready(open) = prepared else {
-            unreachable!("every component has a problem to draw");
+            out_of_work = true;
+            continue;
         };
         // Each component has the whole limit, so that a call does not run out of work
         // for having many of them. What narrowing it took is part of it; splitting has
         // a limit of its own.
+        if out_of_work && open.dists.is_empty() {
+            continue;
+        }
         drawing.work = Budget::new(DRAW_LIMIT);
         drawing.work.spend(open.work);
         match drawing.component(open) {
             Drawn::Done => {}
-            Drawn::OutOfWork => return Err(SolveError::LimitReached),
+            Drawn::OutOfWork => out_of_work = true,
+            Drawn::NoSolution => return Ok(false),
         }
+    }
+    if out_of_work {
+        return Err(SolveError::LimitReached);
     }
     Ok(true)
 }

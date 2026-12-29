@@ -5,11 +5,12 @@
 //! All arithmetic is modulo 2 to the power of the width. [`Set::add`] and [`Set::subtract`] handle
 //! that for sums and differences; the other rules compute with exact integers.
 
-use super::bits::{low_bits, low_bits_backward, resize};
+use super::bits::{low_bits, low_bits_backward, resize, shift_backward};
+use super::inverse::odd_inverse;
 use super::{Domain, with_residues};
 use crate::Width;
 use crate::model::BinaryOperator;
-use crate::set::{Range, Set};
+use crate::set::{MAX_RANGES, Range, Set};
 
 /// The flag of the returned domain says whether these operands can give an undefined result (a
 /// divisor that can be 0).
@@ -99,9 +100,54 @@ fn multiply(left: &Set, right: &Set) -> Set {
 }
 
 fn multiply_backward(result: &Set, left: &mut Set, right: &mut Set) {
+    if let Some(factor) = right.as_single() {
+        by_constant_backward(result, factor, left);
+    }
+    if let Some(factor) = left.as_single() {
+        by_constant_backward(result, factor, right);
+    }
     narrow_factor(result, right, left);
     if !left.is_empty() {
         narrow_factor(result, left, right);
+    }
+}
+
+/// Keeps the values whose product with `factor` can be in `result`, also where the product wraps:
+/// with `factor = odd * 2^shift`, those whose product with `odd` the shift takes into `result`.
+fn by_constant_backward(result: &Set, factor: u64, value: &mut Set) {
+    let width = value.width();
+    // `narrow_factor` is exact for a constant where no product can wrap.
+    let largest = value.max().and_then(|max| max.checked_mul(factor));
+    let wraps = largest.is_none_or(|product| product > width.max_value());
+    if factor == 0 || !wraps || value.as_single().is_some() || *result == Set::full(width) {
+        return;
+    }
+    let shift = factor.trailing_zeros();
+    // What the product with `odd` can be, before the shift.
+    let mut shifted = Set::full(width);
+    shift_backward(
+        BinaryOperator::ShiftLeft,
+        result,
+        &mut shifted,
+        shift.into(),
+    );
+    let odd = factor >> shift;
+    // Only the bits below the shift's reach count.
+    let kept = u64::MAX >> (64 - width.bits() + shift);
+    if odd & kept == 1 {
+        *value = value.intersect(&shifted);
+    } else if odd & kept == kept {
+        *value = value.intersect(&Set::single(width, 0).subtract(&shifted));
+    } else if let Some(members) = shifted.members_up_to(MAX_RANGES as u64) {
+        let inverse = odd_inverse(odd);
+        let mut values: Vec<u64> = members
+            .map(|member| member.wrapping_mul(inverse) & width.max_value())
+            .collect();
+        values.sort_unstable();
+        *value = value.intersect(&Set::from_ranges(
+            width,
+            values.into_iter().map(Range::single),
+        ));
     }
 }
 
