@@ -17,7 +17,9 @@
 //! another timeline. These edges are a subset of the plan's, so plan rank is
 //! a topological order of them, and a component that is not cyclic runs once.
 //!
-//! Items follow the dominator tree restricted to the pass: a component's
+//! The items of what a component dominates directly follow it, so code can put
+//! them under one test; the IR promises only that the order is complete.
+//! They follow the dominator tree restricted to the pass: a component's
 //! parent is its nearest dominating component with a node in the pass (a
 //! plan component may hold an event's kind vertex, so one whose nodes do not
 //! run can still dominate what runs), and its subtree directly follows it.
