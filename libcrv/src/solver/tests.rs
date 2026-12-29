@@ -1689,3 +1689,34 @@ fn a_drawn_value_that_saves_little_is_not_computed_from() {
         assert!(matches!(solved, Ok(Some(_))), "seed {seed}: {solved:?}");
     }
 }
+
+/// `a * b == 64` at 32 bits has `2^31` solutions for each number of trailing zeros
+/// of `a` from 0 to 6, `b` having as many lost bits.
+#[test]
+fn the_factors_of_a_product_come_out_uniformly() {
+    let mut m = ModelBuilder::new();
+    let width = Width::new(32).unwrap();
+    let [a, b] = [(); 2].map(|()| m.variable(width).expr());
+    let product = m.multiply(a, b);
+    let constant = m.constant(width, 64);
+    let equal = m.equal(product, constant);
+    require(&mut m, equal);
+    let mut solver = One::new(m.finish());
+    let values = [Value::Random; 2];
+    let request = Request {
+        values: &values,
+        enabled: &[true],
+    };
+    let mut random = seeded(1);
+    let mut zeros = BTreeMap::new();
+    for _ in 0..7000 {
+        let solved = solver.solve(request, &mut random);
+        let values = solved.expect("no limit").expect("a solution");
+        assert_eq!((values[0] as u32).wrapping_mul(values[1] as u32), 64);
+        *zeros
+            .entry(vec![values[0].trailing_zeros().into()])
+            .or_default() += 1;
+    }
+    assert_eq!(zeros.len(), 7);
+    assert_even(&zeros, 7000, "trailing zeros of a");
+}

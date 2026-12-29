@@ -646,6 +646,55 @@ fn a_variable_is_computed_from_a_drawn_product() {
     assert_eq!(beside_an_equality, (2, 100));
 }
 
+/// Of two factors, one is drawn and the other computed from it: its lost bits are as
+/// many as the drawn one has trailing zeros, so `U` counts the values of one factor
+/// and those of the most trailing zeros of the product.
+#[test]
+fn a_factor_is_computed_from_a_drawn_one() {
+    // `a * b == 8`: `a` of 64 values, and 8 choices for the 3 zeros of 8.
+    let even = check_computed(6, 2, |m, x| {
+        let product = m.multiply(x[0], x[1]);
+        let eight = number(m, x[0], 8);
+        vec![m.equal(product, eight)]
+    });
+    assert_eq!(even, (1, 64 * 8));
+    // No bit of an odd product is lost, and an even `a` misses.
+    let odd = check_computed(6, 2, |m, x| {
+        let product = m.multiply(x[0], x[1]);
+        let nine = number(m, x[0], 9);
+        vec![m.equal(product, nine)]
+    });
+    assert_eq!(odd, (1, 64));
+    // A drawn product that cannot be 0: 1 to 5, of which 4 has two zeros.
+    let drawn = check_computed(6, 2, |m, x| {
+        let product = m.multiply(x[0], x[1]);
+        let zero = number(m, x[0], 0);
+        let six = number(m, x[0], 6);
+        vec![m.not_equal(product, zero), m.less(product, six)]
+    });
+    assert_eq!(drawn, (1, 64 * 5 * 4));
+    // The products 1 and 8, with 3 zeros between them.
+    let two = check_computed(6, 2, |m, x| {
+        let product = m.multiply(x[0], x[1]);
+        vec![m.inside(product, &[1..=1, 8..=8])]
+    });
+    assert_eq!(two, (1, 64 * 2 * 8));
+    // 0 is every `b` for `a == 0`, so it says nothing of a factor.
+    let nothing = check_computed(4, 2, |m, x| {
+        let product = m.multiply(x[0], x[1]);
+        let zero = number(m, x[0], 0);
+        vec![m.equal(product, zero)]
+    });
+    assert_eq!(nothing, (0, 16 * 16));
+    // The square of one variable has no other factor to draw.
+    let square = check_computed(6, 1, |m, x| {
+        let product = m.multiply(x[0], x[0]);
+        let nine = number(m, x[0], 9);
+        vec![m.equal(product, nine)]
+    });
+    assert_eq!(square.0, 0);
+}
+
 /// `h = (h + x[i]) * K`, as a hash has it, `h == 1000` at the end. Each product is a
 /// start for computations, whose walk stops once its draws reach half the values of
 /// every variable, so that the walks grow with the rounds and not with their square.
@@ -897,16 +946,9 @@ fn equalities_that_share_variables_compute_no_cycle() {
     assert_eq!(computed, 1);
 }
 
-/// Neither a product by a factor that is not known nor a `?:` with a condition that is
-/// not known determines an operand.
+/// A `?:` with a condition that is not known determines no operand.
 #[test]
-fn an_unknown_factor_or_condition_computes_nothing() {
-    let (computed, _) = check_computed(3, 2, |m, x| {
-        let product = m.multiply(x[0], x[1]);
-        let four = number(m, x[0], 4);
-        vec![m.equal(product, four)]
-    });
-    assert_eq!(computed, 0);
+fn an_unknown_condition_computes_nothing() {
     let (computed, _) = check_computed(3, 3, |m, x| {
         let zero = number(m, x[2], 0);
         let condition = m.equal(x[2], zero);
