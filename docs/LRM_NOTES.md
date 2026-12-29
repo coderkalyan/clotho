@@ -4784,10 +4784,14 @@ Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tes
   two items match has the shares of both.
 - `:=` on a range gives the weight to each value between the bounds as written, also to the values
   that other constraints exclude. A range with its bounds reversed matches nothing.
-- A weight is read as unsigned. When neither the expression nor an item depends on a random variable,
-  a `dist` only tests membership, where a value of total weight 0 fails.
+- A weight is read as unsigned. When the expression depends on no random variable, a `dist` only
+  tests membership, where a value of total weight 0 fails.
+- A condition, weight or value of an item that depends on random variables is not solved first. A
+  call draws a solution without weighing, keeps what these come to in it, and weighs with that. So
+  weights change neither how often a condition holds nor how likely a weight is.
 - An x or z bit in the condition, the expression or any item is an error of the call, also where
-  another item matches. A `dist` under a condition that is false is not read.
+  another item matches; random values that would give one are no solution. A `dist` under a
+  condition that is false is not read.
 
 Ruled by the LRM judges (Inferred).
 

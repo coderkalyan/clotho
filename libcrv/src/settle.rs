@@ -85,7 +85,7 @@ pub(crate) fn settle_within(
     let mut distribution = None;
     for &(id, expr) in within.constraints {
         if let Some(dist) = model.dist(id)
-            && weighs(dist, values).map_err(|error| error(id))?
+            && weighs(dist, values).map_err(|Invalid| Unsettled::Constraint(id))?
             && distribution.replace(id).is_some()
         {
             return Err(Unsettled::Unsupported(id));
@@ -104,9 +104,12 @@ pub(crate) fn settle_within(
     }))
 }
 
+/// A distribution reads an error.
+struct Invalid;
+
 /// Whether a distribution weighs the values of random variables in this call, given
 /// the value of each of its parts.
-fn weighs(dist: &Distribution, values: &[Value]) -> Result<bool, fn(ConstraintId) -> Unsettled> {
+fn weighs(dist: &Distribution, values: &[Value]) -> Result<bool, Invalid> {
     let value = |expr: Expr| values[expr.index()];
     let guard = dist.guard.map(value);
     if guard == Some(Value::Known(0)) {
@@ -115,20 +118,11 @@ fn weighs(dist: &Distribution, values: &[Value]) -> Result<bool, fn(ConstraintId
     // An error anywhere is one of the constraint, also where another item matches
     // and so settling does not come to it (18.3, 18.5.12).
     if dist.parts().any(|part| value(part) == Value::Error) {
-        return Err(Unsettled::Constraint);
+        return Err(Invalid);
     }
-    // Without a random variable the distribution is only the membership test.
-    let random = |part: Expr| value(part) == Value::Random;
-    if !random(dist.expr) && !dist.matches.iter().any(|&matches| random(matches)) {
-        return Ok(false);
-    }
-    let weights = dist
-        .parts()
-        .skip(usize::from(dist.guard.is_some()) + 1 + dist.matches.len());
-    if guard == Some(Value::Random) || { weights }.any(random) {
-        return Err(Unsettled::Unsupported);
-    }
-    Ok(true)
+    // Without a random variable in its expression the distribution is only the
+    // membership test.
+    Ok(value(dist.expr) == Value::Random)
 }
 
 /// Writes into `values` the value of each of `expressions`, which are ascending with

@@ -72,7 +72,7 @@ pub struct CrvSignedRange {
 #[derive(Clone, Copy)]
 pub enum CrvDistKind {
     /// The values for which `matches` holds weigh `weight` together: a value, or a
-    /// range with `:/`.
+    /// range with `:/`. `low` and `high` are what `matches` compares with.
     Matching,
     /// A range with `:=`: each value from `low` to `high` weighs `weight`, and
     /// `matches` holds for them.
@@ -90,9 +90,9 @@ pub struct CrvDistItem {
     pub matches: CrvExpr,
     /// The weight, read as unsigned.
     pub weight: CrvExpr,
-    /// The lower bound of a range with `:=`.
+    /// The lower bound of a range, or the value of the item.
     pub low: CrvExpr,
-    /// The upper bound of a range with `:=`.
+    /// The upper bound of a range, or the value of the item.
     pub high: CrvExpr,
 }
 
@@ -288,11 +288,12 @@ fn dist_item(model: &ModelBuilder, position: usize, item: &CrvDistItem) -> DistI
     let matching = |each| DistItem::Matching {
         matches: read(item.matches),
         weight,
+        bounds: (read(item.low), read(item.high)),
         each,
     };
     match item.kind {
-        MATCHING => matching(None),
-        EACH_OF => matching(Some((read(item.low), read(item.high)))),
+        MATCHING => matching(false),
+        EACH_OF => matching(true),
         DEFAULT => DistItem::Default { weight },
         other => panic!("`dist`: no item has the kind {other}"),
     }
@@ -441,8 +442,8 @@ pub unsafe extern "C" fn crv_builder_constraint(
 
 /// Requires, while `block` is enabled and `guard`, unless null, is 1, that `value`
 /// matches one of the items with a weight that is not 0, and weighs its values as
-/// `value dist { items }` does. Returns the number of the constraint. A call fails
-/// if the guard, a weight or a bound depends on random variables, or if two
+/// `value dist { items }` does. Returns the number of the constraint. The guard,
+/// weights and bounds may depend on random variables; a call fails if two
 /// distributions share random variables.
 ///
 /// # Safety

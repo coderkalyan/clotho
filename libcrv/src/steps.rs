@@ -5,14 +5,15 @@
 use smallvec::SmallVec;
 
 use crate::budget::{Budget, SPLIT_LIMIT};
-use crate::dist::Pending;
-use crate::model::{Expr, Model};
+use crate::dist::{self, First, Pending};
+use crate::model::{Distribution, Expr, Model};
 use crate::narrow::Narrowed;
 use crate::plan::Plan;
 use crate::plan::split::Split;
 use crate::plan::weight::{Weight, branches, draw};
 use crate::prepare::{GroupPlan, Ready, Scratch};
 use crate::random::Choose;
+use crate::request::Value;
 use crate::rules::Domain;
 use crate::width::Width;
 
@@ -63,8 +64,19 @@ impl<C: Choose> Drawing<'_, C> {
     /// expression in it, then the rest. A value is given up only where there is
     /// proof that no solution has it, and an item when it has none left.
     fn distributed(&mut self, pending: &Pending) -> Drawn {
-        let mut items: SmallVec<[(usize, Weight); 8]> = pending
-            .items
+        let dist = self.model.dist(pending.constraint).expect("a distribution");
+        let drawn = match &pending.first {
+            Some(first) => match self.first(pending, dist, first) {
+                Ok(drawn) => Some(drawn),
+                Err(end) => return end,
+            },
+            None => None,
+        };
+        let (narrowed, weighed) = match &drawn {
+            Some((narrowed, weighed)) => (narrowed, weighed),
+            None => (&pending.narrowed, &pending.items),
+        };
+        let mut items: SmallVec<[(usize, Weight); 8]> = weighed
             .iter()
             .map(|&(_, weight)| weight)
             .enumerate()
@@ -78,10 +90,10 @@ impl<C: Choose> Drawing<'_, C> {
                 return Drawn::NoSolution;
             }
             let item = draw(&branches, &mut self.choose);
-            let matches = pending.items[item].0;
-            if let Some(matched) = self.fix(&pending.narrowed, matches, &holds) {
-                let width = self.model.width(pending.expr);
-                let mut left = matched.domain(pending.expr).values.clone();
+            let matches = weighed[item].0;
+            if let Some(matched) = self.fix(narrowed, matches, &holds) {
+                let width = self.model.width(dist.expr);
+                let mut left = matched.domain(dist.expr).values.clone();
                 let mut whole = false;
                 while !left.is_empty() {
                     if self.work.is_spent() {
@@ -89,7 +101,7 @@ impl<C: Choose> Drawing<'_, C> {
                     }
                     let value = left.nth(self.choose.below(left.count()));
                     let only = Domain::only(width, Some(value));
-                    if let Some(fixed) = self.fix(&matched, pending.expr, &only) {
+                    if let Some(fixed) = self.fix(&matched, dist.expr, &only) {
                         let (model, variables) = (self.model, &pending.variables);
                         let ready =
                             Ready::of(model, &fixed, variables, &mut splitting, self.scratch);
@@ -116,6 +128,42 @@ impl<C: Choose> Drawing<'_, C> {
             }
             items.retain(|&mut (other, _)| other != item);
         }
+    }
+
+    /// Draws the component without its distribution, and gives what the
+    /// distribution then weighs on: the component with the condition, weights and
+    /// bounds fixed as drawn, and the items. `Err` if the draw ended otherwise, or if
+    /// it is the call's: under a condition that is false there is nothing to weigh.
+    fn first(
+        &mut self,
+        pending: &Pending,
+        dist: &Distribution,
+        first: &First,
+    ) -> Result<(Narrowed, Vec<(Expr, Weight)>), Drawn> {
+        match self.component(&first.ready) {
+            Drawn::Done => {}
+            end => return Err(end),
+        }
+        let buffer = &mut self.scratch.buffer;
+        first.evaluate(self.model, &self.scratch.states, self.solution, buffer);
+        let value = |expr: Expr| match self.scratch.states[expr.index()] {
+            Value::Known(value) => value,
+            _ => self.scratch.buffer[expr.index()].expect("a solution defines it"),
+        };
+        if dist.guard.is_some_and(|guard| value(guard) == 0) {
+            return Err(Drawn::Done);
+        }
+        let inputs = dist.inputs().filter(|input| first.cone.contains(input));
+        let drawn: SmallVec<[(Expr, u64); 8]> = inputs.map(|e| (e, value(e))).collect();
+        let items = dist::weighted(self.model, dist, value);
+        let mut narrowed = pending.narrowed.clone();
+        for (input, value) in drawn {
+            let only = Domain::only(self.model.width(input), Some(value));
+            // The solution just drawn has these values, so only the limit of work
+            // can stop this.
+            narrowed = self.fix(&narrowed, input, &only).ok_or(Drawn::OutOfWork)?;
+        }
+        Ok((narrowed, items))
     }
 
     /// `narrowed` with `expr` required to be in `allowed`; `None` if that has no

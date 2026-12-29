@@ -7,7 +7,7 @@
 //! None of it takes the caller's random words.
 
 use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
-use crate::dist::Pending;
+use crate::dist::{self, First, Pending};
 use crate::model::{ConstraintId, Expr, Model, Node};
 use crate::narrow::{DisjointSets, Group, Narrowed};
 use crate::plan::Plan;
@@ -21,7 +21,7 @@ pub(crate) struct Scratch {
     /// What the plans work in. A try reads only what it has written.
     pub(crate) buffer: Vec<Option<u64>>,
     /// What settling gives each expression.
-    states: Vec<Value>,
+    pub(crate) states: Vec<Value>,
     /// What the tries of splitting draw, at the variables' numbers.
     drawn: Vec<u64>,
 }
@@ -308,8 +308,33 @@ impl Ready {
                     if request.values[number] == Value::Random)
             })
             .collect();
-        if let Some((_, dist)) = dist {
-            let pending = Pending::new(model, dist, &scratch.states, narrowed, variables);
+        if let Some((constraint, dist)) = dist {
+            let states = &scratch.states;
+            let random = dist.inputs().any(|e| states[e.index()] == Value::Random);
+            let mut pending = Pending {
+                constraint,
+                narrowed,
+                variables,
+                items: Vec::new(),
+                first: None,
+            };
+            if random {
+                let cone = First::cone(model, dist, states);
+                let mut splitting = Budget::new(SPLIT_LIMIT);
+                let (narrowed, variables) = (&pending.narrowed, &pending.variables);
+                let ready = Ready::of(model, narrowed, variables, &mut splitting, scratch);
+                let Some(ready) = ready else {
+                    return Prepared::Unsatisfiable;
+                };
+                pending.first = Some(Box::new(First { ready, cone }));
+            } else {
+                pending.items = dist::weighted(model, dist, |expr| {
+                    let Value::Known(value) = states[expr.index()] else {
+                        unreachable!("a state value, without an error")
+                    };
+                    value
+                });
+            }
             return Prepared::Ready(Box::new(Ready {
                 work: work.used(),
                 decided: Vec::new(),

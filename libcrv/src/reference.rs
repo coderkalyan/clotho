@@ -274,10 +274,12 @@ pub(crate) fn answer(model: &Model, request: Request) -> Answer {
 }
 
 /// The probability of each solution of a call that has at most one distribution, by
-/// enumeration (18.5.3): an item with a weight above 0 that some solution matches,
-/// in proportion to its weight, then a value of the expression among those of such
-/// solutions, all equally likely, then a solution with that value, all equally
-/// likely. Empty if there is no solution.
+/// enumeration (18.5.3): the condition, weights and bounds take each of their values
+/// in proportion to the number of solutions with it. Then, under a condition that is
+/// true, an item with a weight above 0 that some such solution matches, in proportion
+/// to its weight, then a value of the expression among those of such solutions, all
+/// equally likely, then a solution with that value, all equally likely. Empty if there
+/// is no solution.
 pub(crate) fn weighted(model: &Model, request: Request) -> Vec<(Vec<u64>, f64)> {
     let Answer::Solutions(solutions) = answer(model, request) else {
         panic!("no constraint is invalid");
@@ -286,54 +288,71 @@ pub(crate) fn weighted(model: &Model, request: Request) -> Vec<(Vec<u64>, f64)> 
         .map(|solution| evaluate_all(model, solution))
         .collect();
     let dist = model.constraints().find_map(|(id, _)| {
-        let dist = model.dist(id)?;
         let enabled = request.enabled[model.block(id).index()];
-        let applies = |guard: Expr| {
-            evaluated
-                .first()
-                .is_none_or(|v| v[guard.index()] == Some(1))
-        };
-        (enabled && dist.guard.is_none_or(applies)).then_some(dist)
+        model.dist(id).filter(|_| enabled)
     });
     let Some(dist) = dist else {
         let each = 1.0 / solutions.len() as f64;
         return solutions.into_iter().map(|s| (s, each)).collect();
     };
+    // The solutions by what the distribution reads of a draw without it.
+    let mut drawn: BTreeMap<Vec<Option<u64>>, Vec<usize>> = BTreeMap::new();
+    for (number, results) in evaluated.iter().enumerate() {
+        let inputs = dist.inputs().map(|expr| results[expr.index()]);
+        drawn.entry(inputs.collect()).or_default().push(number);
+    }
     let mut probabilities = vec![0.0; solutions.len()];
-    let mut total = 0.0;
-    for (item, &matches) in dist.items.iter().zip(&dist.matches) {
-        let (weight, each) = match *item {
-            DistItem::Matching { weight, each, .. } => (weight, each),
-            DistItem::Default { weight } => (weight, None),
-        };
-        // The solutions that match, by the value of the expression.
-        let mut values: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
-        for (number, results) in evaluated.iter().enumerate() {
-            if results[matches.index()] == Some(1) {
-                let value = results[dist.expr.index()].expect("a defined expression");
-                values.entry(value).or_default().push(number);
+    for group in drawn.values() {
+        let share = group.len() as f64 / solutions.len() as f64;
+        let results = &evaluated[group[0]];
+        if dist.guard.is_some_and(|g| results[g.index()] == Some(0)) {
+            for &number in group {
+                probabilities[number] += share / group.len() as f64;
+            }
+            continue;
+        }
+        let value = |expr: Expr| results[expr.index()].expect("a defined input");
+        let mut within: Vec<(usize, f64)> = Vec::new();
+        let mut total = 0.0;
+        for (item, &matches) in dist.items.iter().zip(&dist.matches) {
+            let (weight, range) = match *item {
+                DistItem::Matching {
+                    weight,
+                    bounds,
+                    each,
+                    ..
+                } => (weight, each.then_some(bounds)),
+                DistItem::Default { weight } => (weight, None),
+            };
+            // The solutions that match, by the value of the expression.
+            let mut values: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+            for &number in group {
+                let results = &evaluated[number];
+                if results[matches.index()] == Some(1) {
+                    let value = results[dist.expr.index()].expect("a defined expression");
+                    values.entry(value).or_default().push(number);
+                }
+            }
+            if values.is_empty() {
+                continue;
+            }
+            let size = range.map_or(1.0, |(low, high)| {
+                let mask = model.width(low).max_value();
+                (value(high).wrapping_sub(value(low)) & mask) as f64 + 1.0
+            });
+            let weight = value(weight) as f64 * size;
+            total += weight;
+            for numbers in values.values() {
+                let each = weight / values.len() as f64 / numbers.len() as f64;
+                within.extend(numbers.iter().map(|&number| (number, each)));
             }
         }
-        let Some(first) = values.values().next() else {
-            continue;
-        };
-        let results = &evaluated[first[0]];
-        let value = |expr: Expr| results[expr.index()].expect("a state value");
-        let size = each.map_or(1.0, |(low, high)| {
-            let mask = model.width(low).max_value();
-            (value(high).wrapping_sub(value(low)) & mask) as f64 + 1.0
-        });
-        let weight = value(weight) as f64 * size;
-        total += weight;
-        for numbers in values.values() {
-            for &number in numbers {
-                probabilities[number] += weight / values.len() as f64 / numbers.len() as f64;
-            }
+        for (number, probability) in within {
+            probabilities[number] += share * probability / total;
         }
     }
     (solutions.into_iter().zip(probabilities))
         .filter(|&(_, probability)| probability > 0.0)
-        .map(|(solution, probability)| (solution, probability / total))
         .collect()
 }
 

@@ -319,10 +319,12 @@ pub enum DistItem {
         /// The weight, of any width, read as unsigned. All items with one weight for
         /// all their values have it here.
         weight: Expr,
-        /// The bounds of a range whose `weight` is that of each value (`:=`), both of
-        /// one width and as written; the range is empty if `matches` then never
-        /// holds.
-        each: Option<(Expr, Expr)>,
+        /// What `matches` compares with, as written: the bounds of a range, or the
+        /// value of the item twice. Both of one width.
+        bounds: (Expr, Expr),
+        /// Whether `weight` is that of each value of the range (`:=`); the range is
+        /// empty if `matches` never holds.
+        each: bool,
     },
     /// `default :/ weight`: the values that no other item matches.
     Default {
@@ -347,31 +349,43 @@ pub(crate) struct Distribution {
 impl Distribution {
     /// Every expression that the distribution reads.
     pub(crate) fn parts(&self) -> impl Iterator<Item = Expr> {
-        let weights = self.items.iter().flat_map(|item| {
-            let (weight, each) = match *item {
-                DistItem::Matching { weight, each, .. } => (weight, each),
-                DistItem::Default { weight } => (weight, None),
-            };
-            let (low, high) = each.unzip();
-            [Some(weight), low, high].into_iter().flatten()
-        });
         let own = self.guard.into_iter().chain([self.expr]);
-        own.chain(self.matches.iter().copied()).chain(weights)
+        let numbers = self.items.iter().flat_map(DistItem::numbers);
+        own.chain(self.matches.iter().copied()).chain(numbers)
+    }
+
+    /// What a call has to have a value for before the distribution can weigh: the
+    /// condition, and the weights and bounds of the items.
+    pub(crate) fn inputs(&self) -> impl Iterator<Item = Expr> {
+        let numbers = self.items.iter().flat_map(DistItem::numbers);
+        self.guard.into_iter().chain(numbers)
     }
 }
 
 impl DistItem {
+    /// The weight and, unless the item is the default, the bounds.
+    fn numbers(&self) -> impl Iterator<Item = Expr> + use<> {
+        let (weight, bounds) = match *self {
+            DistItem::Matching { weight, bounds, .. } => (weight, Some(bounds)),
+            DistItem::Default { weight } => (weight, None),
+        };
+        let bounds = bounds.into_iter().flat_map(|(low, high)| [low, high]);
+        std::iter::once(weight).chain(bounds)
+    }
+
     /// The item with each of its expressions replaced.
     pub(crate) fn map(&self, map: impl Fn(Expr) -> Expr) -> DistItem {
         match *self {
             DistItem::Matching {
                 matches,
                 weight,
+                bounds: (low, high),
                 each,
             } => DistItem::Matching {
                 matches: map(matches),
                 weight: map(weight),
-                each: each.map(|(low, high)| (map(low), map(high))),
+                bounds: (map(low), map(high)),
+                each,
             },
             DistItem::Default { weight } => DistItem::Default {
                 weight: map(weight),
@@ -677,9 +691,11 @@ impl ModelBuilder {
     /// of `expr` in it, all equally likely. The `matches` of each item have to be
     /// about `expr`.
     ///
-    /// The guard, weights and bounds must not depend on random variables in a call,
-    /// and no two distributions of a call may share a random variable, directly or
-    /// through other constraints: such a call fails.
+    /// The guard, weights and bounds may depend on random variables. A call then
+    /// draws a solution of the constraints without weighing anything, and the
+    /// distribution weighs with the values that these have in it. No two
+    /// distributions of a call may share a random variable, directly or through
+    /// other constraints: such a call fails.
     ///
     /// Panics if the builder does not have the block, there is no item or more than
     /// one default, the guard or a `matches` is not a Boolean, or two bounds differ
@@ -700,12 +716,15 @@ impl ModelBuilder {
         );
         let mut listed = self.constant(Width::BOOLEAN, 0);
         for (position, item) in items.iter().enumerate() {
-            if let DistItem::Matching { matches, each, .. } = *item {
+            if let DistItem::Matching {
+                matches,
+                bounds: (low, high),
+                ..
+            } = *item
+            {
                 self.require("dist", position, matches, Width::BOOLEAN);
-                if let Some((low, high)) = each {
-                    let width = self.width(low);
-                    self.require("dist", position, high, width);
-                }
+                let width = self.width(low);
+                self.require("dist", position, high, width);
                 listed = self.logical_or(listed, matches);
             }
         }
@@ -726,8 +745,14 @@ impl ModelBuilder {
             let part = self.logical_and(matches, weighs);
             member = self.logical_or(member, part);
         }
-        let defined = self.equal(expr, expr);
-        member = self.logical_and(member, defined);
+        // Random values that leave one of these undefined are no solution (18.3), also
+        // where another item matches. A constant is defined.
+        for part in std::iter::once(expr).chain(items.iter().flat_map(DistItem::numbers)) {
+            if !matches!(self.model.node(part), Node::Constant(_)) {
+                let defined = self.equal(part, part);
+                member = self.logical_and(member, defined);
+            }
+        }
         if let Some(guard) = guard {
             member = self.implies(guard, member);
         }

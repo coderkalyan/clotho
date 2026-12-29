@@ -19,7 +19,7 @@ use crate::set::Range;
 use crate::width::Width;
 
 /// The number of the format, which changes whenever the meaning of the bytes does.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 
 // What the first byte of an expression says it is. Its width is the second.
 const VARIABLE: u8 = 0;
@@ -128,13 +128,12 @@ impl Model {
                     DistItem::Matching {
                         matches,
                         weight,
+                        bounds: (low, high),
                         each,
                     } => {
-                        out.push(1 + u8::from(each.is_some()));
-                        put_expr(&mut out, matches);
-                        put_expr(&mut out, weight);
-                        for bound in each.into_iter().flat_map(|(low, high)| [low, high]) {
-                            put_expr(&mut out, bound);
+                        out.push(1 + u8::from(each));
+                        for expr in [matches, weight, low, high] {
+                            put_expr(&mut out, expr);
                         }
                     }
                     DistItem::Default { weight } => {
@@ -280,7 +279,8 @@ impl Reader<'_> {
         DistItem::Matching {
             matches: self.operand(builder),
             weight: self.operand(builder),
-            each: (kind == 2).then(|| (self.operand(builder), self.operand(builder))),
+            bounds: (self.operand(builder), self.operand(builder)),
+            each: kind == 2,
         }
     }
 

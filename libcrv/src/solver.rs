@@ -27,9 +27,8 @@ pub enum SolveError {
     },
     /// No solution was found within the limit of work, and none was ruled out.
     LimitReached,
-    /// The call needs a distribution that this version does not draw: one with a
-    /// condition, weight or bound that depends on random variables, or one that
-    /// shares them with another.
+    /// The call needs a distribution that this version does not draw: one that
+    /// shares random variables with another.
     Unsupported {
         /// The number of the part in the call, from 0.
         part: usize,
@@ -52,9 +51,8 @@ impl fmt::Display for SolveError {
             }
             SolveError::Unsupported { part, constraint } => write!(
                 f,
-                "constraint {} of part {part} is a distribution that is not supported: its \
-                 condition, a weight or a bound is random, or it shares random variables with \
-                 another",
+                "constraint {} of part {part} is a distribution that is not supported: it \
+                 shares random variables with another",
                 constraint.index()
             ),
         }
