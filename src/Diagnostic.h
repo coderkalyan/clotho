@@ -22,7 +22,7 @@
 #include <string_view>
 #include <vector>
 
-#include "ir/Ir.h"
+#include "ir/SourceLoc.h"
 
 namespace clotho {
 

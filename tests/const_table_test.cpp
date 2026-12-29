@@ -21,6 +21,7 @@
 #include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
+#include "ir/Module.h"
 
 using namespace clotho;
 using test::reject;
