@@ -1690,6 +1690,36 @@ fn a_drawn_value_that_saves_little_is_not_computed_from() {
     }
 }
 
+/// `a * b == 64` at 32 bits has `2^31` solutions for each number of trailing zeros
+/// of `a` from 0 to 6, `b` having as many lost bits.
+#[test]
+fn the_factors_of_a_product_come_out_uniformly() {
+    let mut m = ModelBuilder::new();
+    let width = Width::new(32).unwrap();
+    let [a, b] = [(); 2].map(|()| m.variable(width).expr());
+    let product = m.multiply(a, b);
+    let constant = m.constant(width, 64);
+    let equal = m.equal(product, constant);
+    require(&mut m, equal);
+    let mut solver = One::new(m.finish());
+    let values = [Value::Random; 2];
+    let request = Request {
+        values: &values,
+        enabled: &[true],
+    };
+    let mut random = seeded(1);
+    let mut zeros = BTreeMap::new();
+    for _ in 0..7000 {
+        let solved = solver.solve(request, &mut random);
+        let values = solved.expect("no limit").expect("a solution");
+        assert_eq!((values[0] as u32).wrapping_mul(values[1] as u32), 64);
+        *zeros
+            .entry(vec![values[0].trailing_zeros().into()])
+            .or_default() += 1;
+    }
+    assert_eq!(zeros.len(), 7);
+    assert_even(&zeros, 7000, "trailing zeros of a");
+}
 /// `v + u inside [1:3]; x inside [2:3]; y inside [0:1]; c || ((v + u + x / y) << 1) <
 /// 9`: the shift has few values although nothing requires it to be defined, which it
 /// is not for `y == 0`. Two of five solutions have that.
@@ -1728,4 +1758,48 @@ fn an_undefined_node_with_few_values_is_not_drawn() {
         zero += u32::from(values[3] == 0);
     }
     assert!((1400..1800).contains(&zero), "{zero} of 4000 with y == 0");
+}
+
+/// `c || (v + u) * (x / y) < 9` with the same ranges: the product has few values and
+/// is not required to be defined, so no factor of it is computed from it.
+#[test]
+fn an_undefined_product_is_not_factored() {
+    let mut m = ModelBuilder::new();
+    let width = Width::new(8).unwrap();
+    let [v, u, x, y] = [(); 4].map(|()| m.variable(width).expr());
+    let c = m.variable(Width::BOOLEAN).expr();
+    let sum = m.add(v, u);
+    let quotient = m.divide_unsigned(x, y);
+    let product = m.multiply(sum, quotient);
+    let nine = m.constant(width, 9);
+    let small = m.less(product, nine);
+    let either = m.logical_or(c, small);
+    let mut constraints = vec![either];
+    for (expr, range) in [(sum, 1..=3), (x, 2..=3), (y, 0..=1)] {
+        constraints.push(m.inside(expr, std::slice::from_ref(&range)));
+    }
+    for constraint in constraints {
+        require(&mut m, constraint);
+    }
+    let mut solver = One::new(m.finish());
+    let values = [Value::Random; 5];
+    let request = Request {
+        values: &values,
+        enabled: &[true; 4],
+    };
+    let mut random = seeded(1);
+    let mut zero = 0;
+    for _ in 0..4000 {
+        let solved = solver.solve(request, &mut random);
+        let values = solved.expect("no limit").expect("a solution");
+        zero += u32::from(values[3] == 0);
+    }
+    // `y == 0` needs `c`: 3 * 256 * 2 solutions of them. With `y == 1`, as many have
+    // `c`, and 5 * 256 more have a small product.
+    let share = 1536.0 / (3072.0 + 5.0 * 256.0);
+    let expected = 4000.0 * share;
+    assert!(
+        (f64::from(zero) - expected).abs() < 160.0,
+        "{zero} of 4000 with y == 0, expected {expected}"
+    );
 }
