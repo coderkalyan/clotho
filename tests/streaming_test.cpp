@@ -73,7 +73,7 @@ Captured run_capture_err(std::string_view source) {
 // LRM 11.4.14: "If the target represents a fixed-size variable that is
 // narrower [...] than the stream, an error shall be generated" -- the width is
 // a run-time value here, so the check (and the report) happen at run time
-// (stream_to_fixed's check_stream_fits_fixed) rather than as a lowering
+// (check_stream_width) rather than as a lowering
 // rejection. Verilator instead truncates silently to the low 32 bits (no
 // diagnostic at all) for this exact case; the LRM's own worked example (`int j
 // = {>>{a,b,c}};` with a,b,c a 32-bit `int` each, "error: j is 32 bits < 96

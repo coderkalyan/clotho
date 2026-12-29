@@ -320,9 +320,37 @@ void append_bytes(BitStream& s, const uint8_t* at, uint64_t count, const Element
     }
 }
 
+// Whether elements of this width lie one to a byte of each plane and a whole number of them
+// make a word.
+bool fits_byte(uint32_t width) {
+    return width == 1 || width == 2 || width == 4;
+}
+
+// Appends `count` elements of 1, 2 or 4 bits, a word of them at a time.
+void append_small(BitStream& s, const uint8_t* at, uint64_t count, const Elements& e) {
+    const uint32_t per  = 64 / e.width;
+    const uint32_t mask = (1U << e.width) - 1;
+    while (count != 0) {
+        const uint32_t n             = count < per ? static_cast<uint32_t>(count) : per;
+        uint64_t       value[planes] = { 0, 0, 0 };
+        for (uint32_t k = 0; k < n; ++k, at += e.stride) {
+            const uint32_t must = at[0] & mask;
+            value[0]            = value[0] << e.width | must;
+            value[1]            = value[1] << e.width | (e.four_state ? (at[0] >> e.width) & mask : must);
+            value[2]            = value[2] << e.width | (e.z_off != 0 ? at[e.z_off] & mask : 0U);
+        }
+        append_word(s, value[0], value[1], value[2], n * e.width);
+        count -= n;
+    }
+}
+
 void append_elements(BitStream& s, const uint8_t* at, uint64_t count, const Elements& e) {
     if (e.width == 8) {
         append_bytes(s, at, count, e);
+        return;
+    }
+    if (fits_byte(e.width)) {
+        append_small(s, at, count, e);
         return;
     }
     for (; count != 0; --count, at += e.stride) {
@@ -368,15 +396,83 @@ void fill_bytes(const BitStream& s, uint64_t pos, uint8_t* at, uint64_t count, c
     }
 }
 
+// Writes `count` elements of 1, 2 or 4 bits from bit `pos` of the stream, a word of them at a
+// time.
+void fill_small(const BitStream& s, uint64_t pos, uint8_t* at, uint64_t count, const Elements& e) {
+    const uint32_t per  = 64 / e.width;
+    const uint32_t mask = (1U << e.width) - 1;
+    while (count != 0) {
+        const uint32_t n             = count < per ? static_cast<uint32_t>(count) : per;
+        const uint32_t bits          = n * e.width;
+        const uint64_t value[planes] = { view_word(s, 0, pos, bits),
+                                         e.four_state ? view_word(s, e.known ? 0 : 1, pos, bits) : 0,
+                                         e.known || e.z_off == 0 ? 0 : view_word(s, 2, pos, bits) };
+        for (uint32_t k = 0; k < n; ++k, at += e.stride) {
+            const uint32_t shift = (n - 1 - k) * e.width;
+            const auto     must  = static_cast<uint32_t>(value[0] >> shift) & mask;
+            const auto     may   = static_cast<uint32_t>(value[1] >> shift) & mask;
+            at[0]                = static_cast<uint8_t>(e.four_state ? must | may << e.width : must);
+            if (e.z_off != 0) {
+                at[e.z_off] = static_cast<uint8_t>((value[2] >> shift) & mask);
+            }
+        }
+        pos += bits;
+        count -= n;
+    }
+}
+
+// Writes the `width` bits of a plane from bit `pos` of the stream to the little-endian value at
+// `out`, the padding bits of whose last byte become zero.
+void fill_value(const BitStream& s, uint32_t p, uint64_t pos, uint8_t* out, uint32_t width) {
+    const uint32_t whole = width / 64;
+    const uint32_t top   = width % 64;
+    if (top != 0) {
+        const uint64_t word = view_word(s, p, pos, top);
+        std::memcpy(out + whole * 8, &word, (top + 7) / 8);
+        pos += top;
+    }
+    // The words that lie in the stream as it is held are copied without looking at each.
+    uint32_t direct = 0;
+    if (s.slice == 0 && pos < s.bits && !(p == 2 && !s.four)) {
+        const uint64_t inside = (s.bits - pos) / 64;
+        direct                = inside < whole ? static_cast<uint32_t>(inside) : whole;
+    }
+    const uint64_t* const words = s.words[s.four ? p : 0];
+    for (uint32_t k = 0; k < direct; ++k) {
+        const uint64_t word = whole_word(words, pos + uint64_t{ k } * 64);
+        std::memcpy(out + (whole - 1 - k) * 8, &word, 8);
+    }
+    for (uint32_t k = direct; k < whole; ++k) {
+        const uint64_t word = view_word(s, p, pos + uint64_t{ k } * 64, 64);
+        std::memcpy(out + (whole - 1 - k) * 8, &word, 8);
+    }
+}
+
 // Writes `count` contiguous elements from bit `pos` of the stream on.
 void fill_span(const BitStream& s, uint64_t pos, uint8_t* data, uint64_t count, const Elements& e) {
     if (e.width == 8) {
         fill_bytes(s, pos, data, count, e);
         return;
     }
+    if (fits_byte(e.width)) {
+        fill_small(s, pos, data, count, e);
+        return;
+    }
     for (; count != 0; --count, data += e.stride) {
         // The padding bits of an element are zero.
         std::memset(data, 0, e.stride);
+        if (e.width % 8 == 0) {
+            // Every plane starts on a byte.
+            fill_value(s, 0, pos, data, e.width);
+            if (e.four_state) {
+                fill_value(s, e.known ? 0 : 1, pos, data + e.width / 8, e.width);
+            }
+            if (e.z_off != 0 && !e.known) {
+                fill_value(s, 2, pos, data + e.z_off, e.width);
+            }
+            pos += e.width;
+            continue;
+        }
         for (uint32_t rest = e.width; rest != 0;) {
             const uint32_t n  = rest % 64 != 0 ? rest % 64 : 64;
             const uint32_t lo = rest - n;
@@ -497,13 +593,6 @@ extern "C" void rt_stream_end(void) {
 
 extern "C" uint64_t rt_stream_length(void) {
     return top().bits;
-}
-
-extern "C" void rt_stream_put(
-  const uint8_t* must, const uint8_t* may, const uint8_t* z, uint32_t width, const rt_alloc_site* site) {
-    BitStream& s = top();
-    reserve(s, s.bits + width, site);
-    append_value(s, must, may, 0, z, width);
 }
 
 extern "C" void rt_stream_put_array(const uint8_t*       data,
@@ -663,9 +752,10 @@ extern "C" void rt_stream_fill(uint64_t pos,
                                uint64_t stride,
                                uint32_t width,
                                uint32_t z_off,
-                               uint32_t four_state) {
+                               uint32_t four_state,
+                               uint32_t two_state) {
     const BitStream& s = top();
-    const Elements   e{ stride, width, z_off, four_state != 0, four_state == 2 };
+    const Elements   e{ stride, width, z_off, four_state != 0, two_state != 0 };
     const Run        run = run_in(size, first, count);
     if (run.inside == 0) {
         return;
@@ -677,48 +767,5 @@ extern "C" void rt_stream_fill(uint64_t pos,
     fill_span(s, pos, data + at * stride, front, e);
     if (front != run.inside) {
         fill_span(s, pos + front * width, data, run.inside - front, e);
-    }
-}
-
-// Writes the `width` bits of the stream from bit `pos` to little-endian planes, each of `bytes`
-// bytes. A 2-state reader passes null for `may` and `z`. Bits past the end are zero (LRM 11.4.14,
-// a stream widened on the right).
-extern "C" void rt_stream_get(uint64_t pos, uint32_t width, uint32_t bytes, uint8_t* must, uint8_t* may, uint8_t* z) {
-    const BitStream& s     = top();
-    const uint32_t   whole = width / 64;
-    const uint32_t   top_n = width % 64;
-    const uint32_t   used  = (width + 7) / 8;
-    // The whole words that lie in the stream and can be copied without looking at each.
-    uint32_t direct = 0;
-    if (s.slice == 0 && pos + top_n < s.bits) {
-        const uint64_t inside = (s.bits - pos - top_n) / 64;
-        direct                = inside < whole ? static_cast<uint32_t>(inside) : whole;
-    }
-    const auto read = [&](uint8_t* out, uint32_t p) {
-        if (top_n != 0) {
-            const uint64_t word = view_word(s, p, pos, top_n);
-            std::memcpy(out + whole * 8, &word, (top_n + 7) / 8);
-        }
-        if (p == 2 && !s.four) {
-            std::memset(out, 0, whole * 8);
-        } else {
-            const uint64_t* const words = s.words[s.four ? p : 0];
-            for (uint32_t k = 0; k < direct; ++k) {
-                const uint64_t word = whole_word(words, pos + top_n + uint64_t{ k } * 64);
-                std::memcpy(out + (whole - 1 - k) * 8, &word, 8);
-            }
-            for (uint32_t k = direct; k < whole; ++k) {
-                const uint64_t word = view_word(s, p, pos + top_n + uint64_t{ k } * 64, 64);
-                std::memcpy(out + (whole - 1 - k) * 8, &word, 8);
-            }
-        }
-        if (bytes != used) {
-            std::memset(out + used, 0, bytes - used);
-        }
-    };
-    read(must, 0);
-    if (may != nullptr) {
-        read(may, 1);
-        read(z, 2);
     }
 }

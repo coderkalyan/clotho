@@ -87,8 +87,10 @@ Lowerer::StreamShape Lowerer::stream_shape(const StreamingConcatenationExpressio
         shape.may_grow |= part.may_grow;
         shape.entries |= part.entries;
         shape.counted |= part.counted;
+        shape.splits_bytes |= part.splits_bytes;
     }
     shape.terms += stream_reversal_terms(shape.bits, sc.getSliceSize());
+    shape.splits_bytes |= sc.getSliceSize() % 8 != 0;
     return shape;
 }
 
@@ -234,7 +236,7 @@ ir::Index Lowerer::lower_streaming_concat(const StreamingConcatenationExpression
                                           hir::Builder&                           b,
                                           ir::SourceLoc                           l) {
     const StreamShape shape = stream_shape(sc);
-    if (!shape.fixed() || !inline_stream(shape.bits, shape.terms)) {
+    if (!shape.fixed() || !inline_stream(shape.bits, shape.terms, shape.splits_bytes)) {
         return stream_to_fixed(sc, target_ty, b, l);
     }
     check_stream_width(sc, module_.pool.layout(target_ty).width, b, l);
@@ -319,6 +321,11 @@ static bool holds_two_state(const slang::ast::Type& t) {
 Lowerer::StreamOperand Lowerer::stream_operand(const Expression& e, hir::Builder& b) {
     const StreamShape shape = stream_shape(*e.type); // refuses a type that is not streamed yet
     if (e.type->isIntegral() || is_string_expr(e)) {
+        // A packed variable is read where it is stored.
+        if (e.kind == ExpressionKind::NamedValue && e.type->isIntegral() &&
+            e.as<slang::ast::NamedValueExpression>().symbol.kind == SymbolKind::Variable) {
+            return { .bits = lower_lvalue(e, b, Access::Read), .type = e.type };
+        }
         return { .bits = lower_expr(e, b), .type = e.type };
     }
     const Expression& u = unwrap_conversion(e);
@@ -391,7 +398,13 @@ void Lowerer::put_stream_place(ir::Place lv, ir::Ref ty, const slang::ast::Type&
       t,
       b,
       l,
-      [&](ir::Place leaf, ir::Ref) { b.stream_put(b.load(leaf, l), l); },
+      [&](ir::Place leaf, ir::Ref type) {
+          if (is_string_ref(type)) {
+              b.stream_put(b.load(leaf, l), l);
+          } else {
+              b.stream_put_place(leaf, l);
+          }
+      },
       [&](ir::Place whole) {
           b.stream_put_place(whole, l);
           return true;
@@ -458,7 +471,7 @@ void Lowerer::build_stream(const StreamingConcatenationExpression& sc, hir::Buil
       b,
       [&](const StreamingConcatenationExpression& inner) {
           const StreamShape shape = stream_shape(inner);
-          if (shape.fixed() && inline_stream(shape.bits, shape.terms)) {
+          if (shape.fixed() && inline_stream(shape.bits, shape.terms, shape.splits_bytes)) {
               const ir::Ref ty = make_int_type(static_cast<uint32_t>(shape.bits), is_four_state_stream(inner));
               b.stream_put(lower_streaming_concat(inner, ty, b, l), l);
           } else {

@@ -2049,6 +2049,16 @@ private:
     // `array` is the type of the storage, so the layout is that of the place read or written,
     // with or without a z word.
     StreamElements stream_elements(Ref array);
+    StreamElements stream_layout(Ref element);
+    // Appends the one element at `data`.
+    void put_stream_elements(llvm::Value* data, const StreamElements& e, llvm::Value* site);
+    // A stack buffer laid out as one stored value of `width` bits, `z` null without a z word.
+    struct StreamCell {
+        llvm::Value*   data;
+        llvm::Value*   z;
+        StreamElements layout;
+    };
+    StreamCell stream_cell(uint32_t width, bool four_state, bool has_z, const char* name);
     // The run `info` names of an array of type `array`, as positions in its storage: the first as
     // a signed i64, saturated, and their number.
     std::pair<llvm::Value*, llvm::Value*> stream_run(const StreamInfo& info, Ref array);

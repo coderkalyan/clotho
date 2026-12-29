@@ -2202,16 +2202,11 @@ void rt_string_from_packed(rt_string* dst, const uint8_t* val, uint32_t width_bi
 // -- Stream buffers (LRM 11.4.14, Stream.cpp) --
 //
 // A stack of bit buffers. rt_stream_begin pushes an empty one, rt_stream_end pops it, and the
-// others work on the top one. A value is its little-endian planes of plane_bytes(width); a
-// 2-state one passes null for `may` and `z`, to put it and to read it.
+// others work on the top one. A packed value is put and read as an array of one element, in the
+// layout it is stored in.
 void     rt_stream_begin(const rt_alloc_site* site);
 void     rt_stream_end(void);
 uint64_t rt_stream_length(void);
-void     rt_stream_put(const uint8_t*       must,
-                       const uint8_t*       may,
-                       const uint8_t*       z,
-                       uint32_t             width,
-                       const rt_alloc_site* site);
 void     rt_stream_put_string(const rt_string* str, const rt_alloc_site* site);
 // Appends the `count` bytes of the stream from bit `pos` to the string, without the zero ones
 // (LRM 6.16).
@@ -2240,7 +2235,7 @@ void rt_stream_put_array(const uint8_t*       data,
 // Overwrites the elements of the run that the array has with consecutive bits of the stream, each
 // element of the run having `width` of them from bit `pos` on, whether it is there or not. Bits
 // past the end of the stream are zero. A 2-state element takes `must`, so an x or z bit of the
-// stream reads as 0; a 4-state one with `four_state` 2 is filled as from such a reading.
+// stream reads as 0, and `two_state` says that a 4-state one is filled as from such a reading.
 void     rt_stream_fill(uint64_t pos,
                         uint8_t* data,
                         uint64_t head,
@@ -2251,23 +2246,15 @@ void     rt_stream_fill(uint64_t pos,
                         uint64_t stride,
                         uint32_t width,
                         uint32_t z_off,
-                        uint32_t four_state);
+                        uint32_t four_state,
+                        uint32_t two_state);
 void     rt_stream_reorder(uint32_t slice, const rt_alloc_site* site);
-// What rt_stream_get reads from then on: the first `bits` bits, with the reversal of `slice`-bit
-// blocks undone unless it is 0. rt_stream_settle makes that the contents.
+// What rt_stream_fill and rt_stream_fill_string read from then on: the first `bits` bits, with the reversal of
+// `slice`-bit blocks undone unless it is 0. rt_stream_settle makes that the contents.
 void rt_stream_view(uint64_t bits, uint32_t slice);
 void rt_stream_settle(const rt_alloc_site* site);
 // Appends the top buffer to the one below it, and pops it.
 void rt_stream_join(const rt_alloc_site* site);
-void rt_stream_get(uint64_t pos, uint32_t width, uint32_t bytes, uint8_t* must, uint8_t* may, uint8_t* z);
-
-// Append `val`'s bytes to `dst`, most significant byte first: one operand of a
-// streaming concatenation whose destination is a string (LRM §11.4.14). Byte
-// handling is rt_string_from_packed's, dropped 0x00 chunk included (LRM §6.16):
-// a stream into a string converts through that same rule, so this and a
-// constant-folded `localparam string P = {>>{...}}` agree. X/Z bits read as 0
-// (the caller passes the val plane only).
-void rt_string_append_packed(rt_string* dst, const uint8_t* val, uint32_t width_bits, const rt_alloc_site* site);
 
 // Appends `n` bytes, zero ones included.
 void rt_string_append_bytes(rt_string* dst, const char* bytes, uint64_t n, const rt_alloc_site* site);

@@ -5703,6 +5703,7 @@ private:
         bool     may_grow = false; // or can hold one, in an entry or a range
         bool     entries  = false; // holds an associative array
         bool     counted  = false; // has a `with` range whose size is computed
+        bool     splits_bytes = false; // re-orders blocks that are not whole bytes
         // What building the bits as one value emits: a term per operand, element or member,
         // and those of each re-ordering (stream_reversal_terms).
         uint64_t terms = 0;
@@ -5714,9 +5715,11 @@ private:
 
     // Whether a stream of a fixed size is built with integer operations, and not in a buffer.
     // Each term is an operation on the whole value, so the code grows with their product: up to
-    // 1024 bits any stream is, and up to 8192 one of few terms.
-    static bool inline_stream(uint64_t bits, uint64_t terms) {
-        return bits != 0 && (bits <= 1024 || (bits <= 8192 && terms <= 16));
+    // 1024 bits any stream is, and above that one of few terms, up to 32768 bits if it moves
+    // whole bytes and 8192 if not, since reversing the bits of a wide value compiles slowly.
+    static bool inline_stream(uint64_t bits, uint64_t terms, bool splits_bytes) {
+        const uint64_t limit = splits_bytes ? 8192 : 32768;
+        return bits != 0 && (bits <= 1024 || (bits <= limit && terms <= 16));
     }
 
     // The terms of re-ordering `bits` bits in blocks of `slice`: bits and whole bytes are
@@ -6064,6 +6067,21 @@ private:
 
     StreamGrowth stream_growth(const slang::ast::Type& t);
 
+    // Takes `count` elements of `width` bits off a buffer, and returns the position of the first.
+    ir::Index take_stream_elements(const StreamCursor& cursor,
+                                   ir::Index           count,
+                                   uint64_t            width,
+                                   hir::Builder&       b,
+                                   ir::SourceLoc       l);
+
+    // Appends the element at `element` to the queue `queue` of type `ty`.
+    void push_stream_element(ir::Place     queue,
+                             ir::Ref       ty,
+                             ir::Place     element,
+                             ir::Ref       element_ty,
+                             hir::Builder& b,
+                             ir::SourceLoc l);
+
     ir::Index next_stream_bits(StreamSource& src, uint32_t width, ir::Ref ty, hir::Builder& b, ir::SourceLoc l);
 
     void fill_elements(ir::Place     array,
@@ -6228,6 +6246,14 @@ private:
     void store_stream_item(StreamItem& item, StreamSource& src, hir::Builder& b, ir::SourceLoc l, WriteWhen when);
 
     void store_stream_range(StreamItem&   item,
+                            ir::Place     lv,
+                            ir::Ref       ty,
+                            StreamSource& src,
+                            hir::Builder& b,
+                            ir::SourceLoc l,
+                            WriteWhen     when);
+
+    void write_stream_range(StreamItem&   item,
                             ir::Place     lv,
                             ir::Ref       ty,
                             StreamSource& src,
