@@ -391,6 +391,95 @@ fn a_random_bound_is_as_likely_as_its_solutions() {
     assert_probability(&solutions(&model), 2.0 / 13.0, |v| v[1] == 0);
 }
 
+/// A distribution on a state expression only constrains, whatever it reads.
+#[test]
+fn a_distribution_on_a_state_changes_no_shares() {
+    let model = model([1, 1, 1], |m, [x, y, s]| {
+        let same = m.equal(x, y);
+        require(m, same);
+        let items = [item(m, x, 0, 1), range(m, x, (0, 1), 1, false)];
+        let block = m.block();
+        m.dist(block, None, x, &items);
+        let weight = m.constant(width(32), 1);
+        let items = [item_of(m, s, y, weight), DistItem::Default { weight }];
+        let block = m.block();
+        m.dist(block, None, s, &items);
+    });
+    let values = [Value::Random, Value::Random, Value::Known(1)];
+    let enabled = vec![true; model.blocks()];
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    assert_probability(&weighted(&model, request), 2.0 / 3.0, |v| v[0] == 0);
+}
+
+/// However large the ratio of two weights, it is no conflict.
+#[test]
+fn a_large_ratio_of_weights_is_met() {
+    let model = model([1, 1, 1], |m, [a, v, q]| {
+        let same = m.equal(v, a);
+        require(m, same);
+        dist(m, None, a, &[(0, 1), (1, u64::from(u32::MAX))]);
+        let weight = m.constant(width(32), 1);
+        let below = m.less_equal(q, v);
+        let items = [DistItem::Matching {
+            matches: below,
+            weight,
+            bounds: (constant(m, q, 0), v),
+            each: true,
+        }];
+        let block = m.block();
+        m.dist(block, None, q, &items);
+    });
+    let p = probability(&solutions(&model), |v| v[0] == 0);
+    let expected = 1.0 / (1.0 + f64::from(u32::MAX));
+    assert!((p / expected - 1.0).abs() < 1e-6, "{p}");
+}
+
+/// Both weights can be met, but only if the range is never chosen for 0.
+#[test]
+fn a_way_that_the_weights_leave_nothing() {
+    let model = model([1], |m, [x]| {
+        let items = [
+            item(m, x, 0, 1),
+            item(m, x, 1, 1),
+            item(m, x, 1, 1),
+            range(m, x, (0, 1), 1, true),
+        ];
+        let block = m.block();
+        m.dist(block, None, x, &items);
+        dist(m, None, x, &[(0, 1), (1, 3)]);
+    });
+    assert_solutions(model, &[(&[0], 0.25), (&[1], 0.75)]);
+}
+
+/// Two distributions whose items share values, against a solution by hand: the
+/// probability of a solution is in proportion to the product, over the
+/// distributions, of the sum of one factor for each item that it matches. With
+/// `r` the factor of `0` over that of `[0:1]`, symmetry and the share 1/3 of `0`
+/// give `r / (2r + 3) = 1/3`, so `r = 3`.
+#[test]
+fn overlapping_items_of_two_distributions() {
+    let model = model([1, 1], |m, [x, y]| {
+        let either = m.or(x, y);
+        require(m, either);
+        for x in [x, y] {
+            let items = [item(m, x, 0, 1), range(m, x, (0, 1), 1, false)];
+            let block = m.block();
+            m.dist(block, None, x, &items);
+        }
+    });
+    assert_solutions(
+        model,
+        &[
+            (&[0, 1], 4.0 / 9.0),
+            (&[1, 0], 4.0 / 9.0),
+            (&[1, 1], 1.0 / 9.0),
+        ],
+    );
+}
+
 #[test]
 fn a_random_condition_and_random_weights_alone() {
     // c -> x dist {0 := 3, 1 := 1}: c == 0 has 4 solutions, c == 1 has 2.
