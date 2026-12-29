@@ -127,6 +127,14 @@ fn an_unclaimed_pending_event_is_caught() {
     execute(&tb.design, &schedule, tb.script(), LIMITS);
 }
 
+#[test]
+#[should_panic(expected = "definite cell 3 is empty")]
+fn a_false_definite_claim_is_caught() {
+    let (tb, mut schedule) = delay_and_wake(&[3, 4]);
+    schedule.graphs[0].states[3].claims.push((CellId(3), D));
+    execute(&tb.design, &schedule, tb.script(), LIMITS);
+}
+
 /// Two timelines started by delays the facts leave open share a slot. 4.6 b:
 /// the updates are performed in the order created, across timelines: p1 and
 /// q1 run in Active before p2 (Inactive, 4.4.2.3), so p2's update is last.
