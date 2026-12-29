@@ -331,11 +331,11 @@ FetchContent_Declare(
   # not have a fixed size, and its range may be empty; an untagged union contributes its
   # first member; an unpack can write an associative array's entries, but not
   # nonblocking; a source stream may be wider than an unpack takes; and a target holds
-  # no nested stream (A.10 item 52), and a target's `with` range whose constant bounds are
-  # negative or unknown is an error. Constant evaluation follows the same rules, or reports
-  # that the expression is not constant. A target's `with` operand is one write, of the
-  # selected elements if they are constant, for which a slice of an unpacked array covers
-  # all of its elements; its range is read before the writes. Not upstream.
+  # no nested stream (A.10 item 52). No `with` range is an error for its values until it is
+  # evaluated. Constant evaluation follows the same rules, or reports that the expression is
+  # not constant. A target's `with` operand is one write, of the selected elements if they
+  # are constant, for which a slice of an unpacked array covers all of its elements; its
+  # range is read before the writes. Not upstream.
   #
   # slang-stream-positions: where a stream may stand (LRM 11.4.14). It is allowed as an
   # output or inout argument, as the target of force, release, assign and deassign when

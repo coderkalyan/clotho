@@ -150,7 +150,7 @@ index a9ca51937..13fd4149b 100644
  error ConstEvalHierarchicalName "reference to '{}' by hierarchical name is not allowed in a constant expression"
  error ConstEvalFunctionIdentifiersMustBeLocal "all identifiers that are not parameters or enums must be declared locally to a constant function"
 diff --git a/source/ast/Bitstream.cpp b/source/ast/Bitstream.cpp
-index f7d93f371..d6417ff77 100644
+index f7d93f371..205ca70f4 100644
 --- a/source/ast/Bitstream.cpp
 +++ b/source/ast/Bitstream.cpp
 @@ -9,9 +9,14 @@
@@ -725,7 +725,7 @@ index f7d93f371..d6417ff77 100644
          auto nextIndex = index;
          while (++index < rightIndex)
              result.emplace_back(std::move(**iter++));
-@@ -719,131 +1025,228 @@ ConstantValue Bitstream::reOrder(ConstantValue&& value, uint64_t sliceSize, uint
+@@ -719,131 +1025,233 @@ ConstantValue Bitstream::reOrder(ConstantValue&& value, uint64_t sliceSize, uint
      return result;
  }
  
@@ -911,16 +911,25 @@ index f7d93f371..d6417ff77 100644
 -                    // temporary array result type as-is.
 -                    FixedSizeUnpackedArrayType rvalueType(
 -                        *elemType, with, elemType->getSelectableWidth() * with.width(), *withSize);
-+    if (hi < lo - 1) {
-+        context.addDiag(diag::ConstEvalStreamWithRange, withExpr.sourceRange) << arrayType;
-+        return std::nullopt;
-+    }
++    // A range against the direction of its array selects nothing, and one of negative width
++    // is an error.
++    if (hi < lo - 1 && kind == RangeSelectionKind::Simple)
++        return WithRange{0, 0};
  
 -                    rvalue = unpackBitstream(rvalueType, iter, iterEnd, bitOffset, dynamicSize);
 -                }
 -            }
 -            else {
 -                rvalue = unpackBitstream(arrayType, iter, iterEnd, bitOffset, dynamicSize);
+-            }
++    if (hi < lo - 1) {
++        context.addDiag(diag::ConstEvalStreamWithRange, withExpr.sourceRange) << arrayType;
++        return std::nullopt;
++    }
+ 
+-            if (dryRun) {
+-                dryRun->emplace_back(std::move(rvalue));
+-                continue;
 -            }
 +    WithRange result{lo, uint64_t(hi - lo + 1)};
 +    if (fixed) {
@@ -932,10 +941,9 @@ index f7d93f371..d6417ff77 100644
 +                << (descending ? hi : lo) << (descending ? lo : hi) << arrayType;
 +        }
  
--            if (dryRun) {
--                dryRun->emplace_back(std::move(rvalue));
--                continue;
--            }
+-            LValue lvalue = operand.evalLValue(context);
+-            if (!lvalue)
+-                return false;
 +        const int64_t bound = bounds.left;
 +        result.first = descending ? bound - hi : lo - bound;
 +    }
@@ -943,12 +951,6 @@ index f7d93f371..d6417ff77 100644
 +        context.addDiag(diag::ConstEvalStreamWithRange, withExpr.sourceRange) << arrayType;
 +        return std::nullopt;
 +    }
- 
--            LValue lvalue = operand.evalLValue(context);
--            if (!lvalue)
--                return false;
-+    return result;
-+}
  
 -            if (stream.withExpr) {
 -                if (with.left != with.right && arrayType.isQueue() && !rvalue.isQueue())
@@ -967,6 +969,14 @@ index f7d93f371..d6417ff77 100644
 -                        lvalue.store(newValue);
 -                    }
 -                }
++    return result;
++}
+ 
+-                if (with.left == with.right)
+-                    lvalue.addIndex(with.left, elemType->getDefaultValue());
+-                else
+-                    lvalue.addArraySlice(with, elemType->getDefaultValue());
+-            }
 +/// Writes @a elements to the array that @a lvalue refers to, starting at offset @a first. A
 +/// queue or dynamic array is first grown to hold them.
 +static void storeElements(LValue& lvalue, ConstantValue&& array, size_t first,
@@ -985,12 +995,7 @@ index f7d93f371..d6417ff77 100644
 +        ConstantValue::Elements result(old.begin(), old.end());
 +        if (result.size() < end)
 +            result.resize(end, defaultValue);
- 
--                if (with.left == with.right)
--                    lvalue.addIndex(with.left, elemType->getDefaultValue());
--                else
--                    lvalue.addArraySlice(with, elemType->getDefaultValue());
--            }
++
 +        std::ranges::move(elements, result.begin() + ptrdiff_t(first));
 +        array = std::move(result);
 +    }
@@ -1058,7 +1063,7 @@ index f7d93f371..d6417ff77 100644
  }
  
  ConstantValue Bitstream::evaluateTarget(const StreamingConcatenationExpression& lhs,
-@@ -852,44 +1255,118 @@ ConstantValue Bitstream::evaluateTarget(const StreamingConcatenationExpression&
+@@ -852,44 +1260,118 @@ ConstantValue Bitstream::evaluateTarget(const StreamingConcatenationExpression&
      if (!rvalue)
          return nullptr;
  
@@ -1206,7 +1211,7 @@ index f7d93f371..d6417ff77 100644
  
      SmallVector<ConstantValue*> packed;
      packBitstream(rvalue, packed);
-@@ -897,65 +1374,123 @@ ConstantValue Bitstream::evaluateTarget(const StreamingConcatenationExpression&
+@@ -897,65 +1379,123 @@ ConstantValue Bitstream::evaluateTarget(const StreamingConcatenationExpression&
      uint64_t bitOffset = 0;
      auto iter = std::cbegin(packed);
      auto iterEnd = std::cend(packed);
@@ -1428,7 +1433,7 @@ index c2c011211..0efdd8afa 100644
          else {
              type = &elem.type->getCanonicalType();
 diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
-index 563010bc1..7c0f364ba 100644
+index 563010bc1..274ed907b 100644
 --- a/source/ast/expressions/OperatorExpressions.cpp
 +++ b/source/ast/expressions/OperatorExpressions.cpp
 @@ -2342,6 +2342,13 @@ Expression& StreamingConcatenationExpression::fromSyntax(
@@ -1454,31 +1459,22 @@ index 563010bc1..7c0f364ba 100644
                  context.addDiag(diag::BadStreamWithType, arg.sourceRange);
                  return badResult();
              }
-@@ -2363,25 +2370,37 @@ Expression& StreamingConcatenationExpression::fromSyntax(
-             // If they are constant, we've already done bounds checking and
-             // max size checking on them.
+@@ -2359,29 +2366,25 @@ Expression& StreamingConcatenationExpression::fromSyntax(
+             if (withExpr->bad())
+                 return badResult();
+ 
+-            // Try to get the bounds of the selection, if they are constant.
+-            // If they are constant, we've already done bounds checking and
+-            // max size checking on them.
++            // Try to get the number of elements selected, if the bounds are constant. Bounds
++            // that are wrong are an error only when the range is evaluated.
              EvalContext evalCtx(context);
 -            auto range = withExpr->evalSelector(evalCtx, /* enforceBounds */ false);
 -            if (range)
 -                constantWithWidth = range->width();
 +            if (auto range = Bitstream::evalWithRange(*withExpr, nullptr, evalCtx)) {
-+                if (range->count > Type::MaxBitWidth) {
-+                    context.addDiag(diag::ObjectTooLarge, withExpr->sourceRange);
-+                    return badResult();
-+                }
-+                constantWithWidth = bitwidth_t(range->count);
-+            }
-+            else if (isDestination) {
-+                // Constant bounds that no array can be written with, which are negative or
-+                // unknown, are an error here rather than when the statement runs.
-+                for (auto& diag : evalCtx.getAllDiagnostics()) {
-+                    if (diag.code == diag::ConstEvalStreamWithRange ||
-+                        diag.code == diag::IndexValueInvalid) {
-+                        context.addDiag(diag::ConstEvalStreamWithRange, withExpr->sourceRange)
-+                            << *argType;
-+                        return badResult();
-+                    }
-+                }
++                if (range->count <= Type::MaxBitWidth)
++                    constantWithWidth = bitwidth_t(range->count);
 +            }
          }
  
@@ -1504,7 +1500,7 @@ index 563010bc1..7c0f364ba 100644
              if (!Bitstream::checkClassAccess(*argType, context, arg.sourceRange))
                  return badResult();
          }
-@@ -2392,8 +2411,8 @@ Expression& StreamingConcatenationExpression::fromSyntax(
+@@ -2392,8 +2395,8 @@ Expression& StreamingConcatenationExpression::fromSyntax(
          }
          else if (withExpr) {
              if (constantWithWidth) {
@@ -1515,7 +1511,7 @@ index 563010bc1..7c0f364ba 100644
                  if (!rangeBits || rangeBits > Type::MaxBitWidth) {
                      context.addDiag(diag::ObjectTooLarge, withExpr->sourceRange);
                      return badResult();
-@@ -2403,7 +2422,7 @@ Expression& StreamingConcatenationExpression::fromSyntax(
+@@ -2403,7 +2406,7 @@ Expression& StreamingConcatenationExpression::fromSyntax(
              }
          }
          else {
@@ -1524,7 +1520,7 @@ index 563010bc1..7c0f364ba 100644
          }
  
          bitstreamWidth += argWidth;
-@@ -2449,21 +2468,47 @@ ConstantValue StreamingConcatenationExpression::evalImpl(EvalContext& context) c
+@@ -2449,21 +2452,55 @@ ConstantValue StreamingConcatenationExpression::evalImpl(EvalContext& context) c
      std::vector<ConstantValue> values;
      values.reserve(streams().size());
      for (auto& stream : streams()) {
@@ -1546,6 +1542,14 @@ index 563010bc1..7c0f364ba 100644
 -            cv = Bitstream::resizeToRange(
 -                std::move(cv), *range,
 -                stream.operand->type->getArrayElementType()->getDefaultValue());
++            // All of a range on a fixed-size array must be in its bounds (11.4.14.4).
++            if (operand.type->hasFixedRange() && range->count &&
++                (range->first < 0 || uint64_t(range->first) + range->count > cv.size())) {
++                context.addDiag(diag::ConstEvalStreamWithRange, stream.withExpr->sourceRange)
++                    << *operand.type;
++                return nullptr;
++            }
++
 +            auto& elemType = *operand.type->getArrayElementType();
 +            auto width = checkedMulU64(range->count, Bitstream::streamWidth(elemType));
 +            if (range->count > Type::MaxBitWidth || !width || *width > Type::MaxBitWidth) {
@@ -1553,8 +1557,8 @@ index 563010bc1..7c0f364ba 100644
 +                return nullptr;
 +            }
 +
-+            // The array is streamed as a slice of it: an element outside the array has the
-+            // value of a nonexistent entry.
++            // The array is streamed as a slice of it: an element past the end of a queue or
++            // dynamic array has the value of a nonexistent entry.
 +            const auto defaultValue = elemType.getDefaultValue();
 +            ConstantValue::Elements selected;
 +            selected.reserve(size_t(range->count));
@@ -1580,7 +1584,7 @@ index 563010bc1..7c0f364ba 100644
          }
  
          values.emplace_back(std::move(cv));
-@@ -2506,11 +2551,13 @@ bool StreamingConcatenationExpression::isFixedSize() const {
+@@ -2506,11 +2543,13 @@ bool StreamingConcatenationExpression::isFixedSize() const {
                  return false;
          }
          else if (stream.withExpr) {
@@ -1597,7 +1601,7 @@ index 563010bc1..7c0f364ba 100644
          }
      }
 diff --git a/source/ast/expressions/SelectExpressions.cpp b/source/ast/expressions/SelectExpressions.cpp
-index 1376ae521..fb147ca76 100644
+index 1376ae521..571ceb717 100644
 --- a/source/ast/expressions/SelectExpressions.cpp
 +++ b/source/ast/expressions/SelectExpressions.cpp
 @@ -137,9 +137,9 @@ Expression& ElementSelectExpression::fromSyntax(Compilation& compilation, Expres
@@ -1612,38 +1616,59 @@ index 1376ae521..fb147ca76 100644
  
      // If this is an associative array with a specific index target, we need to bind
      // as an rvalue to get the right conversion applied.
-@@ -412,6 +412,30 @@ static bool checkRangeOverflow(ConstantRange range, TContext& context, SourceRan
+@@ -412,6 +412,51 @@ static bool checkRangeOverflow(ConstantRange range, TContext& context, SourceRan
      return false;
  }
  
-+/// Checks whether the constant bounds of a `with` range select nothing: an indexed range
-+/// of width zero, or `[a:b]` with b one element before a in the direction of the array.
-+static bool isEmptyWithRange(const ASTContext& context, const Type& arrayType,
-+                             RangeSelectionKind kind, const Expression& left,
-+                             const Expression& right) {
++/// Checks whether the constant bounds of a `with` range form no slice: they are unknown, they
++/// run against the direction of the array, or an indexed range has no positive width. Such a
++/// range is legal and has no fixed-size array type; what it selects, or that it is an error, is
++/// for its evaluation to say ([11.4.14.4]).
++static bool isIrregularWithRange(const ASTContext& context, const Type& arrayType,
++                                 RangeSelectionKind kind, const Expression& left,
++                                 const Expression& right) {
++    bool unknown = false;
 +    auto evalBound = [&](const Expression& expr) -> std::optional<int32_t> {
 +        ConstantValue cv = context.tryEval(expr);
 +        if (!cv.isInteger())
 +            return std::nullopt;
-+        return cv.integer().as<int32_t>();
++
++        auto result = cv.integer().as<int32_t>();
++        unknown |= !result;
++        return result;
 +    };
 +
++    auto l = evalBound(left);
 +    auto r = evalBound(right);
++    if (unknown)
++        return true;
++
 +    if (!r)
 +        return false;
 +
-+    if (kind != RangeSelectionKind::Simple)
-+        return *r == 0;
-+
-+    auto l = evalBound(left);
 +    const bool descending = arrayType.hasFixedRange() && arrayType.getFixedRange().isDescending();
-+    return l && int64_t(*r) == int64_t(*l) + (descending ? 1 : -1);
++    if (kind != RangeSelectionKind::Simple) {
++        if (*r <= 0 || uint64_t(*r) > Type::MaxBitWidth)
++            return true;
++
++        return l && !ConstantRange::getIndexedRange(*l, *r, descending,
++                                                    kind == RangeSelectionKind::IndexedUp);
++    }
++
++    if (!l)
++        return false;
++
++    const int64_t beyond = descending ? int64_t(*l) - *r : int64_t(*r) - *l;
++    if (beyond >= 0)
++        return uint64_t(beyond) >= Type::MaxBitWidth;
++
++    return true;
 +}
 +
  Expression& RangeSelectExpression::fromSyntax(Compilation& comp, Expression& value,
                                                const RangeSelectSyntax& syntax,
                                                SourceRange fullRange, const ASTContext& context) {
-@@ -445,9 +469,9 @@ Expression& RangeSelectExpression::fromSyntax(Compilation& comp, Expression& val
+@@ -445,9 +490,9 @@ Expression& RangeSelectExpression::fromSyntax(Compilation& comp, Expression& val
          extraFlags = ASTFlags::AllowUnboundedLiteral | ASTFlags::AllowUnboundedLiteralArithmetic;
  
      // The selector expressions are never lvalues, even if we are otherwise
@@ -1655,21 +1680,19 @@ index 1376ae521..fb147ca76 100644
  
      auto& left = bind(*syntax.left, selectorCtx, extraFlags);
      auto& right = bind(*syntax.right, selectorCtx, extraFlags);
-@@ -492,6 +516,13 @@ Expression& RangeSelectExpression::fromSyntax(Compilation& comp, Expression& val
+@@ -492,6 +537,11 @@ Expression& RangeSelectExpression::fromSyntax(Compilation& comp, Expression& val
              result->type = comp.emplace<QueueType>(elementType, 0u);
              return *result;
          }
 +
-+        // A range of no elements is legal ([11.4.14.4]), and there is no fixed-size array
-+        // type to give it.
-+        if (isEmptyWithRange(context, valueType, selectionKind, left, right)) {
++        if (isIrregularWithRange(context, valueType, selectionKind, left, right)) {
 +            result->type = comp.emplace<QueueType>(elementType, 0u);
 +            return *result;
 +        }
      }
  
      std::optional<int32_t> rv = context.evalInteger(right);
-@@ -674,7 +705,10 @@ Expression& RangeSelectExpression::fromConstant(const TypeProvider& typeProvider
+@@ -674,7 +724,10 @@ Expression& RangeSelectExpression::fromConstant(const TypeProvider& typeProvider
  }
  
  bool RangeSelectExpression::isConstantSelect(EvalContext& context) const {
@@ -1777,7 +1800,7 @@ index 849a9f74d..0e45f0ab0 100644
 +    CHECK(diags[1].code == diag::MultipleContAssigns);
 +}
 diff --git a/tests/unittests/ast/EvalTests.cpp b/tests/unittests/ast/EvalTests.cpp
-index fd96022cc..05c1b242e 100644
+index fd96022cc..e7de38945 100644
 --- a/tests/unittests/ast/EvalTests.cpp
 +++ b/tests/unittests/ast/EvalTests.cpp
 @@ -2046,7 +2046,7 @@ localparam logic[7:0] value6 = {<<4{ {<<2{value5}} }};
@@ -1881,7 +1904,7 @@ index fd96022cc..05c1b242e 100644
      CHECK(cv2.elements()[3].integer() == 'B');
      CHECK(cv2.elements()[4].integer() == 'D');
      CHECK(cv2.elements()[5].integer() == 'C');
-@@ -2744,3 +2744,43 @@ TEST_CASE("Eval scalar bit select") {
+@@ -2744,3 +2744,76 @@ TEST_CASE("Eval scalar bit select") {
      CHECK(diags[1].code == diag::CannotIndexScalar);
      CHECK(diags[2].code == diag::CannotIndexScalar);
  }
@@ -1904,15 +1927,18 @@ index fd96022cc..05c1b242e 100644
 +    NO_SESSION_ERRORS;
 +}
 +
-+TEST_CASE("Constant bounds of a `with` range that an unpack cannot write") {
++TEST_CASE("A `with` range is not judged by its values until it is evaluated") {
 +    auto tree = SyntaxTree::fromText(R"(
 +module m;
-+    localparam int M = -1;
-+    byte d[], q[$];
++    parameter int N = 0;
++    byte d[], q[$], f[0:4], g[4:0], v[$];
 +    initial begin
-+        {>>{d with [M +: 2]}} = 16'h1122;
-+        {>>{q with [M]}} = 8'h11;
-+        {>>{q with [1'bx +: 2]}} = 16'h1122;
++        if (N > 0) begin
++            v = {>>{q with [N-1], d with [0 +: N-1], d with [3:1]}};
++            v = {>>{f with [3:1], g with [1:3], f with [0:-1], f with [1'bx +: 2]}};
++            {>>{d with [N-1 +: 2]}} = 16'h1122;
++            {>>{q with [3:1], f with [0 +: N-1], g with [1'bx]}} = 16'h1122;
++        end
 +    end
 +endmodule
 +)");
@@ -1920,13 +1946,43 @@ index fd96022cc..05c1b242e 100644
 +    Compilation compilation;
 +    compilation.addSyntaxTree(tree);
 +
-+    auto& diags = compilation.getAllDiagnostics();
-+    REQUIRE(diags.size() == 3);
-+    for (auto& diag : diags)
-+        CHECK(diag.code == diag::ConstEvalStreamWithRange);
++    for (auto& diag : compilation.getAllDiagnostics())
++        CHECK(!diag.isError());
++}
++
++TEST_CASE("A `with` range of a source in a constant function") {
++    ScriptSession session;
++    session.eval(R"(
++typedef byte bytes_t[$];
++function automatic bytes_t take(integer lo, integer hi);
++    byte q[$] = '{1, 2, 3};
++    return {>>{q with [lo:hi]}};
++endfunction
++function automatic bytes_t count(int n);
++    byte d[] = '{1, 2, 3};
++    return {>>{d with [1 +: n]}};
++endfunction
++function automatic bytes_t fixedArray(int lo, int hi);
++    byte g[4:0] = '{1, 2, 3, 4, 5};
++    return {>>{g with [lo:hi]}};
++endfunction
++)");
++
++    auto size = [&](const char* expr) { return session.eval(expr).queue()->size(); };
++    CHECK(size("take(2, 0)") == 0);
++    CHECK(size("take(0, -1)") == 0);
++    CHECK(size("take(1, 4)") == 4);
++    CHECK(size("count(0)") == 0);
++    CHECK(size("fixedArray(3, 1)") == 3);
++    CHECK(size("fixedArray(1, 3)") == 0);
++    NO_SESSION_ERRORS;
++
++    for (auto expr : {"take(-1, 1)", "take('x, 1)", "count(-1)", "fixedArray(5, 1)"})
++        CHECK(session.eval(expr).bad());
++    CHECK(session.getDiagnostics().size() > 0);
 +}
 diff --git a/tests/unittests/ast/ExpressionTests.cpp b/tests/unittests/ast/ExpressionTests.cpp
-index 6bad1bfd3..d0aff7de5 100644
+index 6bad1bfd3..cc2bf0779 100644
 --- a/tests/unittests/ast/ExpressionTests.cpp
 +++ b/tests/unittests/ast/ExpressionTests.cpp
 @@ -1655,7 +1655,7 @@ TEST_CASE("Streaming operators") {
@@ -1966,20 +2022,23 @@ index 6bad1bfd3..d0aff7de5 100644
          "struct{bit a[];int b;}a;struct {byte a[];bit b;}b;assign{<<{a}}={>>{b}};",
          "struct{bit a[];int b;}a;int b;assign {>>{a}} = {<<{b}};",
          "localparam int p = {<<{6}}; enum {a={>>{2}},b={<<{p}}, c} t;",
-@@ -1771,9 +1763,9 @@ TEST_CASE("Stream expression with") {
+@@ -1767,13 +1759,11 @@ TEST_CASE("Stream expression with") {
+         {"byte b[4]; int a = {<<3{b with[0.5]}};", diag::ExprMustBeIntegral},
+         {"byte b[4] = '{default:0}; int a = {<<3{b with[{65{1'b1}}]}};", diag::IndexOOB},
+         {"byte b[4] = '{default:0}; int a = {<<3{b with[4]}};", diag::IndexOOB},
+-        {"byte b[4]; int a = {<<3{b with[2-:-1]}};", diag::ValueMustBePositive},
          {"byte b[4] = '{default:0}; logic [39:0] a = {<<3{b with[2+:5]}};", diag::RangeOOB},
          {"byte b[3:0] = '{default:0}; int a = {<<3{b with[2+:3]}};", diag::RangeOOB},
          {"byte b[0:3] = '{default:0}; int a = {<<3{b with[2:5]}};", diag::RangeOOB},
 -        {"byte b[]; int a = {<<3{b with[3:2]}};", diag::RangeSelectReversed},
 -        {"byte b[], c[4]; always {>>{b, {<<3{c with[b[0]:b[1]]}}}} = 9;", diag::BadStreamWithOrder},
 -        {"int a[],b[],c[];bit d;always {>>{b}}={<<{a with [2+:3],c,d}};", diag::BadStreamSize},
-+        {"byte b[]; int a = {<<3{b with[3:1]}};", diag::RangeSelectReversed},
 +        {"byte b[], c[4]; always {>>{b, {<<3{c with[b[0]:b[1]]}}}} = 9;",
 +         diag::BadStreamNestedTarget},
      };
  
      for (const auto& test : illegal) {
-@@ -1782,6 +1774,9 @@ TEST_CASE("Stream expression with") {
+@@ -1782,6 +1772,9 @@ TEST_CASE("Stream expression with") {
      }
  
      std::string legal[] = {
@@ -1989,7 +2048,7 @@ index 6bad1bfd3..d0aff7de5 100644
          R"(
  int i_header, i_len,  i_crc, o_header, o_len, o_crc;
  byte i_data[], o_data[];
-@@ -1809,7 +1804,7 @@ endfunction
+@@ -1809,7 +1802,7 @@ endfunction
  localparam ft b = foo(24'h123456,
  )";
  
@@ -1998,7 +2057,7 @@ index 6bad1bfd3..d0aff7de5 100644
      CHECK(testBitstream(foo + "3);") == 0);
      CHECK(testBitstream(foo + "4);", diag::BadStreamSize) == 1);
  
-@@ -3161,18 +3156,15 @@ endmodule
+@@ -3161,18 +3154,15 @@ endmodule
      compilation.addSyntaxTree(tree);
  
      auto& diags = compilation.getAllDiagnostics();
