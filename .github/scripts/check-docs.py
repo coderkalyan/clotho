@@ -47,6 +47,7 @@ SEVERITIES = ("error", "warning")
 # ErrorReason in src/Diagnostic.h.
 REASONS = ("illegal", "unsupported", "disabled-by-default", "internal", "invocation")
 ORIGINS = ("clotho", "slang")
+STATUSES = ("active", "retired")
 KINDS = ("unspecified", "ambiguity", "contradiction", "deviation")
 SIMULATORS = ("icarus", "verilator")
 RESULTS = ("agrees", "differs", "unsupported")
@@ -91,6 +92,18 @@ def check_error(slug, meta, root):
     if meta.get("origin") not in ORIGINS:
         yield f"origin: expected one of {', '.join(ORIGINS)}"
 
+    status = meta.get("status", "active")
+    if status not in STATUSES:
+        yield f"status: expected one of {', '.join(STATUSES)}"
+    if status == "retired":
+        if not is_text(meta.get("status_note")):
+            yield "status_note: a retired code needs one"
+        for key in ("code", "tests"):
+            if key in meta:
+                yield f"{key}: a retired code is not in the source"
+    elif "status_note" in meta:
+        yield "status_note: only a retired code has one"
+
     if "clauses" in meta:
         yield from check_clauses(meta["clauses"])
 
@@ -123,7 +136,18 @@ def check_lrm(slug, meta, root):
 
 COLLECTIONS = {
     "errors": (
-        {"title", "summary", "severity", "reason", "origin", "clauses", "code", "tests"},
+        {
+            "title",
+            "summary",
+            "severity",
+            "reason",
+            "origin",
+            "status",
+            "status_note",
+            "clauses",
+            "code",
+            "tests",
+        },
         check_error,
     ),
     "lrm": (
@@ -186,16 +210,26 @@ def check_entry(path, keys, check, root):
 
 
 def check_codes(root):
-    """Every code the source reports has a page. A page may outlive its code, which
-    keeps a retired number from being used again."""
+    """Every code the source reports has a page, and the page of any other code says that
+    it is retired, which keeps its number from being used again."""
+    retired = {}
+    for page in sorted((root / "docs" / "errors").glob("[EW]*.md")):
+        retired[page.stem] = "\nstatus: retired\n" in page.read_text(encoding="utf-8")
+    used = set()
     for path in sorted((root / "src").rglob("*")):
         if path.suffix not in (".cpp", ".h"):
             continue
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             for series, digits in CODE_USE.findall(COMMENT.sub("", line)):
                 code = f"{series}{int(digits):04}"
-                if not (root / "docs" / "errors" / f"{code}.md").is_file():
+                used.add(code)
+                if code not in retired:
                     yield f"{path.relative_to(root)}:{number}: no docs/errors/{code}.md"
+                elif retired[code]:
+                    yield f"{path.relative_to(root)}:{number}: {code} is retired"
+    for code, gone in retired.items():
+        if not gone and code not in used:
+            yield f"docs/errors/{code}.md: no source reports this code, so its status is retired"
 
 
 def stated_reasons(source):
