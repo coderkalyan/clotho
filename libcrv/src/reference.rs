@@ -394,7 +394,7 @@ impl Table {
                             let count = (last.wrapping_sub(first) & mask) as f64 + 1.0;
                             (weight, if each { count } else { 1.0 })
                         }
-                        DistItem::Default { weight } => (weight, 1.0),
+                        DistItem::Default { weight, .. } => (weight, 1.0),
                     };
                     own.inputs.push(value(weight));
                     let weight = value(weight) as f64 * size;

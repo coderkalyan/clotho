@@ -50,8 +50,8 @@ constexpr DistItem matching(Expr matches, Expr weight, Expr low, Expr high) {
 constexpr DistItem each_of(Expr matches, Expr weight, Expr low, Expr high) {
   return {CRV_DIST_KIND_EACH_OF, matches, weight, low, high};
 }
-constexpr DistItem default_item(Expr weight) {
-  return {CRV_DIST_KIND_DEFAULT, {}, weight, {}, {}};
+constexpr DistItem default_item(Expr within, Expr weight) {
+  return {CRV_DIST_KIND_DEFAULT, within, weight, {}, {}};
 }
 
 // What a call says about one variable.

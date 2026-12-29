@@ -19,7 +19,7 @@ use crate::set::Range;
 use crate::width::Width;
 
 /// The number of the format, which changes whenever the meaning of the bytes does.
-const FORMAT: u32 = 3;
+const FORMAT: u32 = 4;
 /// The flag of a soft constraint in the byte that says what kind one is.
 const SOFT: u8 = 4;
 
@@ -139,9 +139,10 @@ impl Model {
                             put_expr(&mut out, expr);
                         }
                     }
-                    DistItem::Default { weight } => {
+                    DistItem::Default { weight, within } => {
                         out.push(0);
                         put_expr(&mut out, weight);
+                        put_expr(&mut out, within);
                     }
                 }
             }
@@ -284,8 +285,10 @@ impl Reader<'_> {
     fn item(&mut self, builder: &ModelBuilder) -> DistItem {
         let kind = self.u8();
         if kind == 0 {
-            let weight = self.operand(builder);
-            return DistItem::Default { weight };
+            return DistItem::Default {
+                weight: self.operand(builder),
+                within: self.operand(builder),
+            };
         }
         require(kind <= 2);
         DistItem::Matching {
