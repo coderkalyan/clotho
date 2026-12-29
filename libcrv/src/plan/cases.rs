@@ -68,19 +68,29 @@ impl Plan {
         narrowed: &Narrowed,
         group: &Group,
     ) -> Option<Plan> {
-        let walk = Walk {
+        let mut walk = Walk {
             model,
             narrowed,
             group,
             selector: 0,
             work: Cell::new(WORK),
         };
-        let candidates = walk.candidates();
-        if candidates.is_empty() {
+        // What the conditions on each candidate restrict, before anything is set up
+        // for a plan: in most groups that is nothing.
+        let mut read = Vec::new();
+        for selector in walk.candidates() {
+            walk.selector = selector;
+            walk.work.set(WORK);
+            let records = walk.records();
+            if !records.is_empty() {
+                read.push((selector, records, WORK - walk.work.get()));
+            }
+        }
+        if read.is_empty() {
             return Some(plan);
         }
         let mut builder = Builder::new(model, narrowed, group)?;
-        let Some(cases) = Cases::best(walk, &candidates, &builder.choices()) else {
+        let Some(cases) = Cases::best(walk, read, &builder.choices()) else {
             return Some(plan);
         };
         builder.cases(Rc::new(cases?));
@@ -90,18 +100,24 @@ impl Plan {
 }
 
 impl Cases {
-    /// The step of the selector among the `candidates` whose relaxation is the
+    /// Of the steps of the selectors in `read`, the one whose relaxation is the
     /// smallest part of all combinations of `choices`, the values of each variable
     /// of the group. `None`: no step leaves a combination out. `Some(None)`: there
     /// is no solution.
-    fn best(mut walk: Walk, candidates: &[usize], choices: &[Parts]) -> Option<Option<Cases>> {
+    fn best(
+        mut walk: Walk,
+        read: Vec<(usize, Vec<Record>, u64)>,
+        choices: &[Parts],
+    ) -> Option<Option<Cases>> {
         let mut best = None;
         let mut ratio = (Weight::ONE, Weight::ONE);
-        for &selector in candidates {
+        for (selector, records, read) in read {
             walk.selector = selector;
-            let Some((cases, slots)) = Cases::cut(&walk, choices) else {
+            walk.work.set(WORK);
+            let Some((mut cases, slots)) = Cases::cut(&walk, &records, choices) else {
                 continue;
             };
+            cases.cost += read;
             if cases.total == Weight::default() {
                 return Some(None);
             }
@@ -115,17 +131,10 @@ impl Cases {
         best
     }
 
-    /// The step with the selector of `walk`, and the positions of its variables in
-    /// the group. `None`: no condition restricts a variable, or cutting takes more
-    /// than [`WORK`].
-    fn cut(walk: &Walk, choices: &[Parts]) -> Option<(Cases, Vec<usize>)> {
+    /// The step with the selector of `walk` and its `records`, and the positions of
+    /// its variables in the group. `None`: cutting takes more work than is left.
+    fn cut(walk: &Walk, records: &[Record], choices: &[Parts]) -> Option<(Cases, Vec<usize>)> {
         let selector = walk.selector;
-        walk.work.set(WORK);
-        let records = walk.records();
-        if records.is_empty() {
-            return None;
-        }
-        let read = WORK - walk.work.replace(WORK);
         let mut slots: Vec<usize> = records.iter().map(|record| record.slot).collect();
         slots.push(selector);
         slots.sort_unstable();
@@ -203,7 +212,7 @@ impl Cases {
             sets,
             branches,
             total,
-            cost: read + WORK - walk.work.get(),
+            cost: WORK - walk.work.get(),
         };
         Some((cases, slots))
     }
