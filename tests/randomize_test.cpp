@@ -2013,6 +2013,18 @@ TEST_CASE("a name of the caller's that reaches a variable of the call stops the 
                 "i",
                 "x == a[r];",
                 "'r' is a rand variable of the object randomized");
+    // An element of a queue that wraps in its buffer, and one of an object among many.
+    through_ref("rand int q[$]; rand int x; function new; q = '{1, 2, 3, 4}; void'(q.pop_front()); "
+                "q.push_back(5); endfunction",
+                "int r",
+                "q[3]",
+                "x == r;",
+                "'r' refers to an element of a rand dynamic array");
+    through_ref("rand int x; rand Inner e[4]; function new; foreach (e[i]) e[i] = new; endfunction",
+                "int r",
+                "c.e[2].v",
+                "x == r;",
+                "'r' is a rand variable of another object that this call randomizes");
     // An array read whole.
     through_ref("rand int x; rand bit [3:0] a[2];",
                 "bit [3:0] r[2]",

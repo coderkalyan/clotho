@@ -2366,24 +2366,36 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                     const ir::Index on    = is_nonzero(active(p, random));
                     const RandShape shape = rand_shape(p.sym->getType());
                     const ir::Place at    = rand_places(p, rd, *block, class_ref, b, l).value;
-                    const auto      offer = [&](ir::Place place, ir::Index element, bool dynamic) {
-                        const uint64_t                   how   = p.cyclic ? 2 : dynamic || !p.fields ? 3 : 1;
+                    const uint64_t  how   = p.cyclic ? 2 : shape.dynamic() || !p.fields ? 3 : 1;
+                    const auto      offer = [&](ir::Place place, ir::Index first) {
                         const ir::Index                  state = b.select(on, word(how), word(0), l);
-                        const std::array<ir::Operand, 6> args{ session(), place, self, key(p), element, state };
+                        const std::array<ir::Operand, 6> args{ session(), place, self, key(p), first, state };
                         b.rand_ctl(ir::RandOp::AliasOffer, args, l);
                     };
-                    for_each_rand_element(
-                      at,
-                      p.sym->getType(),
-                      [&](ir::Place elem, ir::Index element, const slang::ast::Type&) {
-                          offer(elem, element, shape.dynamic());
-                      },
-                      b,
-                      l);
-                    // The array itself, whose size is random.
-                    if (shape.dynamic()) {
-                        offer(at, word(0), true);
+                    if (shape.dims.size() < 2) {
+                        offer(at, word(0));
+                        continue;
                     }
+                    // Of several dimensions, each innermost row, in the order that numbers the elements.
+                    const TempCell first = make_temp_cell(u64, "rand_row");
+                    b.assign(first.lv(b, l), word(0), l);
+                    const std::function<void(ir::Place, size_t)> rows = [&](ir::Place outer, size_t dim) {
+                        if (dim + 1 == shape.dims.size()) {
+                            const ir::Index from = b.load(first.lv(b, l), l);
+                            offer(outer, from);
+                            const ir::Index width = word(shape.dims[dim].range->width());
+                            b.assign(first.lv(b, l), b.binary(hir::Inst::Tag::Add, from, width, l), l);
+                            return;
+                        }
+                        emit_elem_loop(
+                          outer,
+                          lower_type(*shape.dims[dim].array),
+                          b,
+                          l,
+                          [&](ir::Place row, ir::Index) { rows(row, dim + 1); },
+                          ElemWalk::Lowest);
+                    };
+                    rows(at, 0);
                 }
             }
             one_result();
@@ -3259,9 +3271,12 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
             .find =
               [&](ir::Place place) {
                   const std::array<ir::Operand, 2> ask{ session, place };
-                  b.rand_ctl(ir::RandOp::AliasAsk, ask, l);
-                  const std::array<ir::Operand, 1> over{ session };
-                  b.call(rand_alias(class_ref), over, l);
+                  const ir::Index                  wanted = b.rand_query(ir::RandOp::AliasAsk, ask, u64, l);
+                  // The objects offer their variables once for all the reads that follow.
+                  when(b.binary(hir::Inst::Tag::Ne, wanted, word(0), l), [&] {
+                      const std::array<ir::Operand, 1> over{ session };
+                      b.call(rand_alias(class_ref), over, l);
+                  });
               },
         };
         // The block sees the variables of the handle's class; an interface class has none.

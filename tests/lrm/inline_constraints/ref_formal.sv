@@ -67,6 +67,45 @@ module t;
     ret = c.randomize() with { int'(y) == r; };
   endfunction
 
+  typedef bit [7:0] u8;
+
+  // Arrays whose elements are not stored in the order of their indexes, and containers.
+  class D;
+    rand bit [7:0] down[3:0];
+    rand bit [7:0] m[1:0][0:2];
+    rand bit [7:0] y;
+    rand bit [7:0] data[];
+  endclass
+
+  function automatic void pin(D c, ref bit [7:0] r);
+    ret = c.randomize() with { r == 201; y == r; };
+  endfunction
+
+  // A caller's array by `ref`, and its size, in a loop of a call that chooses a size.
+  function automatic void copy(D c, ref bit [7:0] d[]);
+    ret = c.randomize() with { data.size() == d.size(); foreach (data[i]) data[i] == d[i] + u8'(d.size()); };
+  endfunction
+
+  function automatic void from_queue(D c, ref bit [7:0] d[$]);
+    ret = c.randomize() with { data.size() == d.size(); foreach (data[i]) data[i] == d[i]; };
+  endfunction
+
+  // A `ref` that only an index and a guard read.
+  bit [7:0] bytes4[4] = '{10, 11, 12, 13};
+  function automatic void at_index(D c, ref int k);
+    ret = c.randomize() with { data.size() == 4; foreach (data[i]) (i == k) -> data[i] == bytes4[k]; };
+  endfunction
+
+  function automatic void limit(D c, ref bit [7:0] max);
+    ret = c.randomize() with { data.size() == 40; foreach (data[i]) data[i] <= max; };
+  endfunction
+
+  function automatic bit copied(D c, bit [7:0] d[], bit [7:0] added);
+    if (c.data.size() != d.size()) return 0;
+    foreach (d[i]) if (c.data[i] != d[i] + added) return 0;
+    return 1;
+  endfunction
+
   initial begin
     C o, q;
     Outer m;
@@ -127,5 +166,46 @@ module t;
     n = 6;
     wider(o, n);
     $display("another type: %0d %0d", ret, o.y);
+    begin
+      D d;
+      bit [7:0] list[];
+      bit [7:0] ring[$];
+      bit [7:0] top;
+      d = new;
+      pin(d, d.down[3]);
+      $display("descending: %0d %0d %0d", ret, d.down[3], d.y);
+      d = new;
+      pin(d, d.down[0]);
+      $display("descending, last: %0d %0d", ret, d.down[0]);
+      d = new;
+      pin(d, d.m[1][2]);
+      $display("two ranges: %0d %0d", ret, d.m[1][2]);
+      d = new;
+      pin(d, d.m[0][0]);
+      $display("two ranges, first: %0d %0d", ret, d.m[0][0]);
+      d = new;
+      list = '{1, 2, 3};
+      copy(d, list);
+      $display("ref array: %0d %0d", ret, copied(d, list, 3));
+      // A queue whose elements wrap in its buffer.
+      for (int i = 0; i < 8; i++) ring.push_back(u8'(i));
+      for (int i = 0; i < 5; i++) begin
+        void'(ring.pop_front());
+        ring.push_back(u8'(20 + i));
+      end
+      d = new;
+      from_queue(d, ring);
+      $display("ref queue: %0d %0d", ret, copied(d, ring, 0));
+      d = new;
+      n = 2;
+      at_index(d, n);
+      $display("index and guard: %0d %0d", ret, d.data[2]);
+      d = new;
+      top = 3;
+      limit(d, top);
+      top = 0;
+      foreach (d.data[i]) if (d.data[i] > 3) top = 1;
+      $display("limit: %0d %0d %0d", ret, d.data.size(), top);
+    end
   end
 endmodule

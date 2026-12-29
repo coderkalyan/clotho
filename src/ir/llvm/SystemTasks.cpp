@@ -670,11 +670,40 @@ void BodyEmitter::lower_rand(Index i) {
                  { word(0), b_.CreateIntToPtr(b_.CreateLoad(b_.getInt64Ty(), slot), raw_ptr_ty()) });
             return;
         }
-        case RandOp::AliasOffer:
-            place(args[1], Access::Read).when_valid(b_, [&](const LValue& lv) {
-                call(RUNTIME_FN(rt_rand_alias_offer), { word(0), slot_ptr(lv), word(2), word(3), word(4), word(5) });
+        case RandOp::AliasOffer: {
+            const Guarded at = place(args[1], Access::Read);
+            const Type&   t  = std::get<Type>(mod_.pool.get(at.type));
+            if (t.kind == Type::Kind::DynArray || t.kind == Type::Kind::Queue) {
+                call(RUNTIME_FN(rt_rand_alias_offer_container),
+                     { word(0),
+                       lv_handle_ptr(at, HandleUse::Read),
+                       b_.getInt32(t.kind == Type::Kind::Queue),
+                       b_.getInt64(design_.dynarr_stride(design_.dynarr_elem(at.type))),
+                       word(2),
+                       word(3),
+                       word(5) });
+                return;
+            }
+            at.when_valid(b_, [&](const LValue& lv) {
+                llvm::Value* first = slot_ptr(lv);
+                int64_t      step  = 1;
+                uint64_t     count = 1;
+                // The innermost row of a fixed array, which is stored from its left bound:
+                // the elements are numbered from the lowest index.
+                if (t.kind == Type::Kind::UnpackedArray) {
+                    const llvm::DataLayout& dl = env_->llmod.getDataLayout();
+                    count                      = static_cast<uint64_t>(std::abs(int64_t{ t.left } - t.right)) + 1;
+                    step = static_cast<int64_t>(dl.getTypeAllocSize(design_.agg_storage_ty(t.element)));
+                    if (t.left > t.right) {
+                        first = b_.CreateInBoundsPtrAdd(first, b_.getInt64((count - 1) * step));
+                        step  = -step;
+                    }
+                }
+                call(RUNTIME_FN(rt_rand_alias_offer),
+                     { word(0), first, b_.getInt64(step), b_.getInt64(count), word(4), word(2), word(3), word(5) });
             });
             return;
+        }
         case RandOp::Alias:
             call(RUNTIME_FN(rt_rand_alias), { word(0), word(1) });
             return;

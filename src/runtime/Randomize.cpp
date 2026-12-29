@@ -23,6 +23,7 @@
 
 #include "Gc.h"
 #include "RuntimeInternal.h"
+#include "Sequence.h"
 
 using namespace rt_internal;
 
@@ -37,6 +38,21 @@ struct Link {
     uint32_t parent = kNoLink;
     uint32_t key    = 0;
     uint64_t index  = 0;
+};
+
+// Variables of the call that are random in it, for a `ref` to find by address: number
+// `first + i` of the variable of `key` of `object` is at `low + i * step`, or, numbered
+// against the addresses, at `low + (count - 1 - i) * step`.
+struct Aliased {
+    uintptr_t low        = 0;
+    uint64_t  step       = 0;
+    uint64_t  count      = 0;
+    uint64_t  first      = 0;
+    bool      descending = false;
+    uint64_t  state      = 0; // as rt_rand_alias_offer takes it
+    uint64_t  object     = 0;
+    uint64_t  key        = 0;
+    size_t    offer      = 0; // its place in the order of the offers
 };
 
 struct Session {
@@ -59,9 +75,11 @@ struct Session {
     uint32_t                                  asked      = kNoLink; // the link being checked, if a path is
     bool                                      reached    = true;    // no handle of that path has changed
     bool                                      walk_again = false;
-    const void*                               alias      = nullptr; // the address asked about
-    std::array<uint64_t, 4>                   alias_at{};           // and what is there (rt_rand_alias)
-    uint32_t                                  alias_cursor = 0;     // `at` when it was asked
+    std::vector<Aliased>                      aliases;                 // offered since the walk, by address
+    bool                                      aliases_offered = false; // the objects have been asked to
+    bool                                      aliases_sorted  = false;
+    const void*                               alias           = nullptr; // the address asked about
+    uint32_t                                  alias_cursor    = 0;       // `at` when it was asked
 };
 
 // Sessions nest as calls do. Those past `g_depth` are kept for their memory.
@@ -93,6 +111,19 @@ void start_walk(Session& s) {
     s.current    = 0;
     s.asked      = kNoLink;
     s.walk_again = false;
+    // What the objects offered holds until the walk that found them is replaced: from then
+    // to the last store of the call no variable moves and no rand_mode changes.
+    s.aliases.clear();
+    s.aliases_offered = false;
+}
+void add_alias(Session& s, const void* variable, int64_t step, uint64_t count, Aliased of) {
+    of.descending = step < 0;
+    of.step       = static_cast<uint64_t>(step < 0 ? -step : step);
+    of.count      = count;
+    of.low        = reinterpret_cast<uintptr_t>(variable) - (of.descending ? (count - 1) * of.step : 0);
+    of.offer      = s.aliases.size();
+    s.aliases.push_back(of);
+    s.aliases_sorted = false;
 }
 
 void add_root(Session& s, uint64_t object) {
@@ -304,37 +335,82 @@ extern "C" uint64_t rt_rand_take(uint64_t token, const void* variable) {
     return session(token).assigned.insert(variable).second ? 1 : 0;
 }
 
-// Which variable of the call is at `address`, and is it random in the call: the objects of
-// the call then offer each of theirs (rt_rand_alias_offer), and rt_rand_alias answers.
-extern "C" void rt_rand_alias_ask(uint64_t token, const void* address) {
+// Which variable of the call is at `address`, and is it random in the call (rt_rand_alias).
+// Returns 1 the first time after a walk: the objects of the call then have to offer their
+// variables (rt_rand_alias_offer).
+extern "C" uint64_t rt_rand_alias_ask(uint64_t token, const void* address) {
     Session& s     = session(token);
     s.alias        = address;
-    s.alias_at     = {};
     s.alias_cursor = s.at;
+    return std::exchange(s.aliases_offered, true) ? 0 : 1;
 }
 
-// Element `element` of the variable of `key` of `object` is at `variable`. `state` is 0 if it
-// is not random in the call, 1 if a constraint can take it, 2 if it is randc and 3 if it is
-// random and a constraint cannot take it otherwise.
+// `count` elements of the variable of `key` of `object`, number `first + i` of them at
+// `variable + i * step`. `state` is 0 if they are not random in the call, 1 if a constraint
+// can take them, 2 if they are randc and 3 if random and a constraint cannot take them
+// otherwise.
 extern "C" void rt_rand_alias_offer(uint64_t    token,
                                     const void* variable,
+                                    int64_t     step,
+                                    uint64_t    count,
+                                    uint64_t    first,
                                     uint64_t    object,
                                     uint64_t    key,
-                                    uint64_t    element,
                                     uint64_t    state) {
-    Session& s = session(token);
-    if (variable == s.alias && state != 0) {
-        s.alias_at = { state, object, key, element };
+    if (state != 0) {
+        add_alias(
+          session(token), variable, step, count, { .first = first, .state = state, .object = object, .key = key });
     }
 }
 
-// Word `which` of the answer: the state, 0 if no variable offered is at the address and
-// random in the call, then the object, key and element. The walk that offered them has moved
-// the cursor of rt_rand_at, which the solve in progress reads; this puts it back.
+// The dynamic array or queue at `handle`, whose size is random, and its elements, which a
+// constraint cannot take: `state` is 0, 2 or 3 as above.
+extern "C" void rt_rand_alias_offer_container(uint64_t    token,
+                                              const void* handle,
+                                              uint32_t    queue,
+                                              uint64_t    stride,
+                                              uint64_t    object,
+                                              uint64_t    key,
+                                              uint64_t    state) {
+    if (state == 0) {
+        return;
+    }
+    Session&      s = session(token);
+    const Aliased of{ .state = state, .object = object, .key = key };
+    add_alias(s, handle, 1, 1, of);
+    const Sequence elements = queue != 0 ? sequence_of(static_cast<const rt_queue*>(handle), stride)
+                                         : sequence_of(static_cast<const rt_dynarr*>(handle), stride);
+    elements.runs(0, elements.len, [&](const uint8_t* run, uint64_t count) {
+        add_alias(s, run, static_cast<int64_t>(stride), count, of);
+    });
+}
+
+// Word `which` of the answer about the address last asked about: the state, 0 if no
+// variable that is random in the call is there, then the object, key and element. The walk
+// that offered them moves the cursor of rt_rand_at, which the solve in progress reads; this
+// puts it back.
 extern "C" uint64_t rt_rand_alias(uint64_t token, uint64_t which) {
     Session& s = session(token);
     s.at       = s.alias_cursor;
-    return s.alias_at[which];
+    if (!s.aliases_sorted) {
+        // Of a static variable, which every object offers, the last offer is found. Not
+        // std::stable_sort, which needs a nothrow `new` that the runtime is linked without.
+        std::ranges::sort(s.aliases, {}, [](const Aliased& a) { return std::pair{ a.low, a.offer }; });
+        s.aliases_sorted = true;
+    }
+    const auto address = reinterpret_cast<uintptr_t>(s.alias);
+    auto       after   = std::ranges::upper_bound(s.aliases, address, {}, &Aliased::low);
+    if (after == s.aliases.begin()) {
+        return 0;
+    }
+    const Aliased& found = *--after;
+    const uint64_t from  = address - found.low;
+    const uint64_t i     = from / found.step;
+    if (from % found.step != 0 || i >= found.count) {
+        return 0;
+    }
+    const uint64_t element = found.first + (found.descending ? found.count - 1 - i : i);
+    return std::array{ found.state, found.object, found.key, element }[which];
 }
 
 // Exchange `rng`, an object's generator, with the call's, around the draws of that

@@ -1350,11 +1350,13 @@ enum class RandOp : uint32_t {
     UseRng,    // (session, generator's lvalue): the called object's, which the call draws from
     CrvForget, // (session): the object in turn has no solve, so no results
     Member,    // (session, object) -> 0 not one the call randomizes, 1 the one called, 2 another
-    // Which variable of a call is at an address (rt_rand_alias_ask). RandCtl, but Alias a
-    // RandQuery.
-    AliasAsk,   // (session, lvalue): the address asked about, none for an element that is not there
-    AliasOffer, // (session, lvalue, object, key, element, state): a variable of an object
-    Alias,      // (session, which) -> word `which` of the answer
+    // Which variable of a call is at an address (rt_rand_alias_ask). RandQuery, but
+    // AliasOffer a RandCtl.
+    AliasAsk, // (session, lvalue) -> 1 if the objects have yet to offer their variables
+    // (session, lvalue, object, key, first, state): a variable of an object, or an innermost
+    // row of one, whose first element is number `first`
+    AliasOffer,
+    Alias, // (session, which) -> word `which` of the answer
 };
 
 // The `iteration` of a CrvPart that is not one of a foreach.

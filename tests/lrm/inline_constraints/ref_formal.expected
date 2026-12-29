@@ -14,3 +14,11 @@ contained: 1 1
 contained, inactive: 1 150 150
 not in the arguments: 1 8 8
 another type: 1 6
+descending: 1 201 201
+descending, last: 1 201
+two ranges: 1 201
+two ranges, first: 1 201
+ref array: 1 1
+ref queue: 1 1
+index and guard: 1 12
+limit: 1 40 0

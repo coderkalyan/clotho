@@ -252,9 +252,10 @@ where they name the same object, property and element.
   another object, an active size or element of a dynamic array, an active `randc` variable,
   and an active one that only state can stand for, as in an index.
 - **A `ref` formal in a block** can refer to such a variable without naming its object, so the
-  call asks about its address: every object of the call offers its variables of that type, and
-  the one there is treated as above. Only a design whose blocks read a `ref` of a type that a
-  `rand` variable has compiles this step.
+  call asks about its address. At the first such read every object of the call offers its
+  variables of that type, an array as a range of addresses, and every read then looks its
+  address up. The variable there is treated as above. Only a design whose blocks read a `ref`
+  of a type that a `rand` variable has compiles this step.
 - A call without a block has no session of its own unless it needs one, and compiles as if
   no block were in the design, save in the classes a block can reach.
 
