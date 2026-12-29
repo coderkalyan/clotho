@@ -7077,6 +7077,14 @@ private:
                                 hir::Builder&              b,
                                 ir::SourceLoc              l);
 
+    // Calls `offer` with each innermost row of the variable at `at` and the number, as its
+    // solve numbers its elements, of the row's first: what RandOp::AliasOffer takes.
+    void emit_alias_rows(ir::Place                                       at,
+                         const RandShape&                                shape,
+                         slang::function_ref<void(ir::Place, ir::Index)> offer,
+                         hir::Builder&                                   b,
+                         ir::SourceLoc                                   l);
+
     // Call `act` with element `k` of `lv` if it is an element of the variable: each one of a fixed array, and
     // of a dynamic array or queue those it holds now. A hook may remove the element a handle path leads to
     // (LRM 18.6.2): then `act` is not called and that path is not reached.

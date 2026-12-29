@@ -1996,6 +1996,39 @@ ir::Index Lowerer::emit_rand_call(ir::Ref                                       
     return solved ? *solved : b.constant(module_.pool.put_int(i32, 1), l);
 }
 
+void Lowerer::emit_alias_rows(ir::Place                                       at,
+                              const RandShape&                                shape,
+                              slang::function_ref<void(ir::Place, ir::Index)> offer,
+                              hir::Builder&                                   b,
+                              ir::SourceLoc                                   l) {
+    const ir::Ref u64  = make_int_type(64, false);
+    const auto    word = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
+    if (shape.dims.size() < 2) {
+        offer(at, word(0));
+        return;
+    }
+    // Of several dimensions, each innermost row, in the order that numbers the elements.
+    const TempCell first = make_temp_cell(u64, "rand_row");
+    b.assign(first.lv(b, l), word(0), l);
+    const std::function<void(ir::Place, size_t)> rows = [&](ir::Place outer, size_t dim) {
+        if (dim + 1 == shape.dims.size()) {
+            const ir::Index from = b.load(first.lv(b, l), l);
+            offer(outer, from);
+            const ir::Index width = word(shape.dims[dim].range->width());
+            b.assign(first.lv(b, l), b.binary(hir::Inst::Tag::Add, from, width, l), l);
+            return;
+        }
+        emit_elem_loop(
+          outer,
+          lower_type(*shape.dims[dim].array),
+          b,
+          l,
+          [&](ir::Place row, ir::Index) { rows(row, dim + 1); },
+          ElemWalk::Lowest);
+    };
+    rows(at, 0);
+}
+
 ir::FunctionId Lowerer::rand_alias(ir::Ref any_ref) {
     if (rand_alias_) {
         return *rand_alias_;
@@ -2372,30 +2405,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                         const std::array<ir::Operand, 6> args{ session(), place, self, key(p), first, state };
                         b.rand_ctl(ir::RandOp::AliasOffer, args, l);
                     };
-                    if (shape.dims.size() < 2) {
-                        offer(at, word(0));
-                        continue;
-                    }
-                    // Of several dimensions, each innermost row, in the order that numbers the elements.
-                    const TempCell first = make_temp_cell(u64, "rand_row");
-                    b.assign(first.lv(b, l), word(0), l);
-                    const std::function<void(ir::Place, size_t)> rows = [&](ir::Place outer, size_t dim) {
-                        if (dim + 1 == shape.dims.size()) {
-                            const ir::Index from = b.load(first.lv(b, l), l);
-                            offer(outer, from);
-                            const ir::Index width = word(shape.dims[dim].range->width());
-                            b.assign(first.lv(b, l), b.binary(hir::Inst::Tag::Add, from, width, l), l);
-                            return;
-                        }
-                        emit_elem_loop(
-                          outer,
-                          lower_type(*shape.dims[dim].array),
-                          b,
-                          l,
-                          [&](ir::Place row, ir::Index) { rows(row, dim + 1); },
-                          ElemWalk::Lowest);
-                    };
-                    rows(at, 0);
+                    emit_alias_rows(at, shape, offer, b, l);
                 }
             }
             one_result();
