@@ -23,6 +23,8 @@ use crate::settle::{self, Unsettled, Within, settle_within};
 use crate::solver::{SolveError, Solver};
 use crate::width::Width;
 
+mod tests;
+
 /// The most bits the random variables may have together.
 const MAX_RANDOM_BITS: u32 = 20;
 
@@ -347,196 +349,458 @@ pub(crate) fn answer(model: &Model, request: Request) -> Answer {
     Answer::Solutions(solutions)
 }
 
-/// The probability of each solution of a call, by enumeration (18.5.3). The
-/// distributions weigh one after another, one after those whose expressions have a
-/// part in what it reads. For each: what it reads, its condition, weights and bounds,
-/// takes each of its values in proportion to the solutions left with it. Then, under a
-/// condition that is true, an item with a weight above 0 that some such solution
-/// matches, in proportion to its weight, then a value of the expression among those of
-/// such solutions, all equally likely. The solutions left after the last are equally
-/// likely. Empty if there is no solution.
+/// The probability of each solution of a call, by enumeration (18.5.3, 18.5.9). Empty
+/// if there is no solution.
 ///
-/// This is not what a call does with distributions that constraints connect where none
-/// reads another: those are met together.
+/// Among the solutions in which the weights and bounds of a distribution have given
+/// values and its condition is true, its items occur in the ratio of their weights,
+/// those that no such solution matches left out, and every solution keeps a
+/// probability above 0. Otherwise the probabilities are as close to uniform as that
+/// allows: from uniform, each distribution in turn has its items brought to their
+/// ratios, until nothing changes.
+///
+/// Distributions that cannot all be met so are released where they belong to a
+/// smallest set that cannot: their items are chosen independently by their weights,
+/// among the combinations that some solution with the same inputs has. The standard
+/// leaves that choice free.
+///
+/// A solution that matches two items of a distribution counts once with each, and
+/// their shares add.
 pub(crate) fn weighted(model: &Model, request: Request) -> Vec<(Vec<u64>, f64)> {
-    let Answer::Solutions(solutions) = answer(model, request) else {
-        panic!("no constraint is invalid");
-    };
-    let evaluated: Vec<_> = (solutions.iter())
-        .map(|solution| evaluate_all(model, solution))
-        .collect();
-    let mut probabilities = vec![0.0; solutions.len()];
-    let all: Vec<usize> = (0..solutions.len()).collect();
-    let dists = in_reading_order(model, request, evaluated.first());
-    distribute(model, &evaluated, &all, &dists, 1.0, &mut probabilities);
-    (solutions.into_iter().zip(probabilities))
-        .filter(|&(_, probability)| probability > 0.0)
-        .collect()
+    let table = Table::new(model, request);
+    let released = table.released();
+    let probabilities = table.fit(&released);
+    (table.solutions.into_iter().zip(probabilities)).collect()
 }
 
-/// The variables below `exprs`.
-fn variables_under(model: &Model, exprs: impl Iterator<Item = Expr>) -> BTreeSet<usize> {
-    let mut pending: Vec<Expr> = exprs.collect();
-    let mut below = BTreeSet::new();
-    while let Some(expr) = pending.pop() {
-        if below.insert(expr.index()) {
-            pending.extend(model.node(expr).operands());
+/// A distribution that applies in a solution.
+struct Applies {
+    /// The values of its weights and bounds.
+    inputs: Vec<u64>,
+    /// The items that the solution matches and whose weight is above 0, each with
+    /// what it weighs.
+    items: Vec<(usize, f64)>,
+}
+
+/// One way a solution counts: with one of the matched items of each distribution.
+struct Way {
+    solution: usize,
+    /// For each distribution, the item and what it weighs, `None` where its
+    /// condition is false.
+    items: Vec<Option<(usize, f64)>>,
+}
+
+/// What the weights of a call are on.
+struct Table {
+    /// Those in which each distribution that applies has an item with a weight.
+    solutions: Vec<Vec<u64>>,
+    /// For each solution and enabled distribution; `None` where its condition is
+    /// false.
+    applies: Vec<Vec<Option<Applies>>>,
+    ways: Vec<Way>,
+    /// How many distributions the call has.
+    dists: usize,
+}
+
+/// What the weights and conditions of all distributions are in a solution.
+type Inputs<'a> = Vec<Option<&'a [u64]>>;
+
+impl Table {
+    fn new(model: &Model, request: Request) -> Table {
+        let Answer::Solutions(all) = answer(model, request) else {
+            panic!("no constraint is invalid");
+        };
+        // A soft one that is left out holds in no solution, a kept one in all, so
+        // in the first or not. Each comes with the random conditions under which a
+        // `disable soft` covers it, where it does not weigh.
+        let first = all.first().map(|solution| evaluate_all(model, solution));
+        let dists: Vec<(&Distribution, Vec<Expr>)> = (model.constraints())
+            .filter(|&(id, _)| {
+                request.enabled[model.block(id).index()] && !left_out(model, request, id)
+            })
+            .filter_map(|(id, expr)| {
+                let dist = model.dist(id)?;
+                let lifts = lifting(model, request, id);
+                let kept = first.as_ref().is_some_and(|r| {
+                    r[expr.index()] == Some(1) || lifts.iter().any(|l| r[l.index()] == Some(1))
+                });
+                (!model.is_soft(id) || kept).then_some((dist, lifts))
+            })
+            .collect();
+        let mut table = Table {
+            solutions: Vec::new(),
+            applies: Vec::new(),
+            ways: Vec::new(),
+            dists: dists.len(),
+        };
+        'solutions: for solution in all {
+            let results = evaluate_all(model, &solution);
+            let value = |expr: Expr| results[expr.index()].expect("a defined input");
+            let mut applies = Vec::with_capacity(dists.len());
+            for (dist, lifts) in &dists {
+                if dist.guard.is_some_and(|guard| value(guard) == 0)
+                    || lifts.iter().any(|&lift| value(lift) == 1)
+                {
+                    applies.push(None);
+                    continue;
+                }
+                let mut own = Applies {
+                    inputs: Vec::new(),
+                    items: Vec::new(),
+                };
+                for (number, (item, &matches)) in dist.items.iter().zip(&dist.matches).enumerate() {
+                    // Bounds say what the item is, whatever its weight is per.
+                    let (weight, size) = match *item {
+                        DistItem::Matching {
+                            weight,
+                            bounds: (low, high),
+                            each,
+                            ..
+                        } => {
+                            let (first, last) = (value(low), value(high));
+                            own.inputs.extend([first, last]);
+                            let mask = model.width(low).max_value();
+                            let count = (last.wrapping_sub(first) & mask) as f64 + 1.0;
+                            (weight, if each { count } else { 1.0 })
+                        }
+                        DistItem::Default { weight } => (weight, 1.0),
+                    };
+                    own.inputs.push(value(weight));
+                    let weight = value(weight) as f64 * size;
+                    if weight > 0.0 && value(matches) == 1 {
+                        own.items.push((number, weight));
+                    }
+                }
+                if own.items.is_empty() {
+                    continue 'solutions;
+                }
+                // On a state expression it only constrains, so what it reads splits
+                // no solutions from others.
+                let weighs = state_value(model, request.values, dist.expr) == Value::Random;
+                applies.push(weighs.then_some(own));
+            }
+            let number = table.solutions.len();
+            let mut ways = vec![Vec::new()];
+            for own in &applies {
+                let choices: Vec<_> = own.as_ref().map_or(vec![None], |own| {
+                    own.items.iter().map(|&item| Some(item)).collect()
+                });
+                ways = (ways.iter())
+                    .flat_map(|way: &Vec<_>| {
+                        (choices.iter()).map(move |&choice| {
+                            let mut way = way.clone();
+                            way.push(choice);
+                            way
+                        })
+                    })
+                    .collect();
+            }
+            let ways = ways.into_iter().map(|items| Way {
+                solution: number,
+                items,
+            });
+            table.ways.extend(ways);
+            table.solutions.push(solution);
+            table.applies.push(applies);
         }
+        table
     }
-    below.retain(|&at| matches!(model.nodes()[at].0, Node::Variable(_)));
-    below
-}
 
-/// A distribution with the random conditions under which a `disable soft` covers it,
-/// so that it does not weigh where one is 1.
-type Weighs<'a> = (&'a Distribution, Vec<Expr>);
+    fn inputs(&self, solution: usize) -> Inputs<'_> {
+        (self.applies[solution].iter())
+            .map(|own| own.as_ref().map(|own| own.inputs.as_slice()))
+            .collect()
+    }
 
-/// The enabled distributions, each after those whose expressions have a part in what
-/// it reads: a variable of theirs is one that it reads, or constraints connect the
-/// two without the variables of its own expression. A soft one that is left out holds
-/// in no solution, a kept one in all, so in `first` or not.
-fn in_reading_order<'a>(
-    model: &'a Model,
-    request: Request,
-    first: Option<&Vec<Option<u64>>>,
-) -> Vec<Weighs<'a>> {
-    let enabled = |id: ConstraintId| request.enabled[model.block(id).index()];
-    let hard: Vec<BTreeSet<usize>> = model
-        .constraints()
-        .filter(|&(id, _)| enabled(id) && model.dist(id).is_none())
-        .map(|(_, expr)| variables_under(model, std::iter::once(expr)))
-        .collect();
-    let random = |&at: &usize| {
-        let number = variable_number(model, model.expression(at));
-        request.values[number] == Value::Random
-    };
-    let reads = |(reader, lifts): &Weighs, (other, _): &Weighs| {
-        let own = variables_under(model, std::iter::once(reader.expr));
-        let written = variables_under(model, std::iter::once(other.expr));
-        let inputs = reader.inputs().chain(lifts.iter().copied());
-        let mut read = variables_under(model, inputs);
-        read.retain(random);
-        if !read.is_disjoint(&written) {
-            return true;
+    /// The ways of each set of values that the weights and conditions of
+    /// distribution `dist` take where it applies.
+    fn classes(&self, dist: usize) -> Vec<Vec<usize>> {
+        let mut classes: BTreeMap<&[u64], Vec<usize>> = BTreeMap::new();
+        for (number, way) in self.ways.iter().enumerate() {
+            if let Some(own) = &self.applies[way.solution][dist] {
+                classes.entry(&own.inputs).or_default().push(number);
+            }
         }
-        read.retain(|at| !own.contains(at));
-        loop {
-            let before = read.len();
-            for set in &hard {
-                let others = || set.iter().filter(|&at| !own.contains(at));
-                if others().any(|at| read.contains(at)) {
-                    read.extend(others());
+        classes.into_values().collect()
+    }
+
+    /// The ways of `class` by the item of distribution `dist`, with what that item
+    /// weighs.
+    fn by_item(&self, dist: usize, class: &[usize]) -> BTreeMap<usize, (f64, Vec<usize>)> {
+        let mut items: BTreeMap<usize, (f64, Vec<usize>)> = BTreeMap::new();
+        for &number in class {
+            let (item, weight) = self.ways[number].items[dist].expect("an item of the class");
+            let entry = items.entry(item).or_insert((weight, Vec::new()));
+            entry.1.push(number);
+        }
+        items
+    }
+
+    /// Whether some probabilities above 0 for all solutions meet the weights of the
+    /// distributions `dists`.
+    fn can_be_met(&self, dists: &[usize]) -> bool {
+        // Ways with the same inputs and items are alike in every requirement.
+        let mut cells: BTreeMap<(Inputs, Vec<Option<usize>>), usize> = BTreeMap::new();
+        let cell_of: Vec<usize> = (self.ways.iter())
+            .map(|way| {
+                let items = way.items.iter().map(|item| item.map(|(item, _)| item));
+                let next = cells.len();
+                let key = (self.inputs(way.solution), items.collect());
+                *cells.entry(key).or_insert(next)
+            })
+            .collect();
+        let count = cells.len();
+        let mut equal = Vec::new();
+        for &dist in dists {
+            for class in self.classes(dist) {
+                let items = self.by_item(dist, &class);
+                equal.extend(ratios(&items, count, |way| cell_of[way]));
+            }
+        }
+        let mut solutions = vec![vec![0; count]; self.solutions.len()];
+        for (way, &cell) in self.ways.iter().zip(&cell_of) {
+            solutions[way.solution][cell] = 1;
+        }
+        solutions.sort_unstable();
+        solutions.dedup();
+        possible(&equal, &solutions)
+    }
+
+    /// The distributions in some smallest set that cannot all be met.
+    fn released(&self) -> Vec<bool> {
+        let mut released = vec![false; self.dists];
+        if self.solutions.is_empty() {
+            return released;
+        }
+        let mut conflicts: Vec<u32> = Vec::new();
+        assert!(self.dists < 10, "too many distributions");
+        let mut sets: Vec<u32> = (1..1 << self.dists).collect();
+        sets.sort_by_key(|set| set.count_ones());
+        for set in sets {
+            if conflicts.iter().any(|&smaller| set & smaller == smaller) {
+                continue;
+            }
+            let dists: Vec<usize> = (0..self.dists).filter(|d| set >> d & 1 == 1).collect();
+            if !self.can_be_met(&dists) {
+                conflicts.push(set);
+                dists.iter().for_each(|&dist| released[dist] = true);
+            }
+        }
+        released
+    }
+
+    /// The probability of each solution, with `released` distributions choosing
+    /// their items independently and the others met.
+    fn fit(&self, released: &[bool]) -> Vec<f64> {
+        // The solutions with each set of inputs share the probability their number
+        // gives them, divided by the items of the released distributions and then
+        // evenly among the ways.
+        let mut groups: BTreeMap<Inputs, BTreeMap<Vec<Option<usize>>, Vec<usize>>> =
+            BTreeMap::new();
+        let mut solutions: BTreeMap<Inputs, usize> = BTreeMap::new();
+        for number in 0..self.solutions.len() {
+            *solutions.entry(self.inputs(number)).or_default() += 1;
+        }
+        for (number, way) in self.ways.iter().enumerate() {
+            let chosen = way.items.iter().zip(released);
+            let chosen =
+                chosen.map(|(item, &released)| item.filter(|_| released).map(|(item, _)| item));
+            let group = groups.entry(self.inputs(way.solution)).or_default();
+            group.entry(chosen.collect()).or_default().push(number);
+        }
+        let mut mass = vec![0.0; self.ways.len()];
+        for (inputs, group) in &groups {
+            let product = |ways: &[usize]| {
+                let items = self.ways[ways[0]].items.iter().zip(released);
+                items
+                    .filter(|&(_, &released)| released)
+                    .filter_map(|(item, _)| item.map(|(_, weight)| weight))
+                    .product::<f64>()
+            };
+            let any = released.iter().any(|&released| released);
+            let total: f64 = group.values().map(|ways| product(ways)).sum();
+            for ways in group.values() {
+                let share = if any {
+                    product(ways) / total / ways.len() as f64
+                } else {
+                    1.0 / group.values().map(Vec::len).sum::<usize>() as f64
+                };
+                let each = share * solutions[inputs] as f64 / self.solutions.len() as f64;
+                ways.iter().for_each(|&way| mass[way] = each);
+            }
+        }
+        let met: Vec<usize> = (0..self.dists).filter(|&dist| !released[dist]).collect();
+        let classes: Vec<_> = (met.iter())
+            .map(|&dist| {
+                let classes = self.classes(dist);
+                let classes = classes.iter().map(|class| self.by_item(dist, class));
+                classes.collect::<Vec<_>>()
+            })
+            .collect();
+        // A way of a solution that matches several items can have to get nothing for
+        // the ratios to hold, which scaling comes to only slowly. Each set of inputs
+        // keeps its share.
+        let columns = self.ways.len();
+        let equal: Vec<_> = (classes.iter().flatten())
+            .flat_map(|items| ratios(items, columns, |way| way))
+            .collect();
+        let mut ways_of = vec![0; self.solutions.len()];
+        for way in &self.ways {
+            ways_of[way.solution] += 1;
+        }
+        let shares = |mass: &[f64]| {
+            let mut shares: BTreeMap<Inputs, f64> = BTreeMap::new();
+            for (way, &mass) in self.ways.iter().zip(mass) {
+                *shares.entry(self.inputs(way.solution)).or_default() += mass;
+            }
+            shares
+        };
+        let before = shares(&mass);
+        for (number, way) in self.ways.iter().enumerate() {
+            let mut alone = vec![0; columns];
+            alone[number] = 1;
+            if ways_of[way.solution] > 1 && !possible(&equal, &[alone]) {
+                mass[number] = 0.0;
+            }
+        }
+        let after = shares(&mass);
+        for (way, mass) in self.ways.iter().zip(&mut mass) {
+            let inputs = self.inputs(way.solution);
+            *mass *= before[&inputs] / after[&inputs];
+        }
+        for round in 0.. {
+            assert!(round < 100_000, "the probabilities do not settle");
+            let mut moved: f64 = 0.0;
+            for items in classes.iter().flatten() {
+                let total: f64 = items
+                    .values()
+                    .map(|(_, ways)| items_mass(&mass, ways))
+                    .sum();
+                let weights: f64 = items.values().map(|&(weight, _)| weight).sum();
+                for (weight, ways) in items.values() {
+                    let now = items_mass(&mass, ways);
+                    let factor = weight / weights * total / now;
+                    moved = moved.max((factor - 1.0).abs());
+                    ways.iter().for_each(|&way| mass[way] *= factor);
                 }
             }
-            if read.len() == before {
+            if moved < 1e-12 {
                 break;
             }
         }
-        read.iter().any(|at| written.contains(at))
-    };
-    let mut left: Vec<Weighs> = model
-        .constraints()
-        .filter(|&(id, _)| enabled(id) && !left_out(model, request, id))
-        .filter_map(|(id, expr)| {
-            let dist = model.dist(id)?;
-            let lifts = lifting(model, request, id);
-            let kept = first.is_some_and(|r| {
-                r[expr.index()] == Some(1) || lifts.iter().any(|l| r[l.index()] == Some(1))
-            });
-            (!model.is_soft(id) || kept).then_some((dist, lifts))
-        })
-        .collect();
-    let mut ordered = Vec::new();
-    while !left.is_empty() {
-        let free = |at: usize| {
-            let others = left.iter().enumerate();
-            let mut others = others.filter(|&(other, _)| other != at);
-            !others.any(|(_, other)| reads(&left[at], other))
-        };
-        let next: Vec<usize> = (0..left.len()).filter(|&at| free(at)).collect();
-        assert!(!next.is_empty(), "distributions that read each other");
-        ordered.extend(next.iter().map(|&at| left[at].clone()));
-        let mut at = 0;
-        left.retain(|_| {
-            at += 1;
-            !next.contains(&(at - 1))
-        });
+        let mut probabilities = vec![0.0; self.solutions.len()];
+        for (way, &mass) in self.ways.iter().zip(&mass) {
+            probabilities[way.solution] += mass;
+        }
+        probabilities
     }
-    ordered
 }
 
-/// Adds `mass` to the probabilities of the solutions in `set`, as the distributions
-/// `dists` split it.
-fn distribute(
-    model: &Model,
-    evaluated: &[Vec<Option<u64>>],
-    set: &[usize],
-    dists: &[Weighs],
-    mass: f64,
-    probabilities: &mut [f64],
-) {
-    let Some(((dist, lifts), rest)) = dists.split_first() else {
-        for &number in set {
-            probabilities[number] += mass / set.len() as f64;
+/// The probability that `ways` have together.
+fn items_mass(mass: &[f64], ways: &[usize]) -> f64 {
+    ways.iter().map(|&way| mass[way]).sum()
+}
+
+/// What says that each item of a class has its share of it, in whole numbers, over
+/// `columns` of which `column` gives the one of a way.
+fn ratios(
+    items: &BTreeMap<usize, (f64, Vec<usize>)>,
+    columns: usize,
+    column: impl Fn(usize) -> usize,
+) -> Vec<Vec<i128>> {
+    // Weights are whole numbers, and small enough for `f64` to hold them.
+    let total: i128 = items.values().map(|&(weight, _)| weight as i128).sum();
+    let ways = || items.values().flat_map(|(_, ways)| ways);
+    items
+        .values()
+        .map(|(weight, own)| {
+            let mut row = vec![0; columns];
+            for &way in ways() {
+                row[column(way)] = -(*weight as i128);
+            }
+            for &way in own {
+                row[column(way)] = total - *weight as i128;
+            }
+            row
+        })
+        .collect()
+}
+
+/// Whether some `x`, none below 0, gives each row of `equal` the value 0 and each row
+/// of `least` a value of 1 or more. So there is one with all of the latter above 0.
+/// By the simplex method with Bland's rule, in whole numbers, so that no
+/// probability is too small to tell from 0.
+fn possible(equal: &[Vec<i128>], least: &[Vec<i128>]) -> bool {
+    let count = equal.first().or(least.first()).map_or(0, Vec::len);
+    // Columns: `x`, what each row of `least` has beyond 1, an artificial variable
+    // for each row, and the right side. A row stands for an equation, with any
+    // positive factor.
+    let artificial = count + least.len();
+    let columns = artificial + least.len() + equal.len() + 1;
+    let mut rows = Vec::new();
+    let mut basis = Vec::new();
+    for (number, row) in least.iter().chain(equal).enumerate() {
+        let mut full = vec![0; columns];
+        full[..count].copy_from_slice(row);
+        if number < least.len() {
+            full[count + number] = -1;
+            full[columns - 1] = 1;
         }
-        return;
-    };
-    // The solutions by what the distribution reads.
-    let mut drawn: BTreeMap<Vec<Option<u64>>, Vec<usize>> = BTreeMap::new();
-    for &number in set {
-        let inputs = dist.inputs().chain(lifts.iter().copied());
-        let inputs = inputs.map(|expr| evaluated[number][expr.index()]);
-        drawn.entry(inputs.collect()).or_default().push(number);
+        full[artificial + number] = 1;
+        rows.push(full);
+        basis.push(artificial + number);
     }
-    for group in drawn.values() {
-        let share = mass * group.len() as f64 / set.len() as f64;
-        let results = &evaluated[group[0]];
-        let lifted = lifts.iter().any(|l| results[l.index()] == Some(1));
-        if lifted || dist.guard.is_some_and(|g| results[g.index()] == Some(0)) {
-            distribute(model, evaluated, group, rest, share, probabilities);
-            continue;
-        }
-        let value = |expr: Expr| results[expr.index()].expect("a defined input");
-        let mut within: Vec<(Vec<usize>, f64)> = Vec::new();
-        let mut total = 0.0;
-        for (item, &matches) in dist.items.iter().zip(&dist.matches) {
-            let (weight, range) = match *item {
-                DistItem::Matching {
-                    weight,
-                    bounds,
-                    each,
-                    ..
-                } => (weight, each.then_some(bounds)),
-                DistItem::Default { weight } => (weight, None),
-            };
-            // The solutions that match, by the value of the expression.
-            let mut values: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
-            for &number in group {
-                let results = &evaluated[number];
-                if results[matches.index()] == Some(1) {
-                    let value = results[dist.expr.index()].expect("a defined expression");
-                    values.entry(value).or_default().push(number);
-                }
-            }
-            if values.is_empty() {
-                continue;
-            }
-            let size = range.map_or(1.0, |(low, high)| {
-                let mask = model.width(low).max_value();
-                (value(high).wrapping_sub(value(low)) & mask) as f64 + 1.0
-            });
-            let weight = value(weight) as f64 * size;
-            total += weight;
-            let each = weight / values.len() as f64;
-            within.extend(values.into_values().map(|numbers| (numbers, each)));
-        }
-        for (numbers, part) in within {
-            if part > 0.0 {
-                let mass = share * part / total;
-                distribute(model, evaluated, &numbers, rest, mass, probabilities);
-            }
+    // What each column takes off the sum of the artificial variables.
+    let mut gain = vec![0; columns];
+    for row in &rows {
+        for column in (0..artificial).chain([columns - 1]) {
+            gain[column] += row[column];
         }
     }
+    while let Some(enter) = (0..artificial).find(|&column| gain[column] > 0) {
+        // The row with the least right side per unit of the entering column.
+        let leave = (0..rows.len())
+            .filter(|&row| rows[row][enter] > 0)
+            .min_by(|&a, &b| {
+                let across = |a: usize, b: usize| times(rows[a][columns - 1], rows[b][enter]);
+                across(a, b)
+                    .cmp(&across(b, a))
+                    .then(basis[a].cmp(&basis[b]))
+            })
+            .expect("the sum of the artificial variables is bounded");
+        let chosen = rows[leave].clone();
+        let pivot = chosen[enter];
+        let eliminate = |row: &mut Vec<i128>| {
+            let factor = row[enter];
+            if factor == 0 {
+                return;
+            }
+            for (entry, &from) in row.iter_mut().zip(&chosen) {
+                *entry = times(*entry, pivot) - times(factor, from);
+            }
+            let divisor = row.iter().fold(0, |a, &b| gcd(a, b));
+            if divisor > 1 {
+                row.iter_mut().for_each(|entry| *entry /= divisor);
+            }
+        };
+        for (number, row) in rows.iter_mut().enumerate() {
+            if number != leave {
+                eliminate(row);
+            }
+        }
+        eliminate(&mut gain);
+        basis[leave] = enter;
+    }
+    // Feasible if nothing is left of the artificial variables.
+    gain[columns - 1] == 0
+}
+
+fn times(a: i128, b: i128) -> i128 {
+    a.checked_mul(b).expect("a linear program within 128 bits")
+}
+
+fn gcd(a: i128, b: i128) -> i128 {
+    if b == 0 { a.abs() } else { gcd(b, a % b) }
 }
 
 /// The only value of an expression, if its domain has one and it is defined.
