@@ -76,16 +76,21 @@ struct Link {
 /// then the products and left shifts whose value can be drawn instead.
 ///
 /// Gives the computation of each item, and puts into `needs` what a computed variable
-/// has to wait for. A variable that `rank` gives no rank, for the bits that its path
-/// loses, is drawn. The others are chosen in order of their ranks.
+/// has to wait for. A walk down from a start goes on only while its path has at most
+/// `most` draws, which has to be enough for every path that `rank` accepts. A variable
+/// that `rank` gives no rank, for the bits that its path loses, is drawn. The others are
+/// chosen in order of their ranks. Also gives the number of operands that the walks
+/// down from the starts went to, which is the work of this.
 pub(super) fn choose(
     model: &Model,
     narrowed: &Narrowed,
     items: &[Expr],
     starts: &[Expr],
+    most: u128,
     rank: impl Fn(usize, u128) -> Option<Rank>,
     needs: &mut [Needs],
-) -> Vec<Option<Computation>> {
+) -> (Vec<Option<Computation>>, u64) {
+    let mut walked = 0;
     let item = |expr: Expr| {
         let found = items.binary_search_by_key(&expr.index(), |each| each.index());
         found.expect("an operand with several possibilities is an item")
@@ -102,6 +107,11 @@ pub(super) fn choose(
         None => narrowed.domain(start).values.count(),
     };
     for (number, &start) in starts.iter().enumerate() {
+        // Every path of a drawn start has the draws of its value.
+        let from = drawn_from(start);
+        if from > most {
+            continue;
+        }
         pending.push((start, None));
         while let Some((expr, previous)) = pending.pop() {
             let node = model.node(expr);
@@ -119,11 +129,14 @@ pub(super) fn choose(
                 if std::mem::replace(&mut seen[at], number) == number {
                     continue;
                 }
+                walked += 1;
                 let values = &narrowed.domain(followed).values;
                 let lost = lost_values(node, position, operand, values);
-                let above =
-                    previous.map_or_else(|| drawn_from(start), |link: usize| links[link].draws);
+                let above = previous.map_or(from, |link: usize| links[link].draws);
                 let draws = above.saturating_mul(lost.as_ref().map_or(1, Set::count));
+                if draws > most {
+                    continue;
+                }
                 links.push(Link {
                     previous,
                     expr,
@@ -198,7 +211,7 @@ pub(super) fn choose(
         let draws = u64::try_from(draws).expect("below 2^64");
         computations[variable] = Some(Computation { value, draws, path });
     }
-    computations
+    (computations, walked)
 }
 
 /// What items need of each other while computations are chosen, which has no cycle.

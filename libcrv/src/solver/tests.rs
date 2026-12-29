@@ -1649,3 +1649,43 @@ fn bounded_products_are_solved_evenly_at_32_bits() {
         assert_even(&counts, draws, &name);
     }
 }
+
+/// Computing `v` from a drawn `v << 2` would save a few values of 2^43, and leave
+/// `v` for splitting to halve last: it never gets to the value that the rest needs.
+#[test]
+fn a_drawn_value_that_saves_little_is_not_computed_from() {
+    let mut m = ModelBuilder::new();
+    let width = |bits| Width::new(bits).unwrap();
+    let v = m.variable(width(44)).expr();
+    let a = m.variable(width(20)).expr();
+    let b = m.variable(width(16)).expr();
+    let two = m.constant(width(44), 2);
+    let shifted = m.shift_left(v, two);
+    let same = m.equal(v, shifted);
+    let most = m.constant(width(44), 9_675_435_011_857);
+    let below = m.less_equal(v, most);
+    let low_a = m.truncate(a, width(16));
+    let sum = m.add(b, low_a);
+    let factor = m.constant(width(16), 42_194);
+    let product = m.multiply(sum, factor);
+    let limit = m.constant(width(16), 15_029);
+    let small = m.less(product, limit);
+    let low_v = m.truncate(v, width(16));
+    let bits = m.and(b, low_v);
+    let total = m.add(product, bits);
+    let limit = m.constant(width(16), 8_176);
+    let smaller = m.less(total, limit);
+    for constraint in [same, below, small, smaller] {
+        require(&mut m, constraint);
+    }
+    let mut solver = One::new(m.finish());
+    let values = [Value::Random; 3];
+    let request = Request {
+        values: &values,
+        enabled: &[true; 4],
+    };
+    for seed in 0..30 {
+        let solved = solve(&mut solver, request, seed);
+        assert!(matches!(solved, Ok(Some(_))), "seed {seed}: {solved:?}");
+    }
+}

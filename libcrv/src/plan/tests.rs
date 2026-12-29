@@ -574,19 +574,26 @@ fn a_variable_is_computed_from_a_drawn_product() {
         vec![m.less(value, hundred)]
     });
     assert_eq!(odd, (1, 100));
-    // `v * 12 < 200`: 50 multiples of 4, each with four `v`.
+    // `v * 12 < 100`: 25 multiples of 4, each with four `v`.
     let even = check_computed(8, 1, |m, x| {
+        let value = scaled(m, x[0], 12, 0);
+        let bound = number(m, x[0], 100);
+        vec![m.less(value, bound)]
+    });
+    assert_eq!(even, (1, 100));
+    // `v * 12 < 200` leaves 200 draws of 256, which saves too little.
+    let little = check_computed(8, 1, |m, x| {
         let value = scaled(m, x[0], 12, 0);
         let bound = number(m, x[0], 200);
         vec![m.less(value, bound)]
     });
-    assert_eq!(even, (1, 200));
+    assert_eq!(little, (0, 256));
     // Above the product, a sum that not every drawn product leaves in bounds.
     let under_a_sum = check_computed(8, 1, |m, x| {
         let value = scaled(m, x[0], 12, 0);
         let five = number(m, x[0], 5);
         let sum = m.add(value, five);
-        let bound = number(m, x[0], 200);
+        let bound = number(m, x[0], 100);
         vec![m.less(sum, bound)]
     });
     assert_eq!(under_a_sum.0, 1);
@@ -627,16 +634,43 @@ fn a_variable_is_computed_from_a_drawn_product() {
         vec![m.equal(x[0], from), m.less(value, hundred)]
     });
     assert_eq!(refused, (1, 256));
-    // Beside an equality that needs the drawn product, `w == v * 12 + u`: `w` is
-    // computed from it, and `v` from its draw.
-    let beside_an_equality = check_computed(7, 3, |m, x| {
-        let value = scaled(m, x[0], 12, 0);
-        let sum = m.add(value, x[1]);
+    // Beside an equality that needs the drawn product and does not lead to `v`,
+    // `w == (v * 3) & 127`: `w` is computed from it, and `v` from its draw.
+    let beside_an_equality = check_computed(8, 2, |m, x| {
+        let value = scaled(m, x[0], 3, 0);
+        let low = number(m, x[0], 127);
+        let low = m.and(value, low);
         let bound = number(m, x[0], 100);
-        let two = number(m, x[0], 2);
-        vec![m.less(value, bound), m.less(x[1], two), m.equal(x[2], sum)]
+        vec![m.less(value, bound), m.equal(x[1], low)]
     });
-    assert_eq!(beside_an_equality, (2, 25 * 4 * 2));
+    assert_eq!(beside_an_equality, (2, 100));
+}
+
+/// `h = (h + x[i]) * K`, as a hash has it, `h == 1000` at the end. Each product is a
+/// start for computations, whose walk stops once its draws reach half the values of
+/// every variable, so that the walks grow with the rounds and not with their square.
+#[test]
+fn a_long_chain_of_products_is_walked_once() {
+    let cost = |rounds: usize, factor: u64| {
+        let mut m = ModelBuilder::new();
+        let word = Width::new(32).unwrap();
+        let byte = Width::new(8).unwrap();
+        let mut hash = m.variable(word).expr();
+        let factor = m.constant(word, factor);
+        for _ in 0..rounds {
+            let next = m.variable(byte).expr();
+            let next = m.zero_extend(next, word);
+            let sum = m.add(hash, next);
+            hash = m.multiply(sum, factor);
+        }
+        let thousand = m.constant(word, 1000);
+        let last = m.equal(hash, thousand);
+        plan_of_one(m, vec![last]).building_cost()
+    };
+    for factor in [16_777_619, 12] {
+        let (short, long) = (cost(50, factor), cost(400, factor));
+        assert!(long <= 10 * short.max(50), "{factor}: {short}, {long}");
+    }
 }
 
 /// `x0 < x1 < x2 < x3` with `x2 << 1 == x0 * x1`: computing `x2` would take it out
