@@ -38,6 +38,11 @@ enum crv_status
    * only be freed; crv_solver_error says what happened.
    */
   CRV_STATUS_INTERNAL_ERROR,
+  /**
+   * The call needs a distribution that this version does not draw; see
+   * crv_builder_dist.
+   */
+  CRV_STATUS_UNSUPPORTED,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -216,6 +221,37 @@ typedef uint32_t crv_resize;
 #endif // __cplusplus
 
 /**
+ * What the items of a distribution are.
+ */
+enum crv_dist_kind
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * The values for which `matches` holds weigh `weight` together: a value, or a
+   * range with `:/`.
+   */
+  CRV_DIST_KIND_MATCHING,
+  /**
+   * A range with `:=`: each value from `low` to `high` weighs `weight`, and
+   * `matches` holds for them.
+   */
+  CRV_DIST_KIND_EACH_OF,
+  /**
+   * `default :/ weight`; only `weight` is read.
+   */
+  CRV_DIST_KIND_DEFAULT,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum crv_dist_kind crv_dist_kind;
+#else
+typedef uint32_t crv_dist_kind;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * What a call says about a variable.
  */
 enum crv_value_kind
@@ -311,6 +347,32 @@ struct crv_range {
    * The largest value.
    */
   uint64_t last;
+};
+
+/**
+ * One item of a distribution, as crv_builder_dist takes it.
+ */
+struct crv_dist_item {
+  /**
+   * A crv_dist_kind.
+   */
+  uint32_t kind;
+  /**
+   * Whether the expression matches the item, a Boolean.
+   */
+  struct crv_expr matches;
+  /**
+   * The weight, read as unsigned.
+   */
+  struct crv_expr weight;
+  /**
+   * The lower bound of a range with `:=`.
+   */
+  struct crv_expr low;
+  /**
+   * The upper bound of a range with `:=`.
+   */
+  struct crv_expr high;
 };
 
 /**
@@ -523,6 +585,25 @@ uint32_t crv_builder_block(struct crv_builder *builder);
 uint32_t crv_builder_constraint(struct crv_builder *builder,
                                 uint32_t block,
                                 struct crv_expr condition);
+
+/**
+ * Requires, while `block` is enabled and `guard`, unless null, is 1, that `value`
+ * matches one of the items with a weight that is not 0, and weighs its values as
+ * `value dist { items }` does. Returns the number of the constraint. A call fails
+ * if the guard, a weight or a bound depends on random variables, or if two
+ * distributions share random variables.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use. `guard`
+ * is null or points to an expression, and `items` points to `count` items.
+ */
+uint32_t crv_builder_dist(struct crv_builder *builder,
+                          uint32_t block,
+                          const struct crv_expr *guard,
+                          struct crv_expr value,
+                          const struct crv_dist_item *items,
+                          size_t count);
 
 /**
  * Applies a crv_unary.

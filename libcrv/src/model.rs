@@ -308,6 +308,85 @@ impl Node {
     }
 }
 
+/// One item of a distribution (18.5.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DistItem {
+    /// The values for which `matches`, a Boolean, holds: the value or range of the
+    /// item, compared with the expression as `inside` compares.
+    Matching {
+        /// Whether the expression matches the item.
+        matches: Expr,
+        /// The weight, of any width, read as unsigned. All items with one weight for
+        /// all their values have it here.
+        weight: Expr,
+        /// The bounds of a range whose `weight` is that of each value (`:=`), both of
+        /// one width and as written; the range is empty if `matches` then never
+        /// holds.
+        each: Option<(Expr, Expr)>,
+    },
+    /// `default :/ weight`: the values that no other item matches.
+    Default {
+        /// The weight of all these values together, read as unsigned.
+        weight: Expr,
+    },
+}
+
+/// What a model keeps of a distribution, beside the constraint that says an item of
+/// it with a weight above 0 matches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Distribution {
+    /// The condition under which the distribution applies.
+    pub(crate) guard: Option<Expr>,
+    /// What the weights are on.
+    pub(crate) expr: Expr,
+    pub(crate) items: Box<[DistItem]>,
+    /// Whether the expression matches each item, the default's included.
+    pub(crate) matches: Box<[Expr]>,
+}
+
+impl Distribution {
+    /// Every expression that the distribution reads.
+    pub(crate) fn parts(&self) -> impl Iterator<Item = Expr> {
+        let weights = self.items.iter().flat_map(|item| {
+            let (weight, each) = match *item {
+                DistItem::Matching { weight, each, .. } => (weight, each),
+                DistItem::Default { weight } => (weight, None),
+            };
+            let (low, high) = each.unzip();
+            [Some(weight), low, high].into_iter().flatten()
+        });
+        let own = self.guard.into_iter().chain([self.expr]);
+        own.chain(self.matches.iter().copied()).chain(weights)
+    }
+}
+
+impl DistItem {
+    /// The item with each of its expressions replaced.
+    pub(crate) fn map(&self, map: impl Fn(Expr) -> Expr) -> DistItem {
+        match *self {
+            DistItem::Matching {
+                matches,
+                weight,
+                each,
+            } => DistItem::Matching {
+                matches: map(matches),
+                weight: map(weight),
+                each: each.map(|(low, high)| (map(low), map(high))),
+            },
+            DistItem::Default { weight } => DistItem::Default {
+                weight: map(weight),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Constraint {
+    expr: Expr,
+    block: BlockId,
+    dist: Option<Box<Distribution>>,
+}
+
 /// The variables and constraints of a problem. It does not change and says nothing
 /// about how values are drawn.
 #[derive(Clone, Debug, Default)]
@@ -318,7 +397,7 @@ pub struct Model {
     /// The number of each variable made with [`ModelBuilder::variable_in`] and the
     /// Boolean that says whether it has one of its values, ascending.
     pub(crate) declared: Vec<(usize, Expr)>,
-    constraints: Vec<(Expr, BlockId)>,
+    constraints: Vec<Constraint>,
     /// The number of blocks.
     blocks: usize,
 }
@@ -362,12 +441,17 @@ impl Model {
     /// The constraints, in the order they were made.
     pub(crate) fn constraints(&self) -> impl Iterator<Item = (ConstraintId, Expr)> {
         let constraints = self.constraints.iter().enumerate();
-        constraints.map(|(number, &(expr, _))| (ConstraintId(number), expr))
+        constraints.map(|(number, constraint)| (ConstraintId(number), constraint.expr))
     }
 
     /// The block of a constraint.
     pub(crate) fn block(&self, constraint: ConstraintId) -> BlockId {
-        self.constraints[constraint.0].1
+        self.constraints[constraint.0].block
+    }
+
+    /// The distribution of a constraint that [`ModelBuilder::dist`] made.
+    pub(crate) fn dist(&self, constraint: ConstraintId) -> Option<&Distribution> {
+        self.constraints[constraint.0].dist.as_deref()
     }
 
     /// The number of blocks.
@@ -398,7 +482,7 @@ impl Model {
         }
         self.constraints
             .iter()
-            .all(|(expr, _)| results[expr.index()] == Some(1))
+            .all(|constraint| results[constraint.expr.index()] == Some(1))
     }
 }
 
@@ -578,8 +662,83 @@ impl ModelBuilder {
     pub fn constraint(&mut self, block: BlockId, expr: Expr) -> ConstraintId {
         assert!(block.0 < self.model.blocks, "a block of another builder");
         self.require("constraint", 0, expr, Width::BOOLEAN);
-        self.model.constraints.push((expr, block));
+        self.model.constraints.push(Constraint {
+            expr,
+            block,
+            dist: None,
+        });
         ConstraintId(self.model.constraints.len() - 1)
+    }
+
+    /// Requires, while `block` is enabled and `guard`, if there is one, is 1, that
+    /// `expr` matches one of the `items` with a weight that is not 0, and weighs its
+    /// values as `expr dist { items }` does (18.5.3): an item is chosen in proportion
+    /// to its weight among those that some solution matches, then one of the values
+    /// of `expr` in it, all equally likely. The `matches` of each item have to be
+    /// about `expr`.
+    ///
+    /// The guard, weights and bounds must not depend on random variables in a call,
+    /// and no two distributions of a call may share a random variable, directly or
+    /// through other constraints: such a call fails.
+    ///
+    /// Panics if the builder does not have the block, there is no item or more than
+    /// one default, the guard or a `matches` is not a Boolean, or two bounds differ
+    /// in width.
+    #[track_caller]
+    pub fn dist(
+        &mut self,
+        block: BlockId,
+        guard: Option<Expr>,
+        expr: Expr,
+        items: &[DistItem],
+    ) -> ConstraintId {
+        assert!(!items.is_empty(), "`dist`: the list of items is empty");
+        let defaults = |item: &&DistItem| matches!(item, DistItem::Default { .. });
+        assert!(
+            items.iter().filter(defaults).count() <= 1,
+            "`dist`: there is more than one default"
+        );
+        let mut listed = self.constant(Width::BOOLEAN, 0);
+        for (position, item) in items.iter().enumerate() {
+            if let DistItem::Matching { matches, each, .. } = *item {
+                self.require("dist", position, matches, Width::BOOLEAN);
+                if let Some((low, high)) = each {
+                    let width = self.width(low);
+                    self.require("dist", position, high, width);
+                }
+                listed = self.logical_or(listed, matches);
+            }
+        }
+        let unlisted = self.logical_not(listed);
+        let matched: Box<[Expr]> = items
+            .iter()
+            .map(|item| match *item {
+                DistItem::Matching { matches, .. } => matches,
+                DistItem::Default { .. } => unlisted,
+            })
+            .collect();
+        // An undefined expression matches nothing, whatever the items say.
+        let mut member = self.constant(Width::BOOLEAN, 0);
+        for (item, &matches) in items.iter().zip(&matched) {
+            let (DistItem::Matching { weight, .. } | DistItem::Default { weight }) = *item;
+            let zero = self.constant(self.width(weight), 0);
+            let weighs = self.not_equal(weight, zero);
+            let part = self.logical_and(matches, weighs);
+            member = self.logical_or(member, part);
+        }
+        let defined = self.equal(expr, expr);
+        member = self.logical_and(member, defined);
+        if let Some(guard) = guard {
+            member = self.implies(guard, member);
+        }
+        let constraint = self.constraint(block, member);
+        self.model.constraints[constraint.0].dist = Some(Box::new(Distribution {
+            guard,
+            expr,
+            items: items.into(),
+            matches: matched,
+        }));
+        constraint
     }
 
     /// The model of the variables and constraints made.

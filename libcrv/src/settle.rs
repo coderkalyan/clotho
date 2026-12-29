@@ -14,7 +14,7 @@
 //! [`evaluate_state`] has the rules for operators.
 
 use crate::evaluate::evaluate_state;
-use crate::model::{ConstraintId, Expr, Model, Node};
+use crate::model::{ConstraintId, Distribution, Expr, Model, Node};
 use crate::request::Value;
 use crate::solver::SolveError;
 
@@ -23,21 +23,28 @@ use crate::solver::SolveError;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Unsettled {
     Constraint(ConstraintId),
+    /// A distribution that this version does not draw.
+    Unsupported(ConstraintId),
 }
 
 impl Unsettled {
     /// Which of several counts: the first.
     pub(crate) fn rank(&self) -> usize {
-        let Unsettled::Constraint(constraint) = self;
+        let (Unsettled::Constraint(constraint) | Unsettled::Unsupported(constraint)) = self;
         constraint.index()
     }
 
     /// As [`SolveError`] says it, in part 0.
     pub(crate) fn error(self) -> SolveError {
-        let Unsettled::Constraint(constraint) = self;
-        SolveError::InvalidConstraint {
-            part: 0,
-            constraint,
+        match self {
+            Unsettled::Constraint(constraint) => SolveError::InvalidConstraint {
+                part: 0,
+                constraint,
+            },
+            Unsettled::Unsupported(constraint) => SolveError::Unsupported {
+                part: 0,
+                constraint,
+            },
         }
     }
 }
@@ -47,6 +54,8 @@ pub(crate) struct Open {
     /// The enabled constraints that depend on random variables, in the order they were
     /// made, then the declarations in force.
     pub(crate) constraints: Vec<Expr>,
+    /// The distribution that weighs values of random variables, if there is one.
+    pub(crate) dist: Option<ConstraintId>,
 }
 
 /// The expressions and constraints of a part of a model.
@@ -73,7 +82,14 @@ pub(crate) fn settle_within(
     evaluate_states(model, variables, expressions, values);
     let mut constraints = Vec::new();
     let mut is_false = false;
+    let mut distribution = None;
     for &(id, expr) in within.constraints {
+        if let Some(dist) = model.dist(id)
+            && weighs(dist, values).map_err(|error| error(id))?
+            && distribution.replace(id).is_some()
+        {
+            return Err(Unsettled::Unsupported(id));
+        }
         match values[expr.index()] {
             Value::Error => return Err(Unsettled::Constraint(id)),
             Value::Known(0) => is_false = true,
@@ -82,7 +98,37 @@ pub(crate) fn settle_within(
         }
     }
     constraints.extend_from_slice(within.declared);
-    Ok((!is_false).then_some(Open { constraints }))
+    Ok((!is_false).then_some(Open {
+        constraints,
+        dist: distribution,
+    }))
+}
+
+/// Whether a distribution weighs the values of random variables in this call, given
+/// the value of each of its parts.
+fn weighs(dist: &Distribution, values: &[Value]) -> Result<bool, fn(ConstraintId) -> Unsettled> {
+    let value = |expr: Expr| values[expr.index()];
+    let guard = dist.guard.map(value);
+    if guard == Some(Value::Known(0)) {
+        return Ok(false);
+    }
+    // An error anywhere is one of the constraint, also where another item matches
+    // and so settling does not come to it (18.3, 18.5.12).
+    if dist.parts().any(|part| value(part) == Value::Error) {
+        return Err(Unsettled::Constraint);
+    }
+    // Without a random variable the distribution is only the membership test.
+    let random = |part: Expr| value(part) == Value::Random;
+    if !random(dist.expr) && !dist.matches.iter().any(|&matches| random(matches)) {
+        return Ok(false);
+    }
+    let weights = dist
+        .parts()
+        .skip(usize::from(dist.guard.is_some()) + 1 + dist.matches.len());
+    if guard == Some(Value::Random) || { weights }.any(random) {
+        return Err(Unsettled::Unsupported);
+    }
+    Ok(true)
 }
 
 /// Writes into `values` the value of each of `expressions`, which are ascending with

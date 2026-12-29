@@ -2,12 +2,19 @@
 
 //! Drawing the values of the groups of a component (18.5.9).
 
-use crate::budget::Budget;
-use crate::model::Model;
+use smallvec::SmallVec;
+
+use crate::budget::{Budget, SPLIT_LIMIT};
+use crate::dist::Pending;
+use crate::model::{Expr, Model};
+use crate::narrow::Narrowed;
 use crate::plan::Plan;
 use crate::plan::split::Split;
-use crate::prepare::{GroupPlan, Ready};
+use crate::plan::weight::{Weight, branches, draw};
+use crate::prepare::{GroupPlan, Ready, Scratch};
 use crate::random::Choose;
+use crate::rules::Domain;
+use crate::width::Width;
 
 /// How drawing a group ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +22,8 @@ pub(crate) enum Drawn {
     Done,
     /// The work ran out.
     OutOfWork,
+    /// Proved: there is no solution.
+    NoSolution,
 }
 
 /// What drawing the groups of a call works on.
@@ -22,7 +31,7 @@ pub(crate) struct Drawing<'a, C> {
     pub(crate) model: &'a Model,
     pub(crate) choose: C,
     pub(crate) work: Budget,
-    pub(crate) buffer: &'a mut [Option<u64>],
+    pub(crate) scratch: &'a mut Scratch,
     /// One value per variable of the model, which drawing writes.
     pub(crate) solution: &'a mut [u64],
 }
@@ -30,6 +39,9 @@ pub(crate) struct Drawing<'a, C> {
 impl<C: Choose> Drawing<'_, C> {
     /// Writes into the solution values for the variables of a prepared component.
     pub(crate) fn component(&mut self, open: &Ready) -> Drawn {
+        if let Some(pending) = &open.dist {
+            return self.distributed(pending);
+        }
         for &(number, value) in &open.decided {
             self.solution[number] = value;
         }
@@ -47,10 +59,69 @@ impl<C: Choose> Drawing<'_, C> {
         Drawn::Done
     }
 
+    /// The draw of a component with a distribution: an item, then a value of the
+    /// expression in it, then the rest. A value is given up only where there is
+    /// proof that no solution has it, and an item when it has none left.
+    fn distributed(&mut self, pending: &Pending) -> Drawn {
+        let mut items: SmallVec<[(usize, Weight); 8]> = pending
+            .items
+            .iter()
+            .map(|&(_, weight)| weight)
+            .enumerate()
+            .collect();
+        // One share of splitting for all the values that are tried.
+        let mut splitting = Budget::new(SPLIT_LIMIT);
+        let holds = Domain::only(Width::BOOLEAN, Some(1));
+        loop {
+            let (branches, _) = branches(items.iter().copied());
+            if branches.is_empty() {
+                return Drawn::NoSolution;
+            }
+            let item = draw(&branches, &mut self.choose);
+            let matches = pending.items[item].0;
+            if let Some(matched) = self.fix(&pending.narrowed, matches, &holds) {
+                let width = self.model.width(pending.expr);
+                let mut left = matched.domain(pending.expr).values.clone();
+                while !left.is_empty() {
+                    if self.work.is_spent() {
+                        return Drawn::OutOfWork;
+                    }
+                    let value = left.nth(self.choose.below(left.count()));
+                    let only = Domain::only(width, Some(value));
+                    let ready = self.fix(&matched, pending.expr, &only).and_then(|fixed| {
+                        let (model, variables) = (self.model, &pending.variables);
+                        Ready::of(model, &fixed, variables, &mut splitting, self.scratch)
+                    });
+                    if let Some(ready) = ready {
+                        return self.component(&ready);
+                    }
+                    // The set stays as it is if it would have too many ranges
+                    // without the value; the limit of work ends that.
+                    left = left.without(value);
+                }
+            }
+            // A narrowing that the limit stopped has proved nothing.
+            if self.work.is_spent() {
+                return Drawn::OutOfWork;
+            }
+            items.retain(|&mut (other, _)| other != item);
+        }
+    }
+
+    /// `narrowed` with `expr` required to be in `allowed`; `None` if that has no
+    /// solution.
+    fn fix(&mut self, narrowed: &Narrowed, expr: Expr, allowed: &Domain) -> Option<Narrowed> {
+        // Copying the domains takes time in proportion to them.
+        self.work.spend(narrowed.len() as u64);
+        let mut next = narrowed.clone();
+        next.require(self.model, expr, allowed, &mut self.work)?;
+        Some(next)
+    }
+
     /// The draw of one group in one step, with its plan.
     fn planned(&mut self, plan: &Plan) -> Drawn {
         loop {
-            let found = plan.attempt(self.model, self.buffer, &mut self.choose);
+            let found = plan.attempt(self.model, &mut self.scratch.buffer, &mut self.choose);
             self.work.spend(plan.cost());
             if found {
                 break;
@@ -60,7 +131,7 @@ impl<C: Choose> Drawing<'_, C> {
                 return Drawn::OutOfWork;
             }
         }
-        plan.write(self.model, self.buffer, self.solution);
+        plan.write(self.model, &self.scratch.buffer, self.solution);
         Drawn::Done
     }
 
@@ -69,7 +140,7 @@ impl<C: Choose> Drawing<'_, C> {
         loop {
             let found = split.attempt(
                 self.model,
-                self.buffer,
+                &mut self.scratch.buffer,
                 &mut self.choose,
                 self.solution,
                 &mut self.work,

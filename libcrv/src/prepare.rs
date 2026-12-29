@@ -7,6 +7,7 @@
 //! None of it takes the caller's random words.
 
 use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
+use crate::dist::Pending;
 use crate::model::{ConstraintId, Expr, Model, Node};
 use crate::narrow::{DisjointSets, Group, Narrowed};
 use crate::plan::Plan;
@@ -67,8 +68,11 @@ impl Connections {
 
         let nodes = model.nodes().len();
         let mut reached = vec![false; nodes];
-        for &(_, expr) in &constraints {
+        for &(id, expr) in &constraints {
             reached[expr.index()] = true;
+            if let Some(dist) = model.dist(id) {
+                dist.parts().for_each(|part| reached[part.index()] = true);
+            }
         }
         for &(_, expr) in &declared {
             reached[expr.index()] = true;
@@ -93,6 +97,19 @@ impl Connections {
                     random[index] = true;
                     sets.join(index, operand.index());
                 }
+            }
+        }
+
+        // A distribution connects all that it reads, whether or not its constraint
+        // reads them.
+        for &(id, expr) in &constraints {
+            let Some(dist) = model.dist(id) else {
+                continue;
+            };
+            let parts = std::iter::once(expr).chain(dist.parts());
+            let mut parts = parts.filter(|part| random[part.index()]);
+            if let Some(first) = parts.next() {
+                parts.for_each(|part| sets.join(first.index(), part.index()));
             }
         }
 
@@ -141,7 +158,9 @@ impl Connections {
         let mut own = vec![Own::default(); linked.len()];
         let mut fixed = Own::default();
         for &(id, expr) in &constraints {
-            let into = component(expr).map_or(&mut fixed, |at| &mut own[at]);
+            // A distribution can be all that reads a random variable.
+            let at = component(expr).or_else(|| model.dist(id)?.parts().find_map(&mut component));
+            let into = at.map_or(&mut fixed, |at| &mut own[at]);
             into.constraints.push((id, expr));
         }
         for &(_, expr) in &declared {
@@ -155,6 +174,8 @@ impl Connections {
                 declared,
             } = own;
             roots.extend(constraints.iter().map(|&(_, expr)| expr));
+            let dists = constraints.iter().filter_map(|&(id, _)| model.dist(id));
+            dists.for_each(|dist| roots.extend(dist.parts()));
             roots.extend(&declared);
             let mut within = Vec::new();
             while let Some(expr) = roots.pop() {
@@ -221,6 +242,9 @@ pub(crate) struct Ready {
     /// The number and value of each random variable with one possible value.
     pub(crate) decided: Vec<(usize, u64)>,
     pub(crate) groups: Vec<GroupPlan>,
+    /// The distribution of the component, which a draw has to start with; there are
+    /// then no values or groups yet.
+    pub(crate) dist: Option<Box<Pending>>,
 }
 
 /// How a group is drawn.
@@ -266,7 +290,14 @@ impl Ready {
         let within = &component.within;
         let constraints = &open.constraints;
         let mut work = Budget::new(DRAW_LIMIT);
-        let Some(narrowed) = Narrowed::within(model, states, constraints, within, &mut work) else {
+        let dist = open
+            .dist
+            .map(|id| (id, model.dist(id).expect("a distribution")));
+        // A value is chosen by narrowing further, which takes domains for what says
+        // that an item matches.
+        let others: Vec<Expr> = dist.iter().flat_map(|(_, dist)| dist.parts()).collect();
+        let narrowing = Narrowed::within(model, states, constraints, &others, within, &mut work);
+        let Some(narrowed) = narrowing else {
             return Prepared::Unsatisfiable;
         };
         let variables: Vec<Expr> = within
@@ -277,21 +308,34 @@ impl Ready {
                     if request.values[number] == Value::Random)
             })
             .collect();
-        match Ready::of(model, &narrowed, &variables, work.used(), scratch) {
-            Some(ready) => Prepared::Ready(Box::new(ready)),
+        if let Some((_, dist)) = dist {
+            let pending = Pending::new(model, dist, &scratch.states, narrowed, variables);
+            return Prepared::Ready(Box::new(Ready {
+                work: work.used(),
+                decided: Vec::new(),
+                groups: Vec::new(),
+                dist: Some(Box::new(pending)),
+            }));
+        }
+        let mut splitting = Budget::new(SPLIT_LIMIT);
+        let ready = Ready::of(model, &narrowed, &variables, &mut splitting, scratch);
+        match ready {
+            Some(mut ready) => {
+                ready.work = work.used();
+                Prepared::Ready(Box::new(ready))
+            }
             None => Prepared::Unsatisfiable,
         }
     }
 
     /// The values and plans of what is left to draw of `variables` in `narrowed`, as
-    /// [`Narrowed::remaining`] has it, for narrowing that took `work`. `None`: there
-    /// is no solution, which planning and splitting can prove where narrowing does
-    /// not.
-    fn of(
+    /// [`Narrowed::remaining`] has it, splitting on `splitting`. `None`: there is no
+    /// solution, which planning and splitting can prove where narrowing does not.
+    pub(crate) fn of(
         model: &Model,
         narrowed: &Narrowed,
         variables: &[Expr],
-        work: u64,
+        splitting: &mut Budget,
         scratch: &mut Scratch,
     ) -> Option<Ready> {
         let (decided, groups) = narrowed.remaining(model, variables);
@@ -299,7 +343,6 @@ impl Ready {
         // is left when its turn comes. Among many groups, a share can be too small to
         // split one as far as its draws need.
         let mut waiting = groups.iter().filter(|g| !g.unsettled.is_empty()).count() as u64;
-        let mut splitting = Budget::new(SPLIT_LIMIT);
         if scratch.buffer.len() < model.nodes().len() {
             scratch.buffer.resize(model.nodes().len(), None);
         }
@@ -315,9 +358,10 @@ impl Ready {
             })
         });
         Some(Ready {
-            work,
+            work: 0,
             decided,
             groups: plans.collect::<Option<_>>()?,
+            dist: None,
         })
     }
 }

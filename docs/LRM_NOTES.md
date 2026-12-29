@@ -4775,3 +4775,21 @@ output arguments at the call.
 Ruled by the LRM judges (Inferred).
 
 Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tests: `tests/task_test.cpp` ("copy-out: ...").
+
+## 270. How libcrv draws a `dist` (18.5.3, 18.3)
+
+- A call first chooses an item, in proportion to its weight, among those that some solution matches.
+  Then it chooses a value of the expression among those of the item, all equally likely, and then the
+  other variables. So an item keeps its weight while one of its values is possible, and a value that
+  two items match has the shares of both.
+- `:=` on a range gives the weight to each value between the bounds as written, also to the values
+  that other constraints exclude. A range with its bounds reversed matches nothing.
+- A weight is read as unsigned. When neither the expression nor an item depends on a random variable,
+  a `dist` only tests membership, where a value of total weight 0 fails.
+- An x or z bit in the condition, the expression or any item is an error of the call, also where
+  another item matches. A `dist` under a condition that is false is not read.
+
+Ruled by the LRM judges (Inferred).
+
+Code: `libcrv/src/dist.rs`, `libcrv/src/settle.rs` (`weighs`), `libcrv/src/steps.rs` (`distributed`).
+Tests: `libcrv/src/dist/tests.rs`.

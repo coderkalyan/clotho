@@ -7,11 +7,13 @@
 //! [`evaluate`](mod@crate::evaluate). The rules for errors and for disabled
 //! constraints are stated again here.
 
+use std::collections::BTreeMap;
+
 use std::fmt::Write as _;
 use std::sync::atomic::Ordering::Relaxed;
 
 use crate::evaluate::evaluate;
-use crate::model::{BinaryOperator, ConstraintId, Expr, Model, ModelBuilder, Node};
+use crate::model::{BinaryOperator, ConstraintId, DistItem, Expr, Model, ModelBuilder, Node};
 use crate::narrow::{Group, Narrowed};
 use crate::random::RandomSource;
 use crate::request::{ModelId, Part, Request, Value};
@@ -245,9 +247,20 @@ pub(crate) fn answer(model: &Model, request: Request) -> Answer {
         .constraints()
         .filter(|&(id, _)| request.enabled[model.block(id).index()])
         .collect();
+    let state = |expr: Expr| state_value(model, request.values, expr);
+    // A distribution whose condition is not FALSE is an error if anything it reads
+    // is one, also what another item's match makes needless (18.3).
+    let erroneous = |id| {
+        model.dist(id).is_some_and(|dist| {
+            let applies = dist
+                .guard
+                .is_none_or(|guard| state(guard) != Value::Known(0));
+            applies && dist.parts().any(|part| state(part) == Value::Error)
+        })
+    };
     let invalid = in_force
         .iter()
-        .find(|&&(_, expr)| state_value(model, request.values, expr) == Value::Error);
+        .find(|&&(id, expr)| state(expr) == Value::Error || erroneous(id));
     if let Some(&(id, _)) = invalid {
         return Answer::Invalid(id);
     }
@@ -258,6 +271,70 @@ pub(crate) fn answer(model: &Model, request: Request) -> Answer {
             .all(|&(_, expr)| results[expr.index()] == Some(1))
     };
     Answer::Solutions(combinations(model, request.values).filter(holds).collect())
+}
+
+/// The probability of each solution of a call that has at most one distribution, by
+/// enumeration (18.5.3): an item with a weight above 0 that some solution matches,
+/// in proportion to its weight, then a value of the expression among those of such
+/// solutions, all equally likely, then a solution with that value, all equally
+/// likely. Empty if there is no solution.
+pub(crate) fn weighted(model: &Model, request: Request) -> Vec<(Vec<u64>, f64)> {
+    let Answer::Solutions(solutions) = answer(model, request) else {
+        panic!("no constraint is invalid");
+    };
+    let evaluated: Vec<_> = (solutions.iter())
+        .map(|solution| evaluate_all(model, solution))
+        .collect();
+    let dist = model.constraints().find_map(|(id, _)| {
+        let dist = model.dist(id)?;
+        let enabled = request.enabled[model.block(id).index()];
+        let applies = |guard: Expr| {
+            evaluated
+                .first()
+                .is_none_or(|v| v[guard.index()] == Some(1))
+        };
+        (enabled && dist.guard.is_none_or(applies)).then_some(dist)
+    });
+    let Some(dist) = dist else {
+        let each = 1.0 / solutions.len() as f64;
+        return solutions.into_iter().map(|s| (s, each)).collect();
+    };
+    let mut probabilities = vec![0.0; solutions.len()];
+    let mut total = 0.0;
+    for (item, &matches) in dist.items.iter().zip(&dist.matches) {
+        let (weight, each) = match *item {
+            DistItem::Matching { weight, each, .. } => (weight, each),
+            DistItem::Default { weight } => (weight, None),
+        };
+        // The solutions that match, by the value of the expression.
+        let mut values: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+        for (number, results) in evaluated.iter().enumerate() {
+            if results[matches.index()] == Some(1) {
+                let value = results[dist.expr.index()].expect("a defined expression");
+                values.entry(value).or_default().push(number);
+            }
+        }
+        let Some(first) = values.values().next() else {
+            continue;
+        };
+        let results = &evaluated[first[0]];
+        let value = |expr: Expr| results[expr.index()].expect("a state value");
+        let size = each.map_or(1.0, |(low, high)| {
+            let mask = model.width(low).max_value();
+            (value(high).wrapping_sub(value(low)) & mask) as f64 + 1.0
+        });
+        let weight = value(weight) as f64 * size;
+        total += weight;
+        for numbers in values.values() {
+            for &number in numbers {
+                probabilities[number] += weight / values.len() as f64 / numbers.len() as f64;
+            }
+        }
+    }
+    (solutions.into_iter().zip(probabilities))
+        .filter(|&(_, probability)| probability > 0.0)
+        .map(|(solution, probability)| (solution, probability / total))
+        .collect()
 }
 
 /// The only value of an expression, if its domain has one and it is defined.

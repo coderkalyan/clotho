@@ -38,6 +38,19 @@ struct ConstraintId {
 using Range = crv_range;
 using SignedRange = crv_signed_range;
 
+// One item of a distribution; see crv_builder_dist. `value := weight` and a range
+// with `:/` are matching(), a range with `:=` is each_of().
+using DistItem = crv_dist_item;
+constexpr DistItem matching(Expr matches, Expr weight) {
+  return {CRV_DIST_KIND_MATCHING, matches, weight, {}, {}};
+}
+constexpr DistItem each_of(Expr matches, Expr weight, Expr low, Expr high) {
+  return {CRV_DIST_KIND_EACH_OF, matches, weight, low, high};
+}
+constexpr DistItem default_item(Expr weight) {
+  return {CRV_DIST_KIND_DEFAULT, {}, weight, {}, {}};
+}
+
 // What a call says about one variable.
 using Value = crv_value;
 inline constexpr Value random_value{CRV_VALUE_KIND_RANDOM, 0};
@@ -50,6 +63,7 @@ enum class Status : std::uint32_t {
   InvalidConstraint = CRV_STATUS_INVALID_CONSTRAINT,
   LimitReached = CRV_STATUS_LIMIT_REACHED,
   InternalError = CRV_STATUS_INTERNAL_ERROR,
+  Unsupported = CRV_STATUS_UNSUPPORTED,
 };
 
 // A model that a Solver has been given.
@@ -107,6 +121,8 @@ inline Status status(crv_status status) {
     return Status::InvalidConstraint;
   case CRV_STATUS_LIMIT_REACHED:
     return Status::LimitReached;
+  case CRV_STATUS_UNSUPPORTED:
+    return Status::Unsupported;
   case CRV_STATUS_INTERNAL_ERROR:
     break;
   }
@@ -134,6 +150,12 @@ public:
   // `condition` has to hold while the block is enabled.
   ConstraintId constraint(BlockId block, Expr condition) {
     return {crv_builder_constraint(get(), block.index, condition)};
+  }
+  // `value dist { items }` while the block is enabled and `guard`, if given, holds.
+  ConstraintId dist(BlockId block, std::optional<Expr> guard, Expr value,
+                    std::span<const DistItem> items) {
+    return {crv_builder_dist(get(), block.index, guard ? &*guard : nullptr, value,
+                             items.data(), items.size())};
   }
 
   Expr not_(Expr value) { return unary(CRV_UNARY_NOT, value); }

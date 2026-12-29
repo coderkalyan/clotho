@@ -408,6 +408,53 @@ void errors() {
 
 } // namespace
 
+// rand bit [3:0] x, w;  bit on;
+// constraint c { if (on) x dist {1 := 1, [4:5] := 1, [8:11] :/ 1}; }
+void distributions() {
+    Builder    m;
+    const Expr x       = m.variable(4).expr;
+    const Expr w       = m.variable(4).expr;
+    const Expr on      = m.variable(1).expr;
+    const auto number  = [&](std::uint64_t value) { return m.constant(4, value); };
+    const auto between = [&](std::uint64_t first, std::uint64_t last) {
+        const crv::Range range{ first, last };
+        return m.inside(x, { &range, 1 });
+    };
+    const Expr          one     = number(1);
+    const crv::DistItem items[] = {
+        crv::matching(m.equal(x, one), one),
+        crv::each_of(between(4, 5), one, number(4), number(5)),
+        crv::matching(between(8, 11), one),
+    };
+    CHECK(m.dist(m.block(), on, x, items).index == 0);
+    // The same with a default, and a weight that is random.
+    const crv::DistItem weighted[] = { crv::matching(m.equal(w, one), x), crv::default_item(one) };
+    CHECK(m.dist(m.block(), std::nullopt, w, weighted).index == 1);
+    CHECK(m.error() == nullptr);
+    One                               solver = solver_for(m);
+    Random                            random;
+    std::array<crv::Value, 3>         values{ crv::random_value, crv::random_value, crv::known(1) };
+    const std::array<std::uint8_t, 2> first{ 1, 0 };
+    int                               counts[16] = {};
+    for (int call = 0; call < 400; ++call) {
+        const crv::SolveResult result = solver.solve(values, first, random);
+        CHECK(result.status == Status::Solved);
+        ++counts[result.values[0]];
+    }
+    // 1/4, 1/4 and 1/4 for 1, 4 and 5; 1/16 for each of 8 to 11.
+    CHECK(counts[1] > 60 && counts[4] > 60 && counts[5] > 60 && counts[8] < 60);
+    CHECK(counts[1] + counts[4] + counts[5] + counts[8] + counts[9] + counts[10] + counts[11] == 400);
+    const std::array<std::uint8_t, 2> both{ 1, 1 };
+    const crv::SolveResult            refused = solver.solve(values, both, random);
+    CHECK(refused.status == Status::Unsupported && refused.constraint.index == 1);
+
+    Builder             wrong;
+    const Expr          y = wrong.variable(4).expr;
+    const crv::DistItem item{ 7, y, y, y, y };
+    wrong.dist(wrong.block(), std::nullopt, y, { &item, 1 });
+    CHECK(wrong.error() != nullptr);
+}
+
 int main() {
   model();
   example_and_statuses();
@@ -417,4 +464,5 @@ int main() {
   operators();
   declared_values();
   errors();
+  distributions();
 }
