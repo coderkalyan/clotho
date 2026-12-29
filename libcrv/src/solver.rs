@@ -28,15 +28,11 @@ pub enum SolveError {
     },
     /// No solution was found within the limit of work, and none was ruled out; or
     /// whether a soft constraint can be kept was not decided within it.
-    LimitReached,
-    /// The call needs distributions that this version does not draw: ones that read
-    /// each other, each having a part in the condition, a weight or a bound of
-    /// another.
-    Unsupported {
-        /// The number of the part in the call, from 0.
-        part: usize,
-        /// The constraint of one of them in that part's model.
-        constraint: ConstraintId,
+    LimitReached {
+        /// Where the work ran out while drawing a distribution: the number of its part
+        /// in the call, from 0, and its constraint in that part's model. Of several
+        /// that constraints connect, the first.
+        dist: Option<(usize, ConstraintId)>,
     },
 }
 
@@ -49,15 +45,17 @@ impl fmt::Display for SolveError {
                  the random variables",
                 constraint.index()
             ),
-            SolveError::LimitReached => {
-                f.write_str("no solution was found within the limit of work")
+            SolveError::LimitReached { dist } => {
+                f.write_str("no solution was found within the limit of work")?;
+                match dist {
+                    Some((part, constraint)) => write!(
+                        f,
+                        ", which ran out at the distribution of constraint {} of part {part}",
+                        constraint.index()
+                    ),
+                    None => Ok(()),
+                }
             }
-            SolveError::Unsupported { part, constraint } => write!(
-                f,
-                "constraint {} of part {part} is a distribution that is not supported: it \
-                 reads another that reads it",
-                constraint.index()
-            ),
         }
     }
 }
@@ -256,11 +254,9 @@ fn in_parts(error: SolveError, models: &[Model], parts: &[Part]) -> SolveError {
             let (part, constraint) = find(constraint);
             SolveError::InvalidConstraint { part, constraint }
         }
-        SolveError::Unsupported { constraint, .. } => {
-            let (part, constraint) = find(constraint);
-            SolveError::Unsupported { part, constraint }
-        }
-        SolveError::LimitReached => error,
+        SolveError::LimitReached { dist } => SolveError::LimitReached {
+            dist: dist.map(|(_, constraint)| find(constraint)),
+        },
     }
 }
 
@@ -335,6 +331,7 @@ fn draw(
         scratch,
         solution,
         guarded: Default::default(),
+        limited: None,
     };
     // A proof that there is no solution counts before a component that the work ran
     // out for. Only drawing one with a distribution can still find such a proof.
@@ -359,7 +356,8 @@ fn draw(
         }
     }
     if out_of_work {
-        return Err(SolveError::LimitReached);
+        let dist = drawing.limited.map(|constraint| (0, constraint));
+        return Err(SolveError::LimitReached { dist });
     }
     Ok(true)
 }

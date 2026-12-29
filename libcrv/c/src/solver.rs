@@ -85,9 +85,6 @@ pub enum CrvStatus {
     /// The arguments do not fit the model, or the library failed. The solver can then
     /// only be freed; crv_solver_error says what happened.
     InternalError,
-    /// The call needs distributions that this version does not draw: ones that read
-    /// each other; see crv_builder_dist.
-    Unsupported,
 }
 
 /// A constraint of a part of a call.
@@ -105,9 +102,11 @@ pub struct CrvConstraintRef {
 pub struct CrvResult {
     /// How the call ended.
     pub status: CrvStatus,
-    /// The number of the part with the invalid constraint, for that status.
+    /// The number of the part with the invalid constraint for that status, and for
+    /// LimitReached that of the distribution whose draw ran out of work, or
+    /// UINT32_MAX if none did.
     pub part: u32,
-    /// The number of the invalid constraint in that part's model, for that status.
+    /// The number of that constraint in the part's model, or UINT32_MAX.
     pub constraint: u32,
     /// If solved, one value per variable of each part: those of the first part in the
     /// order they were made, then those of the second, and so on. A linked variable
@@ -389,12 +388,17 @@ impl From<Result<Option<&[u64]>, SolveError>> for CrvResult {
                 constraint: constraint.index() as u32,
                 ..CrvResult::of(CrvStatus::InvalidConstraint)
             },
-            Err(SolveError::LimitReached) => CrvResult::of(CrvStatus::LimitReached),
-            Err(SolveError::Unsupported { part, constraint }) => CrvResult {
-                part: part as u32,
-                constraint: constraint.index() as u32,
-                ..CrvResult::of(CrvStatus::Unsupported)
-            },
+            Err(SolveError::LimitReached { dist }) => {
+                // As above, both fit.
+                let (part, constraint) = dist.map_or((u32::MAX, u32::MAX), |(part, constraint)| {
+                    (part as u32, constraint.index() as u32)
+                });
+                CrvResult {
+                    part,
+                    constraint,
+                    ..CrvResult::of(CrvStatus::LimitReached)
+                }
+            }
         }
     }
 }

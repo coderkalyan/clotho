@@ -254,7 +254,8 @@ fn split_problems_have_the_solutions_of_the_whole() {
                         "{values:?} is no solution\n{description}"
                     );
                 }
-                (Err(SolveError::LimitReached), Some(solutions)) if solutions.is_empty() => {}
+                (Err(SolveError::LimitReached { .. }), Some(solutions)) if solutions.is_empty() => {
+                }
                 _ => panic!("{result:?} where {expected:?}\n{description}"),
             }
         }

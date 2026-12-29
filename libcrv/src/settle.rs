@@ -23,14 +23,12 @@ use crate::solver::SolveError;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Unsettled {
     Constraint(ConstraintId),
-    /// A distribution that this version does not draw.
-    Unsupported(ConstraintId),
 }
 
 impl Unsettled {
     /// Which of several counts: the first.
     pub(crate) fn rank(&self) -> usize {
-        let (Unsettled::Constraint(constraint) | Unsettled::Unsupported(constraint)) = self;
+        let Unsettled::Constraint(constraint) = self;
         constraint.index()
     }
 
@@ -38,10 +36,6 @@ impl Unsettled {
     pub(crate) fn error(self) -> SolveError {
         match self {
             Unsettled::Constraint(constraint) => SolveError::InvalidConstraint {
-                part: 0,
-                constraint,
-            },
-            Unsettled::Unsupported(constraint) => SolveError::Unsupported {
                 part: 0,
                 constraint,
             },

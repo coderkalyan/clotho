@@ -1,290 +1,434 @@
 // SPDX-License-Identifier: MIT
 
-//! Connected distributions (18.5.3): a table over the combinations of values of their
-//! expressions that have a solution, from which one is drawn before the rest.
+//! Connected distributions (18.5.3, 18.5.9): a table of the probabilities with which
+//! a call gives all of them their items, from which one row is drawn before the
+//! variables.
 //!
-//! Each distribution on its own gives each value a probability: that of the items
-//! with it, each split evenly among the values that it has in some combination. The
-//! table is fitted to these probabilities of all the distributions, from an even
-//! start so that no combination loses without need (iterative proportional fitting).
-//! That comes only slowly to a table in which some combination has to get little or
-//! nothing, so a fit that takes long is decided by a linear program: whether any
-//! table has all the probabilities, and if so which combinations one can give
-//! something. The fit is then tried among those, and if it is still slow, the average
-//! of the tables that the program found is taken, which has all the probabilities
-//! and gives each of those combinations something.
+//! A row is a choice of one item for each distribution whose condition holds, for one
+//! set of values of the conditions, weights and bounds that are random. Items can
+//! share values, so rows are grouped in *cells*: the rows of one cell have the same
+//! solutions, and the cells are disjoint.
+//!
+//! Among the rows with the same inputs of a distribution, its items occur in the
+//! ratio of their weights, and every cell keeps a probability above 0. Otherwise the
+//! probabilities are as close to uniform over the solutions as that allows: from the
+//! number of solutions of each row, each distribution in turn has its items brought
+//! to their ratios (iterative proportional fitting). Distributions that belong to a
+//! smallest set that cannot all be met so, which a linear program shows, are
+//! released: their items are chosen independently by their weights.
 //!
 //! The arithmetic is in floating point, but only adds, multiplies and divides, which
 //! gives the same on every machine. What rounding cannot tell apart ends in the
 //! limit of work, never in a table that leaves weights out.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use smallvec::SmallVec;
 
-/// The most combinations of values that a table is made over.
-pub(crate) const COMBINATIONS: usize = 256;
-/// The most values of the expressions that are tried to find the combinations.
-pub(crate) const TRIED: u32 = 4 * COMBINATIONS as u32;
-/// The times a table is scaled to each distribution before the linear program is asked,
-/// and after it has said that a table fits.
-const ROUNDS: [u32; 2] = [256, 4096];
-/// How far a probability of a fitted table may be from the one asked, as a part of it.
-const TOLERANCE: f64 = 1.0 / (1 << 20) as f64;
-/// The linear program finds how much of the probabilities, which add up to 1 for each
-/// distribution, no table can place. Up to this much, a table has them all.
+/// The most rows of a table.
+pub(crate) const ROWS: usize = 256;
+/// The most sets of values of the random inputs that a table is made over.
+pub(crate) const VALUATIONS: u64 = 64;
+/// The most combinations of values of the variables that are tried to count the
+/// solutions of all rows of a table.
+pub(crate) const COUNTED: u64 = 1 << 16;
+/// The most distributions of a table among which those that cannot be met are found.
+const DISTRIBUTIONS: usize = 8;
+/// The times a table is scaled to each distribution.
+const ROUNDS: u32 = 20_000;
+/// How far an item's probability may be from the one asked, as a part of it.
+const TOLERANCE: f64 = 1e-10;
+/// Up to this much, what the linear program could not place, or could give every cell,
+/// is nothing.
 const FITS: f64 = 1e-12;
-/// From this much on, no table has them all. Between the two, neither is shown.
+/// From this much on, it is something. Between the two, neither is shown.
 const NONE: f64 = 1e-9;
 /// What the pivots count as nothing, far above what rounding leaves over in a problem
 /// of this size.
 const ZERO: f64 = 1e-11;
-/// The most pivots of the linear program, over all that it is asked for one table.
+/// The most pivots of one linear program.
 const PIVOTS: u32 = 20_000;
 
-/// A combination of values of the expressions.
-pub(crate) struct Tuple {
-    /// One value per distribution.
-    pub(crate) values: SmallVec<[u64; 2]>,
-    /// For each distribution, the positions of the items that have the value.
-    pub(crate) items: SmallVec<[SmallVec<[usize; 2]>; 2]>,
+/// The item that a distribution has in a row.
+#[derive(Clone, Copy)]
+pub(crate) struct Choice {
+    /// Which values of its own inputs the row has.
+    pub(crate) class: usize,
+    pub(crate) item: usize,
+    pub(crate) weight: f64,
 }
 
-/// What the probabilities of the combinations are.
+pub(crate) struct Row {
+    /// Which values of all inputs the row has.
+    pub(crate) valuation: usize,
+    pub(crate) cell: usize,
+    /// One per distribution, `None` where its condition is false.
+    pub(crate) choices: SmallVec<[Option<Choice>; 2]>,
+}
+
 pub(crate) enum Table {
-    /// Every distribution has its probabilities.
-    Fitted(Vec<f64>),
-    /// Shown: no table gives all of them. These are those of taking the distributions
-    /// one after the other in the order of their constraints, where 18.5.3 asks only
-    /// for the constraints.
-    Unmet(Vec<f64>),
-    /// Neither a table that fits nor a proof that there is none was found.
+    /// The probability of each row, and whether some distribution is released.
+    Fitted(Vec<f64>, bool),
+    /// The probabilities depend on how many solutions the cells have.
+    NeedsCounts,
+    /// Rounding cannot tell what the probabilities are, or the work on them ran out.
     NotFound,
 }
 
-/// The probabilities of the `tuples`, of which there is at least one, under
-/// distributions with these item `weights`.
-pub(crate) fn table(tuples: &[Tuple], weights: &[Vec<f64>]) -> Table {
-    let all: Vec<&Tuple> = tuples.iter().collect();
-    let targets: Vec<BTreeMap<u64, f64>> = (weights.iter().enumerate())
-        .map(|(axis, weights)| targets(&all, axis, weights))
-        .collect();
-    let every = vec![true; tuples.len()];
-    if let Some(table) = fit(tuples, &targets, &every, ROUNDS[0]) {
-        return Table::Fitted(table);
-    }
-    match Program::new(tuples, &targets).solve() {
-        Solved::Met { support, average } => {
-            if let Some(table) = fit(tuples, &targets, &support, ROUNDS[1]) {
-                Table::Fitted(table)
-            } else if met(tuples, &targets, &average) {
-                Table::Fitted(average)
-            } else {
-                Table::NotFound
+/// The rows of one item of one class of a distribution.
+struct Item {
+    /// Its weight as a part of the weights of the items that the class has.
+    share: f64,
+    rows: Vec<usize>,
+}
+
+/// The items of each class of each distribution.
+fn classes(rows: &[Row], dists: usize) -> Vec<Vec<Vec<Item>>> {
+    (0..dists)
+        .map(|dist| {
+            let mut classes: BTreeMap<usize, BTreeMap<usize, Item>> = BTreeMap::new();
+            for (number, row) in rows.iter().enumerate() {
+                if let Some(choice) = row.choices[dist] {
+                    let class = classes.entry(choice.class).or_default();
+                    let item = class.entry(choice.item).or_insert(Item {
+                        share: choice.weight,
+                        rows: Vec::new(),
+                    });
+                    item.rows.push(number);
+                }
             }
-        }
-        Solved::Unmet => Table::Unmet(sequential(tuples, weights)),
-        Solved::Unknown => Table::NotFound,
-    }
+            classes
+                .into_values()
+                .map(|items| {
+                    let total: f64 = items.values().map(|item| item.share).sum();
+                    let items = items.into_values().map(|mut item| {
+                        item.share /= total;
+                        item
+                    });
+                    items.collect()
+                })
+                .collect()
+        })
+        .collect()
 }
 
-/// The probability that the distribution `axis`, with these item `weights`, gives
-/// each value that it has in `tuples`.
-fn targets(tuples: &[&Tuple], axis: usize, weights: &[f64]) -> BTreeMap<u64, f64> {
-    let mut values: Vec<BTreeSet<u64>> = vec![BTreeSet::new(); weights.len()];
-    for tuple in tuples {
-        for &item in &tuple.items[axis] {
-            values[item].insert(tuple.values[axis]);
-        }
+/// A row of zeros over the rows of a table, but for what `entry` gives the listed
+/// ones.
+fn equation(columns: usize, rows: impl Iterator<Item = (usize, f64)>) -> Vec<f64> {
+    let mut equation = vec![0.0; columns];
+    for (row, entry) in rows {
+        equation[row] += entry;
     }
-    let present = values.iter().zip(weights).filter(|(v, _)| !v.is_empty());
-    let total: f64 = present.clone().map(|(_, &weight)| weight).sum();
-    let mut targets = BTreeMap::new();
-    for (values, &weight) in present {
-        let each = weight / total / values.len() as f64;
-        for &value in values {
-            *targets.entry(value).or_insert(0.0) += each;
-        }
-    }
-    targets
+    equation
 }
 
-/// The sum of the `table` over the tuples of each value of the distribution `axis`.
-fn sums(tuples: &[Tuple], table: &[f64], axis: usize) -> BTreeMap<u64, f64> {
-    let mut sums = BTreeMap::new();
-    for (tuple, &p) in tuples.iter().zip(table) {
-        *sums.entry(tuple.values[axis]).or_insert(0.0) += p;
-    }
-    sums
-}
-
-/// Whether the `table` gives every distribution its probabilities.
-fn met(tuples: &[Tuple], targets: &[BTreeMap<u64, f64>], table: &[f64]) -> bool {
-    targets.iter().enumerate().all(|(axis, targets)| {
-        let sums = sums(tuples, table, axis);
-        let mut both = sums.values().zip(targets.values());
-        both.all(|(sum, target)| (sum - target).abs() <= target * TOLERANCE)
+/// What says that each item of the class has its share of it.
+fn ratios(columns: usize, class: &[Item]) -> impl Iterator<Item = Vec<f64>> {
+    class.iter().map(move |item| {
+        let all = class.iter().flat_map(|other| &other.rows);
+        let less = all.map(|&row| (row, -item.share));
+        equation(columns, less.chain(item.rows.iter().map(|&row| (row, 1.0))))
     })
 }
 
-/// A table over the tuples of `support`, scaled from an even one to each distribution
-/// in turn at most `rounds` times, if that gives every distribution its
-/// probabilities.
-fn fit(
-    tuples: &[Tuple],
-    targets: &[BTreeMap<u64, f64>],
-    support: &[bool],
-    rounds: u32,
-) -> Option<Vec<f64>> {
-    let mut table: Vec<f64> = support.iter().map(|&within| f64::from(within)).collect();
-    for _ in 0..rounds {
-        for (axis, targets) in targets.iter().enumerate() {
-            let sums = sums(tuples, &table, axis);
-            for (tuple, p) in tuples.iter().zip(&mut table) {
-                let value = tuple.values[axis];
-                if *p > 0.0 {
-                    *p *= targets[&value] / sums[&value];
+/// The table of the `rows`, `counts` having the solutions of the cell of each.
+pub(crate) fn fit(rows: &[Row], counts: Option<&[f64]>) -> Table {
+    let dists = rows.first().map_or(0, |row| row.choices.len());
+    let classes = classes(rows, dists);
+    let cells = rows.iter().map(|row| row.cell + 1).max().unwrap_or(0);
+    // The rows of each cell.
+    let mut own = vec![Vec::new(); cells];
+    for (number, row) in rows.iter().enumerate() {
+        own[row.cell].push(number);
+    }
+    own.retain(|rows| !rows.is_empty());
+    let released = match released(rows.len(), &classes, &own) {
+        Some(released) => released,
+        None => return Table::NotFound,
+    };
+    // The rows with one valuation have the solutions of its cells, divided by the
+    // items of the released distributions.
+    type Key = SmallVec<[Option<usize>; 2]>;
+    let mut valuations: BTreeMap<usize, BTreeMap<Key, Vec<usize>>> = BTreeMap::new();
+    for (number, row) in rows.iter().enumerate() {
+        let choices = row.choices.iter().zip(&released);
+        let chosen = choices
+            .map(|(choice, &released)| choice.filter(|_| released).map(|choice| choice.item));
+        let groups = valuations.entry(row.valuation).or_default();
+        groups.entry(chosen.collect()).or_default().push(number);
+    }
+    let count = |row: usize| counts.map_or(1.0, |counts| counts[row]);
+    let any = released.iter().any(|&released| released);
+    let product = |group: &[usize]| {
+        let choices = rows[group[0]].choices.iter().zip(&released);
+        let chosen = choices.filter(|&(_, &released)| released);
+        chosen
+            .filter_map(|(choice, _)| choice.map(|choice| choice.weight))
+            .product::<f64>()
+    };
+    if counts.is_none() {
+        if valuations.len() > 1 {
+            return Table::NeedsCounts;
+        }
+        // Where the ratios and the shares of the released items leave one table, the
+        // counts change nothing.
+        let columns = rows.len();
+        let mut equations = vec![vec![1.0; columns]];
+        for (dist, classes) in classes.iter().enumerate() {
+            if !released[dist] {
+                equations.extend(classes.iter().flat_map(|class| ratios(columns, class)));
+            }
+        }
+        for groups in valuations.values() {
+            let total: f64 = groups.values().map(|group| product(group)).sum();
+            for group in groups.values() {
+                if any {
+                    let all = (0..columns).map(|row| (row, -product(group) / total));
+                    let own = group.iter().map(|&row| (row, 1.0));
+                    equations.push(equation(columns, all.chain(own)));
                 }
             }
         }
-        if met(tuples, targets, &table) {
-            return Some(table);
+        if rank(equations) < columns {
+            return Table::NeedsCounts;
         }
     }
-    None
+    let mut mass = vec![0.0; rows.len()];
+    for groups in valuations.values() {
+        // Rows of one cell count its solutions each, so the valuation's share is
+        // that of its cells.
+        let mut cells = BTreeMap::new();
+        for &row in groups.values().flatten() {
+            cells.insert(rows[row].cell, count(row));
+        }
+        let solutions: f64 = cells.values().sum();
+        let of = |group: &[usize]| group.iter().map(|&row| count(row)).sum::<f64>();
+        let total: f64 = if any {
+            groups.values().map(|group| product(group)).sum()
+        } else {
+            groups.values().map(|group| of(group)).sum()
+        };
+        for group in groups.values() {
+            let share = if any { product(group) } else { of(group) } / total;
+            for &row in group {
+                mass[row] = solutions * share * count(row) / of(group);
+            }
+        }
+    }
+    let met: Vec<&Vec<Item>> = classes
+        .iter()
+        .zip(&released)
+        .filter(|&(_, &released)| !released)
+        .flat_map(|(classes, _)| classes)
+        .collect();
+    // A row of a cell with several can have to get nothing for the ratios to hold.
+    // Scaling comes to that only slowly, so those are found first. Each valuation
+    // keeps its share.
+    let share = |mass: &[f64]| -> Vec<f64> {
+        let rows = valuations.values().map(|groups| groups.values().flatten());
+        rows.map(|rows| rows.map(|&row| mass[row]).sum()).collect()
+    };
+    let before = share(&mass);
+    for row in own.iter().filter(|rows| rows.len() > 1).flatten() {
+        let equations = met.iter().flat_map(|class| ratios(rows.len(), class));
+        let alone = [vec![*row]];
+        match Program::new(equations.collect(), &alone, rows.len()).all_possible() {
+            Some(true) => {}
+            Some(false) => mass[*row] = 0.0,
+            None => return Table::NotFound,
+        }
+    }
+    let after = share(&mass);
+    for (groups, (before, after)) in valuations.values().zip(before.iter().zip(after)) {
+        let factor = before / after;
+        groups
+            .values()
+            .flatten()
+            .for_each(|&row| mass[row] *= factor);
+    }
+    for _ in 0..ROUNDS {
+        let mut moved: f64 = 0.0;
+        for class in &met {
+            let of = |mass: &[f64], item: &Item| item.rows.iter().map(|&r| mass[r]).sum::<f64>();
+            let total: f64 = class.iter().map(|item| of(&mass, item)).sum();
+            for item in class.iter() {
+                let factor = item.share * total / of(&mass, item);
+                moved = moved.max((factor - 1.0).abs());
+                item.rows.iter().for_each(|&row| mass[row] *= factor);
+            }
+        }
+        if moved <= TOLERANCE {
+            return Table::Fitted(mass, any);
+        }
+    }
+    Table::NotFound
 }
 
-/// What the linear program finds.
-enum Solved {
-    /// Some table has all the probabilities.
-    Met {
-        /// The combinations that such a table can give something.
-        support: Vec<bool>,
-        /// One such table that gives each of them something.
-        average: Vec<f64>,
-    },
-    /// There is no such table.
-    Unmet,
-    /// Rounding cannot tell, or the pivots ran out.
-    Unknown,
+/// The distributions in some smallest set that cannot all be met with every cell
+/// possible. `None`: not decided.
+fn released(columns: usize, classes: &[Vec<Vec<Item>>], cells: &[Vec<usize>]) -> Option<Vec<bool>> {
+    let dists = classes.len();
+    let met = |set: u32| {
+        let chosen = classes.iter().enumerate();
+        let chosen = chosen.filter(|&(dist, _)| set >> dist & 1 == 1);
+        let equations = chosen.flat_map(|(_, classes)| classes);
+        let equations = equations.flat_map(|class| ratios(columns, class));
+        Program::new(equations.collect(), cells, columns).all_possible()
+    };
+    let mut released = vec![false; dists];
+    if dists > DISTRIBUTIONS {
+        return met(u32::MAX)?.then_some(released);
+    }
+    if met((1 << dists) - 1)? {
+        return Some(released);
+    }
+    let mut sets: Vec<u32> = (1..1 << dists).collect();
+    sets.sort_by_key(|set| set.count_ones());
+    let mut conflicts: Vec<u32> = Vec::new();
+    for set in sets {
+        if conflicts.iter().any(|&smaller| set & smaller == smaller) {
+            continue;
+        }
+        if !met(set)? {
+            conflicts.push(set);
+            for (dist, released) in released.iter_mut().enumerate() {
+                *released |= set >> dist & 1 == 1;
+            }
+        }
+    }
+    Some(released)
 }
 
-/// The simplex method for the tables with all the probabilities. There is a column
-/// for each tuple and a row for each value of each distribution, whose tuples have to
-/// add up to its probability, with a further column that takes up what is missing.
+/// The rank of the matrix with these rows.
+fn rank(mut rows: Vec<Vec<f64>>) -> usize {
+    let columns = rows.first().map_or(0, Vec::len);
+    let mut rank = 0;
+    for column in 0..columns {
+        let most = (rank..rows.len())
+            .max_by(|&a, &b| rows[a][column].abs().total_cmp(&rows[b][column].abs()));
+        let Some(most) = most.filter(|&row| rows[row][column].abs() > NONE) else {
+            continue;
+        };
+        rows.swap(rank, most);
+        let pivot = rows[rank].clone();
+        for row in &mut rows[rank + 1..] {
+            let factor = row[column] / pivot[column];
+            let entries = row.iter_mut().zip(&pivot);
+            entries.for_each(|(a, &p)| *a -= factor * p);
+        }
+        rank += 1;
+    }
+    rank
+}
+
+/// The simplex method for the largest probability that every cell can have at once.
+/// There is a column for each row of the table, one for that probability, one for
+/// what each cell has beyond it, and one for what is missing of each equation.
 struct Program {
-    /// The last column is the probability.
+    /// The last column is the value of the column that the row is solved for.
     rows: Vec<Vec<f64>>,
     /// The column that each row has solved for.
     basis: Vec<usize>,
-    tuples: usize,
+    /// The columns before those of what is missing.
+    columns: usize,
+    /// The column of the probability that every cell has.
+    least: usize,
     pivots: u32,
 }
 
 impl Program {
-    fn new(tuples: &[Tuple], targets: &[BTreeMap<u64, f64>]) -> Program {
-        let columns = tuples.len() + targets.iter().map(BTreeMap::len).sum::<usize>();
+    /// For probabilities of the `table` rows that add up to 1 and give each of the
+    /// `equations` 0, and the rows of each of the `cells`.
+    fn new(mut equations: Vec<Vec<f64>>, cells: &[Vec<usize>], table: usize) -> Program {
+        equations.push(vec![1.0; table]);
+        let least = table;
+        let columns = table + 1 + cells.len();
+        let width = columns + equations.len() + 1;
         let mut rows = Vec::new();
-        for (axis, targets) in targets.iter().enumerate() {
-            for (&value, &target) in targets {
-                let mut row = vec![0.0; columns + 1];
-                for (column, tuple) in tuples.iter().enumerate() {
-                    row[column] = f64::from(tuple.values[axis] == value);
-                }
-                row[tuples.len() + rows.len()] = 1.0;
-                row[columns] = target;
-                rows.push(row);
-            }
+        let mut basis = Vec::new();
+        for (number, cell) in cells.iter().enumerate() {
+            // What the cell has beyond the least is its rows less the least.
+            let mut row = vec![0.0; width];
+            cell.iter().for_each(|&column| row[column] = -1.0);
+            row[least] = 1.0;
+            row[least + 1 + number] = 1.0;
+            rows.push(row);
+            basis.push(least + 1 + number);
+        }
+        let sum = equations.len() - 1;
+        for (number, equation) in equations.into_iter().enumerate() {
+            let mut row = vec![0.0; width];
+            row[..table].copy_from_slice(&equation);
+            row[columns + number] = 1.0;
+            row[width - 1] = f64::from(number == sum);
+            rows.push(row);
+            basis.push(columns + number);
         }
         Program {
-            basis: (tuples.len()..columns).collect(),
             rows,
-            tuples: tuples.len(),
+            basis,
+            columns,
+            least,
             pivots: PIVOTS,
         }
     }
 
-    /// First takes what is missing as low as it goes, which shows whether there is a
-    /// table. Then, for each tuple that no table found so far gives anything, looks
-    /// for one that does.
-    fn solve(mut self) -> Solved {
-        let last = self.rows[0].len() - 1;
-        // Taking a tuple in lowers what is missing by its sum over the rows.
-        let mut gain: Vec<f64> = vec![0.0; last + 1];
-        for column in 0..self.tuples {
-            gain[column] = self.rows.iter().map(|row| row[column]).sum();
+    /// Whether probabilities that the equations ask for give every cell something.
+    /// `None` if the pivots run out or rounding cannot tell.
+    fn all_possible(mut self) -> Option<bool> {
+        let width = self.rows[0].len();
+        // Taking a column in lowers what is missing by its sum over the equations.
+        let mut gain = vec![0.0; width];
+        for (column, gain) in gain.iter_mut().enumerate().take(self.columns) {
+            let rows = self.rows.iter().zip(&self.basis);
+            let missing = rows.filter(|&(_, &basic)| basic >= self.columns);
+            *gain = missing.map(|(row, _)| row[column]).sum();
         }
-        if self.maximize(&mut gain).is_none() {
-            return Solved::Unknown;
-        }
+        self.maximize(&mut gain)?;
         let missing: f64 = (self.rows.iter().zip(&self.basis))
-            .filter(|&(_, &column)| column >= self.tuples)
-            .map(|(row, _)| row[last].max(0.0))
+            .filter(|&(_, &basic)| basic >= self.columns)
+            .map(|(row, _)| row[width - 1].max(0.0))
             .sum();
-        if missing > NONE {
-            return Solved::Unmet;
-        }
         if missing > FITS {
-            return Solved::Unknown;
+            return (missing > NONE).then_some(false);
         }
-        let mut support = vec![false; self.tuples];
-        // The sum of the tables found, and their number.
-        let mut sum = vec![0.0; self.tuples];
-        let mut found = 0;
-        for tuple in 0..self.tuples {
-            self.note(&mut support, &mut sum);
-            found += 1;
-            if support[tuple] {
-                continue;
+        // What the least gains with each column, in the current basis.
+        let least = self.least;
+        let mut gain = vec![0.0; width];
+        match self.basis.iter().position(|&basic| basic == least) {
+            Some(row) => {
+                let columns = gain.iter_mut().zip(&self.rows[row]).enumerate();
+                columns.for_each(|(column, (gain, &a))| {
+                    *gain = if column == least { 0.0 } else { -a };
+                });
             }
-            // What the tuple's value gains with each column, in the current basis.
-            let mut gain = vec![0.0; last + 1];
-            match self.basis.iter().position(|&column| column == tuple) {
-                Some(row) => {
-                    let columns = gain.iter_mut().zip(&self.rows[row]).enumerate();
-                    columns.for_each(|(column, (g, &a))| {
-                        *g = if column == tuple { 0.0 } else { -a };
-                    });
-                }
-                None => gain[tuple] = 1.0,
-            }
-            if self.maximize(&mut gain).is_none() {
-                return Solved::Unknown;
-            }
-            self.note(&mut support, &mut sum);
-            found += 1;
+            None => gain[least] = 1.0,
         }
-        let average = sum.iter().map(|&sum| sum / f64::from(found)).collect();
-        Solved::Met { support, average }
-    }
-
-    /// Adds the current table to `sum` and marks the tuples that it gives something.
-    fn note(&self, support: &mut [bool], sum: &mut [f64]) {
-        for (row, &column) in self.rows.iter().zip(&self.basis) {
-            let value = row[row.len() - 1];
-            if column < self.tuples && value > FITS {
-                support[column] = true;
-                sum[column] += value;
-            }
+        self.maximize(&mut gain)?;
+        let row = self.basis.iter().position(|&basic| basic == least);
+        let value = row.map_or(0.0, |row| self.rows[row][width - 1]);
+        if value > FITS {
+            (value > NONE).then_some(true)
+        } else {
+            Some(false)
         }
     }
 
     /// Pivots to the table with the most of what `gain` says each column brings;
     /// `None` if the pivots run out. Columns are taken by the least number (Bland's
-    /// rule), so that it ends. A column that takes up what is missing is never
-    /// entered again.
+    /// rule), so that it ends. A column of what is missing is never entered again.
     fn maximize(&mut self, gain: &mut [f64]) -> Option<()> {
         let last = gain.len() - 1;
         loop {
-            let Some(enter) = (0..self.tuples).find(|&column| gain[column] > ZERO) else {
+            let Some(enter) = (0..self.columns).find(|&column| gain[column] > ZERO) else {
                 return Some(());
             };
             self.pivots = self.pivots.checked_sub(1)?;
             // The row that bounds the entering column the most. A row that is still
-            // solved for its further column, at nothing, has to stay at nothing.
+            // solved for what is missing, at nothing, has to stay at nothing.
             let ratio = |row: usize| {
                 let (a, b) = (self.rows[row][enter], self.rows[row][last]);
-                if self.basis[row] >= self.tuples && b <= FITS && a.abs() > ZERO {
+                if self.basis[row] >= self.columns && b <= FITS && a.abs() > ZERO {
                     Some(0.0)
                 } else {
                     (a > ZERO).then(|| b.max(0.0) / a)
@@ -317,22 +461,6 @@ impl Program {
         self.rows[leave] = pivot;
         self.basis[leave] = enter;
     }
-}
-
-/// The table of taking the distributions one after the other: each gives its
-/// probabilities among the tuples that have the values chosen before it.
-fn sequential(tuples: &[Tuple], weights: &[Vec<f64>]) -> Vec<f64> {
-    let probability = |tuple: &Tuple| {
-        let mut among: Vec<&Tuple> = tuples.iter().collect();
-        let mut probability = 1.0;
-        for (axis, weights) in weights.iter().enumerate() {
-            let value = tuple.values[axis];
-            probability *= targets(&among, axis, weights)[&value];
-            among.retain(|other| other.values[axis] == value);
-        }
-        probability
-    };
-    tuples.iter().map(probability).collect()
 }
 
 #[cfg(test)]

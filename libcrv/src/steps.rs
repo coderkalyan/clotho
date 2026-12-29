@@ -2,11 +2,13 @@
 
 //! Drawing the values of the groups of a component (18.5.9).
 
+use std::collections::BTreeMap;
+
 use smallvec::SmallVec;
 
 use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
 use crate::dist::{self, Pending, Stage, Weighing};
-use crate::linked::{self, Table, Tuple};
+use crate::linked::{self, Choice, Row, Table};
 use crate::model::{ConstraintId, Expr, Model};
 use crate::narrow::Narrowed;
 use crate::plan::Plan;
@@ -28,6 +30,33 @@ pub(crate) enum Drawn {
     NoSolution,
 }
 
+/// The class of a distribution's inputs and its items that weigh, where its
+/// condition holds.
+type Open = (usize, Vec<(Expr, Weight)>);
+
+/// The most sets of values of inputs and of matched items that are visited to make a
+/// table.
+const VISITED: u32 = 4096;
+
+/// A table of connected distributions, as it is made.
+struct Made<'a> {
+    dists: &'a [ConstraintId],
+    variables: &'a [Expr],
+    /// The random inputs that a table is made over.
+    inputs: &'a [Expr],
+    /// For each distribution, the number of each set of values of its inputs.
+    classes: Vec<BTreeMap<Vec<u64>, usize>>,
+    /// The number of each set of classes of all distributions: the valuations of
+    /// the rows. Inputs that no distribution reads under it make no difference.
+    valuations: BTreeMap<SmallVec<[Option<usize>; 2]>, usize>,
+    rows: Vec<Row>,
+    /// The component narrowed to each cell, and the plans for it.
+    cells: Vec<(Narrowed, Ready)>,
+    splitting: Budget,
+    /// How many more may be visited.
+    left: u32,
+}
+
 /// What drawing the groups of a call works on.
 pub(crate) struct Drawing<'a, C> {
     pub(crate) model: &'a Model,
@@ -36,6 +65,8 @@ pub(crate) struct Drawing<'a, C> {
     pub(crate) scratch: &'a mut Scratch,
     /// One value per variable of the model, which drawing writes.
     pub(crate) solution: &'a mut [u64],
+    /// A distribution whose draw the work ran out for.
+    pub(crate) limited: Option<ConstraintId>,
     /// The distributions of the variables being drawn that are under a random
     /// condition.
     pub(crate) guarded: SmallVec<[ConstraintId; 2]>,
@@ -60,6 +91,10 @@ impl<C: Choose> Drawing<'_, C> {
         }
         for pending in &open.dists {
             let drawn = self.distributed(pending);
+            if drawn == Drawn::OutOfWork {
+                let constraint = pending.dists[0].constraint;
+                self.limited.get_or_insert(constraint);
+            }
             if drawn != Drawn::Done {
                 return drawn;
             }
@@ -81,6 +116,18 @@ impl<C: Choose> Drawing<'_, C> {
                     .is_some_and(|guard| self.scratch.states[guard.index()] == Value::Random)
             })
             .collect();
+        // A table over all of them where their random inputs take few values, and else
+        // the inputs are drawn first, in the order in which they read each other.
+        if pending.dists.len() > 1 {
+            let ids: SmallVec<[ConstraintId; 2]> = pending
+                .dists
+                .iter()
+                .map(|weighing| weighing.constraint)
+                .collect();
+            if pending.first.is_none() || self.inputs(&pending.narrowed, &ids).is_some() {
+                return self.linked(&pending.narrowed, &ids, &pending.variables, false);
+            }
+        }
         let Some(first) = &pending.first else {
             return self.weighed(&pending.narrowed, &pending.dists, &pending.variables);
         };
@@ -132,7 +179,11 @@ impl<C: Choose> Drawing<'_, C> {
                 }
             }
             [only] => self.weigh(narrowed, only, variables),
-            _ => self.linked(narrowed, dists, variables),
+            _ => {
+                let ids: SmallVec<[ConstraintId; 2]> =
+                    dists.iter().map(|weighing| weighing.constraint).collect();
+                self.linked(narrowed, &ids, variables, true)
+            }
         }
     }
 
@@ -153,6 +204,15 @@ impl<C: Choose> Drawing<'_, C> {
             _ => self.scratch.buffer[expr.index()].expect("a solution defines it"),
         };
         let mut drawn: SmallVec<[(Expr, u64); 8]> = SmallVec::new();
+        for &(at, ref weighing) in known.iter() {
+            if stage.read.contains(&at) {
+                let dist = self
+                    .model
+                    .dist(weighing.constraint)
+                    .expect("a distribution");
+                drawn.push((dist.expr, value(dist.expr)));
+            }
+        }
         for &at in &stage.dists {
             let constraint = pending.dists[at].constraint;
             let dist = self.model.dist(constraint).expect("a distribution");
@@ -219,87 +279,111 @@ impl<C: Choose> Drawing<'_, C> {
         }
     }
 
-    /// The draw with distributions that constraints connect: a combination of values
-    /// of their expressions from a table over those that have a solution, then the
-    /// rest.
-    fn linked(&mut self, narrowed: &Narrowed, dists: &[Weighing], variables: &[Expr]) -> Drawn {
-        let model = self.model;
-        let exprs: SmallVec<[Expr; 2]> = dists
-            .iter()
-            .map(|w| model.dist(w.constraint).expect("a distribution").expr)
-            .collect();
-        let mut splitting = Budget::new(SPLIT_LIMIT);
-        let mut tuples = Vec::new();
-        let mut plans = Vec::new();
-        let mut values = SmallVec::new();
-        let mut left = linked::TRIED;
-        let found = self.combinations(
-            narrowed,
-            (&exprs, dists, variables),
-            (&mut splitting, &mut left),
-            &mut values,
-            (&mut tuples, &mut plans),
-        );
-        if found.is_none() {
+    /// The draw with distributions that constraints connect: a row of the table of
+    /// the items they can have, then the variables.
+    fn linked(
+        &mut self,
+        narrowed: &Narrowed,
+        dists: &[ConstraintId],
+        variables: &[Expr],
+        staged: bool,
+    ) -> Drawn {
+        let Some(inputs) = self.inputs(narrowed, dists) else {
+            return Drawn::OutOfWork;
+        };
+        let mut made = Made {
+            dists,
+            variables,
+            inputs: &inputs,
+            classes: vec![BTreeMap::new(); dists.len()],
+            valuations: BTreeMap::new(),
+            rows: Vec::new(),
+            cells: Vec::new(),
+            splitting: Budget::new(SPLIT_LIMIT),
+            left: VISITED,
+        };
+        if self.valuations(narrowed, 0, &mut made).is_none() {
             return Drawn::OutOfWork;
         }
-        let weights: Vec<Vec<f64>> = dists
-            .iter()
-            .map(|w| w.items.iter().map(|&(_, weight)| weight.value()).collect())
-            .collect();
-        // Whether each of the tuples is known to have a solution, by a draw of one.
-        let mut shown = vec![false; tuples.len()];
+        let Made {
+            mut rows, cells, ..
+        } = made;
+        // The solutions of the cell of each row, where the table depends on them.
+        let mut counts: Option<Vec<f64>> = None;
+        // Whether each cell is known to have a solution.
+        let mut shown = vec![false; cells.len()];
         let table = loop {
-            if tuples.is_empty() {
+            if rows.is_empty() {
                 return Drawn::NoSolution;
             }
-            let (table, unmet) = match linked::table(&tuples, &weights) {
-                Table::Fitted(table) => (table, false),
-                Table::Unmet(table) => (table, true),
-                Table::NotFound => return Drawn::OutOfWork,
-            };
-            // Every tuple that the table gives a part has to have a solution. So has
-            // every one for weights to be unmet, as a tuple without a solution can
-            // make them look so.
-            let proved = tuples.len();
-            for number in (0..proved).rev() {
-                if shown[number] || !(unmet || table[number] > 0.0) {
+            let table = match linked::fit(&rows, counts.as_deref()) {
+                // Inputs that were drawn first fix more than their distributions
+                // ask, so what looks like a conflict then may be none.
+                Table::Fitted(_, true) if staged => return Drawn::OutOfWork,
+                Table::Fitted(table, _) => table,
+                Table::NeedsCounts => {
+                    let mut left = linked::COUNTED;
+                    let mut of_cell = vec![None; cells.len()];
+                    for row in &rows {
+                        if of_cell[row.cell].is_none() {
+                            let (narrowed, _) = &cells[row.cell];
+                            let count = self.count(narrowed, variables, &mut left);
+                            let Some(count) = count else {
+                                return Drawn::OutOfWork;
+                            };
+                            of_cell[row.cell] = Some(count);
+                        }
+                    }
+                    rows.retain(|row| of_cell[row.cell] != Some(0.0));
+                    let each = rows.iter().map(|row| of_cell[row.cell].expect("counted"));
+                    counts = Some(each.collect());
                     continue;
                 }
-                // A few tries of the plan that the combination was found with.
-                // Those of all combinations take about the work of one component.
-                let quick = DRAW_LIMIT / linked::COMBINATIONS as u64 + 4 * narrowed.len() as u64;
+                Table::NotFound => return Drawn::OutOfWork,
+            };
+            // A cell that was counted has solutions. Every other that the table gives
+            // a part has to be shown to have one, as one without can change what the
+            // others get.
+            let mut empty = None;
+            for row in rows.iter().filter(|_| counts.is_none()) {
+                if shown[row.cell] {
+                    continue;
+                }
+                // A few tries. Those of all cells take about the work of one
+                // component.
+                let quick = DRAW_LIMIT / linked::ROWS as u64 + 4 * narrowed.len() as u64;
                 let work = std::mem::replace(&mut self.work, Budget::new(quick));
-                let mut drawn = self.component(&plans[number]);
+                let (cell, ready) = &cells[row.cell];
+                let mut drawn = self.component(ready);
                 self.work = work;
                 if drawn != Drawn::Done {
                     // That plan was made with what was left of one share of splitting
-                    // for all combinations.
+                    // for all cells.
                     let mut own = Budget::new(SPLIT_LIMIT);
-                    let values = &tuples[number].values;
-                    match self.tuple(narrowed, &exprs, values, variables, &mut own) {
+                    match self.proved(cell, variables, &mut own) {
                         Some(ready) => drawn = self.component(&ready),
-                        None => {
-                            tuples.remove(number);
-                            plans.remove(number);
-                            shown.remove(number);
-                            continue;
-                        }
+                        None => drawn = Drawn::NoSolution,
                     }
                 }
-                if drawn != Drawn::Done {
-                    return Drawn::OutOfWork;
+                match drawn {
+                    Drawn::Done => shown[row.cell] = true,
+                    Drawn::NoSolution => {
+                        empty = Some(row.cell);
+                        break;
+                    }
+                    Drawn::OutOfWork => return Drawn::OutOfWork,
                 }
-                shown[number] = true;
             }
-            if tuples.len() == proved {
-                break table;
+            match empty {
+                Some(empty) => rows.retain(|row| row.cell != empty),
+                None => break table,
             }
         };
         // Units of 2^-62 of the whole, at least one for what has a part.
+        let total: f64 = table.iter().sum();
         let units = table
             .iter()
-            .map(|&p| (p * (1u64 << 62) as f64).ceil() as u128);
+            .map(|&p| (p / total * (1u64 << 62) as f64).ceil() as u128);
         let mut end = 0;
         let ends: Vec<u128> = units
             .map(|units| {
@@ -309,84 +393,185 @@ impl<C: Choose> Drawing<'_, C> {
             .collect();
         let unit = self.choose.below_wide(end);
         let at = ends.partition_point(|&end| end <= unit);
-        let mut own = Budget::new(SPLIT_LIMIT);
-        let values = &tuples[at].values;
         // A table fitted again after a choice would give the choices other parts, so
         // there is none: whatever stops this ends the call.
-        match self.tuple(narrowed, &exprs, values, variables, &mut own) {
-            Some(ready) => self.component(&ready),
-            None => Drawn::OutOfWork,
+        match self.component(&cells[rows[at].cell].1) {
+            Drawn::NoSolution => Drawn::OutOfWork,
+            drawn => drawn,
         }
     }
 
-    /// The plans for the `variables` with the expressions at `values`.
-    fn tuple(
-        &mut self,
-        narrowed: &Narrowed,
-        exprs: &[Expr],
-        values: &[u64],
-        variables: &[Expr],
-        splitting: &mut Budget,
-    ) -> Option<Ready> {
-        let mut fixed = narrowed.clone();
-        for (&expr, &value) in exprs.iter().zip(values) {
-            let only = Domain::only(self.model.width(expr), Some(value));
-            fixed = self.fix(&fixed, expr, &only, false)?;
-        }
-        self.proved(&fixed, variables, splitting)
+    /// The conditions, weights and bounds of `dists` that are random in `narrowed`
+    /// and not decided, if they do not take too many combinations of values.
+    fn inputs(&self, narrowed: &Narrowed, dists: &[ConstraintId]) -> Option<Vec<Expr>> {
+        let mut inputs: Vec<Expr> = (dists.iter())
+            .flat_map(|&id| self.model.dist(id).expect("a distribution").inputs())
+            .filter(|&input| {
+                self.scratch.states[input.index()] == Value::Random
+                    && narrowed.decided(input).is_none()
+            })
+            .collect();
+        inputs.sort_unstable_by_key(|input| input.index());
+        inputs.dedup();
+        inputs.iter().try_fold(1u64, |size, &input| {
+            let count = u64::try_from(narrowed.domain(input).values.count()).ok()?;
+            size.checked_mul(count)
+                .filter(|&size| size <= linked::VALUATIONS)
+        })?;
+        Some(inputs)
     }
 
-    /// Adds to `tuples` the combinations of values of the expressions, after `values`
-    /// of the first ones, that no proof rules out. `None`: there are too many, or
-    /// too many values to try for them; `left` counts those that still may be.
-    fn combinations(
-        &mut self,
-        narrowed: &Narrowed,
-        of: (&[Expr], &[Weighing], &[Expr]),
-        (splitting, left): (&mut Budget, &mut u32),
-        values: &mut SmallVec<[u64; 2]>,
-        (tuples, plans): (&mut Vec<Tuple>, &mut Vec<Ready>),
-    ) -> Option<()> {
-        let (exprs, dists, variables) = of;
-        let Some(&expr) = exprs.get(values.len()) else {
-            let matched = |matches: Expr| narrowed.decided(matches) == Some(Some(1));
-            let items: SmallVec<[SmallVec<[usize; 2]>; 2]> = dists
-                .iter()
-                .map(|weighing| {
-                    let items = weighing.items.iter().enumerate();
-                    let within = items.filter(|&(_, &(matches, _))| matched(matches));
-                    within.map(|(item, _)| item).collect()
-                })
-                .collect();
-            let listed = items.iter().all(|items| !items.is_empty());
-            let plan = listed.then(|| self.proved(narrowed, variables, splitting));
-            if let Some(plan) = plan.flatten() {
-                let values = values.clone();
-                tuples.push(Tuple { values, items });
-                plans.push(plan);
+    /// Adds to `made` the cells of each set of values of the inputs from the one at
+    /// `next`, `narrowed` having those before it. `None`: the table is too large.
+    fn valuations(&mut self, narrowed: &Narrowed, next: usize, made: &mut Made) -> Option<()> {
+        made.left = made.left.checked_sub(1)?;
+        if let Some(&input) = made.inputs.get(next) {
+            let width = self.model.width(input);
+            let values = narrowed.domain(input).values.clone();
+            // At most `VALUATIONS`, as the product of all of them is.
+            for number in 0..values.count() as u64 {
+                let only = Domain::only(width, Some(values.nth(number)));
+                if let Some(fixed) = self.fix(narrowed, input, &only, false) {
+                    self.valuations(&fixed, next + 1, made)?;
+                }
             }
-            return (tuples.len() <= linked::COMBINATIONS).then_some(());
+            return Some(());
+        }
+        let states = &self.scratch.states;
+        let value = |expr: Expr| match states[expr.index()] {
+            Value::Known(value) => value,
+            _ => narrowed
+                .decided(expr)
+                .flatten()
+                .expect("an input has its value"),
         };
-        let set = narrowed.domain(expr).values.clone();
-        *left = left.checked_sub(u32::try_from(set.count()).ok()?)?;
-        for index in 0..set.count() as u64 {
-            let value = set.nth(index);
-            let only = Domain::only(self.model.width(expr), Some(value));
-            let next = self.fix(narrowed, expr, &only, true);
-            // The narrowing that finds the combinations is part of the component's
-            // work.
-            if self.work.is_spent() {
+        let mut open: Vec<Option<Open>> = Vec::new();
+        for (at, &id) in made.dists.iter().enumerate() {
+            let dist = self.model.dist(id).expect("a distribution");
+            if dist.guard.is_some_and(|guard| value(guard) == 0) {
+                open.push(None);
+                continue;
+            }
+            let items = dist::weighted(self.model, dist, value);
+            if items.is_empty() {
+                return Some(());
+            }
+            let inputs: Vec<u64> = (dist.inputs())
+                .filter(|input| states[input.index()] == Value::Random)
+                .map(value)
+                .collect();
+            let next = made.classes[at].len();
+            let class = *made.classes[at].entry(inputs).or_insert(next);
+            open.push(Some((class, items)));
+        }
+        let classes = (open.iter())
+            .map(|open| open.as_ref().map(|&(class, _)| class))
+            .collect();
+        let next = made.valuations.len();
+        let valuation = *made.valuations.entry(classes).or_insert(next);
+        let mut matched = vec![SmallVec::new(); open.len()];
+        self.cells(narrowed, valuation, (0, 0), &open, &mut matched, made)
+    }
+
+    /// Adds the cells of one set of values of the inputs, of `valuation`, deciding for each item from
+    /// `(dist, item)` on whether it is matched, `matched` having those that are.
+    fn cells(
+        &mut self,
+        narrowed: &Narrowed,
+        valuation: usize,
+        (dist, item): (usize, usize),
+        open: &[Option<Open>],
+        matched: &mut [SmallVec<[usize; 2]>],
+        made: &mut Made,
+    ) -> Option<()> {
+        made.left = made.left.checked_sub(1)?;
+        let Some(at) = open.get(dist) else {
+            let Some(ready) = self.proved(narrowed, made.variables, &mut made.splitting) else {
+                return Some(());
+            };
+            // A row for each way of taking one matched item of each distribution.
+            let mut rows = vec![SmallVec::<[Option<Choice>; 2]>::new()];
+            for (dist, open) in open.iter().enumerate() {
+                let choices: SmallVec<[Option<Choice>; 2]> = match open {
+                    Some((class, items)) => (matched[dist].iter())
+                        .map(|&item: &usize| {
+                            Some(Choice {
+                                class: *class,
+                                item,
+                                weight: items[item].1.value(),
+                            })
+                        })
+                        .collect(),
+                    None => SmallVec::from_slice(&[None]),
+                };
+                if rows.len() * choices.len() > linked::ROWS {
+                    return None;
+                }
+                rows = (rows.iter())
+                    .flat_map(|row| {
+                        choices.iter().map(move |&choice| {
+                            let mut row = row.clone();
+                            row.push(choice);
+                            row
+                        })
+                    })
+                    .collect();
+            }
+            if made.rows.len() + rows.len() > linked::ROWS {
                 return None;
             }
-            if let Some(next) = next {
-                values.push(value);
-                let found =
-                    self.combinations(&next, of, (splitting, left), values, (tuples, plans));
-                values.pop();
-                found?;
+            let cell = made.cells.len();
+            made.rows.extend(rows.into_iter().map(|choices| Row {
+                valuation,
+                cell,
+                choices,
+            }));
+            made.cells.push((narrowed.clone(), ready));
+            return Some(());
+        };
+        let items = at.as_ref().map_or(&[][..], |(_, items)| items);
+        let Some(&(matches, _)) = items.get(item) else {
+            if at.is_some() && matched[dist].is_empty() {
+                return Some(());
+            }
+            return self.cells(narrowed, valuation, (dist + 1, 0), open, matched, made);
+        };
+        for holds in [1, 0] {
+            let only = Domain::only(Width::BOOLEAN, Some(holds));
+            if let Some(fixed) = self.fix(narrowed, matches, &only, false) {
+                if holds == 1 {
+                    matched[dist].push(item);
+                }
+                self.cells(&fixed, valuation, (dist, item + 1), open, matched, made)?;
+                if holds == 1 {
+                    matched[dist].pop();
+                }
             }
         }
         Some(())
+    }
+
+    /// The number of solutions for `variables` in `narrowed`, `left` being how many
+    /// combinations of values may still be tried. `None`: that is too few.
+    fn count(&mut self, narrowed: &Narrowed, variables: &[Expr], left: &mut u64) -> Option<f64> {
+        let (_, groups) = narrowed.remaining(self.model, variables);
+        let mut total = 1.0;
+        for group in &groups {
+            if group.unsettled.is_empty() {
+                for &variable in &group.variables {
+                    total *= narrowed.domain(variable).values.count() as f64;
+                }
+                continue;
+            }
+            let size = dist::combinations(narrowed, group, *left)?;
+            *left -= size;
+            let buffer = &mut self.scratch.buffer;
+            let work = &mut Budget::new(u64::MAX);
+            let all = (size, u64::MAX);
+            let found = dist::solutions(self.model, narrowed, group, all, buffer, work);
+            total *= found as f64;
+        }
+        Some(total)
     }
 
     /// The plans for `variables` in `narrowed`; `None` if there is proof that it has
