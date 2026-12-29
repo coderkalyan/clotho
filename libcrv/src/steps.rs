@@ -183,10 +183,6 @@ impl<C: Choose> Drawing<'_, C> {
     /// then the rest. A value is given up only where there is proof that no solution
     /// has it, and an item when it has none left.
     fn weigh(&mut self, narrowed: &Narrowed, weighing: &Weighing, variables: &[Expr]) -> Drawn {
-        let dist = self
-            .model
-            .dist(weighing.constraint)
-            .expect("a distribution");
         let weighed = &weighing.items;
         let mut items: SmallVec<[(usize, Weight); 8]> = weighed
             .iter()
@@ -196,8 +192,8 @@ impl<C: Choose> Drawing<'_, C> {
         // One share of splitting for all that is tried.
         let mut splitting = Budget::new(SPLIT_LIMIT);
         let holds = Domain::only(Width::BOOLEAN, Some(1));
-        // Whether a value or an item turned out to have no solution. Until then the
-        // limit of work stops nothing, as it does not stop a first try.
+        // Whether an item turned out to have no solution. Until then the limit of
+        // work stops nothing, as it does not stop a first try.
         let mut failed = false;
         loop {
             let (branches, _) = branches(items.iter().copied());
@@ -207,43 +203,12 @@ impl<C: Choose> Drawing<'_, C> {
             let item = draw(&branches, &mut self.choose);
             let matches = weighed[item].0;
             let matched = self.fix(narrowed, matches, &holds, failed);
-            if let Some(matched) = matched {
-                let (model, variables) = (self.model, &variables);
-                // Alone in its group, each value of the expression is one solution
-                // of the group, which the plan of the group draws uniformly.
-                let (_, groups) = matched.remaining(model, variables);
-                if groups.iter().any(|group| group.variables == [dist.expr]) {
-                    let ready = Ready::of(model, &matched, variables, &mut splitting, self.scratch);
-                    if let Some(ready) = ready {
-                        return self.component(&ready);
-                    }
-                } else {
-                    let width = model.width(dist.expr);
-                    let mut left = matched.domain(dist.expr).values.clone();
-                    let mut whole = false;
-                    while !left.is_empty() {
-                        if failed && self.work.is_spent() {
-                            return Drawn::OutOfWork;
-                        }
-                        let value = left.nth(self.choose.below(left.count()));
-                        let only = Domain::only(width, Some(value));
-                        if let Some(fixed) = self.fix(&matched, dist.expr, &only, failed) {
-                            if let Some(ready) = self.proved(&fixed, variables, &mut splitting) {
-                                return self.component(&ready);
-                            }
-                            // Where the item has no solution at all, one proof says
-                            // so for all of its values.
-                            if !std::mem::replace(&mut whole, true)
-                                && self.proved(&matched, variables, &mut splitting).is_none()
-                            {
-                                break;
-                            }
-                        }
-                        failed = true;
-                        // The set stays as it is if it would have too many ranges
-                        // without the value; the limit of work ends that.
-                        left = left.without(value);
-                    }
+            let ready =
+                matched.and_then(|matched| self.proved(&matched, variables, &mut splitting));
+            if let Some(ready) = ready {
+                match self.component(&ready) {
+                    Drawn::NoSolution => {}
+                    drawn => return drawn,
                 }
             }
             if failed && self.work.is_spent() {

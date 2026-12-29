@@ -101,8 +101,8 @@ impl Solver {
     }
 
     /// Values for every variable of the parts that satisfy the enabled constraints of
-    /// all of them, all solutions equally likely (18.5.9); `None` if there is no
-    /// solution.
+    /// all of them, all solutions equally likely (18.5.9) but for what a
+    /// [`dist`](crate::ModelBuilder::dist) weighs; `None` if there is no solution.
     ///
     /// The values are those of the variables of the first part in the order they were
     /// made, then those of the second, and so on; a linked variable has the value of
