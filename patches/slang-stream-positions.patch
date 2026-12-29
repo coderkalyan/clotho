@@ -42,7 +42,7 @@ index 13fd4149b..d3e5f7d14 100644
  error TimingInFuncNotAllowed "statements that pass time are not allowed in this context"
  error AssertionExprType "expression of type {} is not valid in concurrent assertions; type must be cast compatible with an integral type"
 diff --git a/source/ast/Bitstream.cpp b/source/ast/Bitstream.cpp
-index d6417ff77..dee5ed2fe 100644
+index 205ca70f4..47a5d1f2c 100644
 --- a/source/ast/Bitstream.cpp
 +++ b/source/ast/Bitstream.cpp
 @@ -908,13 +908,10 @@ bool Bitstream::canBeSource(const Type& target, const StreamingConcatenationExpr
@@ -250,7 +250,7 @@ index 77218ada3..ec153d5dd 100644
  }
  
 diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
-index 7c0f364ba..62c2ea6a3 100644
+index 274ed907b..9795ce137 100644
 --- a/source/ast/expressions/OperatorExpressions.cpp
 +++ b/source/ast/expressions/OperatorExpressions.cpp
 @@ -1459,12 +1459,6 @@ Expression& ConditionalExpression::fromSyntax(Compilation& comp,
@@ -511,7 +511,7 @@ index eb8b0dc5b..c5785a435 100644
      auto tree = SyntaxTree::fromText(R"(
  class A;
 diff --git a/tests/unittests/ast/ExpressionTests.cpp b/tests/unittests/ast/ExpressionTests.cpp
-index d0aff7de5..0644e8a52 100644
+index cc2bf0779..5c186e65b 100644
 --- a/tests/unittests/ast/ExpressionTests.cpp
 +++ b/tests/unittests/ast/ExpressionTests.cpp
 @@ -1644,6 +1644,10 @@ TEST_CASE("Streaming operators") {
