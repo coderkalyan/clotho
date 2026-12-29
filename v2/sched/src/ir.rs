@@ -24,6 +24,24 @@ pub struct Schedule {
     /// graph's Δ grows with the design's longest delay. `None` unless
     /// exploration reached its cap and needed it.
     pub far: Option<NonZeroU64>,
+    /// How closely the graphs follow what the facts say.
+    pub precision: Precision,
+}
+
+/// How closely a schedule follows what the facts say, the closest first. Each
+/// gives a right schedule; a later one tests more at run time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Precision {
+    /// Every instance the facts tell apart is followed on its own.
+    #[default]
+    Full,
+    /// Some or all spawned instances are followed as a group: there were more
+    /// than [`crate::Settings::sources`], or following them, or testing where
+    /// an instance is, reached [`crate::Settings::cap`].
+    Grouped,
+    /// Different states were merged into one, as no other way stayed below
+    /// [`crate::Settings::cap`].
+    Merged,
 }
 
 /// Where a schedule of `node` into `region` after `delay`, by a node whose

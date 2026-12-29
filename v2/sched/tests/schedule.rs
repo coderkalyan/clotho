@@ -12,14 +12,10 @@ mod common;
 use std::num::NonZeroU64;
 
 use common::{Act, Tb, replayed};
-use sched::{Cell, Graph, Next, Plan, Presence, Schedule, Settings, Step};
+use sched::{Cell, Graph, Next, Plan, Precision, Presence, Schedule, Settings, Step};
 use sched_model::{Delay, EdgeSet, End, Error, EventId, Exit, NodeId, ProcessId, Region, Spawns};
 
-const WIDE: Settings = Settings {
-    settle: 2,
-    cap: 1 << 16,
-    sources: 64,
-};
+const WIDE: Settings = Settings::new(2, 1 << 16);
 
 fn explore(tb: &Tb, settings: &Settings) -> Schedule {
     tb.design.validate();
@@ -1663,4 +1659,73 @@ fn an_instance_a_test_placed_may_still_be_moved_by_another_timeline() {
     let run = replayed(&tb, &explore(&tb, &WIDE));
     assert_eq!(run.compute.log, [("e", 3)]);
     assert_eq!((run.result, run.time), (Ok(End::Quiescent), 3));
+}
+
+/// `initial begin if (a) fork #1 $display("a"); join_none ... end`, with four
+/// such forks at delays 1 to 4. Followed one by one, each fork that may or may
+/// not have happened multiplies the states. A schedule says whether every fork
+/// is followed, or some are a group because of a limit on forks or on states.
+/// 9.4.1: each displays at its delay either way.
+#[test]
+fn a_schedule_says_whether_every_fork_is_followed() {
+    let mut tb = Tb::default();
+    let labels = ["a", "b", "c", "d"];
+    let children = labels.map(|label| {
+        let [c0, c1] = tb.template();
+        tb.def(c1, &[Act::Log(label)], Exit::End, &[]);
+        (c0, c1)
+    });
+    for (&(c0, c1), delay) in children.iter().zip(1..) {
+        let after = Act::Sched(c1, delay, Region::Active, None);
+        tb.def(c0, &[after], Exit::Yield, &[]);
+    }
+    let [p0] = tb.process();
+    tb.def(p0, &children.map(|(c0, _)| Act::Spawn(c0)), Exit::End, &[]);
+    for spawn in &mut tb.design.nodes[p0.0 as usize].may_spawn {
+        spawn.1 = Spawns::Once;
+    }
+    let largest = |s: &Schedule| s.graphs.iter().map(|g| g.states.len()).max();
+    let full = explore(&tb, &WIDE);
+    let limits = [
+        (WIDE, Precision::Full),
+        (Settings { sources: 4, ..WIDE }, Precision::Full),
+        (Settings { sources: 3, ..WIDE }, Precision::Grouped),
+        // Following every fork reaches this cap.
+        (
+            Settings {
+                cap: largest(&full).expect("a graph"),
+                ..WIDE
+            },
+            Precision::Grouped,
+        ),
+    ];
+    for (settings, precision) in limits {
+        let schedule = explore(&tb, &settings);
+        assert_eq!(schedule.precision, precision, "{settings:?}");
+        let run = replayed(&tb, &schedule);
+        assert_eq!(run.compute.log, [("a", 1), ("b", 2), ("c", 3), ("d", 4)]);
+        assert_eq!((run.result, run.time), (Ok(End::Quiescent), 4));
+    }
+}
+
+/// `initial begin #1; #1; #1; #1; $display("end"); end` under a cap of 2. Each
+/// delay is short enough to stay in the timeline, so its five slots share
+/// fewer states: some are merged, and the schedule says so.
+#[test]
+fn a_schedule_says_that_states_were_merged() {
+    let mut tb = Tb::default();
+    let p: [NodeId; 5] = tb.process();
+    for step in p.windows(2) {
+        let after = Act::Sched(step[1], 1, Region::Active, None);
+        tb.def(step[0], &[after], Exit::Yield, &[]);
+    }
+    tb.def(p[4], &[Act::Log("end")], Exit::End, &[]);
+    assert_eq!(explore(&tb, &WIDE).precision, Precision::Full);
+    let schedule = explore(&tb, &Settings { cap: 2, ..WIDE });
+    assert_eq!(
+        (schedule.far, schedule.precision),
+        (None, Precision::Merged)
+    );
+    let run = replayed(&tb, &schedule);
+    assert_eq!(run.compute.log, [("end", 4)]);
 }
