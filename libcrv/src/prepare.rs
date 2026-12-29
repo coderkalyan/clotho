@@ -313,13 +313,14 @@ impl Ready {
             .filter(|&&(id, _)| model.dist(id).is_none())
             .map(|&(_, expr)| expr)
             .collect();
-        let mut staged = Vec::with_capacity(clusters.len());
-        for (ids, own) in clusters {
-            match dist::stages(model, &ids, &hard, states) {
-                Ok(stages) => staged.push((ids, own, stages)),
-                Err(constraint) => return Prepared::Failed(Unsettled::Unsupported(constraint)),
-            }
-        }
+        let staged: Vec<_> = (clusters.into_iter())
+            .map(|(ids, own)| {
+                // Distributions that read each other have no order to draw them
+                // in, only a table.
+                let stages = dist::stages(model, &ids, &hard, states).unwrap_or_default();
+                (ids, own, stages)
+            })
+            .collect();
         let dists = staged.into_iter().map(|(ids, own, stages)| {
             Pending::new(model, (&ids, stages), narrowed.clone(), own, scratch)
         });

@@ -461,10 +461,9 @@ void distributions() {
                                      crv::matching(cycle.equal(q, unit), two, unit) };
     CHECK(cycle.dist(cycle.block(), std::nullopt, p, items_p).index == 0);
     CHECK(cycle.dist(cycle.block(), std::nullopt, q, items_q).index == 1);
-    One                               refused = solver_for(cycle);
-    const std::array<crv::Value, 2>   both_random{ crv::random_value, crv::random_value };
-    const crv::SolveResult            answer = refused.solve(both_random, both, random);
-    CHECK(answer.status == Status::Unsupported && answer.constraint.index == 0);
+    One                             each = solver_for(cycle);
+    const std::array<crv::Value, 2> both_random{ crv::random_value, crv::random_value };
+    CHECK(each.solve(both_random, both, random).status == Status::Solved);
 
     Builder             wrong;
     const Expr          y = wrong.variable(4).expr;

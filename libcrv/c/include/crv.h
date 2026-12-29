@@ -38,11 +38,6 @@ enum crv_status
    * only be freed; crv_solver_error says what happened.
    */
   CRV_STATUS_INTERNAL_ERROR,
-  /**
-   * The call needs distributions that this version does not draw: ones that read
-   * each other; see crv_builder_dist.
-   */
-  CRV_STATUS_UNSUPPORTED,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L

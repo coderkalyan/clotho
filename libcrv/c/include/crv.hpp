@@ -66,7 +66,6 @@ enum class Status : std::uint32_t {
   InvalidConstraint = CRV_STATUS_INVALID_CONSTRAINT,
   LimitReached = CRV_STATUS_LIMIT_REACHED,
   InternalError = CRV_STATUS_INTERNAL_ERROR,
-  Unsupported = CRV_STATUS_UNSUPPORTED,
 };
 
 // A model that a Solver has been given.
@@ -124,8 +123,6 @@ inline Status status(crv_status status) {
     return Status::InvalidConstraint;
   case CRV_STATUS_LIMIT_REACHED:
     return Status::LimitReached;
-  case CRV_STATUS_UNSUPPORTED:
-    return Status::Unsupported;
   case CRV_STATUS_INTERNAL_ERROR:
     break;
   }

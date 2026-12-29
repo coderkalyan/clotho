@@ -27,15 +27,6 @@ pub enum SolveError {
     },
     /// No solution was found within the limit of work, and none was ruled out.
     LimitReached,
-    /// The call needs distributions that this version does not draw: ones that read
-    /// each other, each having a part in the condition, a weight or a bound of
-    /// another.
-    Unsupported {
-        /// The number of the part in the call, from 0.
-        part: usize,
-        /// The constraint of one of them in that part's model.
-        constraint: ConstraintId,
-    },
 }
 
 impl fmt::Display for SolveError {
@@ -50,12 +41,6 @@ impl fmt::Display for SolveError {
             SolveError::LimitReached => {
                 f.write_str("no solution was found within the limit of work")
             }
-            SolveError::Unsupported { part, constraint } => write!(
-                f,
-                "constraint {} of part {part} is a distribution that is not supported: it \
-                 reads another that reads it",
-                constraint.index()
-            ),
         }
     }
 }
@@ -226,10 +211,6 @@ fn in_parts(error: SolveError, models: &[Model], parts: &[Part]) -> SolveError {
         SolveError::InvalidConstraint { constraint, .. } => {
             let (part, constraint) = find(constraint);
             SolveError::InvalidConstraint { part, constraint }
-        }
-        SolveError::Unsupported { constraint, .. } => {
-            let (part, constraint) = find(constraint);
-            SolveError::Unsupported { part, constraint }
         }
         SolveError::LimitReached => error,
     }

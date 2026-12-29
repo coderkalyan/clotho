@@ -555,6 +555,48 @@ impl Table {
                 classes.collect::<Vec<_>>()
             })
             .collect();
+        // A way of a solution that matches several items can have to get nothing for
+        // the ratios to hold, which scaling comes to only slowly.
+        let mut equal = Vec::new();
+        for items in classes.iter().flatten() {
+            let total: f64 = items.values().map(|&(weight, _)| weight).sum();
+            for (weight, ways) in items.values() {
+                let mut row = vec![0.0; self.ways.len()];
+                for (_, others) in items.values() {
+                    others.iter().for_each(|&way| row[way] = -weight / total);
+                }
+                ways.iter().for_each(|&way| row[way] = 1.0 - weight / total);
+                equal.push(row);
+            }
+        }
+        let counts: Vec<usize> = (self.ways.iter())
+            .map(|way| {
+                self.ways
+                    .iter()
+                    .filter(|w| w.solution == way.solution)
+                    .count()
+            })
+            .collect();
+        let shares = |mass: &[f64]| {
+            let mut shares: BTreeMap<Inputs, f64> = BTreeMap::new();
+            for (way, &mass) in self.ways.iter().zip(mass) {
+                *shares.entry(self.inputs(way.solution)).or_default() += mass;
+            }
+            shares
+        };
+        let before = shares(&mass);
+        for way in (0..self.ways.len()).filter(|&way| counts[way] > 1) {
+            let mut alone = vec![0.0; self.ways.len()];
+            alone[way] = 1.0;
+            if largest_least(&equal, &[alone]) <= 1e-9 {
+                mass[way] = 0.0;
+            }
+        }
+        let after = shares(&mass);
+        for (way, mass) in self.ways.iter().zip(&mut mass) {
+            let inputs = self.inputs(way.solution);
+            *mass *= before[&inputs] / after[&inputs];
+        }
         for round in 0.. {
             assert!(round < 100_000, "the probabilities do not settle");
             let mut moved: f64 = 0.0;
