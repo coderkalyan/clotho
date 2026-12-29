@@ -36,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use sched_model::{ControlId, Delay, Design, NodeId, Region};
 
 use crate::ir::{Cell, CellId, Item, Walk, WalkId};
-use crate::plan::{Dominator, Plan};
+use crate::plan::{Dominator, Plan, starts};
 
 /// What a pass starts with.
 pub(crate) struct Start<'a> {
@@ -64,30 +64,13 @@ fn targets(
     waiting: &dyn Fn(ControlId) -> bool,
     out: &mut Vec<NodeId>,
 ) {
-    let facts = &design.nodes[n.0 as usize];
-    let resumes_in = |m: NodeId| {
-        design.nodes[m.0 as usize]
-            .process
-            .map(|p| design.process_regions[p.0 as usize])
-    };
-    for &(e, kinds) in &facts.may_events {
-        for w in plan.wakes(e) {
-            if w.accepts.intersects(kinds)
-                && design.process_regions[w.process.0 as usize] == region
-                && waiting(w.control)
-            {
-                out.push(plan.node[w.resume as usize]);
-            }
+    for w in plan.woken(design, n) {
+        if design.process_regions[w.process.0 as usize] == region && waiting(w.control) {
+            out.push(plan.node[w.resume as usize]);
         }
     }
-    for &(m, r, d) in &facts.may_schedule {
+    for (m, r, d) in starts(design, n) {
         if r == region && d == Delay::Zero {
-            out.push(m);
-        }
-    }
-    let spawns = facts.may_spawn.iter().map(|&(m, _)| m);
-    for m in spawns.chain(facts.may_interrupt.iter().copied()) {
-        if resumes_in(m) == Some(region) {
             out.push(m);
         }
     }
