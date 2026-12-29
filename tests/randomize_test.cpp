@@ -228,6 +228,27 @@ TEST_CASE("std::randomize stops where its block reaches part of an argument") {
     stops("module m; int d[] = new[2]; initial void'(std::randomize(d) with { m.d.size() == 2; }); endmodule");
 }
 
+// An argument whose index is invalid is no variable to set, so the call returns 0 and assigns
+// nothing; a new key of an associative array is a variable it creates (LRM_NOTES 162).
+TEST_CASE("std::randomize with a block and an invalid argument index") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            int a[4], d[] = new[2], q[$], aa[int], k = 9, w = 7;
+            integer x = 'x;
+            bit ok;
+            initial begin
+                ok = std::randomize(w, a[k]) with { w > 100; }; $display("%0d %0d", ok, w);
+                ok = std::randomize(a[x]) with { w == 7; }; $display("%0d", ok);
+                ok = std::randomize(d[2]) with { w == 7; }; $display("%0d", ok);
+                ok = std::randomize(q[1]) with { w == 7; }; $display("%0d", ok);
+                ok = std::randomize(aa[3]) with { aa[3] == 5; }; $display("%0d %0d %0d", ok, aa.size(), aa[3]);
+            end
+        endmodule
+    )");
+    CHECK(run.out == "0 7\n0\n0\n0\n1 1 5\n");
+    CHECK_MESSAGE(run.err.find("the index of an argument is invalid") != std::string::npos, run.err);
+}
+
 // Each shape of argument is solved element by element, and keeps its size; a `ref` to an
 // array argument is that array.
 TEST_CASE("the block of std::randomize constrains arrays, members and enums") {

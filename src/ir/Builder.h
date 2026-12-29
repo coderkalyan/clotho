@@ -116,6 +116,10 @@ public:
     [[nodiscard]] T extra_data(ExtraIndex at) const {
         return decode_extra<T>(extra_, at);
     }
+    // The place that `p`, a select of an element or a member, is of.
+    [[nodiscard]] Place base_of(Place p) const {
+        return Place(payload(p.i_).op_extra.op);
+    }
 
     // -- Leaves --
     Index constant(Ref value, SourceLoc loc);

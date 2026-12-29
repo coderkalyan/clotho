@@ -7320,6 +7320,8 @@ private:
                                      hir::Builder&                                        b,
                                      ir::SourceLoc                                        l);
 
+    // 1 where an assignment to `place` would be stored: every index on its way is valid.
+    ir::Index emit_writable(ir::Place place, hir::Builder& b, ir::SourceLoc l);
     // The arguments of a std::randomize call with a block and no class handle argument
     // (LRM 18.12.1): solves the block over them, and only where it can be met assigns them,
     // `draw_whole` those that no constraint can name. Returns as RandOp::CrvSolve does.

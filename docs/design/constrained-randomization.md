@@ -314,7 +314,7 @@ where they name the same object, property and element.
   range and type is that argument, a range apart from every argument is state, and any
   other overlap stops the run, so no part of an argument is read as state. An argument
   that the solve holds takes its value, any other is drawn, and none is assigned where
-  the block cannot be met.
+  the block cannot be met or an argument's index is invalid.
 
 ## Refusal surface
 

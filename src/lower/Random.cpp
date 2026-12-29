@@ -3338,6 +3338,51 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
     return b.convert(ok, lower_type(*call.type), call.type->isSigned(), l);
 }
 
+ir::Index Lowerer::emit_writable(ir::Place place, hir::Builder& b, ir::SourceLoc l) {
+    const ir::Ref u64   = make_int_type(64, false);
+    const auto    word  = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
+    ir::Index     valid = b.constant(module_.pool.put_int(make_int_type(1, false), 1), l);
+    for (ir::Place at = place;;) {
+        const ir::Index      i   = ir::place_as_value(at);
+        const hir::Inst::Tag tag = b.tag(i);
+        if (tag != hir::Inst::Tag::ElemSelect && tag != hir::Inst::Tag::MemberSelect &&
+            tag != hir::Inst::Tag::AssocSelect) {
+            return valid;
+        }
+        if (tag == hir::Inst::Tag::ElemSelect) {
+            const auto          select = b.extra_data<ir::ElemSelect>(b.payload(i).op_extra.extra);
+            const ir::Type      array  = std::get<ir::Type>(module_.pool.get(select.array_type));
+            ir::Index           index  = select.index;
+            const ir::ValueType t      = b.type_of(index);
+            if (t.four_state) {
+                valid = b.binary(hir::Inst::Tag::Band,
+                                 valid,
+                                 b.unary(hir::Inst::Tag::Lnot, b.unary(hir::Inst::Tag::IsUnknown, index, l), l),
+                                 l);
+                index = b.to_two(index, make_int_type(t.width, false), l);
+            }
+            // As rand_element_at: an index below the range reads as one far above it.
+            const ir::Ref wide  = make_int_type(std::max(64u, t.width), false);
+            const bool    fixed = array.kind == ir::Type::Kind::UnpackedArray;
+            const int64_t lower = fixed ? std::min(array.left, array.right) : 0;
+            ir::Index     bound = fixed ? word(static_cast<uint64_t>(std::abs(int64_t{ array.left } - array.right)) + 1)
+                                        : b.convert(b.container_size(b.base_of(at), l), u64, false, l);
+            if (array.kind == ir::Type::Kind::Queue) {
+                bound = b.binary(hir::Inst::Tag::Add, bound, word(1), l); // q[$+1] appends
+            }
+            const ir::Index offset = b.binary(hir::Inst::Tag::Sub,
+                                              b.convert(index, wide, true, l),
+                                              b.convert(word(static_cast<uint64_t>(lower)), wide, true, l),
+                                              l);
+            valid = b.binary(hir::Inst::Tag::Band,
+                             valid,
+                             b.binary(hir::Inst::Tag::ULt, offset, b.convert(bound, wide, false, l), l),
+                             l);
+        }
+        at = b.base_of(at);
+    }
+}
+
 ir::Index Lowerer::emit_scope_block(std::span<const std::pair<const Expression*, AssignTarget>>       values,
                                     const slang::ast::Constraint&                                     block,
                                     slang::function_ref<void(const Expression&, const AssignTarget&)> draw_whole,
@@ -3390,12 +3435,19 @@ ir::Index Lowerer::emit_scope_block(std::span<const std::pair<const Expression*,
         (void)b.rand_query(ir::RandOp::AliasAsk, ask, u64, l);
     };
 
+    // An argument whose index is invalid is no variable to set: the call assigns nothing and
+    // returns 0 (LRM 18.12; LRM_NOTES 162).
+    ir::Index valid = b.constant(module_.pool.put_int(make_int_type(1, false), 1), l);
+    for (const ScopeArgument& argument : scope.arguments) {
+        valid = b.binary(hir::Inst::Tag::Band, valid, emit_writable(argument.place, b, l), l);
+    }
+    const TempCell ok = make_temp_cell(u64, "rand_ok");
+    b.assign(ok.lv(b, l), word(0), l);
     const TempCell self = make_temp_cell(u64, "rand_self");
     b.assign(self.lv(b, l), word(0), l);
     const InlineCall inline_call{
         .constraints = &block, .self = &self, .describe = [] {}, .session = session, .find = find, .scope = &scope
     };
-    const ConstraintSolve solve = emit_scope_solve(inline_call, b, l);
 
     // An argument, or element of one, that the solve holds takes its value from there, any
     // other is drawn. Where names are looked up by address, so is the variable.
@@ -3432,34 +3484,55 @@ ir::Index Lowerer::emit_scope_block(std::span<const std::pair<const Expression*,
               }
           });
     };
-    where(
-      b.binary(hir::Inst::Tag::Ne, solve.ok, word(0), l),
-      [&] {
-          for (uint32_t k = 0; k < values.size(); ++k) {
-              const auto& [target, bound] = values[k];
-              const slang::ast::Type& ty  = target->type->getCanonicalType();
-              if (!linkable(ty)) {
-                  draw_whole(*target, bound);
-              } else if (rand_shape(ty).dims.empty()) {
-                  take(k, scope.arguments[k].place, word(0), ty, [&](ir::Index value) {
-                      write_target(bound, value, b, loc(*target));
-                  });
-              } else {
-                  for_each_rand_element(
-                    scope.arguments[k].place,
-                    ty,
-                    [&](ir::Place elem, ir::Index number, const slang::ast::Type& type) {
-                        take(k, elem, number, type, [&](ir::Index value) { b.assign(elem, value, l); });
-                    },
-                    b,
-                    l);
+    const auto assign = [&](ir::Index solved) {
+        where(
+          b.binary(hir::Inst::Tag::Ne, solved, word(0), l),
+          [&] {
+              for (uint32_t k = 0; k < values.size(); ++k) {
+                  const auto& [target, bound] = values[k];
+                  const slang::ast::Type& ty  = target->type->getCanonicalType();
+                  if (!linkable(ty)) {
+                      draw_whole(*target, bound);
+                  } else if (rand_shape(ty).dims.empty()) {
+                      take(k, scope.arguments[k].place, word(0), ty, [&](ir::Index value) {
+                          write_target(bound, value, b, loc(*target));
+                      });
+                  } else {
+                      for_each_rand_element(
+                        scope.arguments[k].place,
+                        ty,
+                        [&](ir::Place elem, ir::Index number, const slang::ast::Type& type) {
+                            take(k, elem, number, type, [&](ir::Index value) { b.assign(elem, value, l); });
+                        },
+                        b,
+                        l);
+                  }
               }
-          }
+          },
+          [] {});
+    };
+    where(
+      valid,
+      [&] {
+          const ConstraintSolve solve = emit_scope_solve(inline_call, b, l);
+          b.assign(ok.lv(b, l), solve.ok, l);
+          assign(solve.ok);
       },
-      [] {});
+      [&] {
+          if (scope.arguments.empty()) {
+              return; // no index to be invalid
+          }
+          const slang::SourceRange at = scope.arguments.front().expr->sourceRange;
+          emit_report(b,
+                      static_cast<uint32_t>(ir::Severity::Warning),
+                      banner_at(at.start()),
+                      "std::randomize() returns 0: the index of an argument is invalid",
+                      {},
+                      l);
+      });
     const std::array<ir::Operand, 1> token{ session };
     b.rand_ctl(ir::RandOp::End, token, l);
-    return solve.ok;
+    return b.load(ok.lv(b, l), l);
 }
 
 // `std::randomize(a, b, ...)` (LRM 18.12). A `with` block constrains the arguments
