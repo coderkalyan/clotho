@@ -39,7 +39,7 @@
 
 use std::ops::Range;
 
-use sched_model::{ControlId, Design, EdgeSet, EventId, Few, NodeId, ProcessId, Region};
+use sched_model::{ControlId, Delay, Design, EdgeSet, EventId, Few, NodeId, ProcessId, Region};
 
 /// The static part of scheduling a design.
 #[derive(Clone, Debug)]
@@ -228,6 +228,24 @@ impl Graph {
     }
 }
 
+/// What a run of `n` may make pending by itself: the target, the region and
+/// the delay. A spawn, or an interrupt that moves an instance, is a delay-0
+/// schedule into the region its target's template resumes in. The processes
+/// its events wake are [`Plan::wakes`].
+pub(crate) fn starts(
+    design: &Design,
+    n: NodeId,
+) -> impl Iterator<Item = (NodeId, Region, Delay)> + '_ {
+    let facts = &design.nodes[n.0 as usize];
+    let spawns = facts.may_spawn.iter().map(|&(m, _)| m);
+    let resumed = spawns.chain(facts.may_interrupt.iter().copied());
+    let here = |m: NodeId| {
+        let p = design.nodes[m.0 as usize].process.expect("validated");
+        (m, design.process_regions[p.0 as usize], Delay::Zero)
+    };
+    facts.may_schedule.iter().copied().chain(resumed.map(here))
+}
+
 /// The edges of the module doc.
 fn edges(design: &Design, l: &Layout) -> Vec<(u32, u32)> {
     let region_of = |n: NodeId| {
@@ -247,13 +265,9 @@ fn edges(design: &Design, l: &Layout) -> Vec<(u32, u32)> {
             runs[control.resume.0 as usize] |= bit(region);
         }
     }
-    for facts in &design.nodes {
-        for &(target, region, _) in &facts.may_schedule {
+    for n in 0..design.nodes.len() as u32 {
+        for (target, region, _) in starts(design, NodeId(n)) {
             runs[target.0 as usize] |= bit(region.runs_in());
-        }
-        let spawns = facts.may_spawn.iter().map(|&(m, _)| m);
-        for target in spawns.chain(facts.may_interrupt.iter().copied()) {
-            runs[target.0 as usize] |= bit(region_of(target).expect("validated"));
         }
     }
     let mut edges = Vec::new();
@@ -287,7 +301,7 @@ fn edges(design: &Design, l: &Layout) -> Vec<(u32, u32)> {
                 }
             }
         }
-        for &(target, region, delay) in &facts.may_schedule {
+        for (target, region, delay) in starts(design, NodeId(n as u32)) {
             if delay.may_be_later() {
                 edges.push((l.root(Root::Later(region)), target.0));
             }
@@ -298,19 +312,6 @@ fn edges(design: &Design, l: &Layout) -> Vec<(u32, u32)> {
                 if here & !bit(region) != 0 {
                     edges.push((l.root(Root::Region(region)), target.0));
                 }
-            }
-        }
-        // A spawn, or an interrupt that moves an instance, makes the target
-        // pending in its template's region of the current slot: a delay-0
-        // schedule there.
-        let spawns = facts.may_spawn.iter().map(|&(m, _)| m);
-        for target in spawns.chain(facts.may_interrupt.iter().copied()) {
-            let region = region_of(target).expect("validated");
-            if here & bit(region) != 0 {
-                edges.push((n as u32, target.0));
-            }
-            if here & !bit(region) != 0 {
-                edges.push((l.root(Root::Region(region)), target.0));
             }
         }
     }
@@ -654,9 +655,10 @@ impl Plan {
         }
     }
 
-    /// The controls `id` may wake.
-    pub fn wakes(&self, id: EventId) -> &[Wake] {
-        self.wakes.get(id.0 as usize).map_or(&[], |w| w)
+    /// The controls an occurrence of `id` of any of `kinds` may wake.
+    pub fn wakes(&self, id: EventId, kinds: EdgeSet) -> impl Iterator<Item = &Wake> {
+        let controls = self.wakes.get(id.0 as usize).into_iter().flatten();
+        controls.filter(move |w| w.accepts.intersects(kinds))
     }
 
     /// The dominator of `n`'s component.

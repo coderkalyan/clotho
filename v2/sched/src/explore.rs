@@ -52,7 +52,7 @@ use crate::ir::{
     Advance, Cell, CellId, Dynamic, Graph, GraphId, Item, Next, Pass, Presence, Schedule, State,
     StateId, Step, Walk, WalkId, lands,
 };
-use crate::plan::Plan;
+use crate::plan::{Plan, Wake, starts};
 use crate::sources::{Origin, Sources};
 use crate::walk::{self, Start};
 
@@ -514,17 +514,11 @@ impl Explorer<'_> {
     }
 
     /// The controls `n`'s events may satisfy.
-    fn satisfies(&self, n: NodeId) -> impl Iterator<Item = (ControlId, NodeId, ProcessId)> + '_ {
+    fn satisfies(&self, n: NodeId) -> impl Iterator<Item = &Wake> {
         self.design.nodes[n.0 as usize]
             .may_events
             .iter()
-            .flat_map(move |&(e, kinds)| {
-                self.plan
-                    .wakes(e)
-                    .iter()
-                    .filter(move |w| w.accepts.intersects(kinds))
-                    .map(|w| (w.control, self.plan.node[w.resume as usize], w.process))
-            })
+            .flat_map(|&(e, kinds)| self.plan.wakes(e, kinds))
     }
 
     /// The interference on the root's graph and on every other graph.
@@ -544,16 +538,8 @@ impl Explorer<'_> {
         let mut root = seeds.clone();
         let mut work: Vec<NodeId> = seeds.into_iter().collect();
         while let Some(n) = work.pop() {
-            let f = &d.nodes[n.0 as usize];
-            let next = f
-                .may_schedule
-                .iter()
-                .map(|&(m, _, _)| m)
-                .chain(f.may_spawn.iter().map(|&(m, _)| m))
-                .chain(f.may_interrupt.iter().copied())
-                .chain(self.satisfies(n).map(|(_, m, _)| m))
-                .collect::<Vec<_>>();
-            for m in next {
+            let woken = self.satisfies(n).map(|w| self.plan.node[w.resume as usize]);
+            for m in starts(d, n).map(|(m, _, _)| m).chain(woken) {
                 if root.insert(m) {
                     work.push(m);
                 }
@@ -589,7 +575,7 @@ impl Explorer<'_> {
             for &m in &f.may_interrupt {
                 i.moves[self.template(m).expect("validated").0 as usize] = true;
             }
-            i.wakes.extend(self.satisfies(n).map(|(k, _, _)| k));
+            i.wakes.extend(self.satisfies(n).map(|w| w.control));
             if let Some(p) = f.process {
                 if self.sources.class[p.0 as usize] {
                     i.any_wait.extend(f.may_wait.iter().copied());
@@ -1409,10 +1395,7 @@ impl EngineState<()> for AbsState<'_, '_> {
     /// timeline, where its template resumes.
     fn wake(&mut self, id: EventId, edges: EdgeSet) {
         let x = self.x;
-        for w in x.plan.wakes(id) {
-            if !w.accepts.intersects(edges) {
-                continue;
-            }
+        for w in x.plan.wakes(id, edges) {
             let woken = Key {
                 delta: 0,
                 region: x.region_of(w.process),
