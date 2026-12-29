@@ -285,6 +285,10 @@ TEST_CASE("the block of std::randomize tells a ref's variable from a port connec
                 pk::f(r, v);
             endfunction
         endclass
+        class V;
+            function new(int x);
+            endfunction
+        endclass
         module pin(input int i);
         endmodule
         module by_port(ref int r);
@@ -294,11 +298,30 @@ TEST_CASE("the block of std::randomize tells a ref's variable from a port connec
             end
         endmodule
         module m;
-            int a1, a2, a3, a4, a5, w;
+            int a1, a2, a3, a4, a5, a6, a7, a8, a9, w, alone = 3; // only a production passes `alone`
             bit ok;
             C c;
             assign w = a1;
             pin p1(.i(a1)), p2(.i(a2)), p3(.i(a3)), p4(.i(a4)), p5(.i(a5));
+            pin p6(.i(a6)), p7(.i(a7)), p8(.i(a8)), p9(.i(a9));
+            class Extends extends C(p6.i, a6);
+            endclass
+            class Defaulted;
+                function new(const ref int r = p7.i);
+                    pk::f(r, a7);
+                endfunction
+            endclass
+            class Implicit extends Defaulted;
+            endclass
+            function automatic int number(const ref int r);
+                pk::f(r, a8);
+                return 0;
+            endfunction
+            class Nested extends V(number(p8.i));
+            endclass
+            Extends extended;
+            Implicit implicit;
+            Nested nested;
             by_port b(.r(a5));
             function automatic void argument(ref int r);
                 ok = std::randomize(r) with { p1.i == 9; }; $display("%0d %0d", ok, r);
@@ -310,21 +333,47 @@ TEST_CASE("the block of std::randomize tells a ref's variable from a port connec
                 ok = std::randomize(a1) with { r == 9; }; $display("%0d %0d", ok, a1);
             endfunction
             initial begin
-                a1 = 3; a2 = 3; a3 = 3; a4 = 3; a5 = 3; #1;
+                a1 = 3; a2 = 3; a3 = 3; a4 = 3; a5 = 3; a6 = 3; a7 = 3; a8 = 3; a9 = 3; #1;
                 pk::f(p1.i, a1);
                 pk::f(w, a1);
                 argument(a1);
                 c = new(p2.i, a2);
                 by_default();
+                extended = new;
+                implicit = new;
+                nested = new;
                 randsequence(main)
-                    main : through(p4.i);
+                    main : through(alone) { pk::f(p9.i, a9); };
                     void through(const ref int r) : { pk::f(r, a4); };
                 endsequence
                 #2 itself(a1);
             end
         endmodule
     )";
-    CHECK(run_capture(src) == "0 3\n0 3\n0 3\n0 3\n0 3\n0 3\n0 3\n1 9\n");
+    CHECK(run_capture(src) == "0 3\n0 3\n0 3\n0 3\n0 3\n0 3\n0 3\n0 3\n0 3\n0 3\n0 3\n1 9\n");
+
+    // The only block of a design may be an argument of a base class's constructor.
+    constexpr std::string_view in_base = R"(
+        module by_port(ref int r);
+        endmodule
+        module m;
+            int v, w;
+            by_port b(.r(v));
+            class V;
+                function new(int ok);
+                    $display("%0d %0d", ok, w);
+                endfunction
+            endclass
+            class W extends V(std::randomize(w) with { b.r == 3; w == 4; });
+            endclass
+            W h;
+            initial begin
+                v = 3;
+                h = new;
+            end
+        endmodule
+    )";
+    CHECK(run_capture(in_base) == "1 4\n");
 }
 
 TEST_CASE("foreach over the bits of an argument of std::randomize reads none of them") {

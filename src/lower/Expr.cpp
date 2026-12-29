@@ -1889,7 +1889,11 @@ bool Lowerer::may_be_one_variable(const Expression& a, const Expression& b) {
     }
     const ValueSymbol& x = canonical_value_symbol(*ar);
     const ValueSymbol& y = canonical_value_symbol(*br);
-    if (&x == &y || is_ref_variable(x) || is_ref_variable(y) || (selects_property(a) && selects_property(b))) {
+    const bool         by_ref = is_ref_variable(x) || is_ref_variable(y);
+    if (by_ref && (rng_classes_ == nullptr || !rng_classes_->scope_refs)) {
+        internal_error("a block of std::randomize reads a ref, which was not recorded for it");
+    }
+    if (&x == &y || by_ref || (selects_property(a) && selects_property(b))) {
         return true;
     }
     const bool through_a = vif_member_access(a) != nullptr;

@@ -1066,17 +1066,6 @@ void WaitPropScan::handle(const slang::ast::TimedStatement& t) {
 // A package member is deliberately NOT descended into: the caller enumerates
 // packages itself (lower_globals), so that a package's classes are initialized once
 // on the globals Lowerer rather than once per top that imports it.
-void RngReceiverScan::handle(const ClassType& cls) {
-    for (const auto& prop : cls.membersOfType<slang::ast::ClassPropertySymbol>()) {
-        if (prop.randMode != slang::ast::RandMode::None) {
-            out->rand_types.push_back(&prop.getType());
-        }
-    }
-    in_class.push_back(&cls);
-    visitDefault(cls);
-    in_class.pop_back();
-}
-
 void RngReceiverScan::handle(const slang::ast::ConstraintBlockSymbol& block) {
     out->constraints                   = true;
     const slang::ast::Constraint& body = block.getConstraints();
@@ -1170,29 +1159,36 @@ std::pair<const void*, std::string_view> ref_key(const ValueSymbol& v) {
     return { &owner->asSymbol().as<slang::ast::InstanceBodySymbol>().getDefinition(), v.name };
 }
 
-// Records the variables that the `ref` bound to `actual` reaches: what it is, or is part of,
-// a member through a virtual interface included.
-void add_ref_actual(const Expression& actual, RngClasses& out) {
+// The variables that a `ref` bound to `actual` reaches: what it is, or is part of, a member
+// through a virtual interface included (the shapes of Lowerer::is_whole_ref_actual).
+template<class Visit>
+void for_ref_targets(const Expression& actual, const Visit& visit) {
     switch (actual.kind) {
         case ExpressionKind::NamedValue:
         case ExpressionKind::HierarchicalValue:
-            out.ref_actuals.insert(
-              ref_key(canonical_value_symbol(actual.as<slang::ast::ValueExpressionBase>().symbol)));
+            visit(canonical_value_symbol(actual.as<slang::ast::ValueExpressionBase>().symbol));
+            break;
+        case ExpressionKind::Assignment:
+            for_ref_targets(actual.as<slang::ast::AssignmentExpression>().left(), visit);
             break;
         case ExpressionKind::ElementSelect:
-            add_ref_actual(actual.as<slang::ast::ElementSelectExpression>().value(), out);
+            for_ref_targets(actual.as<slang::ast::ElementSelectExpression>().value(), visit);
             break;
         case ExpressionKind::MemberAccess: {
             const auto& access = actual.as<slang::ast::MemberAccessExpression>();
-            if (access.member.kind == SymbolKind::Variable) {
-                out.ref_actuals.insert(ref_key(access.member.as<ValueSymbol>()));
+            if (access.member.kind == SymbolKind::Variable || access.member.kind == SymbolKind::ClassProperty) {
+                visit(access.member.as<ValueSymbol>());
             }
-            add_ref_actual(access.value(), out);
+            for_ref_targets(access.value(), visit);
             break;
         }
         default:
             break;
     }
+}
+
+void add_ref_actual(const Expression& actual, RngClasses& out) {
+    for_ref_targets(actual, [&](const ValueSymbol& v) { out.ref_actuals.insert(ref_key(v)); });
 }
 
 // Records the actuals in `args` whose formal is `ref` (LRM 13.5.2).
@@ -1220,6 +1216,38 @@ bool RngClasses::ref_reachable(const ValueSymbol& v) const {
     return scope_refs && (is_ref_variable(v) || ref_actuals.contains(ref_key(v)));
 }
 
+void Lowerer::check_ref_recorded(const Expression& actual) {
+    if (rng_classes_ != nullptr && rng_classes_->scope_refs) {
+        for_ref_targets(actual, [&](const ValueSymbol& v) {
+            if (!rng_classes_->ref_reachable(v)) {
+                internal_error("a ref is bound to '" + std::string(v.name) + "', not recorded for std::randomize");
+            }
+        });
+    }
+}
+
+void RngReceiverScan::handle(const ClassType& cls) {
+    for (const auto& prop : cls.membersOfType<slang::ast::ClassPropertySymbol>()) {
+        if (prop.randMode != slang::ast::RandMode::None) {
+            out->rand_types.push_back(&prop.getType());
+        }
+    }
+    in_class.push_back(&cls);
+    visitDefault(cls);
+    // The base's constructor is also called where no statement writes it, by `extends B(args)`
+    // or by nothing at all, with the defaults of its formals (LRM 8.7, 8.17).
+    if (const slang::ast::Type* type = cls.getBaseClass(); type != nullptr && type->getCanonicalType().isClass()) {
+        const BaseConstruction base = base_construction(cls, {});
+        if (base.ctor != nullptr) {
+            add_ref_arguments(base.ctor->getArguments(), base.actuals, *out);
+        }
+        for (const Expression* actual : base.actuals) {
+            actual->visit(*this);
+        }
+    }
+    in_class.pop_back();
+}
+
 void RngReceiverScan::handle(const slang::ast::InstanceSymbol& instance) {
     for (const slang::ast::PortConnection* connection : instance.getPortConnections()) {
         const Expression* actual = connection->getExpression();
@@ -1234,9 +1262,20 @@ void RngReceiverScan::handle(const slang::ast::InstanceSymbol& instance) {
 void RngReceiverScan::handle(const slang::ast::RandSeqProductionSymbol& production) {
     using Prod      = slang::ast::RandSeqProductionSymbol;
     const auto item = [&](const Prod::ProdItem& it) { add_ref_arguments(it.target->arguments, it.args, *out); };
+    // The visitor reaches no statement of a code block.
+    const auto code = [&](const Prod::CodeBlockProd& block) {
+        if (const Statement* statement = block.block->tryGetStatement()) {
+            statement->visit(*this);
+        }
+    };
     for (const Prod::Rule& rule : production.getRules()) {
+        if (rule.codeBlock) {
+            code(*rule.codeBlock);
+        }
         for (const Prod::ProdBase* prod : rule.prods) {
-            if (prod->kind == Prod::ProdKind::Item) {
+            if (prod->kind == Prod::ProdKind::CodeBlock) {
+                code(prod->as<Prod::CodeBlockProd>());
+            } else if (prod->kind == Prod::ProdKind::Item) {
                 item(prod->as<Prod::ProdItem>());
             } else if (prod->kind == Prod::ProdKind::Repeat) {
                 item(prod->as<Prod::RepeatProd>().item);

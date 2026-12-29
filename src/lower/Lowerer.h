@@ -7650,6 +7650,10 @@ private:
 
     ir::Place lower_ref_actual(const Expression& actual, hir::Builder& b);
 
+    // Stops the compilation where a `ref` is bound to a variable that the scan did not record
+    // (RngClasses::ref_actuals): a std::randomize block could take another one for it.
+    void check_ref_recorded(const Expression& actual);
+
     ir::Place make_arg_temp(ir::Ref type, hir::Builder& b, ir::SourceLoc l);
 
     ir::Place make_canonical_agg_temp(ir::Ref type, hir::Builder& b, ir::SourceLoc l);

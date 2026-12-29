@@ -982,6 +982,9 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
         }
         const ValueSymbol& parent = canonical_value_symbol(conn.as<ValueExpressionBase>().symbol);
         const ir::Signal   target = signal_of(parent);
+        if (p.direction == slang::ast::ArgumentDirection::Ref) {
+            check_ref_recorded(conn);
+        }
         // Two ports bound to one internal net (`module m(a, a)`, LRM 23.2.2.1) connected
         // to one parent net share that net's alias target, and the first port's bound
         // port (below) stands for both; connected to different nets they would make those

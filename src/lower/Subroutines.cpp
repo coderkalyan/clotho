@@ -3038,6 +3038,7 @@ ir::Place Lowerer::lower_ref_actual(const Expression& actual, hir::Builder& b) {
                     "ref argument actual of this form is not supported (only a variable, element, unpacked "
                     "struct member or class property)");
     }
+    check_ref_recorded(*a);
     return lower_lvalue(*a, b, Access::Write);
 }
 

@@ -330,6 +330,13 @@ void report_invalid(uint32_t part, size_t constraint) {
                    .notes    = std::move(notes) });
 }
 
+// What a report calls the randomize call of `model`; a std::randomize() call is of no class.
+std::string call_of(const rt_crv_model* model) {
+    return std::string_view(model->class_name) == "std::randomize"
+             ? std::string("std::randomize()")
+             : fmt::format("randomize() of class {}", model->class_name);
+}
+
 // Solves the parts with the block flags `flags`, one for each block of each part in turn, or
 // with those of rt_crv_part where that is empty.
 crv::SolveResult solve_parts(std::span<const uint8_t> flags, uint64_t* rng) {
@@ -362,8 +369,7 @@ uint64_t failed(const crv::SolveResult& result) {
             // The choice of sizes can leave the constraints without one (LRM 18.5.7.1).
             if (!g_chosen.empty()) {
                 print_report({ .kind     = ReportKind::Warning,
-                               .headline = fmt::format("randomize() of class {} found no solution and returns 0",
-                                                       model->class_name),
+                               .headline = fmt::format("{} found no solution and returns 0", call_of(model)),
                                .notes    = { chosen_note() } });
             }
             return 0;
@@ -371,17 +377,16 @@ uint64_t failed(const crv::SolveResult& result) {
             report_invalid(result.part, result.constraint.index);
             return 0;
         case crv::Status::LimitReached:
-            fatal_report({ .kind     = ReportKind::Fatal,
-                           .headline = fmt::format("randomize() of class {}: the solver reached its limit without "
-                                                   "a solution",
-                                                   model->class_name) });
+            fatal_report(
+              { .kind     = ReportKind::Fatal,
+                .headline = fmt::format("{}: the solver reached its limit without a solution", call_of(model)) });
         case crv::Status::Solved:
         case crv::Status::InternalError:
             break;
     }
     fatal_report({ .kind     = ReportKind::Internal,
-                   .headline = fmt::format("randomize() of class {}: the constraint solver failed: {}",
-                                           model->class_name,
+                   .headline = fmt::format("{}: the constraint solver failed: {}",
+                                           call_of(model),
                                            g_solver->error() != nullptr ? g_solver->error() : "") });
 }
 
