@@ -20,11 +20,15 @@
 
 #include "Diagnostic.h"
 #include "SourceContext.h"
-#include "ir/Module.h"
 #include "ir/SimConfig.h"
+#include "ir/SourceLoc.h"
 #include "ir/Timing.h"
 
 namespace clotho {
+
+namespace ir {
+class Module;
+}
 
 // Which semantics a run judges the design under.
 //
@@ -48,6 +52,12 @@ enum class DiagnosticPolicy : uint8_t {
 };
 
 struct LowerResult {
+    // Defined where ir::Module is complete, so that this header need not include it.
+    LowerResult();
+    LowerResult(LowerResult&&) noexcept;
+    LowerResult& operator=(LowerResult&&) noexcept;
+    ~LowerResult();
+
     // The lowered module, or null if lowering failed.
     std::unique_ptr<ir::Module> module;
     // Everything the frontend found, as structured items. Non-empty on success
