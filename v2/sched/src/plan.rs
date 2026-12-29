@@ -66,6 +66,10 @@ pub struct Component {
     pub ranks: Range<u32>,
     /// Its immediate dominator; `None` if no root reaches it.
     pub dominator: Option<Dominator>,
+    /// Whether running a member may make a member pending again in the same
+    /// pass: a loop of several nodes, or one node that may wake or schedule
+    /// itself there.
+    pub cyclic: bool,
 }
 
 /// What every way of making a component pending goes through.
@@ -136,20 +140,6 @@ const REGIONS: [Region; Region::COUNT] = [
     Region::PrePostponed,
     Region::Postponed,
 ];
-
-/// The region an event queued in `region` runs from: 4.5 moves the active
-/// region set into Active and the reactive set into Reactive; the others run
-/// where they are queued.
-fn runs_in(region: Region) -> Region {
-    use Region::*;
-    match region {
-        Active | Inactive | PreNba | Nba | PostNba | PreObserved | Observed | PostObserved => {
-            Active
-        }
-        Reactive | ReInactive | PreReNba | ReNba | PostReNba => Reactive,
-        Preponed | PreActive | PrePostponed | Postponed => region,
-    }
-}
 
 fn bit(region: Region) -> u32 {
     1 << region.index()
@@ -259,7 +249,7 @@ fn edges(design: &Design, l: &Layout) -> Vec<(u32, u32)> {
     }
     for facts in &design.nodes {
         for &(target, region, _) in &facts.may_schedule {
-            runs[target.0 as usize] |= bit(runs_in(region));
+            runs[target.0 as usize] |= bit(region.runs_in());
         }
         for &target in facts.may_spawn.iter().chain(&facts.may_interrupt) {
             runs[target.0 as usize] |= bit(region_of(target).expect("validated"));
@@ -513,8 +503,9 @@ impl Plan {
         };
         // The graph and Tarjan's arrays are dropped as soon as the dominators
         // are known.
-        let (component, count, idom) = {
-            let g = Graph::new(l.vertices(), &edges(design, &l));
+        let (component, count, idom, cyclic) = {
+            let edges = edges(design, &l);
+            let g = Graph::new(l.vertices(), &edges);
             let (component, count) = {
                 let mut t = Tarjan {
                     g: &g,
@@ -530,8 +521,21 @@ impl Plan {
                 t.run();
                 (t.component, t.components)
             };
+            // A component is cyclic if it has several vertices, kind vertices
+            // included, or an edge from a vertex to itself.
+            let mut size = vec![0u32; count as usize];
+            for &c in &component {
+                size[c as usize] += 1;
+            }
+            let mut cyclic: Vec<bool> = size.iter().map(|&s| s > 1).collect();
+            for &(u, v) in &edges {
+                if u == v {
+                    cyclic[component[u as usize] as usize] = true;
+                }
+            }
+            drop(edges);
             let idom = dominators(g, &component, count, l.entry());
-            (component, count, idom)
+            (component, count, idom, cyclic)
         };
 
         // The node members of each component, bucketed by component in one
@@ -611,7 +615,11 @@ impl Plan {
                 } else {
                     Some(Dominator::Component(id[d as usize]))
                 };
-                Component { ranks, dominator }
+                Component {
+                    ranks,
+                    dominator,
+                    cyclic: cyclic[c as usize],
+                }
             })
             .collect();
         let node_component = (0..l.nodes).map(|n| id[component[n] as usize]).collect();
