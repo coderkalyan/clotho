@@ -26,11 +26,14 @@
 //! a solution says nothing about which solution follows.
 
 mod build;
+mod cases;
 mod computed;
 mod direct;
 mod graph;
 pub(crate) mod split;
 mod weight;
+
+use std::rc::Rc;
 
 use smallvec::{SmallVec, smallvec};
 
@@ -69,6 +72,8 @@ enum Step {
     Chain(Box<Chain>),
     /// Values for the variables of a sum.
     Cuts(Cuts),
+    /// Values for the variables of a group with a selector.
+    Cases(Rc<cases::Cases>),
     /// Writes a variable: the one value with which the computation's path gives its
     /// value, or one of them, drawn, where the path loses bits. The value is that of
     /// the computation, or else the one drawn for the path's first node. The try
@@ -106,6 +111,12 @@ impl Plan {
     /// The plan for `group`, one of `narrowed.groups(model)`. `None`: a variable has
     /// no value left, so there is no solution.
     pub(crate) fn new(model: &Model, narrowed: &Narrowed, group: &Group) -> Option<Plan> {
+        let plan = Plan::drawn(model, narrowed, group)?;
+        Plan::or_cases(plan, model, narrowed, group)
+    }
+
+    /// [`new`](Self::new) without a [`Cases`](cases::Cases) step.
+    fn drawn(model: &Model, narrowed: &Narrowed, group: &Group) -> Option<Plan> {
         let plan = Plan::with(model, narrowed, group, true, true)?;
         // Computing a variable with drawn bits lowers `U` where the variable would
         // be drawn from its set, but can raise it where a `unique` or a chain would
@@ -138,19 +149,7 @@ impl Plan {
                 let (at, cuts) = &sums[number];
                 builder.cut(at, cuts);
             }
-            let uniques = builder.unique_operands();
-            let pairs = builder.unequal_pairs(&uniques);
-            let paths = if chains { builder.paths() } else { Vec::new() };
-            let (computations, reordered) = builder.computations(&uniques, &paths, lossy);
-            let others = !uniques.is_empty()
-                || !pairs.is_empty()
-                || computations.iter().any(Option::is_some);
-            let chained = builder.chains(paths, &computations)?;
-            builder.uniques(uniques, pairs, &computations)?;
-            Some((
-                builder.order(computations),
-                others && (chained || reordered),
-            ))
+            builder.finish(chains, lossy)
         };
         // A chain takes variables that a `unique` or `!=` would draw, a computed
         // variable cuts it in pieces, and a path can change which variables are computed. So
@@ -222,6 +221,7 @@ impl Plan {
                     let (ways, orders) = cuts.ways();
                     (over, under) = (over.and(ways), under.and(orders));
                 }
+                Step::Cases(cases) => over = over.and(cases.total()),
                 Step::Chain(chain) => over = over.and(chain.weight()),
                 Step::Compute { computation, .. } => over = over.times(computation.draws.into()),
                 Step::Evaluate { .. } => {}
@@ -269,6 +269,7 @@ impl Plan {
                         return false;
                     }
                 }
+                Step::Cases(cases) => cases.attempt(buffer, choose),
                 Step::Compute {
                     variable,
                     parts,
@@ -368,6 +369,12 @@ impl Plan {
         self.steps.iter().filter(chain).count()
     }
 
+    /// Whether a step draws from a selector.
+    #[cfg(test)]
+    pub(crate) fn cased(&self) -> bool {
+        self.steps.iter().any(|step| matches!(step, Step::Cases(_)))
+    }
+
     /// The number of variables that a try computes.
     #[cfg(test)]
     pub(crate) fn computed(&self) -> usize {
@@ -390,6 +397,7 @@ impl Plan {
     fn building_cost(&self) -> u64 {
         let unique = self.steps.iter().map(|step| match step {
             Step::Unique(unique) => unique.building_cost(),
+            Step::Cases(cases) => cases.building_cost(),
             _ => 0,
         });
         self.dropped + unique.sum::<u64>()
@@ -405,6 +413,7 @@ impl Plan {
                 Step::Draw { parts, .. } => product.checked_mul(count_of(parts)),
                 Step::Unique(unique) => unique.bounds().try_fold(product, u128::checked_mul),
                 Step::Cuts(cuts) => product.checked_mul(cuts.count()?),
+                Step::Cases(cases) => product.checked_mul(cases.count()?),
                 Step::Chain(chain) => product.checked_mul(chain.count()?),
                 Step::Compute { computation, .. } => product.checked_mul(computation.draws.into()),
                 Step::Evaluate { .. } => Some(product),
@@ -454,14 +463,33 @@ fn index_of(parts: &Parts, value: u64) -> Option<u64> {
 
 /// The members of `values`, restricted to the ranges of `list` if there is one.
 fn parts(values: &Set, list: Option<&[Range]>) -> Parts {
-    let Some(list) = list else {
-        return smallvec![(values.clone(), values.count())];
+    let all = smallvec![(values.clone(), values.count())];
+    match list {
+        Some(list) => within(&all, list),
+        None => all,
+    }
+}
+
+/// The members of `parts` that are in one of `ranges`, which are sorted and
+/// disjoint, exactly: a part for each range and part of `parts` that have members
+/// in common.
+fn within(parts: &Parts, ranges: &[Range]) -> Parts {
+    let (Some(first), Some(last)) = (ranges.first(), ranges.last()) else {
+        return Parts::new();
     };
+    let from = parts.partition_point(|(set, _)| set.max() < Some(first.low));
+    let reached = parts[from..].iter();
     let mut before = 0;
-    list.iter()
-        .filter_map(|range| {
-            let listed = Set::range(values.width(), range.low, range.high);
-            let part = values.intersect(&listed);
+    reached
+        .take_while(|(set, _)| set.min() <= Some(last.high))
+        .flat_map(|(set, _)| {
+            let from = ranges.partition_point(|range| Some(range.high) < set.min());
+            ranges[from..]
+                .iter()
+                .take_while(|range| Some(range.low) <= set.max())
+                .map(|range| set.intersect_ranges(std::slice::from_ref(range)))
+        })
+        .filter_map(|part| {
             let count = part.count();
             before += count;
             (count > 0).then_some((part, before))
@@ -470,4 +498,4 @@ fn parts(values: &Set, list: Option<&[Range]>) -> Parts {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

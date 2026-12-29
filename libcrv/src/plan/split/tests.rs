@@ -258,9 +258,18 @@ fn weights_do_not_overflow() {
 
 /// The split of the one group of `model`, with the default limits.
 fn split_of(model: &Model, limit: u64) -> (Narrowed, Group, Plan, Outcome) {
+    split_from(Plan::new, model, limit)
+}
+
+/// [`split_of`] with the plan that `planned` makes.
+fn split_from(
+    planned: fn(&Model, &Narrowed, &Group) -> Option<Plan>,
+    model: &Model,
+    limit: u64,
+) -> (Narrowed, Group, Plan, Outcome) {
     let narrowed = narrow_random(model).expect("narrowing proves nothing");
     let group = narrowed.groups(model).swap_remove(0);
-    let plan = Plan::new(model, &narrowed, &group).expect("values to draw");
+    let plan = planned(model, &narrowed, &group).expect("values to draw");
     let mut buffer = vec![None; model.nodes().len()];
     let mut solution = vec![0; model.variables().len()];
     let outcome = Split::of(
@@ -446,7 +455,8 @@ fn regions() -> Model {
 #[test]
 fn a_variable_with_few_values_is_split_first() {
     let model = regions();
-    let (_, group, _, outcome) = split_of(&model, SPLIT_LIMIT);
+    // The plan that draws from a selector hits often enough, so it is left out.
+    let (_, group, _, outcome) = split_from(Plan::drawn, &model, SPLIT_LIMIT);
     let Outcome::Split(split) = outcome else {
         panic!("not split");
     };
