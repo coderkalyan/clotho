@@ -2129,7 +2129,10 @@ private:
         // succeeds has their values.
         std::vector<bool> certain;
     };
-    // A random variable that constraints can name.
+    // Whether `prop` is a random variable to a constraint. A handle or an array of handles
+    // is followed and assigned no value, and a type with no value to take has none (LRM 18.4).
+    bool is_rand_value(const slang::ast::ClassPropertySymbol& prop);
+    // A variable of the object whose constraints are solved, at its index in ClassRand::props.
     struct ConstraintVariable {
         const slang::ast::Symbol* symbol = nullptr; // what a name of its own resolves to
         const slang::ast::Type*   type   = nullptr;
@@ -2137,6 +2140,8 @@ private:
         uint32_t                  key    = 0;     // in the runtime (rand_key)
         bool                      cyclic = false; // randc (LRM 18.4.2)
         bool                      shared = false; // static: one for all objects (18.6.3)
+        // Whether a name of its own is a random variable of the solve (is_rand_value).
+        bool value = false;
     };
     static std::vector<const slang::ast::ConstraintBlockSymbol*> constraint_blocks(const slang::ast::ClassType& clt);
     // The signal of each static constraint block's mode (static_constraint_state).

@@ -227,7 +227,7 @@ public:
       , scratch_builder_(lowerer.module_) {
         scratch = &scratch_builder_;
         for (uint32_t k = 0; k < vars.size(); ++k) {
-            if (classify(*vars[k].symbol, true) == Property::Random) {
+            if (vars[k].value) {
                 prop_index_.emplace(vars[k].symbol, k);
             }
         }
@@ -479,7 +479,7 @@ public:
         if (&b != scratch || it == prop_index_.end() || (call_ != nullptr && !vars_[it->second].shared)) {
             return std::nullopt;
         }
-        const RandRef::Own own{ &vs.as<slang::ast::ClassPropertySymbol>(), it->second };
+        const RandRef::Own own{ it->second };
         return array_stand_in(RandRef{ .holder = own }, vs.getType(), to_source_loc(vs.location));
     }
 
@@ -503,10 +503,14 @@ private:
     // it, if one does, is known only in the call, and with it whether the value is random
     // there (LRM 18.5.8, 18.7.1).
     struct RandRef {
-        // A property of the object, by a name of its own.
+        // A random variable of vars_, by a name of its own.
         struct Own {
+            uint32_t index;
+        };
+        // A property named as one of the object that is no random variable of vars_: state
+        // here, or a static one of another class.
+        struct Unlisted {
             const slang::ast::ClassPropertySymbol* prop;
-            uint32_t                               index = 0; // among vars_
         };
         // A property that a name of the caller's reaches: through `handle`, or where it has
         // none as a property of the caller's own.
@@ -519,12 +523,15 @@ private:
         struct Formal {
             const slang::ast::FormalArgumentSymbol* symbol;
         };
-        std::variant<Own, Caller, Formal> holder;
-        const Expression*                 whole = nullptr; // reads it, for a caller's
-        Selects                           selects{};
+        std::variant<Own, Unlisted, Caller, Formal> holder;
+        const Expression*                           whole = nullptr; // reads it, for a caller's
+        Selects                                     selects{};
 
         const Own* own() const {
             return std::get_if<Own>(&holder);
+        }
+        const Unlisted* unlisted() const {
+            return std::get_if<Unlisted>(&holder);
         }
         const Caller* caller() const {
             return std::get_if<Caller>(&holder);
@@ -532,12 +539,12 @@ private:
         const Formal* formal() const {
             return std::get_if<Formal>(&holder);
         }
-        // The property or formal that is named.
+        // The property or formal that a name of the caller's is of.
         const slang::ast::ValueSymbol& symbol() const {
             if (const Formal* by = formal()) {
                 return *by->symbol;
             }
-            return own() != nullptr ? *own()->prop : *caller()->prop;
+            return *caller()->prop;
         }
     };
     // What a local of the scratch builder stands for.
@@ -687,11 +694,6 @@ private:
         const crv::Variable var = model_.variable_in(32, range);
         name_size(prop, var.index, to_source_loc(vars_[prop].symbol->location));
         return size_vars_.emplace_back(prop, Term{ var.expr, 32 }).second;
-    }
-
-    // The key of the random variables of `prop` in the runtime (rand_key).
-    uint32_t key(uint32_t prop) const {
-        return vars_[prop].key;
     }
 
     // The block of the model for the next constraint: a new one in a class that uses a size,
@@ -1053,7 +1055,11 @@ private:
         if (callers && (handle != nullptr || prop->lifetime != slang::ast::VariableLifetime::Static)) {
             return RandRef{ .holder = RandRef::Caller{ prop, handle } };
         }
-        return RandRef{ .holder = RandRef::Own{ prop } };
+        const auto it = prop_index_.find(prop);
+        if (it == prop_index_.end()) {
+            return RandRef{ .holder = RandRef::Unlisted{ prop } };
+        }
+        return RandRef{ .holder = RandRef::Own{ it->second } };
     }
 
     // The `ref` formal that `e` names in an inline block, if a rand variable can be its
@@ -1096,15 +1102,12 @@ private:
         }
         if (const RandRef::Caller* by = ref->caller()) {
             const bool shared = by->prop->lifetime == slang::ast::VariableLifetime::Static;
-            return shared || classify(*by->prop, false) == Property::State ? std::nullopt : ref;
+            return shared || !is_rand_value(*by->prop) ? std::nullopt : ref;
         }
-        auto&      own = std::get<RandRef::Own>(ref->holder);
-        const auto it  = prop_index_.find(own.prop);
         // A part of an array that is an array itself is no variable: the array is refused.
-        if (it == prop_index_.end() || (!ref->selects.empty() && e.type->isUnpackedArray())) {
+        if (ref->unlisted() != nullptr || (!ref->selects.empty() && e.type->isUnpackedArray())) {
             return std::nullopt;
         }
-        own.index = it->second;
         return ref;
     }
 
@@ -1627,26 +1630,10 @@ private:
         return l_.fold_const(e, Lowerer::Fold::Runtime, context);
     }
 
-    // What a property in a constraint is.
-    enum class Property : uint8_t {
-        Random, // a random variable of the object of the block
-        Other,  // a random variable of another object
-        State,
-    };
-
-    // What `symbol`, named as a property of the object of the block if `own`, is. A handle, or an
-    // array of handles, is state: randomize() follows it and assigns it no value (LRM 18.4). So
-    // is a property with no value to take. The size of a rand dynamic array is random all the same.
-    Property classify(const slang::ast::Symbol& symbol, bool own) {
+    // Whether `symbol`, which is not a random variable of vars_, is one of some object.
+    bool is_rand_value(const slang::ast::Symbol& symbol) {
         const auto* prop = symbol.as_if<slang::ast::ClassPropertySymbol>();
-        if (prop == nullptr || prop->randMode == slang::ast::RandMode::None) {
-            return Property::State;
-        }
-        const slang::ast::Type& leaf = leaf_of(*prop);
-        if (leaf.isClass() || l_.rand_domain(leaf).kind == Lowerer::RandDomain::Kind::None) {
-            return Property::State;
-        }
-        return own ? Property::Random : Property::Other;
+        return prop != nullptr && l_.is_rand_value(*prop);
     }
 
     // A rand variable of the object that `e` names as a whole: it is a variable of the model
@@ -1656,7 +1643,7 @@ private:
         if (it == prop_index_.end()) {
             // Not a random variable of the object: state, or one of another, as a static one of
             // another class.
-            if (classify(symbol, false) == Property::Other) {
+            if (is_rand_value(symbol)) {
                 refuse(E(409), e, "a rand variable of another object in a constraint is not supported");
             }
             return;
@@ -1680,11 +1667,17 @@ private:
 
     // The rand dynamic array or queue of the object, of whatever elements, that `e` names.
     const slang::ast::ClassPropertySymbol* resizable_of(const Expression& e) {
-        const std::optional<RandRef> ref = named_property(e);
-        const RandRef::Own*          own = ref ? ref->own() : nullptr;
-        return own != nullptr && own->prop->randMode != slang::ast::RandMode::None &&
-                   Lowerer::rand_shape(own->prop->getType()).dynamic()
-                 ? own->prop
+        const std::optional<RandRef> ref    = named_property(e);
+        const slang::ast::Symbol*    symbol = nullptr;
+        if (ref && ref->own() != nullptr) {
+            symbol = vars_[ref->own()->index].symbol;
+        } else if (ref && ref->unlisted() != nullptr) {
+            symbol = ref->unlisted()->prop;
+        }
+        const auto* prop = symbol != nullptr ? symbol->as_if<slang::ast::ClassPropertySymbol>() : nullptr;
+        return prop != nullptr && prop->randMode != slang::ast::RandMode::None &&
+                   Lowerer::rand_shape(prop->getType()).dynamic()
+                 ? prop
                  : nullptr;
     }
 
@@ -1890,7 +1883,7 @@ private:
                   check_caller_whole(n);
               } else if (is_own_object(n.value())) {
                   check_own_variable(n, n.member);
-              } else if (classify(n.member, false) == Property::Other) {
+              } else if (is_rand_value(n.member)) {
                   refuse(E(409), n, "a constraint that reads a rand variable through a handle is not supported");
               }
               v.visitDefault(n);
@@ -2855,6 +2848,14 @@ ir::Index Lowerer::solve_until_done(bool                                       m
 // the object's $randomize then describes the class's parts between the two halves of the
 // block's. `run` emits the solve, from the code that describes its parts once, and says
 // whether it may take more than one.
+bool Lowerer::is_rand_value(const slang::ast::ClassPropertySymbol& prop) {
+    if (prop.randMode == slang::ast::RandMode::None) {
+        return false;
+    }
+    const slang::ast::Type& leaf = *rand_shape(prop.getType()).leaf;
+    return !leaf.isClass() && rand_domain(leaf).kind != RandDomain::Kind::None;
+}
+
 Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassType&                     clt,
                                                         const ClassRand&                                 rd,
                                                         ir::Index                                        self,
@@ -2918,7 +2919,8 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
                               .name   = p.sym->name,
                               .key    = rand_key(p.ordinal, !p.fields),
                               .cyclic = p.cyclic,
-                              .shared = !p.fields });
+                              .shared = !p.fields,
+                              .value  = is_rand_value(*p.sym) });
     }
     ConstraintSolve solve;
     solve.named.resize(rd.props.size());
@@ -2944,7 +2946,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
         emit_crv_ref(b,
                      { .variable = word(variable),
                        .object   = self,
-                       .key      = word(rand_key(p.ordinal, !p.fields)),
+                       .key      = word(variables[prop].key),
                        .element  = element,
                        .size     = word(size),
                        .active   = active(p) },
@@ -2953,15 +2955,13 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
     };
     naming.current = [&](uint32_t prop) { return b.convert(b.container_size(naming.place(prop), l), u64, false, l); };
     naming.dep     = [&](uint32_t variable, uint32_t prop, ir::CrvDepKind kind) {
-        const RandProp&                  p = rd.props[prop];
         const std::array<ir::Operand, 3> args{ word(variable),
-                                               word(rand_key(p.ordinal, !p.fields)),
+                                               word(variables[prop].key),
                                                word(static_cast<uint32_t>(kind)) };
         b.rand_ctl(ir::RandOp::CrvDep, args, l);
     };
-    naming.extent  = [&](uint32_t prop, bool loop) {
-        const RandProp&                  p = rd.props[prop];
-        const std::array<ir::Operand, 3> args{ word(rand_key(p.ordinal, !p.fields)), naming.current(prop), word(loop) };
+    naming.extent = [&](uint32_t prop, bool loop) {
+        const std::array<ir::Operand, 3> args{ word(variables[prop].key), naming.current(prop), word(loop) };
         return b.rand_query(ir::RandOp::CrvSize, args, u64, l);
     };
     // A class whose constraints use the size of a rand dynamic array or queue takes several
