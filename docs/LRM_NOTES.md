@@ -4792,8 +4792,19 @@ Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tes
 - An x or z bit in the condition, the expression or any item is an error of the call, also where
   another item matches; random values that would give one are no solution. A `dist` under a
   condition that is false is not read.
+- `dist`s on variables that constraints connect are drawn together. Each gives the items and values
+  the probabilities above, among the combinations of values of the expressions that nothing proves to
+  have no solution. Of the distributions over the combinations with all of these, the call takes the
+  one that scaling an even start comes to.
+- Where no distribution over the combinations has them all, the `dist`s are taken one after another,
+  in the order of their constraints, each among what those before it leave. 18.5.3 requires only that
+  the constraints hold there. A linear program decides this, and only after each combination has had
+  a solution drawn.
+- Probabilities are met to 1 part in 2^20. Where rounding cannot tell whether they can be met, and
+  above 256 combinations, the call ends at its limit of work.
 
-Ruled by the LRM judges (Inferred).
+Ruled by the LRM judges (Inferred), but for the last three, which are this implementation's choice.
 
-Code: `libcrv/src/dist.rs`, `libcrv/src/settle.rs` (`weighs`), `libcrv/src/steps.rs` (`distributed`).
-Tests: `libcrv/src/dist/tests.rs`.
+Code: `libcrv/src/dist.rs`, `libcrv/src/linked.rs`, `libcrv/src/settle.rs` (`weighs`),
+`libcrv/src/steps.rs` (`distributed`, `linked`).
+Tests: `libcrv/src/dist/tests.rs`, `libcrv/src/linked/tests.rs`.
