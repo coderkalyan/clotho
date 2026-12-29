@@ -663,11 +663,18 @@ void BodyEmitter::lower_rand(Index i) {
             // 0 for an element that does not exist, which is no place.
             llvm::AllocaInst* const slot = entry_alloca(b_.getInt64Ty(), "rand.alias");
             b_.CreateStore(b_.getInt64(0), slot);
-            place(args[1], Access::Read).when_valid(b_, [&](const LValue& lv) {
-                b_.CreateStore(b_.CreatePtrToInt(slot_ptr(lv), b_.getInt64Ty()), slot);
-            });
+            const Guarded at = place(args[1], Access::Read);
+            at.when_valid(
+              b_, [&](const LValue& lv) { b_.CreateStore(b_.CreatePtrToInt(slot_ptr(lv), b_.getInt64Ty()), slot); });
+            // A std::randomize call also says how many bytes are read, and as what type.
+            const bool     typed = args.size() > 2;
+            const uint64_t bytes =
+              typed ? env_->llmod.getDataLayout().getTypeAllocSize(design_.agg_storage_ty(at.type)) : 0;
             call(RUNTIME_FN(rt_rand_alias_ask),
-                 { word(0), b_.CreateIntToPtr(b_.CreateLoad(b_.getInt64Ty(), slot), raw_ptr_ty()) });
+                 { word(0),
+                   b_.CreateIntToPtr(b_.CreateLoad(b_.getInt64Ty(), slot), raw_ptr_ty()),
+                   b_.getInt64(bytes),
+                   typed ? word(2) : b_.getInt64(0) });
             return;
         }
         case RandOp::AliasOffer: {
@@ -686,8 +693,9 @@ void BodyEmitter::lower_rand(Index i) {
             }
             at.when_valid(b_, [&](const LValue& lv) {
                 llvm::Value* first = slot_ptr(lv);
-                int64_t      step  = 1;
-                uint64_t     count = 1;
+                int64_t      step =
+                  static_cast<int64_t>(env_->llmod.getDataLayout().getTypeAllocSize(design_.agg_storage_ty(at.type)));
+                uint64_t count = 1;
                 // The innermost row of a fixed array, which is stored from its left bound:
                 // the elements are numbered from the lowest index.
                 if (t.kind == Type::Kind::UnpackedArray) {

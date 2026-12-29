@@ -1427,8 +1427,7 @@ private:
             stop_if(is(1),
                     ref,
                     scope() != nullptr
-                      ? "is an argument of std::randomize(), and the block reads it where only a state value or "
-                        "its size would be read, which is not supported (E0222)"
+                      ? kScopeStop
                       : "is a rand variable of the object randomized, and a name of the caller's reads it "
                         "where only a state value or its size would be read, which is not supported; name it "
                         "as a member of the object");
@@ -1517,6 +1516,10 @@ private:
         return { var.expr, static_cast<uint32_t>(ty.getBitWidth()) };
     }
 
+    static constexpr std::string_view kScopeStop =
+      "reaches an argument of std::randomize() that the block cannot constrain here: as an index or a size, a part "
+      "or another type of it, or a value wider than 64 bits, which is not supported (E0222)";
+
     static constexpr std::string_view kCyclic =
       "is a randc variable of the object randomized, which a constraint cannot use (E0410)";
 
@@ -1543,7 +1546,7 @@ private:
             check_caller_state(s->selector());
         }
         const ir::Place place = l_.lower_lvalue(*ref.whole, out_, Access::Read);
-        call_->find(place);
+        call_->find(place, *ref.whole->type);
         const auto answer = [&](uint64_t which) {
             const std::array<ir::Operand, 2> args{ call_->session, word(which, l) };
             return out_.rand_query(ir::RandOp::Alias, args, l_.make_int_type(64, false), l);
@@ -1562,6 +1565,11 @@ private:
     // As name_own, for the variable of the object randomized that a `ref` refers to.
     void link(const RandRef& ref, const InCall& found, uint32_t variable, ir::SourceLoc l) {
         const auto is = [&](uint64_t how) { return out_.binary(hir::Inst::Tag::Eq, found.how, word(how, l), l); };
+        // Of an argument of std::randomize: 3 is wider than a constraint takes, 4 reaches a
+        // part of it (rt_rand_alias).
+        if (scope() != nullptr) {
+            stop_if(out_.binary(hir::Inst::Tag::UGe, found.how, word(3, l), l), ref, kScopeStop);
+        }
         stop_if(is(2), ref, kCyclic);
         stop_if(is(3),
                 ref,

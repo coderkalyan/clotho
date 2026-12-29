@@ -2180,6 +2180,13 @@ private:
         std::vector<ScopeArgument> arguments;
         // Two arguments may be one variable, so every name is looked up by its address.
         bool by_address = false;
+        // The types of the arguments' scalars, by which a lookup compares a name's.
+        std::vector<const slang::ast::Type*> types;
+        // What a lookup says of `type`: 1 where no argument has it, never 0.
+        uint64_t type_code(const slang::ast::Type& type) const {
+            const auto at = std::ranges::find_if(types, [&](const auto* of) { return of->isEquivalent(type); });
+            return at == types.end() ? 1 : 2 + static_cast<uint64_t>(at - types.begin());
+        }
     };
     // A variable as an expression reaches it: from `root` through `steps`, each a member of
     // an unpacked struct or an element of an array.
@@ -2218,7 +2225,7 @@ private:
         std::function<ir::Index()> solve;
         ir::Index                  session{}; // the call's
         // Asks which of the call's variables is at `place` (RandOp::Alias).
-        std::function<void(ir::Place place)> find;
+        std::function<void(ir::Place place, const slang::ast::Type& type)> find;
         const ScopeCall*                     scope = nullptr;
     };
     // Solves the block of a std::randomize call over its arguments.

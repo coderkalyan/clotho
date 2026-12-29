@@ -214,6 +214,20 @@ TEST_CASE("the block of std::randomize reads an argument's storage under any nam
     CHECK(run_capture(src) == "1 1\n1 4 5\n1 7\n1 3 4\n1 7\n1 6\n0\n");
 }
 
+// A read that reaches part of an argument, or an argument as another type or wider than a
+// constraint takes, is never read as state: the run stops.
+TEST_CASE("std::randomize stops where its block reaches part of an argument") {
+    const auto stops = [](std::string_view design) {
+        const test::DesignRun run = test::run_design_captured(design);
+        CHECK_MESSAGE(run.err.find("reaches an argument of std::randomize()") != std::string::npos, run.err);
+    };
+    stops("module m; union { int i; bit [7:0] b; } u;"
+          " initial void'(std::randomize(u.i) with { u.b == 7; }); endmodule");
+    stops("module m; bit [127:0] w; function automatic bit f(ref bit [127:0] r);"
+          " return std::randomize(r) with { r[0] == 1; }; endfunction initial void'(f(w)); endmodule");
+    stops("module m; int d[] = new[2]; initial void'(std::randomize(d) with { m.d.size() == 2; }); endmodule");
+}
+
 // Each shape of argument is solved element by element, and keeps its size; a `ref` to an
 // array argument is that array.
 TEST_CASE("the block of std::randomize constrains arrays, members and enums") {
@@ -289,7 +303,7 @@ TEST_CASE("std::randomize stops where its block reads an argument as state throu
             endmodule
         )",
                                                                           constraint));
-        CHECK_MESSAGE(run.err.find("is an argument of std::randomize()") != std::string::npos, run.err);
+        CHECK_MESSAGE(run.err.find("reaches an argument of std::randomize()") != std::string::npos, run.err);
     };
     stops("a[r] == 1");
     stops("e.size() > 1");

@@ -53,6 +53,7 @@ struct Aliased {
     uint64_t  object     = 0;
     uint64_t  key        = 0;
     size_t    offer      = 0; // its place in the order of the offers
+    uint64_t  type       = 0; // of an argument of std::randomize (ScopeCall::type_code)
 };
 
 struct Session {
@@ -76,12 +77,14 @@ struct Session {
     bool                                      reached    = true;    // no handle of that path has changed
     bool                                      walk_again = false;
     std::vector<Aliased>                      aliases;                 // offered since the walk, by address
-    // The arguments of a std::randomize call with a block (object 0). Unlike the variables
-    // of objects they can overlap: a session offers either.
+    // The arguments of a std::randomize call with a block (object 0), each element one step
+    // of its range. Unlike the variables of objects they can overlap; a session offers either.
     std::vector<Aliased>                      argument_aliases;
     bool                                      aliases_offered = false; // the objects have been asked to
     bool                                      aliases_sorted  = false;
     const void*                               alias           = nullptr; // the address asked about
+    uint64_t                                  alias_bytes     = 0;       // and how much, of what type:
+    uint64_t                                  alias_type      = 0;       // std::randomize only
     uint32_t                                  alias_cursor    = 0;       // `at` when it was asked
 };
 
@@ -126,6 +129,8 @@ void add_alias(Session& s, const void* variable, int64_t step, uint64_t count, A
     of.count      = count;
     of.low        = reinterpret_cast<uintptr_t>(variable) - (of.descending ? (count - 1) * of.step : 0);
     if (of.object == 0) {
+        of.type = of.state >> 8;
+        of.state &= 0xff;
         s.argument_aliases.push_back(of);
         return;
     }
@@ -346,9 +351,11 @@ extern "C" uint64_t rt_rand_take(uint64_t token, const void* variable) {
 // Which variable of the call is at `address`, and is it random in the call (rt_rand_alias).
 // Returns 1 the first time after a walk: the objects of the call then have to offer their
 // variables (rt_rand_alias_offer).
-extern "C" uint64_t rt_rand_alias_ask(uint64_t token, const void* address) {
+extern "C" uint64_t rt_rand_alias_ask(uint64_t token, const void* address, uint64_t bytes, uint64_t type) {
     Session& s     = session(token);
     s.alias        = address;
+    s.alias_bytes  = bytes;
+    s.alias_type   = type;
     s.alias_cursor = s.at;
     return std::exchange(s.aliases_offered, true) ? 0 : 1;
 }
@@ -385,7 +392,7 @@ extern "C" void rt_rand_alias_offer_container(uint64_t    token,
     }
     Session&      s = session(token);
     const Aliased of{ .state = state, .object = object, .key = key };
-    add_alias(s, handle, 1, 1, of);
+    add_alias(s, handle, sizeof(void*), 1, of);
     const Sequence elements = queue != 0 ? sequence_of(static_cast<const rt_queue*>(handle), stride)
                                          : sequence_of(static_cast<const rt_dynarr*>(handle), stride);
     Aliased        element  = of;
@@ -414,12 +421,22 @@ extern "C" uint64_t rt_rand_alias(uint64_t token, uint64_t which) {
         return std::array{ a.state, a.object, a.key, element }[which];
     };
     if (!s.argument_aliases.empty()) {
-        for (const Aliased& argument : s.argument_aliases) {
-            if (const std::optional<uint64_t> word = word_of(argument)) {
-                return *word;
+        // What is read is an argument only as one whole element of it, of its type. Reaching
+        // any other byte of an argument is state 4, so that no overlap is read as state.
+        std::optional<uint64_t> found;
+        for (const Aliased& a : s.argument_aliases) {
+            if (address >= a.low + a.count * a.step || address + s.alias_bytes <= a.low) {
+                continue;
+            }
+            if (address < a.low || (address - a.low) % a.step != 0 || a.step != s.alias_bytes ||
+                a.type != s.alias_type) {
+                return which == 0 ? 4 : 0;
+            }
+            if (!found) {
+                found = word_of(a);
             }
         }
-        return 0;
+        return found.value_or(0);
     }
     if (!s.aliases_sorted) {
         // Of a static variable, which every object offers, the last offer is found. Not

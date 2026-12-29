@@ -1392,7 +1392,7 @@ uint64_t rt_rand_names(uint64_t session, uint32_t shared, uint32_t index);
 void     rt_rand_leave_out(uint64_t session, const void* variable);
 uint64_t rt_rand_left_out(uint64_t session, const void* variable);
 uint64_t rt_rand_take(uint64_t session, const void* variable);
-uint64_t rt_rand_alias_ask(uint64_t session, const void* address);
+uint64_t rt_rand_alias_ask(uint64_t session, const void* address, uint64_t bytes, uint64_t type);
 void     rt_rand_alias_offer(uint64_t    session,
                              const void* variable,
                              int64_t     step,

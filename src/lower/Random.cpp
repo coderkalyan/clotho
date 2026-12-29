@@ -3300,7 +3300,7 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
             .solve = [&] { return step(kRandStepSolveDescribed); },
             .session = session,
             .find =
-              [&](ir::Place place) {
+              [&](ir::Place place, const slang::ast::Type&) {
                   const std::array<ir::Operand, 2> ask{ session, place };
                   const ir::Index                  wanted = b.rand_query(ir::RandOp::AliasAsk, ask, u64, l);
                   // The objects offer their variables once for all the reads that follow.
@@ -3361,6 +3361,7 @@ ir::Index Lowerer::emit_scope_block(std::span<const std::pair<const Expression*,
     ScopeCall scope;
     for (const auto& [target, bound] : values) {
         scope.arguments.push_back({ target, std::get<ir::Place>(bound.storage) });
+        scope.types.push_back(rand_shape(*target->type).leaf);
     }
     for (size_t k = 1; k < scope.arguments.size() && !scope.by_address; ++k) {
         for (size_t j = 0; j < k && !scope.by_address; ++j) {
@@ -3369,26 +3370,24 @@ ir::Index Lowerer::emit_scope_block(std::span<const std::pair<const Expression*,
     }
     const std::array<ir::Operand, 1> seed{ b.convert(b.urandom(l), u64, false, l) };
     const ir::Index                  session = b.rand_query(ir::RandOp::BeginScope, seed, u64, l);
-    // Offers the arguments, once for all the lookups that follow.
-    const auto find = [&](ir::Place place) {
-        const std::array<ir::Operand, 2> ask{ session, place };
-        const ir::Index                  wanted = b.rand_query(ir::RandOp::AliasAsk, ask, u64, l);
-        where(
-          b.binary(hir::Inst::Tag::Ne, wanted, word(0), l),
-          [&] {
-              for (uint32_t k = 0; k < scope.arguments.size(); ++k) {
-                  const slang::ast::Type& type = scope.arguments[k].expr->type->getCanonicalType();
-                  if (linkable(type)) {
-                      // Of object 0, and random: a constraint can take it.
-                      const auto offer = [&](ir::Place row, ir::Index first) {
-                          const std::array<ir::Operand, 6> args{ session, row, word(0), word(k), first, word(1) };
-                          b.rand_ctl(ir::RandOp::AliasOffer, args, l);
-                      };
-                      emit_alias_rows(scope.arguments[k].place, rand_shape(type), offer, b, l);
-                  }
-              }
-          },
-          [] {});
+    // Offers the arguments to the lookups of the call, as their state and, above it, their
+    // type: 1 a constraint can take, 3 is wider than it takes.
+    for (uint32_t k = 0; k < scope.arguments.size(); ++k) {
+        const Expression&       target = *scope.arguments[k].expr;
+        const slang::ast::Type& type   = target.type->getCanonicalType();
+        if (!rand_shape(type).leaf->isIntegral()) {
+            continue;
+        }
+        const uint64_t how   = (linkable(type) ? 1 : 3) | scope.type_code(*scope.types[k]) << 8;
+        const auto     offer = [&](ir::Place row, ir::Index first) {
+            const std::array<ir::Operand, 6> args{ session, row, word(0), word(k), first, word(how) };
+            b.rand_ctl(ir::RandOp::AliasOffer, args, l);
+        };
+        emit_alias_rows(scope.arguments[k].place, rand_shape(type), offer, b, l);
+    }
+    const auto find = [&](ir::Place place, const slang::ast::Type& type) {
+        const std::array<ir::Operand, 3> ask{ session, place, word(scope.type_code(type)) };
+        (void)b.rand_query(ir::RandOp::AliasAsk, ask, u64, l);
     };
 
     const TempCell self = make_temp_cell(u64, "rand_self");
@@ -3409,13 +3408,14 @@ ir::Index Lowerer::emit_scope_block(std::span<const std::pair<const Expression*,
                                                   slang::function_ref<void(ir::Index)> write) {
         ir::Index object = word(0), key = word(k), element = number;
         if (scope.by_address) {
-            find(elem);
+            find(elem, type);
             const auto answer = [&](uint64_t which) {
                 const std::array<ir::Operand, 2> args{ session, word(which) };
                 return b.rand_query(ir::RandOp::Alias, args, u64, l);
             };
+            // Only an exact match has a value of the solve.
             object  = answer(1);
-            key     = answer(2);
+            key     = b.select(b.binary(hir::Inst::Tag::Eq, answer(0), word(1), l), answer(2), word(~uint64_t{ 0 }), l);
             element = answer(3);
         }
         const std::array<ir::Operand, 5> args{ session, object, key, element, word(0) };
