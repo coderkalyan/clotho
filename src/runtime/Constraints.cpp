@@ -207,9 +207,37 @@ Names& results_of(uint64_t session) {
     return objects[object];
 }
 
+// The randomize() calls that run.
+uint64_t g_depth = 0;
+
+// The warning of a solve, held until its call has returned 1: a call that returns 0
+// stores none of the values that it is about (LRM 18.6.3).
+struct Held {
+    uint64_t depth; // g_depth at the solve
+    uint64_t key;
+    Report   report;
+};
+std::vector<Held> g_held;
+
 void drop_solver() {
     g_solver.reset();
     g_models.clear();
+    g_depth = 0;
+    g_held.clear();
+}
+
+// Ends a call that has warnings, or left some inside it: says those of its solves if it
+// returned 1, and drops them and those of calls inside it that were left without
+// returning. g_depth is that around the call again.
+void end_held(bool succeeded) {
+    for (Held& held : g_held) {
+        if (succeeded && held.depth == g_depth + 1) {
+            report_capped(held.key, 1, "further warnings of this class from this call are suppressed", [&] {
+                return std::move(held.report);
+            });
+        }
+    }
+    std::erase_if(g_held, [](const Held& held) { return held.depth > g_depth; });
 }
 
 // A variable of the part that is being described.
@@ -326,8 +354,8 @@ std::string missed_note(std::span<const crv::PartConstraint> constraints) {
     return note;
 }
 
-// Says that the values of a solve are not uniformly distributed, as they are to be
-// (LRM 18.5.9), once for each randomize() call and class.
+// Holds the warning that the values of a solve are not uniformly distributed, as they
+// are to be (LRM 18.5.9), to be said once for each randomize() call and class.
 void warn_approximate(const crv::SolveResult& result) {
     if (!result.approximate) {
         return;
@@ -340,20 +368,23 @@ void warn_approximate(const crv::SolveResult& result) {
     const uint64_t address = reinterpret_cast<uint64_t>(call);
     assert(number < (1u << 15) && (address >> 48) == 0);
     const uint64_t key = (uint64_t{ 1 } << 63) | (number << 48) | address;
-    report_capped(key, 1, "further warnings of this class from this call are suppressed", [&] {
-        Report report{ .kind     = ReportKind::Warning,
-                       .headline = fmt::format("randomize() of class {}: the values meet the constraints but are not "
-                                               "equally likely",
-                                               model->class_name),
-                       .loc      = call };
-        if (!result.constraints.empty()) {
-            report.notes.push_back(missed_note(result.constraints));
-        }
-        if (!g_chosen.empty()) {
-            report.notes.push_back(chosen_note());
-        }
-        return report;
-    });
+    // One for the class is enough, however many of its objects the call solves.
+    const auto held = [&](const Held& h) { return h.key == key && h.depth == g_depth; };
+    if (g_report_hits.contains(key) || std::ranges::any_of(g_held, held)) {
+        return;
+    }
+    Report report{ .kind     = ReportKind::Warning,
+                   .headline = fmt::format("randomize() of class {}: the values meet the constraints but are not "
+                                           "equally likely",
+                                           model->class_name),
+                   .loc      = call };
+    if (!result.constraints.empty()) {
+        report.notes.push_back(missed_note(result.constraints));
+    }
+    if (!g_chosen.empty()) {
+        report.notes.push_back(chosen_note());
+    }
+    g_held.push_back({ g_depth, key, std::move(report) });
 }
 
 // Solves the parts with the block flags `flags`, one for each block of each part in turn, or
@@ -703,11 +734,19 @@ uint64_t solve_sized(uint64_t session, uint64_t* rng) {
 
 } // namespace
 
+// The token of rt_crv_enter has the call around it and, in the bits that an address
+// leaves free, the depth around it.
 extern "C" uint64_t rt_crv_enter(const rt_loc* call) {
-    return reinterpret_cast<uint64_t>(g_randomize_call.exchange(call, std::memory_order_relaxed));
+    const auto outer = reinterpret_cast<uint64_t>(g_randomize_call.exchange(call, std::memory_order_relaxed));
+    return outer | (g_depth++ << 48);
 }
 
-extern "C" void rt_crv_leave(uint64_t outer) {
+extern "C" void rt_crv_leave(uint64_t token, uint64_t succeeded) {
+    g_depth = token >> 48;
+    if (!g_held.empty()) [[unlikely]] {
+        end_held(succeeded != 0);
+    }
+    const uint64_t outer = token & ((uint64_t{ 1 } << 48) - 1);
     g_randomize_call.store(reinterpret_cast<const rt_loc*>(outer), std::memory_order_relaxed);
 }
 

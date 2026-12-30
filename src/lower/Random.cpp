@@ -2939,10 +2939,10 @@ ir::Index Lowerer::lower_randomize_call(const CallExpression& call, hir::Builder
         }
         table = b.rand_query(ir::RandOp::Names, words, u64, l);
     }
-    const std::optional<ir::Index> outer = enter_randomize(b, l);
+    const std::optional<ir::Index> token = enter_randomize(b, l);
     const ir::Index                result =
       emit_randomize_dispatch(*clt, self, table, named ? kRandStepStartNamed : kRandStepStart, b, l);
-    leave_randomize(outer, b, l);
+    leave_randomize(token, result, b, l);
     return result;
 }
 
@@ -2953,9 +2953,9 @@ std::optional<ir::Index> Lowerer::enter_randomize(hir::Builder& b, ir::SourceLoc
     return b.rand_query(ir::RandOp::CrvEnter, {}, make_int_type(64, false), l);
 }
 
-void Lowerer::leave_randomize(std::optional<ir::Index> outer, hir::Builder& b, ir::SourceLoc l) {
-    if (outer) {
-        const std::array<ir::Operand, 1> args{ *outer };
+void Lowerer::leave_randomize(std::optional<ir::Index> token, ir::Index result, hir::Builder& b, ir::SourceLoc l) {
+    if (token) {
+        const std::array<ir::Operand, 2> args{ *token, result };
         b.rand_ctl(ir::RandOp::CrvLeave, args, l);
     }
 }
@@ -3019,7 +3019,7 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
         }
         return result;
     }
-    const std::optional<ir::Index>   outer = enter_randomize(b, l);
+    const std::optional<ir::Index>   entered = enter_randomize(b, l);
     const std::array<ir::Operand, 1> seed{ b.convert(draw(), u64, false, l) };
     const ir::Index                  session = b.rand_query(ir::RandOp::BeginScope, seed, u64, l);
     for (const Roots& given : roots) {
@@ -3074,7 +3074,7 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
     const ir::Index      none        = b.constant(module_.pool.put_int(make_int_type(32, false), 0), l);
     b.cond(b.binary(hir::Inst::Tag::Ne, solved, none, l), then_region, else_region, l);
     b.rand_ctl(ir::RandOp::End, token, l);
-    leave_randomize(outer, b, l);
+    leave_randomize(entered, solved, b, l);
     return b.convert(solved, lower_type(*call.type), call.type->isSigned(), l);
 }
 

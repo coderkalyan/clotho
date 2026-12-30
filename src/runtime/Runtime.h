@@ -1339,10 +1339,10 @@ struct rt_crv_model {
 // whole frame.
 void     rt_crv_begin(uint32_t first);
 // Around a randomize() call, in a design with constraints: what is solved from
-// rt_crv_enter to rt_crv_leave is of the call at `call`. Enter returns the call around
-// it, null for none, which leave takes.
+// rt_crv_enter to rt_crv_leave is of the call at `call`. Leave takes what enter returned
+// and whether the call returned 1: only then are the warnings of its solves printed.
 uint64_t rt_crv_enter(const rt_loc* call);
-void     rt_crv_leave(uint64_t outer);
+void     rt_crv_leave(uint64_t token, uint64_t succeeded);
 void     rt_crv_put(uint32_t variable, uint64_t value);
 void     rt_crv_block(uint32_t word, uint64_t bits);
 void     rt_crv_ref(uint32_t variable,

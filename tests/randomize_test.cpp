@@ -1586,6 +1586,64 @@ TEST_CASE("an approximate result names the constraint of a foreach with an itera
     CHECK(run.err.find(" more") == std::string::npos);
 }
 
+// A call that returns 0 stores nothing (LRM 18.6.3), so it says nothing of its values, and the
+// call that succeeds later from the same place still warns. Here `l` has its values before `n`
+// is found to have none.
+TEST_CASE("a call that fails is not warned about, though an object of it was solved") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class L;
+                rand bit [31:0] x[32];
+                constraint order { )" + uneven_order() + R"( }
+            endclass
+            class N;
+                rand bit [3:0] y;
+                bit z;
+                constraint c { y > 3; z -> y < 2; }
+            endclass
+            class T;
+                rand L l = new;
+                rand N n = new;
+            endclass
+            initial begin
+                automatic T t = new;
+                for (int i = 0; i < 2; i++) begin
+                    t.n.z = i == 0;
+                    $display("%0d", t.randomize());
+                    $fdisplay(32'h8000_0002, "after call %0d", i);
+                end
+            end
+        endmodule
+    )");
+    CHECK(run.out == "0\n1\n");
+    CAPTURE(run.err);
+    CHECK(warnings(run.err, "L") == 1);
+    CHECK(run.err.find("after call 0") < run.err.find("warning: randomize() of class L"));
+}
+
+// The same where the solve that chose the sizes was approximate and the last one finds no
+// values.
+TEST_CASE("a call that fails after an approximate choice of sizes is not warned about") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class S;
+                rand bit [31:0] x[32];
+                rand bit [7:0] q[];
+                constraint order { )" + uneven_order() + R"( }
+                constraint sizes { q.size() > 0; q.size() < 4; foreach (q[i]) { q[i] > 5; q[i] < 3; } }
+            endclass
+            initial begin
+                automatic S s = new;
+                $display("%0d %0d", s.randomize(), s.q.size());
+            end
+        endmodule
+    )");
+    CHECK(run.out == "0 0\n");
+    CAPTURE(run.err);
+    CHECK(run.err.find("found no solution") != std::string::npos);
+    CHECK(warnings(run.err, "S") == 0);
+}
+
 // The solve that chooses the sizes of arrays can be approximate too (LRM 18.5.7.1).
 TEST_CASE("an approximate choice of array sizes is warned about with the sizes") {
     const test::DesignRun run = test::run_design_captured(R"(
