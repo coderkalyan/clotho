@@ -42,8 +42,13 @@ impl ModelBuilder {
                 let equal: Vec<Expr> = (values.into_iter())
                     .map(|member| self.equal(value, member))
                     .collect();
-                // Without members it is false, and the value is read all the same.
-                match self.balanced(equal, Self::or) {
+                // The set of those comparisons (11.4.13), built as a balanced tree. Without
+                // members it is false, and the value is read all the same.
+                let either = |builder: &mut Self, left, right| {
+                    let any = builder.any_of([left, right]);
+                    any.expect("there are two members")
+                };
+                match self.balanced(equal, either) {
                     Some(any) => any,
                     None => self.inside(value, &[]),
                 }
