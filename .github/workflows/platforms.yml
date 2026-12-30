@@ -5,14 +5,12 @@ name: Platforms
 # nothing is merged while a platform is broken, except by an administrator who merges the
 # fix. A finished full run updates every open pull request, so a status is never out of date.
 on:
-  # Not `pull_request`, whose token cannot write a status for a pull request from a fork.
-  # This has a token that can, so it must never check out or run a pull request's code.
-  pull_request_target:
-    types: [opened, reopened, synchronize]
+  # When the CI run of a pull request starts, and when a run on main ends. This has a token
+  # that can write statuses, which the CI run of a pull request from a fork does not, so it
+  # must never check out or run a pull request's code.
   workflow_run:
     workflows: [CI]
-    types: [completed]
-    branches: [main]
+    types: [requested, completed]
 
 permissions:
   actions: read
@@ -20,32 +18,38 @@ permissions:
   statuses: write
 
 concurrency:
-  group: platforms-${{ github.event.pull_request.number || 'main' }}
+  group: platforms-${{ github.event.action == 'requested' && github.event.workflow_run.head_sha || github.event.workflow_run.head_branch }}
 
 jobs:
   report:
+    if: >-
+      github.event.action == 'requested' && github.event.workflow_run.event == 'pull_request' ||
+      github.event.action == 'completed' && github.event.workflow_run.head_branch == 'main' &&
+      contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event.workflow_run.event)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          # The pull request's commit, or empty for all open pull requests.
+          HEAD: ${{ github.event.action == 'requested' && github.event.workflow_run.head_sha || '' }}
         run: |
           set -euo pipefail
           repo=repos/$GITHUB_REPOSITORY
           names='["linux-x64", "linux-x64-sanitize", "linux-arm64", "macos-arm64", "windows-x64"]'
           state=failure text="no full run on main has finished" url=
-          # The newest run in which every platform finished. A cancelled one says nothing.
+          # The newest run in which a platform failed or all of them passed. One without
+          # either says nothing: a job was cancelled, or GitHub had no machine for it.
           for run in $(gh api "$repo/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=50" \
               --jq '.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch") | .id'); do
             jobs=$(gh api "$repo/actions/runs/$run/jobs?per_page=100" | jq -c --argjson names "$names" \
-              '[.jobs[] | select(.name | IN($names[])) | {name, conclusion}]')
-            jq -e --argjson names "$names" 'length == ($names | length) and
-              all(.conclusion | IN("success", "failure", "timed_out"))' <<< "$jobs" > /dev/null || continue
-            broken=$(jq -r '[.[] | select(.conclusion != "success") | .name] | join(", ")' <<< "$jobs")
+              '[.jobs[] | select(.name | IN($names[]))]')
+            broken=$(jq -r '[.[] | select(.conclusion | IN("failure", "timed_out")) | .name] | join(", ")' <<< "$jobs")
+            passed=$(jq '[.[] | select(.conclusion == "success")] | length' <<< "$jobs")
+            if [ -n "$broken" ]; then state=failure text="broken on main: $broken"
+            elif [ "$passed" = "$(jq length <<< "$names")" ]; then state=success text="every platform passes on main"
+            else continue; fi
             url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run
-            if [ -z "$broken" ]; then state=success text="every platform passes on main"
-            else text="broken on main: $broken"; fi
             break
           done
           echo "$state: $text $url"
