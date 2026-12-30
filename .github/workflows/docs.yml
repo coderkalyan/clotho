@@ -14,6 +14,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # check-docs.py compares the LRM note numbers with main's.
+          # check-docs.py compares the LRM note numbers with an earlier commit's,
+          # which needs the history but only one old file.
           fetch-depth: 0
-      - run: python3 .github/scripts/check-docs.py
+          filter: blob:none
+      # A push to main is compared with the commit main was at before it.
+      - run: >-
+          python3 .github/scripts/check-docs.py
+          --base "${{ github.event_name == 'push' && github.event.before || 'origin/main' }}"

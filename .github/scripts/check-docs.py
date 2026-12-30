@@ -8,12 +8,15 @@ main. The formats are described in the README.md of each directory.
 usage: check-docs.py [repository root]
 """
 
+import argparse
 import re
 import subprocess
 import sys
 from pathlib import Path
 
 import yaml
+
+from lrm_notes import HEADING, NOTES, REF_PREFIX, headings, reserved
 
 SLUG = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 # Clotho's numbered diagnostics: the page E0012.md documents what the source writes E(12).
@@ -218,12 +221,20 @@ def check_reasons(root):
                 yield f"{path.relative_to(root)}: {code} is {reason} here, and its page says otherwise"
 
 
-NOTES = "docs/LRM_NOTES.md"
-HEADING = re.compile(r"^## ([0-9]+)\. ", re.MULTILINE)
-# "LRM_NOTES.md, note 5" and its variants, also wrapped onto a second comment line.
-CITATION = re.compile(
-    r"\bLRM(?:_NOTES(?:\.md)?`?| note),?(?:\s|//|#)+(?:notes?(?:\s|//|#)+)?([0-9]+)(?!\.?[0-9])"
+# What separates the words of a citation, which may wrap onto a second comment line.
+SPACE = r"(?:\s|//|#)+"
+# "5", "3 and 4" or "3, 4".
+NUMBERS = rf"[0-9]+(?:(?:,| and|, and){SPACE}[0-9]+)*"
+CITATIONS = (
+    # "LRM_NOTES.md, note 5" and "LRM note 5".
+    re.compile(
+        rf"\bLRM(?:_NOTES(?:\.md)?`?| notes?),?{SPACE}(?:notes?{SPACE})?({NUMBERS})(?!\.?[0-9])"
+    ),
+    # "note 5 of docs/LRM_NOTES.md".
+    re.compile(rf"\bnotes?{SPACE}({NUMBERS}){SPACE}of{SPACE}`?(?:docs/)?LRM_NOTES"),
 )
+# Inside the notes file, "note 5" alone is a citation.
+OWN_CITATION = re.compile(rf"\bnotes?\s+({NUMBERS})(?!\.?[0-9])")
 
 
 def git(root, *args):
@@ -231,37 +242,50 @@ def git(root, *args):
     return subprocess.run(command, check=True, capture_output=True, text=True).stdout
 
 
-def check_notes(root):
+def check_notes(root, base):
     """Note numbers are unique, reserved (see reserve-lrm-note.py) and permanent."""
     text = (root / NOTES).read_text(encoding="utf-8")
-    numbers = [int(n) for n in HEADING.findall(text)]
-    notes = set(numbers)
-    for number in sorted(notes):
+    numbers = headings(text)
+    for number in sorted(set(numbers)):
         if numbers.count(number) > 1:
             yield f"{NOTES}: two notes are numbered {number}"
+    for line in re.findall(r"^##+ +[0-9].*", text, re.MULTILINE):
+        if not HEADING.match(line):
+            yield f"{NOTES}: a note starts '## <number>. ', not {line!r}"
+    try:
+        yield from check_history(root, base, text, set(numbers))
+    except subprocess.CalledProcessError as error:
+        yield f"note numbers not compared with {base}: {error.stderr.strip()}"
 
-    base = git(root, "merge-base", "origin/main", "HEAD").strip()
-    before = set(map(int, HEADING.findall(git(root, "show", f"{base}:{NOTES}"))))
+
+def check_history(root, base, text, notes):
+    fork = git(root, "merge-base", base, "HEAD").strip()
+    before = set(headings(git(root, "show", f"{fork}:{NOTES}")))
     for number in sorted(before - notes):
         yield f"{NOTES}: note {number} is on main; its number cannot change or be removed"
     if added := notes - before:
-        refs = git(root, "ls-remote", "origin", "refs/lrm/*").split()[1::2]
-        for number in sorted(added - {int(ref.rsplit("/", 1)[1]) for ref in refs}):
+        refs = git(root, "ls-remote", "origin", f"{REF_PREFIX}*").split()[1::2]
+        for number in sorted(added - reserved(refs)):
             yield (
-                f"{NOTES}: note {number} is not reserved; "
+                f"{NOTES}: note {number} has no {REF_PREFIX}{number} on origin; "
                 f"run .github/scripts/reserve-lrm-note.py {number}"
             )
 
     for name in git(root, "grep", "-lI", "-E", "LRM(_NOTES| note)").splitlines():
-        cited = CITATION.findall((root / name).read_text(encoding="utf-8"))
+        source = (root / name).read_text(encoding="utf-8")
+        cited = [found for pattern in CITATIONS for found in pattern.findall(source)]
         if name == NOTES:
-            cited += re.findall(r"\bnotes? ([0-9]+)(?!\.?[0-9])", text)
-        for number in sorted(set(map(int, cited)) - notes):
+            cited += OWN_CITATION.findall(text)
+        for number in sorted({int(n) for found in cited for n in re.findall("[0-9]+", found)} - notes):
             yield f"{name}: cites LRM note {number}, which does not exist"
 
 
 def main():
-    root = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).parents[2]).resolve()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("root", nargs="?", default=Path(__file__).parents[2])
+    parser.add_argument("--base", default="origin/main", help="revision the note numbers must extend")
+    arguments = parser.parse_args()
+    root = Path(arguments.root).resolve()
     failures = 0
     entries = 0
     for name, (keys, check) in COLLECTIONS.items():
@@ -277,7 +301,7 @@ def main():
         failures += 1
         print(problem)
 
-    for problem in check_notes(root):
+    for problem in check_notes(root, arguments.base):
         failures += 1
         print(problem)
 

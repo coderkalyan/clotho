@@ -10,29 +10,32 @@ Needs `gh`, logged in with write access to the repository.
 """
 
 import argparse
-import re
 import subprocess
 import sys
 from pathlib import Path
 
+from lrm_notes import NOTES, REF_PREFIX, headings, reserved
+
 ROOT = Path(__file__).resolve().parents[2]
-REFS = "repos/{owner}/{repo}/git"  # gh fills in the braces from the checkout.
+# gh fills in the braces from the checkout.
+REPO = "repos/{owner}/{repo}"
+REFS = f"{REPO}/git"
 
 
 def gh(*args):
     return subprocess.run(["gh", "api", *args], cwd=ROOT, capture_output=True, text=True)
 
 
-def gh_lines(*args):
+def gh_output(*args):
     result = gh(*args)
     if result.returncode != 0:
         sys.exit(result.stderr.strip())
-    return result.stdout.split()
+    return result.stdout
 
 
 def reserve(number, sha):
     """True if this call created the ref, False if it already existed."""
-    result = gh(f"{REFS}/refs", "-f", f"ref=refs/lrm/{number}", "-f", f"sha={sha}")
+    result = gh(f"{REFS}/refs", "-f", f"ref={REF_PREFIX}{number}", "-f", f"sha={sha}")
     if result.returncode == 0:
         return True
     if "Reference already exists" in result.stderr:
@@ -44,19 +47,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("number", type=int, nargs="?")
     number = parser.parse_args().number
+    if number is not None and number < 1:
+        parser.error("note numbers start at 1")
 
     # A ref has to point at a commit; which one does not matter.
-    [sha] = gh_lines(f"{REFS}/ref/heads/main", "--jq", ".object.sha")
+    sha = gh_output(f"{REFS}/ref/heads/main", "--jq", ".object.sha").strip()
+    raw = "Accept: application/vnd.github.raw+json"
+    on_main = headings(gh_output(f"{REPO}/contents/{NOTES}", "-H", raw))
 
     if number is not None:
+        if number in on_main:
+            sys.exit(f"note {number} is already on main")
         if not reserve(number, sha):
             sys.exit(f"note {number} is already reserved")
     else:
-        refs = gh_lines(f"{REFS}/matching-refs/lrm/", "--paginate", "--jq", ".[].ref")
-        notes = (ROOT / "docs" / "LRM_NOTES.md").read_text(encoding="utf-8")
-        taken = [int(ref.rsplit("/", 1)[1]) for ref in refs]
-        taken += map(int, re.findall(r"^## ([0-9]+)\. ", notes, re.MULTILINE))
-        number = max(taken) + 1
+        listed = gh_output(f"{REFS}/matching-refs/lrm/", "--paginate", "--jq", ".[].ref")
+        local = headings((ROOT / NOTES).read_text(encoding="utf-8"))
+        number = max([*reserved(listed.split()), *on_main, *local]) + 1
         while not reserve(number, sha):
             number += 1
     print(number)
