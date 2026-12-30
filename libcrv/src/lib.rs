@@ -75,6 +75,7 @@
 //!     enabled: &[true],
 //!     links: &[],
 //!     priority: &[],
+//!     member: None,
 //! };
 //! let solution = solver.solve(&[part], &mut random)?.expect("there are solutions");
 //! // `Some` if the solver ran out of the work of exact draws.
@@ -88,6 +89,12 @@
 //! A call can solve several models together, a [`Part`] for each, in which a variable
 //! can be one of an earlier part or an earlier one of its own ([`Link`]): the constraints of `randomize() with`
 //! are a model of their own.
+//!
+//! What a constraint does with all elements of an array, however many the call has, is a
+//! [list](ModelBuilder::list) of its model. A part for each element, of a model whose
+//! [output](ModelBuilder::output) is what the element contributes, is a
+//! [member](Part::member) of the list, and joining the parts replaces the list by the
+//! operators above on those outputs.
 
 mod budget;
 mod bytes;
@@ -113,9 +120,11 @@ mod steps;
 mod width;
 
 pub use call::{Call, CallPart};
-pub use model::{BlockId, ConstraintId, DistItem, Expr, Model, ModelBuilder, Variable};
+pub use model::{
+    BlockId, ConstraintId, DistItem, Expr, List, ListOperation, Model, ModelBuilder, Variable,
+};
 pub use random::RandomSource;
-pub use request::{Cause, Link, ModelId, Part, Value};
+pub use request::{Cause, Link, Member, ModelId, Part, Value};
 pub use soft::SoftOutcome;
 pub use solver::{PartConstraint, Reached, SoftResult, Solution, SolveError, Solver};
 pub use width::Width;

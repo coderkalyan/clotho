@@ -6,8 +6,8 @@ use std::ffi::{CString, c_char, c_void};
 use std::ptr;
 
 use crv::{
-    Call, CallPart, Cause, Link, Model, Part, PartConstraint, RandomSource, Reached, SoftOutcome,
-    Solution, SolveError, Solver, Value,
+    Call, CallPart, Cause, Link, Member, Model, Part, PartConstraint, RandomSource, Reached,
+    SoftOutcome, Solution, SolveError, Solver, Value,
 };
 
 use crate::{Handle, array, enter, free, give};
@@ -90,6 +90,14 @@ pub struct CrvPart {
     pub sizes: *const u32,
     /// The number of elements of `sizes`.
     pub size_count: usize,
+    /// Whether the outputs of the part are one member of a list of an earlier part,
+    /// as one element of an array that a constraint reads as a whole. The members of
+    /// a list are in the order of their parts.
+    pub member: bool,
+    /// The number of the part with the list in the call, from 0, for a member.
+    pub member_part: u32,
+    /// The number of the list in that part's model, for a member.
+    pub member_list: u32,
 }
 
 /// A constraint of one part of a call.
@@ -290,6 +298,7 @@ struct Shape {
     key: u64,
     sizes: usize,
     priority: usize,
+    member: Option<Member>,
 }
 
 impl Handle for CrvSolver {
@@ -529,6 +538,10 @@ impl CrvSolver {
                 key: part.key,
                 sizes: sizes.len(),
                 priority: priority.len(),
+                member: part.member.then_some(Member {
+                    part: part.member_part as usize,
+                    list: part.member_list as usize,
+                }),
             });
         }
     }
@@ -684,6 +697,7 @@ fn parts<'a>(
             enabled: own_enabled,
             links: own_links,
             priority: own_priority,
+            member: shape.member,
         });
     }
     parts

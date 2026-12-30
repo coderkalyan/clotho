@@ -7,7 +7,7 @@ use std::mem;
 use std::ops::RangeInclusive;
 use std::ptr;
 
-use crv::{BlockId, DistItem, Expr, ModelBuilder, Width};
+use crv::{BlockId, DistItem, Expr, ListOperation, ModelBuilder, Width};
 
 use crate::{CrvBytes, Handle, array, enter, free, give};
 
@@ -892,6 +892,106 @@ pub unsafe extern "C" fn crv_builder_sum(
             let operands = exprs(m, "sum", array(operands, count));
             let width = width("sum", width_bits);
             made(m.sum(width, &operands))
+        })
+    }
+}
+
+/// How a list combines its members (crv_builder_list).
+#[repr(u32)]
+#[derive(Clone, Copy)]
+pub enum CrvListOperation {
+    /// The sum of the members.
+    Sum,
+    /// Their product.
+    Product,
+    /// Their bitwise and.
+    And,
+    /// Their bitwise or.
+    Or,
+    /// Their bitwise exclusive or.
+    Xor,
+    /// Whether the operands and members are pairwise different.
+    Unique,
+    /// Whether a member equals the operand.
+    Contains,
+    /// The member at the position that the operand gives, each with a value and a
+    /// Boolean that says whether it may be selected.
+    Element,
+}
+
+/// A list of a model.
+#[repr(C)]
+#[derive(Default)]
+pub struct CrvList {
+    /// The number of the list, from 0 in the order the lists were made, by which
+    /// crv_part::member_list refers to it.
+    pub index: u32,
+    /// What its members give, as an operand.
+    pub expr: CrvExpr,
+}
+
+/// A list: a crv_list_operation on the members that the parts of a call give it, the
+/// outputs of those with crv_part::member, with a result of `width_bits` bits. The
+/// result is an error unless the Boolean `present` is 1: it says that what the members
+/// stand for is there. `crv::ModelBuilder::list` says what each operation takes and
+/// gives.
+///
+/// # Safety
+///
+/// `builder` is null or from crv_builder_new, not yet freed and not in use.
+/// `operands` points to `count` expressions.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_list(
+    builder: *mut CrvBuilder,
+    operation: u32,
+    width_bits: u32,
+    present: CrvExpr,
+    operands: *const CrvExpr,
+    count: usize,
+) -> CrvList {
+    // SAFETY: the caller's guarantee about the builder and the array.
+    unsafe {
+        build(builder, |m| {
+            use CrvListOperation as C;
+            use ListOperation as L;
+            let operations = [
+                (C::Sum, L::Sum),
+                (C::Product, L::Product),
+                (C::And, L::And),
+                (C::Or, L::Or),
+                (C::Xor, L::Xor),
+                (C::Unique, L::Unique),
+                (C::Contains, L::Contains),
+                (C::Element, L::Element),
+            ];
+            let found = operations.into_iter().find(|&(c, _)| c as u32 == operation);
+            let (_, operation) = found.unwrap_or_else(|| unknown("list", operation));
+            let present = expr(m, "list", 0, present);
+            let operands = exprs(m, "list", array(operands, count));
+            let width = width("list", width_bits);
+            let list = m.list(operation, width, present, &operands);
+            CrvList {
+                // There are no more lists than expressions.
+                index: list.index() as u32,
+                expr: made(list.expr()),
+            }
+        })
+    }
+}
+
+/// Makes `value` an output of the model, what a part with it gives to a list, after
+/// the outputs made before. Returns its number, from 0.
+///
+/// # Safety
+///
+/// `builder` is null or from crv_builder_new, not yet freed and not in use.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_output(builder: *mut CrvBuilder, value: CrvExpr) -> u32 {
+    // SAFETY: the caller's guarantee about the builder.
+    unsafe {
+        build(builder, |m| {
+            let value = expr(m, "output", 0, value);
+            m.output(value) as u32
         })
     }
 }

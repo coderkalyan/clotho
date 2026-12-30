@@ -116,8 +116,21 @@ fn error(values: &[Value]) -> Option<Value> {
 /// FALSE, TRUE or, beyond Booleans, any other value, and `Random` and `Error` are
 /// RANDOM and ERROR.
 pub(crate) fn state_value(model: &Model, values: &[Value], expr: Expr) -> Value {
+    state_value_with(model, values, &|_, _| unreachable!("a list"), expr)
+}
+
+/// What a list gives, given its number and what its operands are.
+pub(crate) type ListState<'a> = dyn Fn(usize, &[Value]) -> Value + 'a;
+
+/// [`state_value`] for a model with lists, which `list` evaluates.
+pub(crate) fn state_value_with(
+    model: &Model,
+    values: &[Value],
+    list: &ListState<'_>,
+    expr: Expr,
+) -> Value {
     use Value::{Known, Random};
-    let value_of = |expr: Expr| state_value(model, values, expr);
+    let value_of = |expr: Expr| state_value_with(model, values, list, expr);
     let (node, width) = &model.nodes()[expr.index()];
     match node {
         Node::Variable(number) => values[*number],
@@ -158,6 +171,12 @@ pub(crate) fn state_value(model: &Model, values: &[Value], expr: Expr) -> Value 
             Value::Error(cause) => Value::Error(cause),
             Random => error(&[value_of(*then), value_of(*otherwise)]).unwrap_or(Random),
         },
+        Node::List {
+            number, operands, ..
+        } => {
+            let operands: Vec<Value> = operands.iter().map(|&each| value_of(each)).collect();
+            list(*number, &operands)
+        }
         node => {
             // A divisor of 0 that does not depend on random variables is an error
             // (11.4.3) whatever the dividend is.
@@ -204,17 +223,39 @@ pub(crate) fn operands(node: &Node) -> Vec<Expr> {
         } => vec![*condition, *then, *otherwise],
         Node::Inside { value, .. } => vec![*value],
         Node::Table { index, .. } => vec![*index],
-        Node::Unique(operands) | Node::Sum(operands) => operands.to_vec(),
+        Node::Unique(operands) | Node::Sum(operands) | Node::List { operands, .. } => {
+            operands.to_vec()
+        }
     }
 }
 
 /// The value of every expression of the model, in the order they were made, for one
 /// value per variable. `None` is undefined.
 pub(crate) fn evaluate_all(model: &Model, values: &[u64]) -> Vec<Option<u64>> {
+    evaluate_all_with(model, values, |_, _| unreachable!("a list"))
+}
+
+/// [`evaluate_all`] for a model with lists, which `list` evaluates, given the number of
+/// one and what its operands are.
+pub(crate) fn evaluate_all_with(
+    model: &Model,
+    values: &[u64],
+    list: impl Fn(usize, &[Option<u64>]) -> Option<u64>,
+) -> Vec<Option<u64>> {
     let mut results: Vec<Option<u64>> = Vec::new();
     for (node, width) in model.nodes() {
         let operand = |expr: Expr| (model.width(expr), results[expr.index()]);
-        let result = evaluate(node, *width, values, operand);
+        let result = match node {
+            Node::List {
+                number, operands, ..
+            } => {
+                let operands: Vec<Option<u64>> = (operands.iter())
+                    .map(|&each| results[each.index()])
+                    .collect();
+                list(*number, &operands)
+            }
+            _ => evaluate(node, *width, values, operand),
+        };
         results.push(result);
     }
     results
@@ -899,6 +940,7 @@ impl One {
             enabled: request.enabled,
             links: &[],
             priority: &[],
+            member: None,
         };
         self.solver.solve(&[part], random)
     }
