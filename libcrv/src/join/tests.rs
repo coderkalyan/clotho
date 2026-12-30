@@ -394,6 +394,42 @@ fn variables_of_one_part_can_be_the_same() {
     }
 }
 
+/// A `unique` over two variables that a link makes one has one member for them: with
+/// one bit, the two that are left can differ.
+#[test]
+fn a_variable_that_is_two_operands_of_unique_counts_once() {
+    let bit = width(1);
+    let mut m = ModelBuilder::new();
+    let [p, q, r] = [(); 3].map(|()| m.variable(bit).expr());
+    let unique = m.unique(&[p, q, r]);
+    let block = m.block();
+    m.constraint(block, unique);
+    let model = m.finish();
+
+    let mut solver = Solver::new();
+    let model = solver.add(model);
+    let links = [Link {
+        variable: 1,
+        part: 0,
+        other: 0,
+    }];
+    let part = |links| Part {
+        model,
+        values: &[Value::Random; 3],
+        enabled: &[true],
+        links,
+    };
+    // Unlinked, the three cannot differ.
+    assert_eq!(call(&mut solver, &[part(&[][..])], 0), Ok(None));
+    for seed in 0..20 {
+        let values = call(&mut solver, &[part(&links)], seed).unwrap().unwrap();
+        let [p, q, r] = values[..] else {
+            panic!("three values, not {values:?}");
+        };
+        assert!(p == q && p != r, "{values:?}");
+    }
+}
+
 /// A link to a later variable of its own part has no meaning.
 #[test]
 fn a_link_to_a_later_variable_of_the_same_part_panics() {
