@@ -1280,14 +1280,14 @@ struct ClassResetInfo {
 
 // Which step of a randomize() session a rand_query / rand_ctl performs (LRM 18.5.8,
 // runtime/Randomize.cpp). A session token is the 64-bit result of Begin or BeginScope;
-// every other op but Names takes it first. A body ends its sessions in the reverse order
+// every other op but Call takes it first. A body ends its sessions in the reverse order
 // of their Begin, and the backend ends them too on every other way out of it. u32-wide so RandInfo
 // has no padding.
 enum class RandOp : uint32_t {
     // RandQuery.
-    Names,      // (constant words) -> their address, for Begin (rt_rand_begin's `names`)
-    Begin,      // (names or 0, called object, its generator's lvalue) -> session
-    BeginScope, // (seed) -> a session whose objects Root gives
+    Call,       // (constant words, or none) -> the address of the call's record (rt_rand_call)
+    Begin,      // (call, called object, its generator's lvalue) -> session
+    BeginScope, // (call, seed) -> a session whose objects Root gives
     Next,       // (session) -> the next object of the walk, null when it is complete
     Ask,        // (session) -> the next object to ask about a handle, null when done
     Key,        // (session) -> the variable of the handle asked about
@@ -1305,7 +1305,7 @@ enum class RandOp : uint32_t {
     Answer,   // (session, object): what the handle asked about leads to
     LeaveOut, // (session, static variable's lvalue): no argument names it
     SwapRng,  // (session, generator's lvalue): exchange with the call's
-    End,      // (session): end the session the body began last
+    End,      // (session, succeeded): end the session the body began last
     // The constraint solve of one object (runtime/Constraints.cpp). The calls from
     // CrvBegin to CrvSolve describe it, one part after another; a variable that none
     // of those of its part names has no value (LRM 18.5.12). RandCtl.
@@ -1321,8 +1321,6 @@ enum class RandOp : uint32_t {
     CrvBlock,  // (word, bits): the enable flags of 64 blocks of the part being described
     CrvSize,   // (key, current, loop) -> the size the array has in this solve
     CrvDep,    // (variable, key, CrvDepKind): what the variable has to do with the array's size
-    CrvEnter,  // () -> a token of the randomize() call that begins (rt_crv_enter). RandQuery.
-    CrvLeave,  // (token, the call's result): the call around it runs again
 };
 
 // What a variable of a part has to do with the number of elements of an array, as

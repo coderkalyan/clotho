@@ -30,6 +30,12 @@ namespace {
 
 constexpr uint32_t kNoLink = UINT32_MAX;
 
+// A warning about the values of a call, to be printed if it returns 1.
+struct Warning {
+    uint64_t key; // for report_capped
+    Report   report;
+};
+
 // One handle that led to an object, or a root of the call: the handle is element
 // `index` of the variable `key` of the object of link `parent`.
 struct Link {
@@ -50,7 +56,8 @@ struct Session {
     ankerl::unordered_dense::set<const void*> assigned;  // static variables already assigned
     std::array<uint64_t, 4>                   own_rng{}; // the generator of a std::randomize call
     std::optional<uint64_t*>                  rng;       // the called object's
-    std::optional<const uint64_t*>            names;     // what the call's arguments name
+    const rt_rand_call*                       call = nullptr;
+    std::vector<Warning>                      warnings;
     uint64_t                                  answer     = 0;       // what the handle last asked about leads to
     uint32_t                                  roots      = 0;       // links that are roots
     uint32_t                                  next_root  = 0;       // the first root the walk has not followed
@@ -73,6 +80,9 @@ Session& session(uint64_t token) {
 // Empty a set, keeping its memory unless clearing it would cost far more than its use did.
 template<class Set>
 void reset(Set& set) {
+    if (set.empty()) {
+        return; // as most are: only a walk over handles, or static variables, fill them
+    }
     if (set.bucket_count() > 8 * (set.size() + 16)) {
         set = Set{};
     } else {
@@ -98,8 +108,8 @@ void add_root(Session& s, uint64_t object) {
     ++s.roots;
 }
 
-// A new session, with no root yet.
-Session& open_session() {
+// A new session of `call`, with no root yet.
+Session& open_session(const rt_rand_call* call) {
     if (g_depth == g_sessions.size()) {
         g_sessions.emplace_back();
     }
@@ -111,32 +121,27 @@ Session& open_session() {
     reset(s.hooked);
     reset(s.left_out);
     reset(s.assigned);
-    s.rng   = std::nullopt;
-    s.names = std::nullopt;
+    s.rng  = std::nullopt;
+    s.call = call;
+    s.warnings.clear();
     return s;
 }
 
 } // namespace
 
-// The session of a call of randomize() on `object`, whose generator is `rng`. `names`
-// is what its arguments name (LRM 18.11), or null when it has none: the number of
-// words for object variables, the number for static ones, then those words, with bit
-// `ordinal % 64` of word `ordinal / 64` set for a variable they name.
-extern "C" uint64_t rt_rand_begin(const uint64_t* names, uint64_t object, uint64_t* rng) {
-    Session& s = open_session();
+// The session of the call `call` of randomize() on `object`, whose generator is `rng`.
+extern "C" uint64_t rt_rand_begin(const rt_rand_call* call, uint64_t object, uint64_t* rng) {
+    Session& s = open_session(call);
     add_root(s, object);
-    s.rng   = rng;
-    if (names != nullptr) {
-        s.names = names;
-    }
+    s.rng = rng;
     return g_depth;
 }
 
 // The session of a std::randomize call, on the objects then given by rt_rand_root. No
 // object is called, so the values come from a generator seeded by the calling thread
 // (LRM 18.14.2).
-extern "C" uint64_t rt_rand_begin_scope(uint64_t seed) {
-    Session& s = open_session();
+extern "C" uint64_t rt_rand_begin_scope(const rt_rand_call* call, uint64_t seed) {
+    Session& s = open_session(call);
     rt_urandom_seed(s.own_rng.data(), seed);
     return g_depth;
 }
@@ -255,14 +260,14 @@ extern "C" void rt_rand_link(uint64_t token, uint64_t object, uint32_t key, uint
 // they do for the object it is called on (LRM 18.11).
 extern "C" uint64_t rt_rand_named(uint64_t token, uint64_t object) {
     const Session& s = session(token);
-    return s.names && object == s.links[0].object ? 1 : 0;
+    return s.call->names != nullptr && object == s.links[0].object ? 1 : 0;
 }
 
 // Word `index` of what the arguments name, among object or static variables.
 extern "C" uint64_t rt_rand_names(uint64_t token, uint32_t shared, uint32_t index) {
     const Session& s = session(token);
-    assert(s.names && "a call with arguments");
-    const uint64_t* const names = *s.names;
+    const uint64_t* const names = s.call->names;
+    assert(names != nullptr && "a call with arguments");
     if (index >= names[shared]) {
         return 0;
     }
@@ -296,10 +301,20 @@ extern "C" void rt_rand_swap(uint64_t token, uint64_t* rng) {
     }
 }
 
-// Ends the session `token`, if any, and any begun inside it that was left open.
-extern "C" void rt_rand_end(uint64_t token) {
-    if (token != 0) {
-        g_depth = std::min(g_depth, static_cast<size_t>(token - 1));
+// Ends the session `token`, if any, and any begun inside it that was left open. The
+// warnings of its solves are printed if its call returned 1.
+extern "C" void rt_rand_end(uint64_t token, uint64_t succeeded) {
+    if (token == 0 || token > g_depth) {
+        return;
+    }
+    g_depth = static_cast<size_t>(token - 1);
+    if (succeeded == 0) {
+        return;
+    }
+    for (Warning& w : g_sessions[g_depth].warnings) {
+        report_capped(w.key, 1, "further warnings of this class from this call are suppressed", [&] {
+            return std::move(w.report);
+        });
     }
 }
 
@@ -307,6 +322,21 @@ namespace rt_internal {
 
 uint32_t rand_object_index(uint64_t token) {
     return session(token).at;
+}
+
+const rt_rand_call& rand_call(uint64_t token) {
+    return *session(token).call;
+}
+
+void rand_warn(uint64_t token, uint64_t key, const std::function<Report()>& make) {
+    Session&              s    = session(token);
+    std::vector<Warning>& held = s.warnings;
+    // One that has had its say needs no building.
+    if (g_report_hits.contains(key) || std::ranges::any_of(held, [&](const Warning& w) { return w.key == key; })) {
+        return;
+    }
+    held.push_back({ key, make() });
+    held.back().report.loc = s.call->at;
 }
 
 void rand_reset() {

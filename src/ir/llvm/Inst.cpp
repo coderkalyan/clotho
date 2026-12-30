@@ -2091,7 +2091,7 @@ llvm::BasicBlock* BodyEmitter::leave_blocks(size_t floor, llvm::BasicBlock* to, 
     llvm::IRBuilderBase::InsertPointGuard guard(b_);
     b_.SetInsertPoint(landing);
     for (size_t n = open_sessions_.size(); n > session_floor; --n) {
-        emit_rand_end(b_.CreateLoad(b_.getInt64Ty(), open_sessions_[n - 1].token));
+        emit_rand_end(b_.CreateLoad(b_.getInt64Ty(), open_sessions_[n - 1].token), b_.getInt64(0));
     }
     b_.CreateBr(next);
     return landing;
