@@ -68,7 +68,7 @@ impl Items<'_> {
 
     fn require(self) {
         let block = self.m.block();
-        self.m.dist(block, None, self.expr, &self.items);
+        self.m.dist(block, &[], self.expr, &self.items);
     }
 }
 
@@ -375,7 +375,7 @@ fn signed_ranges_and_state_bounds() {
             weight,
         },
     ];
-    m.dist(block, None, x, &items);
+    m.dist(block, &[], x, &items);
     let expected = [(14, 0.125), (15, 0.125), (0, 0.125), (1, 0.125), (5, 0.5)];
     let expected: Vec<_> = expected.iter().map(|&(v, p)| (vec![v], p)).collect();
     assert_distribution("signed", m.finish(), &[Value::Random], &expected, 20_000);
@@ -394,7 +394,7 @@ fn signed_ranges_and_state_bounds() {
             weight,
         },
     ];
-    m.dist(block, None, x, &items);
+    m.dist(block, &[], x, &items);
     let model = m.finish();
     let call = |low, high| [Value::Random, Value::Known(low), Value::Known(high)];
     let with = |values: &[(u64, f64)], low, high| -> Vec<(Vec<u64>, f64)> {
@@ -424,7 +424,7 @@ fn weights_come_from_the_values_of_the_call() {
         })
         .collect();
     let block = m.block();
-    m.dist(block, None, x, &items);
+    m.dist(block, &[], x, &items);
     let model = m.finish();
     for (first, second, one) in [(1, 0, 0.0), (0, 1, 1.0), (1, 3, 0.75)] {
         let values = [Value::Random, Value::Known(first), Value::Known(second)];
@@ -444,7 +444,7 @@ fn a_distribution_under_a_state_condition_applies_while_it_holds() {
     let enable = m.variable(width(1)).expr();
     let mut items = dist(&mut m, x).value(0, 3).value(1, 1).items;
     let block = m.block();
-    m.dist(block, Some(enable), x, &items);
+    m.dist(block, &[enable], x, &items);
     items.clear();
     let model = m.finish();
     let with = |enable: u64, values: &[(u64, f64)]| -> Vec<(Vec<u64>, f64)> {
@@ -612,7 +612,7 @@ fn a_distribution_that_another_reads_keeps_its_weights() {
     dist(&mut m, kind).value(0, 1).value(1, 9).require();
     let items = dist(&mut m, len).value(0, 1).value(1, 1).items;
     let block = m.block();
-    m.dist(block, Some(kind), len, &items);
+    m.dist(block, &[kind], len, &items);
     let model = m.finish();
     let values = [Value::Random; 2];
     let mut expected = table(&[(&[1, 0], 0.45), (&[1, 1], 0.45)]);
@@ -629,7 +629,7 @@ fn distributions_that_read_each_other_are_approximate() {
     for (guard, v) in [(y, x), (x, y)] {
         let items = dist(&mut m, v).value(0, 1).value(1, 9).items;
         let block = m.block();
-        m.dist(block, Some(guard), v, &items);
+        m.dist(block, &[guard], v, &items);
     }
     let model = m.finish();
     let values = [Value::Random; 2];
@@ -661,7 +661,7 @@ fn a_distribution_on_a_state_only_tests_membership() {
         *each = false;
     }
     let block = m.block();
-    m.dist(block, None, x, &[single, range]);
+    m.dist(block, &[], x, &[single, range]);
     let expected: Vec<_> = (0..6).map(|y| (vec![5, y], 1. / 6.)).collect();
     let values = [Value::Known(5), Value::Random];
     assert_distribution("state", m.finish(), &values, &expected, 6000);
@@ -682,7 +682,7 @@ fn an_error_in_any_item_is_one_of_the_constraint() {
         weight: w,
     });
     let block = m.block();
-    m.dist(block, Some(c), x, &items);
+    m.dist(block, &[c], x, &items);
     let model = m.finish();
     let values = |c| [Value::Known(7), Value::Error, Value::Known(c)];
     match call(model.clone(), &values(1)) {
@@ -750,7 +750,7 @@ fn a_random_weight_is_as_likely_as_without_the_distribution() {
     };
     let items = [item(zero, w), item(one, one)];
     let block = m.block();
-    m.dist(block, None, x, &items);
+    m.dist(block, &[], x, &items);
     let expected = table(&[
         (&[1, 0], 1. / 7.),
         (&[0, 1], 1. / 7.),
@@ -773,7 +773,7 @@ fn a_random_condition_holds_as_often_as_without_the_distribution() {
     let mode = m.variable(width(1)).expr();
     let items = dist(&mut m, x).value(0, 1).value(1, 3).items;
     let block = m.block();
-    m.dist(block, Some(mode), x, &items);
+    m.dist(block, &[mode], x, &items);
     let mut expected = table(&[(&[0, 1], 1. / 12.), (&[1, 1], 0.25)]);
     expected.extend((0..4).map(|x| (vec![x, 0], 1. / 6.)));
     let values = [Value::Random; 2];
@@ -792,7 +792,7 @@ fn a_random_value_of_an_item_is_drawn_first() {
         weight: m.constant(width(32), weight),
     });
     let block = m.block();
-    m.dist(block, None, x, &items);
+    m.dist(block, &[], x, &items);
     let mut expected = table(&[(&[3, 3], 1. / 7.)]);
     for y in 0..3 {
         expected.push((vec![y, y], 1. / 14.));
@@ -816,7 +816,7 @@ fn a_random_weight_is_defined() {
         weight,
     });
     let block = m.block();
-    m.dist(block, None, x, &items);
+    m.dist(block, &[], x, &items);
     // 2 / w is 2 for w == 1, 1 for w == 2 and 0 for w == 3, which leaves x == 2.
     let expected = table(&[
         (&[1, 1], 0.4 * 2. / 3.),
@@ -840,7 +840,7 @@ fn a_random_condition_is_defined() {
     let condition = m.not_equal(quotient, zero);
     let items = dist(&mut m, x).value(1, 1).items;
     let block = m.block();
-    m.dist(block, Some(condition), x, &items);
+    m.dist(block, &[condition], x, &items);
     let sixth = 1. / 6.;
     let mut expected = table(&[(&[1, 1], sixth), (&[1, 2], sixth)]);
     expected.extend((0..4).map(|x| (vec![x, 3], sixth)));
@@ -969,7 +969,7 @@ fn random_problem(seed: u64) -> (Model, Vec<Value>, String) {
         }
     });
     let block = m.block();
-    m.dist(block, guard, expr, &items);
+    m.dist(block, guard.as_slice(), expr, &items);
     // Now and then a second distribution, which can read what the first weighs and
     // the other way around.
     if below(3) == 0 {
@@ -989,7 +989,7 @@ fn random_problem(seed: u64) -> (Model, Vec<Value>, String) {
                 }
             })
             .collect();
-        m.dist(block, None, v, &items);
+        m.dist(block, &[], v, &items);
     }
     let mut values = vec![Value::Random; variables.len()];
     let known = below(2);
@@ -1028,7 +1028,7 @@ fn an_item_without_a_solution_is_given_up_at_once() {
     let [x, a, b] = [(); 3].map(|()| m.variable(width(8)).expr());
     let items = dist(&mut m, x).value(0, 1).range(1, 200, 1, false).items;
     let block = m.block();
-    m.dist(block, None, x, &items);
+    m.dist(block, &[], x, &items);
     let zero = m.constant(width(8), 0);
     let positive = m.not_equal(x, zero);
     let [hundred, one] = [100, 1].map(|v| m.constant(width(8), v));
@@ -1236,7 +1236,7 @@ fn a_random_weight_on_a_wide_variable_is_drawn() {
             }
         });
         let block = m.block();
-        m.dist(block, condition, x, &items);
+        m.dist(block, condition.as_slice(), x, &items);
         let values = vec![Value::Random; 6 + usize::from(decided)];
         assert_eq!(approximate_calls(m.finish(), &values, 40), 0);
     }
@@ -1262,7 +1262,7 @@ fn a_random_item_is_as_likely_as_its_solutions() {
     let zero = m.constant(width(2), 0);
     let items = [item_at(&mut m, x, y, 3), item_at(&mut m, x, zero, 1)];
     let block = m.block();
-    m.dist(block, None, x, &items);
+    m.dist(block, &[], x, &items);
     let mut expected = vec![(vec![0, 0], 1.0 / 7.0)];
     for v in 1..4 {
         expected.push((vec![v, v], 3.0 / 14.0));
@@ -1277,7 +1277,7 @@ fn a_random_item_is_as_likely_as_its_solutions() {
     let [x, y, z] = [(); 3].map(|()| m.variable(width(2)).expr());
     let items = [item_at(&mut m, x, y, 3), item_at(&mut m, x, z, 1)];
     let block = m.block();
-    m.dist(block, None, x, &items);
+    m.dist(block, &[], x, &items);
     let model = m.finish();
     let enabled = vec![true; model.blocks()];
     let values = [Value::Random; 3];
@@ -1309,7 +1309,7 @@ fn a_chain_of_distributions_is_chosen_in_order() {
             weight: m.constant(width(32), 9),
         };
         let block = m.block();
-        m.dist(block, None, a[i], &[before, items[0]]);
+        m.dist(block, &[], a[i], &[before, items[0]]);
     }
     let expected: Vec<(Vec<u64>, f64)> = (0..4_u64.pow(LENGTH as u32))
         .map(|number| {
@@ -1345,7 +1345,7 @@ fn reach_reports_what_only_a_distribution_reads() {
             true => [item(&mut m, zero, 1), item(&mut m, a, 1)],
         };
         let block = m.block();
-        m.dist(block, None, x, &items);
+        m.dist(block, &[], x, &items);
         let mut solver = Solver::new();
         let id = solver.add(m.finish());
         let x_value = match on_mode {
@@ -1437,7 +1437,7 @@ fn an_error_is_seen_beside_what_decides_the_boolean() {
         let [x, error] = [(); 2].map(|()| m.variable(width(8)).expr());
         let (expr, items) = build(&mut m, x, error);
         let block = m.block();
-        m.dist(block, None, expr, &items);
+        m.dist(block, &[], expr, &items);
         let failed = call(m.finish(), &[Value::Known(1), Value::Error]);
         assert!(
             matches!(failed, Err(SolveError::InvalidConstraint { .. })),
@@ -1489,7 +1489,7 @@ fn connected_distributions_of_different_stages_are_approximate() {
         },
     ];
     let block = m.block();
-    m.dist(block, None, y, &items);
+    m.dist(block, &[], y, &items);
     assert!(approximate(m.finish(), &[Value::Random; 3]));
 }
 
@@ -1518,7 +1518,7 @@ fn an_arm_that_is_not_selected_orders_nothing() {
         },
     ];
     let block = m.block();
-    m.dist(block, None, x, &items);
+    m.dist(block, &[], x, &items);
     let zero = m.constant(width(2), 0);
     let items = [
         DistItem::Value {
@@ -1532,7 +1532,7 @@ fn an_arm_that_is_not_selected_orders_nothing() {
             weight: m.constant(width(2), 1),
         },
     ];
-    m.dist(block, None, p, &items);
+    m.dist(block, &[], p, &items);
     // `p` is 0 as often as `x` among `x` and 1.
     let expected = table(&[
         (&[0, 0, 9, 1], 0.9 / 2.),
@@ -1542,4 +1542,44 @@ fn an_arm_that_is_not_selected_orders_nothing() {
     ]);
     let values = [Value::Known(0), Value::Random, Value::Random, Value::Random];
     assert_distribution("arm", m.finish(), &values, &expected, 20_000);
+}
+
+/// `if (10 / n > 0) if (g) x dist {...};` with a state `n` of 0 is an error whatever
+/// `g` is, and the guards in the other order only read the first where `g` holds.
+#[test]
+fn guards_count_as_nested_ifs_do() {
+    for (order, g, fails) in [
+        (false, 0, true),
+        (false, 1, true),
+        (true, 0, false),
+        (true, 1, true),
+    ] {
+        let mut m = ModelBuilder::new();
+        let [x, n, on] = [(); 3].map(|()| m.variable(width(4)).expr());
+        let ten = m.constant(width(4), 10);
+        let quotient = m.divide_unsigned(ten, n);
+        let zero = m.constant(width(4), 0);
+        let divides = m.not_equal(quotient, zero);
+        let chosen = m.truncate(on, width(1));
+        let guards = if order {
+            [chosen, divides]
+        } else {
+            [divides, chosen]
+        };
+        let items = [DistItem::Value {
+            left: x,
+            value: m.constant(width(4), 1),
+            weight: m.constant(width(4), 1),
+        }];
+        let block = m.block();
+        m.dist(block, &guards, x, &items);
+        let mut solver = One::new(m.finish());
+        let request = Request {
+            values: &[Value::Random, Value::Known(0), Value::Known(g)],
+            enabled: &[true],
+        };
+        let mut source = SplitMix64(1);
+        let solved = solver.solve(request, &mut move || source.next());
+        assert_eq!(solved.is_err(), fails, "{order} {g}");
+    }
 }
