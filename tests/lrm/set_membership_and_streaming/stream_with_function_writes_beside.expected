@@ -1,0 +1,5 @@
+reversed: calls 1 hdr 02 05 00 01 a aa bb
+queue: calls 2 hdr 02 05 00 02 a cc dd
+q 1: 11
+before update: calls 3 hdr 02 05 00 03 a cc dd
+after update: calls 3 hdr 02 06 00 03 a ee ff

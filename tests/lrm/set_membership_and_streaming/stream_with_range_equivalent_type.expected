@@ -1,0 +1,18 @@
+structure in an interface: a1 a2 00
+virtual interface: b1 b2 00
+packed structure: c1 c2 00
+other instance: 00 00 00
+structure through a vector: 11 12 00
+vector through a structure: 21 00 00
+element through a vector: 31 32 00
+array through another range: 41 42 00
+other range through the array: 51 52 00
+whole array: 61 62 00
+descending array: 71 72 00
+other element: 00 00 00
+range of a descending name: 91 92 00
+slice, two names: 93 94 00
+range of the array: 95 96 00
+element beside the range: 00 00 00
+port: a3 a4
+actual of the port: a5 a6

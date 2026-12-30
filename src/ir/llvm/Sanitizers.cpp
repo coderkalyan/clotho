@@ -56,7 +56,8 @@ std::string Emitter::queue_site_name(const LValueInfo& lv) const {
     }
     // Declared name alone so shared code bakes no instance path.
     const std::string& full = mod_.signal(lv.sig).name;
-    return full.substr(full.rfind('.') == std::string::npos ? 0 : full.rfind('.') + 1);
+    std::string        name = full.substr(full.rfind('.') == std::string::npos ? 0 : full.rfind('.') + 1);
+    return name.starts_with("__") ? std::string() : name; // a temporary
 }
 
 void BodyEmitter::add_elem_bounds_check(LValueInfo&       target,

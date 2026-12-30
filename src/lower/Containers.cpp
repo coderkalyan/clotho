@@ -268,10 +268,11 @@ ir::Operand Lowerer::lower_dyn_array_method(std::string_view      name,
                                             const CallExpression& call,
                                             hir::Builder&         b,
                                             ir::SourceLoc         l) {
-    const ir::Place arr = lower_lvalue(*call.arguments()[0], b, method_access(name));
     if (name == "size") {
-        return b.convert(b.container_size(arr, l), lower_type(*call.type), call.type->isSigned(), l);
+        return b.convert(
+          container_size_of(*call.arguments()[0], b, l), lower_type(*call.type), call.type->isSigned(), l);
     }
+    const ir::Place arr = lower_lvalue(*call.arguments()[0], b, method_access(name));
     if (name == "delete") {
         return b.container_delete(arr, l);
     }
@@ -1460,12 +1461,12 @@ ir::Operand Lowerer::lower_queue_method(std::string_view      name,
                                         const CallExpression& call,
                                         hir::Builder&         b,
                                         ir::SourceLoc         l) {
-    const auto&     args = call.arguments();
-    const ir::Place q    = lower_lvalue(*args[0], b, method_access(name));
-    const ir::Ref   qty  = lower_type(*args[0]->type);
+    const auto& args = call.arguments();
     if (name == "size") {
-        return b.convert(b.container_size(q, l), lower_type(*call.type), call.type->isSigned(), l);
+        return b.convert(container_size_of(*args[0], b, l), lower_type(*call.type), call.type->isSigned(), l);
     }
+    const ir::Place q   = lower_lvalue(*args[0], b, method_access(name));
+    const ir::Ref   qty = lower_type(*args[0]->type);
     if (name == "push_back" || name == "push_front") {
         return b.queue_push(q, lower_container_element_value(*args[1], qty, b, l).value, name == "push_front", qty, l);
     }

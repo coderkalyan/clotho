@@ -225,6 +225,29 @@ std::pair<ir::Index, ir::Index> Lowerer::lower_queue_bounds(const RangeSelectExp
     return select_ends(rs, left, right, b);
 }
 
+// The part of a slice of `queue` that is in the queue, as its first index and number of elements. The slice
+// has `count` elements from `first` on, and `unknown` is whether a bound is.
+// "Q[a:b] where a < 0 is the same as Q[0:b]", "where b > $ is the same as Q[a:$]", and with an unknown bound
+// it is empty (LRM 7.10.1).
+std::pair<ir::Index, ir::Index> Lowerer::cut_to_queue(ir::Index     first,
+                                                      ir::Index     count,
+                                                      ir::Index     unknown,
+                                                      ir::Place     queue,
+                                                      hir::Builder& b,
+                                                      ir::SourceLoc l) {
+    using T                = hir::Inst::Tag;
+    const ir::Ref   wide   = make_int_type(b.type_of(first).width, false);
+    const ir::Ref   bit1   = make_int_type(1, false);
+    const ir::Index zero   = b.constant(module_.pool.put_int(wide, 0), l);
+    const ir::Index size   = b.convert(b.container_size(queue, l), wide, false, l);
+    const ir::Index past   = b.binary(T::Add, first, b.convert(count, wide, false, l), l);
+    const ir::Index start  = b.select(b.binary(T::SLt, first, zero, l), zero, first, l);
+    const ir::Index end    = b.select(b.binary(T::SLt, size, past, l), size, past, l);
+    const ir::Index none   = b.binary(T::Bor, unknown, b.convert(b.binary(T::SLt, end, start, l), bit1, false, l), l);
+    const ir::Index inside = b.select(none, zero, b.binary(T::Sub, end, start, l), l);
+    return { start, b.convert(inside, make_int_type(64, false), false, l) };
+}
+
 // $readmemh / $readmemb (LRM §21.4): load a file into an unpacked-array memory, and
 // $writememh / $writememb (LRM §21.5, `write`): write one to a file, with the same
 // arguments.
@@ -1006,7 +1029,7 @@ ir::Index Lowerer::lower_array_query(const CallExpression& call,
           constraint_scope_ != nullptr ? constraint_scope_->element_count(arr, b) : std::nullopt;
         const ir::Index elements = chosen                 ? *chosen
                                    : arr.type->isString() ? b.unary(hir::Inst::Tag::StrLen, lower_expr(arr, b), l)
-                                                          : b.container_size(lower_lvalue(arr, b, Access::Read), l);
+                                                          : container_size_of(arr, b, l);
         const ir::Index size     = b.convert(elements, result_ty, call.type->isSigned(), l);
         // $right and $high of an empty one are -1.
         return query == Name::Size ? size : b.binary(hir::Inst::Tag::Sub, size, constant(slang::SVInt(32, 1, true)), l);

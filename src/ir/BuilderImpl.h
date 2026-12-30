@@ -350,16 +350,6 @@ Index BasicBuilder<I>::stream_undo(Index length, uint32_t slice, SourceLoc loc) 
 }
 
 template<class I>
-Index BasicBuilder<I>::stream_trial_begin(SourceLoc loc) {
-    return emit({ Tag::StreamOp, InstPayload{ .imm = stream_step::trial_begin } }, loc);
-}
-
-template<class I>
-Index BasicBuilder<I>::stream_trial_end(SourceLoc loc) {
-    return emit({ Tag::StreamOp, InstPayload{ .imm = stream_step::trial_end } }, loc);
-}
-
-template<class I>
 Index BasicBuilder<I>::stream_length(SourceLoc loc) {
     return emit({ Tag::StreamLength, InstPayload{ .none = 0 } }, loc);
 }

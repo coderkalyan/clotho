@@ -2908,6 +2908,8 @@ private:
     // refers to. `mode` is how an index is folded.
     NetBits net_bits(const Expression& lhs, const ValueSymbol& root, Fold mode = Fold::Required);
 
+    NetBits flat_bits(const slang::ast::Type& type, std::span<const Expression* const> selects, Fold mode);
+
     // The place of bits [lo, lo + width) of `whole`, a value of `type`, numbered as
     // NetBits does. They lie within one packed leaf.
     ir::Place bits_place(ir::Place               whole,
@@ -5872,6 +5874,17 @@ private:
         bool fixed() const {
             return !grows && !may_grow && !entries && !counted;
         }
+
+        StreamShape& operator+=(const StreamShape& part) {
+            bits += part.bits;
+            terms += part.terms;
+            grows |= part.grows;
+            may_grow |= part.may_grow;
+            entries |= part.entries;
+            counted |= part.counted;
+            splits_bytes |= part.splits_bytes;
+            return *this;
+        }
     };
 
     // Whether a stream of a fixed size is built with integer operations, and not in a buffer.
@@ -5894,6 +5907,8 @@ private:
 
     StreamShape stream_shape(const slang::ast::Type& t);
     StreamShape stream_shape(const StreamingConcatenationExpression& sc);
+    // The shape of a range of `count` elements of the shape `element`, or of a computed number.
+    static StreamShape stream_range_shape(StreamShape element, std::optional<uint64_t> count);
 
     static bool is_four_state_stream(const StreamingConcatenationExpression& sc);
 
@@ -6259,8 +6274,6 @@ private:
     // Where the bits of a stream are taken from, first to last.
     struct StreamSource {
         std::variant<StreamValue, StreamCursor> from;
-        // The bits are written to be read back, and taken away again (try_stream_items).
-        bool trial = false;
         // An x or z bit can be in the stream: a source of it is 4-state.
         bool four = true;
 
@@ -6385,6 +6398,24 @@ private:
     // its own width: bits are consumed from its LEFT and any low bits the
     // destinations do not cover are discarded.
 
+    // How many bits an operand takes. `grows` is whether something in it takes what is left as well, as
+    // the StreamGrowth `extra` and `unit`. An associative array or a range can hold such a part or not, so
+    // that is a value of the run. All but `bits` are empty where no part can grow.
+    struct ItemSize {
+        ir::Index                bits;
+        std::optional<ir::Index> grows{};
+        std::optional<ir::Index> extra{};
+        std::optional<ir::Index> unit{};
+    };
+
+    // The places that the expression of a range reads or writes and that may overlap operands before it,
+    // each with those. `written` are the operands that it may write.
+    struct RangeUses {
+        ankerl::unordered_dense::map<const Expression*, std::vector<size_t>> places;
+        std::vector<size_t>                                                  written;
+        bool changes = false; // it calls a subroutine or writes something, perhaps no operand
+    };
+
     // One operand of the target. `range` names the elements it takes of the array `operand`, by a
     // `with` or as a slice with a computed position.
     struct StreamItem {
@@ -6395,96 +6426,203 @@ private:
         StreamShape             shape{}; // of one element of a range
         std::optional<uint64_t> const_count{};
         bool                    down = false;
-        // The range of a later operand may read it (LRM 11.4.14.4).
-        bool read_early = false;
-        // How many bits its range takes may depend on an operand before it.
-        bool sized_by_stream = false;
-        // Its range is evaluated, and `first` and `count` have it.
-        bool placed = false;
-        // What the statement computes (bind_stream_items, lower_item_range).
-        std::optional<AssignTarget> target{};
-        TempCell                    first{};
-        TempCell                    count{};
-    };
+        RangeUses               uses{};
+        // The last operand before this one that the number of bits its range takes may depend on.
+        std::optional<size_t> size_from{};
+        // Its value is needed before the operands are assigned.
+        bool unpack_early = false;
 
-    // The result of placing the operands of a target one after another.
-    struct StreamLayout {
-        TempCell need;  // how many bits they take without `share`
-        TempCell share; // those of the first part that grows, which takes what the others leave
-        TempCell legal; // whether every range is
-        bool     four = true; // StreamSource::four
-        // Whether a part that grows is met, and its StreamGrowth. An associative array or a range
-        // can hold one or not, so `first_growing` is the first operand that may.
-        TempCell grown{};
-        TempCell extra{};
-        TempCell unit{};
-        TempCell late{}; // whether a range may read an operand that `share` moves
-        size_t   first_growing;
+        // What the statement computes, in this order (bind_stream_items, unpack_buffer).
+        std::optional<AssignTarget> target{};
+        std::optional<StreamBounds> bounds{};
+        std::optional<StreamCount>  counted{};
+        // For each of `uses.written`, whether the range has written it (range_place).
+        std::vector<TempCell>       changed{};
+        std::optional<ir::Index>    first{}; // as in StreamRange
+        std::optional<ir::Index>    count{};
+        std::optional<ItemSize>     size{};
+        std::optional<ir::Index>    at{};    // its first bit in the stream
+        std::optional<ir::Index>    rest{};  // the bits it takes beside `size.bits`
+        std::optional<ir::Place>    value{}; // for a range a dynamic array of the elements it names
+
+        // What is written.
+        const Expression& written() const {
+            return range != nullptr ? *range : *operand;
+        }
+
+        // Whether something in it may take what is left.
+        bool can_grow() const {
+            return const_count != 0 && (shape.grows || shape.may_grow);
+        }
     };
 
     std::vector<StreamItem> stream_items(const StreamingConcatenationExpression& sc);
 
+    // The shape of a target of these operands. A slice of a queue takes only its elements, although a queue is
+    // its type.
+    static StreamShape stream_target_shape(std::span<const StreamItem> items, uint64_t slice);
+
     void bind_stream_items(std::span<StreamItem> items, hir::Builder& b);
 
-    bool range_may_read(const Expression& range, const Expression& operand);
+    // What the loops of measure_stream_item compute: an ItemSize.
+    struct SizeCells {
+        TempCell need;
+        TempCell grown;
+        TempCell extra;
+        TempCell unit;
+    };
 
     void measure_stream_place(ir::Place               lv,
                               ir::Ref                 ty,
                               const slang::ast::Type& t,
-                              const StreamLayout&     layout,
+                              const SizeCells&        size,
                               hir::Builder&           b,
                               ir::SourceLoc           l);
 
-    void measure_stream_item(const StreamItem& item, const StreamLayout& layout, hir::Builder& b, ir::SourceLoc l);
+    void measure_stream_item(const StreamItem& item, const SizeCells& size, hir::Builder& b, ir::SourceLoc l);
 
-    void note_stream_growth(const StreamGrowth& growth, const StreamLayout& layout, hir::Builder& b, ir::SourceLoc l);
+    void note_stream_growth(const StreamGrowth& growth, const SizeCells& size, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_item_range(StreamItem& item, hir::Builder& b, ir::SourceLoc l);
+    void lower_item_count(std::span<StreamItem> items, size_t k, hir::Builder& b);
 
-    void place_stream_items(std::span<StreamItem> items,
-                            size_t                from,
-                            const StreamLayout&   layout,
-                            StreamSource&         src,
-                            hir::Builder&         b,
-                            ir::SourceLoc         l);
+    void lower_item_range(std::span<StreamItem> items, size_t k, hir::Builder& b, ir::SourceLoc l);
 
-    void try_stream_items(std::span<StreamItem> items, const StreamLayout& layout, hir::Builder& b, ir::SourceLoc l);
+    void size_stream_item(std::span<StreamItem> items, size_t k, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index stream_extent(std::span<StreamItem>                   items,
-                            const StreamingConcatenationExpression& sc,
-                            hir::Builder&                           b,
-                            ir::SourceLoc                           l);
+    static bool stream_keeps_part(const slang::ast::Type& t);
 
-    void unpack_in_order(std::span<StreamItem>                   items,
-                         const StreamingConcatenationExpression& sc,
-                         bool                                    exact,
-                         bool                                    four,
-                         hir::Builder&                           b,
-                         ir::SourceLoc                           l);
+    void make_unpack_value(StreamItem& item, hir::Builder& b, ir::SourceLoc l);
 
-    void find_stream_layout(std::span<StreamItem>                   items,
-                            const StreamLayout&                     layout,
-                            const StreamingConcatenationExpression& sc,
-                            hir::Builder&                           b,
-                            ir::SourceLoc                           l);
+    void unpack_early(StreamItem& item, StreamSource& src, hir::Builder& b, ir::SourceLoc l);
 
-    void store_stream_item(StreamItem& item, StreamSource& src, hir::Builder& b, ir::SourceLoc l, WriteWhen when);
+    // Calls `use` with each part of `target` that is not a concatenation, and where its lowest bit is in
+    // the value of the whole, whose lowest is at `offset` (LRM 11.4.12).
+    template<typename Use>
+    static void for_each_part(const AssignTarget& target, uint32_t offset, const Use& use) {
+        if (const auto* concat = std::get_if<AssignTarget::Concat>(&target.storage)) {
+            for (const AssignTarget& operand : std::views::reverse(concat->operands)) {
+                for_each_part(operand, offset, use);
+                offset += static_cast<uint32_t>(operand.expr->type->getBitWidth());
+            }
+            return;
+        }
+        use(target, offset);
+    }
 
-    void store_stream_range(StreamItem&   item,
-                            ir::Place     lv,
-                            ir::Ref       ty,
-                            StreamSource& src,
-                            hir::Builder& b,
-                            ir::SourceLoc l,
-                            WriteWhen     when);
+    static ir::Place part_storage(const AssignTarget& part);
 
-    void write_stream_range(StreamItem&   item,
-                            ir::Place     lv,
-                            ir::Ref       ty,
-                            StreamSource& src,
-                            hir::Builder& b,
-                            ir::SourceLoc l,
-                            WriteWhen     when);
+    void store_part(const StreamItem&   item,
+                    const AssignTarget& part,
+                    uint32_t            offset,
+                    ir::Place           at,
+                    hir::Builder&       b,
+                    ir::SourceLoc       l,
+                    WriteWhen           when,
+                    bool                last_use = false);
+
+    void store_stream_item(const StreamItem& item, StreamSource& src, hir::Builder& b, ir::SourceLoc l, WriteWhen when);
+
+    void store_stream_range(const StreamItem& item,
+                            ir::Place         lv,
+                            ir::Ref           ty,
+                            StreamSource*     src,
+                            hir::Builder&     b,
+                            ir::SourceLoc     l,
+                            WriteWhen         when);
+
+    void write_stream_range(const StreamItem& item,
+                            ir::Place         lv,
+                            ir::Ref           ty,
+                            StreamSource*     src,
+                            hir::Builder&     b,
+                            ir::SourceLoc     l,
+                            WriteWhen         when);
+
+    // -- What the range of a `with` reads (StreamReads.cpp) --
+
+    // Set while a range is evaluated.
+    struct RangeScope {
+        const StreamItem*           item = nullptr; // whose range it is
+        std::span<const StreamItem> items{};
+        const Expression*           current = nullptr; // the place that range_place is asked for
+    };
+
+    struct SelectPath;
+    struct Overlap;
+
+    void find_range_uses(std::span<StreamItem> before, StreamItem& item);
+
+    void begin_range(StreamItem& item, hir::Builder& b, ir::SourceLoc l);
+
+    std::optional<TempCell> changed_in_range(size_t operand) const;
+
+    std::optional<ir::Place> range_place(const Expression& e, Access access, hir::Builder& b);
+
+    ir::Index container_size_of(const Expression& e, ir::Place live, hir::Builder& b, ir::SourceLoc l);
+    ir::Index container_size_of(const Expression& e, hir::Builder& b, ir::SourceLoc l);
+
+    std::optional<ir::Index> resized(ir::Place                   live,
+                                     std::span<const size_t>     which,
+                                     std::span<const StreamItem> items,
+                                     hir::Builder&               b,
+                                     ir::SourceLoc               l);
+
+    static SelectPath select_path(ir::Place p, const hir::Builder& b);
+
+    static ir::Place select_along(const SelectPath& path,
+                                  size_t            from,
+                                  size_t            to,
+                                  ir::Place         base,
+                                  hir::Builder&     b,
+                                  ir::SourceLoc     l);
+
+    std::optional<ir::Index> same_entry(ir::Place x, ir::Place y, hir::Builder& b, ir::SourceLoc l);
+
+    bool is_ref_local(ir::Place variable, const hir::Builder& b) const;
+
+    ir::Ref type_of_place(ir::Place p, const hir::Builder& b) const;
+
+    void follow_selects(const SelectPath&     read,
+                        Overlap               from,
+                        bool                  several,
+                        std::vector<Overlap>& out,
+                        hir::Builder&         b,
+                        ir::SourceLoc         l);
+
+    void find_overlaps(const SelectPath&     read,
+                       Overlap               from,
+                       bool                  several,
+                       std::vector<Overlap>& out,
+                       hir::Builder&         b,
+                       ir::SourceLoc         l);
+
+    bool same_shape(ir::Ref a, ir::Ref b) const;
+
+    ir::Index same_place(ir::Place x, ir::Place y, hir::Builder& b, ir::SourceLoc l);
+
+    ir::Index position_in(ir::Ref array, ir::Index at, hir::Builder& b, ir::SourceLoc l);
+
+    bool type_holds(ir::Ref type, ir::Ref part) const;
+
+    template<typename Use>
+    void emit_where_held(ir::Place ref, ir::Place array, hir::Builder& b, ir::SourceLoc l, const Use& use);
+
+    template<typename Use>
+    void find_ref_inside(ir::Place     ref,
+                         ir::Place     live,
+                         ir::Place     mirror,
+                         ir::Ref       type,
+                         hir::Builder& b,
+                         ir::SourceLoc l,
+                         const Use&    use);
+
+    ir::Place range_value_element(const StreamItem& item, ir::Index number, hir::Builder& b, ir::SourceLoc l);
+
+    ir::Place unpacked_place(ir::Place                   live,
+                             std::span<const size_t>     which,
+                             std::span<const StreamItem> items,
+                             hir::Builder&               b,
+                             ir::SourceLoc               l);
 
     bool check_stream_target(const StreamingConcatenationExpression& sc,
                              std::span<const StreamItem>             items,
@@ -6625,13 +6763,37 @@ private:
 
     Checked<ir::Place> lower_conversion_place(const Expression& expr, hir::Builder& b);
 
-    static bool selects_property(const Expression& e);
+    std::optional<std::pair<int64_t, int64_t>> const_select(const Expression& select);
 
-    static bool may_be_one_variable(const ValueSymbol& a, const ValueSymbol& b);
+    // The variable that an expression names, or a part of, seen through a modport (LRM 25.5). `symbol` is null
+    // for any other expression.
+    struct PlacePath {
+        const slang::ast::Symbol*      symbol    = nullptr;
+        bool                           interface = false;   // a member of what a virtual interface refers to
+        const Expression*              handle    = nullptr; // what a property or such a member is reached through
+        std::vector<const Expression*> selects{};           // from the variable on
 
-    static bool may_be_one_place(const Expression& a, const Expression& b);
+        // A static property is a variable like any other.
+        bool property() const {
+            const auto* p = symbol->as_if<slang::ast::ClassPropertySymbol>();
+            return p != nullptr && p->lifetime != slang::ast::VariableLifetime::Static;
+        }
+    };
 
-    bool may_read_storage(const CalleeReads& reads, const Expression& e);
+    static PlacePath place_path(const Expression& e);
+
+    // Whether two parts of one variable have a part in common: no, certainly, or only the run can tell.
+    enum class Common : uint8_t { None, Part, Unknown };
+
+    Common common_part(const PlacePath& x, const PlacePath& y);
+
+    bool can_hold(const Expression& whole, const Expression& part);
+
+    // What two names have to share for may_overlap: OneVariable, or OneStorage, which a port can have
+    // with its connection although they are two variables.
+    enum class Sharing : uint8_t { OneVariable, OneStorage };
+
+    bool may_overlap(const Expression& a, const Expression& b, Sharing sharing);
 
     ir::Place lower_packed_element_lvalue(const ElementSelectExpression& es,
                                           ir::Place                      base,
@@ -6998,6 +7160,8 @@ private:
     struct DefaultScope {
         std::optional<ThisObject> this_object;
         EarlierArgs               earlier_args;
+        // The argument is evaluated in the range of a `with` that the call is in.
+        RangeScope range;
     };
 
     // The queue handle / type `$` resolves against while lowering the bounds of
@@ -7010,6 +7174,9 @@ private:
         ir::Place                src;
         ir::Ref                  qty;
         std::optional<ir::Index> count; // else the queue's size, read at the `$`
+        // In the range of a streaming target, the expression for the queue: an operand before the range
+        // can have given it another size.
+        const Expression* in_range = nullptr;
     };
 
     // What a select `[a:b]`, `[p +: m]`, `[p -: m]` or `[i]` names (LRM 11.5.1) is computed here for
@@ -7042,6 +7209,13 @@ private:
     std::pair<ir::Index, ir::Index> lower_queue_bounds(const RangeSelectExpression& rs,
                                                        const QueueDollarCtx&        queue,
                                                        hir::Builder&                b);
+
+    std::pair<ir::Index, ir::Index> cut_to_queue(ir::Index     first,
+                                                 ir::Index     count,
+                                                 ir::Index     unknown,
+                                                 ir::Place     queue,
+                                                 hir::Builder& b,
+                                                 ir::SourceLoc l);
 
     // Restore a saved piece of Lowerer state when the scope exits — on the throwing
     // path too. A lowering failure is an exception that `recover` catches per member

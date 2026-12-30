@@ -1680,16 +1680,6 @@ void BodyEmitter::lower_stream_op(Index i) {
         case stream_step::reorder:
             b_.CreateCall(RUNTIME_FN(rt_stream_reorder), { b_.getInt32(imm >> stream_step::kind_bits), site() });
             return;
-        case stream_step::trial_begin:
-            assert(!in_trial_ && "a trial holds no other");
-            in_trial_      = true;
-            silent_before_ = std::exchange(silent_stores_, true);
-            return;
-        case stream_step::trial_end:
-            assert(in_trial_);
-            in_trial_      = false;
-            silent_stores_ = silent_before_;
-            return;
         default:
             internal_error("internal: unknown stream step");
     }
