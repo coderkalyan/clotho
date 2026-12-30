@@ -114,8 +114,10 @@ pub struct CrvResult {
     /// The number of elements of `values`.
     pub value_count: usize,
     /// If solved, false if all solutions are equally likely. True if the exact draws
-    /// ran out of work for some variables, which only makes their solutions roughly
-    /// as likely as each other.
+    /// ran out of work for some variables: their values are legal, but only roughly as
+    /// likely as the others. They can be far from it, as for long chains of
+    /// comparisons, and have no particular distribution where only the final search
+    /// finds one.
     pub approximate: bool,
     /// For an approximate solution, the constraints on such variables, and for
     /// CRV_STATUS_LIMIT_REACHED, those on the variables for which no solution was
