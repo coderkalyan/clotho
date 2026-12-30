@@ -146,7 +146,7 @@ runs:
 
     - name: Trim ccache to what this build used
       id: trim
-      if: ${{ !cancelled() && env.SAVE_CACHES == 'true' && steps.configure.outcome == 'success' }}
+      if: ${{ !cancelled() && steps.configure.outcome == 'success' }}
       shell: bash
       run: ccache --evict-older-than "$(( $(date +%s) - BUILD_START + 60 ))s"
 
