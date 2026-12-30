@@ -10,7 +10,7 @@ linux-x64. A ruleset on `main` requires those jobs by name. When you rename, add
 remove one, change the ruleset too: GitHub waits forever for a required job that no
 longer exists, and does not require a new one.
 
-Every platform is built on `main` every three hours. The ruleset also requires a status
+Every platform is built on `main` every night. The ruleset also requires a status
 named `platforms`, which `platforms.yml` sets on every open pull request from the last of
 those runs. While a platform is broken, nothing can be merged.
 
