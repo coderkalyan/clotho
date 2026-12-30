@@ -187,8 +187,8 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   guard removes the `foreach`.
 - A `foreach` makes the size of a solve depend on the data: a few hundred to a few thousand
   elements can use up the work that the solver spends on exact random values. It then gives
-  values that are only roughly equally likely, in a time that grows with the square of their
-  number, and the run warns at the `randomize()` call (#1190).
+  values that are only roughly equally likely, which can take long for a large group, and
+  the run warns at the `randomize()` call (#1190).
 - Where a constraint uses the size method of a `rand` dynamic array or queue (18.4), the sizes
   are chosen before the elements (18.5.7.1), so an object takes several solves. Only `size()`
   makes a size random. A query (`$size`, `$high`, `$right`, `$bits`) reads the size the call
