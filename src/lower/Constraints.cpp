@@ -1825,7 +1825,8 @@ private:
         // leaves the other exponents as solutions.
         const crv::Expr defined = model_.or_(model_.not_(negative), model_.not_equal(base.expr, zero));
         const crv::Expr value   = model_.select(negative, below, result);
-        return { model_.select(defined, value, undefined(defined, width)), width };
+        const crv::Expr conditions[] = { defined };
+        return { model_.defined_where(conditions, value), width };
     }
 
     // What `place` of the scratch builder holds: the stand-in it starts from and the
