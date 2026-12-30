@@ -136,6 +136,20 @@ fn format_number_follows_the_encoding() {
     m.table(a, width(64), &[u64::MAX, 0, 5]);
     m.unique(&[a, b]);
     m.sum(width(4), &[a, b, a]);
+    for operation in ListOperation::ALL {
+        let operands: &[Expr] = match operation {
+            ListOperation::Contains | ListOperation::Element => &[a],
+            ListOperation::Unique => &[a, b],
+            _ => &[],
+        };
+        let of = match operation {
+            ListOperation::Unique | ListOperation::Contains => Width::BOOLEAN,
+            _ => width(4),
+        };
+        m.list(*operation, of, p, operands);
+    }
+    m.output(a);
+    m.output(p);
     let first = m.block();
     let second = m.block();
     m.constraint(second, p);
@@ -162,7 +176,7 @@ fn format_number_follows_the_encoding() {
         });
     assert_eq!(
         (FORMAT, hash),
-        (3, 0x9f42_3e4f_375f_1391),
+        (4, 0xc3a2_9eb1_e47a_932a),
         "the bytes of a model changed: increase FORMAT in bytes.rs, then update this value"
     );
 }

@@ -117,6 +117,7 @@ pub(crate) fn evaluate(
         Node::Sum(operands) => operands.iter().try_fold(0u64, |total, &expr| {
             Some(total.wrapping_add(value_of(expr)?))
         })?,
+        Node::List { .. } => unreachable!("joining replaces a list"),
     };
     // Operators compute in 64 bits; this is where a result is cut to its width.
     Some(result & width.max_value())

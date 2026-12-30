@@ -533,6 +533,41 @@ static void soft_constraints() {
     CHECK(free.soft.size() == 1 && free.soft[0].outcome == CRV_SOFT_OUTCOME_DISABLED);
 }
 
+// `d.sum() == total` over an array of two elements: the class's part has the list, and a
+// part for each element gives it its output.
+static void lists() {
+  Builder owner;
+  const Expr total = owner.variable(4).expr;
+  const Expr present = owner.constant(1, 1);
+  const crv::List sum = owner.list(CRV_LIST_OPERATION_SUM, 4, present, {});
+  owner.constraint(owner.block(), owner.equal(sum.expr, total));
+  Builder element;
+  CHECK(element.output(element.variable(4).expr) == 0);
+
+  crv::Solver solver;
+  const std::vector<std::uint8_t> owner_model = model_of(owner);
+  const std::vector<std::uint8_t> element_model = model_of(element);
+  const crv::ModelId owner_id = solver.add(owner_model).value();
+  const crv::ModelId element_id = solver.add(element_model).value();
+  const std::array<std::uint8_t, 1> enabled{1};
+  const std::array<crv::Value, 1> wanted{crv::known(9)};
+  const std::array<crv::Value, 1> random_element{crv::random_value};
+  const crv::Part owner_part = crv::part(owner_id, wanted, enabled, {}, {});
+  const crv::Part of_element =
+      crv::member(crv::part(element_id, random_element, {}, {}, {}), 0, sum.index);
+  const std::array<crv::Part, 3> parts{owner_part, of_element, of_element};
+  Random random;
+  const crv::SolveResult result = solver.solve(parts, random);
+  CHECK(result.status == Status::Solved);
+  CHECK(((result.values[1] + result.values[2]) & 15) == 9);
+
+  // A walk from the constraint reaches the elements.
+  std::array<int, 3> reached{};
+  CHECK(solver.reach(parts, false, [&](std::uint32_t, std::uint32_t, std::uint32_t part,
+                                       std::uint32_t) { ++reached[part]; }));
+  CHECK(reached[0] == 0 && reached[1] == 1 && reached[2] == 1);
+}
+
 int main() {
   model();
   example_and_statuses();
@@ -545,4 +580,5 @@ int main() {
   distributions();
   sizes();
   soft_constraints();
+  lists();
 }

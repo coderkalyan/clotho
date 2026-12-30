@@ -212,6 +212,7 @@ fn forward_defined(node: &Node, width: Width, operands: &[Domain]) -> Domain {
         Node::Sum(_) => arithmetic::sum_forward(width, &all_values()),
         Node::Select { .. } => unreachable!("absorbs undefined operands"),
         Node::Variable(_) | Node::Constant(_) => unreachable!("has no rule"),
+        Node::List { .. } => unreachable!("joining replaces a list"),
     };
     Domain::defined(defined)
 }

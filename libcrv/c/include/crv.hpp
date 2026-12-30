@@ -37,6 +37,8 @@ struct ConstraintId {
 
 using Range = crv_range;
 using SignedRange = crv_signed_range;
+using List = crv_list;
+using ListOperation = crv_list_operation;
 
 // One item of a distribution; see crv_builder_dist. `value := weight` is
 // value_item(), a range with `:/` range_item() and one with `:=` each_item().
@@ -102,6 +104,15 @@ inline Part part(ModelId model, std::span<const Value> values,
   made.link_count = links.size();
   made.priority = priority.data();
   made.priority_count = priority.size();
+  return made;
+}
+
+// `made` as a member of list `list` of the earlier part `owner` of its solve: its outputs
+// are one element of what that list combines (crv_part::member).
+inline Part member(Part made, std::uint32_t owner, std::uint32_t list) {
+  made.member = true;
+  made.member_part = owner;
+  made.member_list = list;
   return made;
 }
 
@@ -329,6 +340,12 @@ public:
   Expr sum(std::uint32_t width, std::span<const Expr> operands) {
     return crv_builder_sum(get(), width, operands.data(), operands.size());
   }
+  // A list, whose members are the outputs of parts of a solve (crv_builder_list).
+  List list(ListOperation operation, std::uint32_t width, Expr present,
+            std::span<const Expr> operands) {
+    return crv_builder_list(get(), operation, width, present, operands.data(), operands.size());
+  }
+  std::uint32_t output(Expr value) { return crv_builder_output(get(), value); }
 
   // Why the builder cannot be used, or null if it can. The text is valid while the
   // builder lives.

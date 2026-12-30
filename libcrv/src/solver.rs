@@ -219,6 +219,101 @@ fn evaluate_for_reach(model: &Model, variables: &[Value], absorb: bool, values: 
     }
 }
 
+impl Solver {
+    /// A solver without models.
+    pub fn new() -> Solver {
+        Solver::default()
+    }
+
+    /// Takes `model`, to be solved in later calls.
+    pub fn add(&mut self, model: Model) -> ModelId {
+        self.models.push(model);
+        ModelId(self.models.len() - 1)
+    }
+
+    /// The model with this id. Panics if the id is of another solver and out of range.
+    pub fn model(&self, id: ModelId) -> &Model {
+        &self.models[id.0]
+    }
+
+    /// The id with this [`ModelId::index`], or `None` if the solver has no such model.
+    pub fn model_id(&self, number: u32) -> Option<ModelId> {
+        let number = number as usize;
+        (number < self.models.len()).then_some(ModelId(number))
+    }
+
+    /// Calls `visit` for each variable that a constraint of an enabled block can depend
+    /// on, in a call that gives the variables of the `parts` their values: one that a walk
+    /// from the constraint reaches through expressions that these values leave random,
+    /// into the members of its lists. A variable can come more than once. The parts have
+    /// no links, so that the variables of different parts stay apart: give each the
+    /// value of the variable it stands for.
+    ///
+    /// An expression is random as [`solve`](Self::solve) takes it (18.5.12), so that the
+    /// variables are those whose errors it can see. With `absorb`, the walk asks instead
+    /// whether an expression has one value whatever the random variables are: a known 0 then
+    /// also decides a bit-wise and, a known value of all ones a bit-wise or (Table 11-11),
+    /// and two arms that agree a `?:`. Of a `?:` with a known condition it takes the selected
+    /// operand.
+    ///
+    /// Panics if a part is not as described at [`Part`] or has a link.
+    pub fn reach(&mut self, parts: &[Part<'_>], absorb: bool, mut visit: impl FnMut(Reached)) {
+        for (number, part) in parts.iter().enumerate() {
+            check_part(number, &self.models[part.model.0], part);
+            assert!(part.links.is_empty(), "part {number} of a walk has a link");
+        }
+        // One part without lists is its model as it is.
+        if let [part] = parts
+            && self.models[part.model.0].lists() == 0
+        {
+            let model = &self.models[part.model.0];
+            evaluate_for_reach(model, part.values, absorb, &mut self.values);
+            self.walk
+                .walk(model, &self.values, part.enabled, |block, variable| {
+                    visit(Reached {
+                        part: 0,
+                        block,
+                        variable_part: 0,
+                        variable,
+                    });
+                });
+            return;
+        }
+        let joined = join(&self.models, parts);
+        let mut given = Vec::new();
+        merge(&joined, parts, &mut given, &mut self.enabled);
+        evaluate_for_reach(&joined.model, &given, absorb, &mut self.values);
+        // Where the blocks and the variables of each part start in the joined model.
+        let (mut blocks, mut variables) = (Vec::new(), Vec::new());
+        let (mut block, mut variable) = (0, 0);
+        for part in parts {
+            blocks.push(block);
+            variables.push(variable);
+            block += part.enabled.len();
+            variable += part.values.len();
+        }
+        // The last part that starts at or before the number has it.
+        let part_of = |starts: &[usize], number: usize| {
+            let part = starts.partition_point(|&start| start <= number) - 1;
+            (part, number - starts[part])
+        };
+        self.walk.walk(
+            &joined.model,
+            &self.values,
+            &self.enabled,
+            |block, number| {
+                let (part, block) = part_of(&blocks, block);
+                let (variable_part, variable) = part_of(&variables, number);
+                visit(Reached {
+                    part,
+                    block,
+                    variable_part,
+                    variable,
+                });
+            },
+        );
+    }
+
     /// Values for every variable of the parts that satisfy the enabled constraints of
     /// all of them, all solutions equally likely (18.5.9) unless the result says it is
     /// [approximate](Solution::approximate); `None` if it is proved that there is
@@ -267,10 +362,11 @@ fn evaluate_for_reach(model: &Model, variables: &[Value], absorb: bool, values: 
             start += self.models[part.model.0].constraint_count();
         }
         // One part without links is its model as it is, unless a `disable soft` has
-        // to be applied to it.
+        // to be applied to it or a list replaced.
         if let [part] = parts
             && part.links.is_empty()
             && !self.models[part.model.0].disables()
+            && self.models[part.model.0].lists() == 0
         {
             let model = &self.models[part.model.0];
             let request = Request {

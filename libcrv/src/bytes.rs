@@ -15,14 +15,14 @@
 //! of the caller and reading them panics.
 
 use crate::model::{
-    BinaryOperator, DistItem, Distribution, Expr, Model, ModelBuilder, Node, SoftKind,
-    UnaryOperator,
+    BinaryOperator, DistItem, Distribution, Expr, ListOperation, Model, ModelBuilder, Node,
+    SoftKind, UnaryOperator,
 };
 use crate::set::Range;
 use crate::width::Width;
 
 /// The number of the format, which changes whenever the meaning of the bytes does.
-const FORMAT: u32 = 3;
+const FORMAT: u32 = 4;
 
 // What the first byte of an expression says it is. Its width is the second.
 const VARIABLE: u8 = 0;
@@ -34,6 +34,7 @@ const INSIDE: u8 = 5;
 const TABLE: u8 = 6;
 const UNIQUE: u8 = 7;
 const SUM: u8 = 8;
+const LIST: u8 = 9;
 
 const HARD: u8 = 0;
 const DIST: u8 = 1;
@@ -62,6 +63,7 @@ impl Model {
                 Node::Table { .. } => TABLE,
                 Node::Unique(_) => UNIQUE,
                 Node::Sum(_) => SUM,
+                Node::List { .. } => LIST,
             };
             // A width is at most 64.
             out.extend([tag, width.bits() as u8]);
@@ -99,6 +101,17 @@ impl Model {
                     put_length(&mut out, entries.len());
                     for &entry in entries {
                         put_u64(&mut out, entry);
+                    }
+                }
+                Node::List {
+                    operation,
+                    operands,
+                    ..
+                } => {
+                    out.push(*operation as u8);
+                    put_length(&mut out, operands.len());
+                    for &operand in operands {
+                        put_expr(&mut out, operand);
                     }
                 }
                 Node::Unique(operands) | Node::Sum(operands) => {
@@ -161,6 +174,10 @@ impl Model {
             for &element in &soft.priority {
                 put_u32(&mut out, element);
             }
+        }
+        put_length(&mut out, self.outputs().len());
+        for &output in self.outputs() {
+            put_expr(&mut out, output);
         }
         out
     }
@@ -228,6 +245,10 @@ impl Model {
                 builder.disable(block, guard, &operands, &priority);
             }
             require(builder.model().nodes().len() == nodes);
+        }
+        for _ in 0..input.u32() {
+            let output = input.operand(&builder);
+            builder.output(output);
         }
         require(input.0.is_empty());
         builder.finish()
@@ -428,6 +449,13 @@ impl Reader<'_> {
             },
             UNIQUE => Node::Unique(self.list(|input| input.operand(builder))),
             SUM => Node::Sum(self.list(|input| input.operand(builder))),
+            LIST => Node::List {
+                operation: *ListOperation::ALL
+                    .get(usize::from(self.u8()))
+                    .expect(NOT_A_MODEL),
+                number: builder.model().lists(),
+                operands: self.list(|input| input.operand(builder)),
+            },
             _ => panic!("{NOT_A_MODEL}"),
         };
         let expr = builder.rebuild(&node, width);
