@@ -1800,6 +1800,11 @@ add_test(NAME exe_no_crv_symbols
                  "-DEXE=${CMAKE_CURRENT_BINARY_DIR}/exe${CMAKE_EXECUTABLE_SUFFIX}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckSymbols.cmake")
 
+# One that does has the runtime's solver calls, and their libraries, in its link.
+clotho_exe_test(exe_constraints tests/exe/constraints.sv)
+add_test(NAME exe_constraints COMMAND "${CMAKE_CURRENT_BINARY_DIR}/exe_constraints${CMAKE_EXECUTABLE_SUFFIX}")
+set_tests_properties(exe_constraints PROPERTIES PASS_REGULAR_EXPRESSION "constraints: ok 3 '\\{3, 4, 5\\}")
+
 add_library(clotho_exe_dpi_object OBJECT tests/exe/dpi.c)
 set_target_properties(clotho_exe_dpi_object PROPERTIES POSITION_INDEPENDENT_CODE ON)
 # libcrv in an executable, which the runtime does not refer to yet: C that does is

@@ -17,6 +17,9 @@ module top;
     $display("%0d %0d", b.c1.constraint_mode(), b.c2.constraint_mode());
     ok = b.randomize();
     $display("ok=%0d x=%0d y=%0d", ok, b.x, b.y);
+    // A change in the copy leaves the source alone.
+    b.c2.constraint_mode(0);
+    $display("%0d %0d", a.c2.constraint_mode(), b.c2.constraint_mode());
     $finish;
   end
 endmodule

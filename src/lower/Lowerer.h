@@ -1539,6 +1539,8 @@ struct ConstraintScope {
     virtual std::optional<ir::Place> lvalue(const slang::ast::Expression& e, hir::Builder& b) = 0;
     // Called with the value `v` of each rvalue `e` that lowering makes in `b`.
     virtual void read(const slang::ast::Expression& e, ir::Index v, hir::Builder& b) = 0;
+    // The number of elements `array` has where it is not the number it holds: a solve chooses it.
+    virtual std::optional<ir::Index> element_count(const slang::ast::Expression& array, hir::Builder& b) = 0;
     // Called with the converted divisor `d` of `right`, the divisor of a `/` or `%` lowered in `b`.
     virtual void divisor(const slang::ast::Expression& right, ir::Index d, hir::Builder& b) = 0;
     // Whether an input is being lowered: its arms of `?:` are lowered only where they are chosen.
@@ -2104,6 +2106,8 @@ private:
     struct ConstraintSolve {
         ir::Index         ok{};
         std::vector<bool> named;
+        // Whether a constraint uses the size of the property, which the solve may then choose.
+        std::vector<bool> sized;
         // Scalars that the model of the class names, outside every foreach: each solve that
         // succeeds has their values.
         std::vector<bool> certain;
@@ -4525,6 +4529,8 @@ private:
         ir::SourceLoc                                  loc;
         bool                                           may_break = false; // the body has a `break`
         std::function<void(hir::Builder&)>             body;
+        // The number of elements of a runtime-sized first dimension, if not the container's size.
+        std::optional<ir::Index> length{};
     };
 
     void lower_foreach(const ForeachLoopStatement& f, hir::Builder& b);
@@ -5263,6 +5269,14 @@ private:
                               hir::Builder&         b,
                               const ir::SourceLoc   l);
 
+    // The dynamic array or queue whose number of elements `call` reads, and whether it does by the
+    // size method (LRM 7.5.2, 7.10.2) and not by a query: `$size`, `$high` or `$right` of its first
+    // dimension, which a dimension given at run time may be (20.7), or `$bits` of it (20.6.2).
+    struct ElementCount {
+        const Expression* array;
+        bool              method;
+    };
+    static std::optional<ElementCount> element_count_of(const CallExpression& call);
     ir::Index bits_of_expr(const Expression& e, hir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_array_query(const CallExpression& call,
@@ -6976,8 +6990,9 @@ private:
     // constant folded earlier by slang). Nullopt outside such a slice's bounds;
     // scoped by Restore, never assigned bare.
     struct QueueDollarCtx {
-        ir::Place src;
-        ir::Ref   qty;
+        ir::Place                src;
+        ir::Ref                  qty;
+        std::optional<ir::Index> count; // else the queue's size, read at the `$`
     };
 
     // What a select `[a:b]`, `[p +: m]`, `[p -: m]` or `[i]` names (LRM 11.5.1) is computed here for
@@ -7472,18 +7487,20 @@ private:
 
     ir::Place rand_element(ir::Place lv, const RandShape& shape, ir::Index k, hir::Builder& b, ir::SourceLoc l);
 
-    // An element of a random variable: its place, and its number as rand_element counts them.
+    // What the indexes of a select of a random variable give.
     struct RandElement {
-        ir::Place place;
-        ir::Index number;
+        ir::Index number; // as rand_element counts the elements, in 64 bits, where `valid`
+        ir::Index valid;  // every index is known and in range
+        ir::Index held;   // what the element holds, 0 where the variable does not hold it
     };
 
-    // The element of `lv` that `indexes` select, one for each dimension, outermost first. The
-    // number is that of the element only where each index is in range: a read of the place
-    // then succeeds.
+    // The element of `lv`, of type `shape`, that `indexes` select, one for each dimension,
+    // outermost first. A dynamic array or queue has `count` elements in this solve, in 64
+    // bits, which need not be those it holds.
     RandElement rand_element_at(ir::Place                  lv,
                                 const RandShape&           shape,
                                 std::span<const ir::Index> indexes,
+                                std::optional<ir::Index>   count,
                                 hir::Builder&              b,
                                 ir::SourceLoc              l);
 
@@ -7519,6 +7536,8 @@ private:
                                RandElementAction       act,
                                hir::Builder&           b,
                                ir::SourceLoc           l);
+
+    void emit_rand_resize(ir::Place lv, const slang::ast::Type& ty, ir::Index size, hir::Builder& b, ir::SourceLoc l);
 
     void emit_rand_value(ir::Place               lv,
                          const slang::ast::Type& ty,

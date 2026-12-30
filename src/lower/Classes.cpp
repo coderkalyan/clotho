@@ -1055,20 +1055,9 @@ const slang::syntax::ScopedNameSyntax* callee_scoped_name(const slang::ast::Call
 // `this.method()` and a bare `method()` stay virtual.
 bool Lowerer::names_class_version(const slang::ast::CallExpression& call) {
     const slang::syntax::ScopedNameSyntax* name = callee_scoped_name(call);
-    if (name == nullptr) {
-        return false;
-    }
-    const auto& scoped = *name;
-    if (scoped.separator.kind == slang::parsing::TokenKind::DoubleColon) {
-        // `local::f()` is a call in the scope of a `randomize() with` (LRM 18.7.1), not of a class.
-        return scoped.left->kind != slang::syntax::SyntaxKind::LocalScope;
-    }
-    // `this.super.method` is `super.method` too.
-    const slang::syntax::SyntaxNode* qualifier = scoped.left;
-    if (qualifier != nullptr && qualifier->kind == slang::syntax::SyntaxKind::ScopedName) {
-        qualifier = qualifier->as<slang::syntax::ScopedNameSyntax>().right;
-    }
-    return qualifier != nullptr && qualifier->kind == slang::syntax::SyntaxKind::SuperHandle;
+    // `local::f()` is a call in the scope of a `randomize() with` (LRM 18.7.1), not of a class.
+    return name != nullptr && name->left->kind != slang::syntax::SyntaxKind::LocalScope &&
+           slang::ast::namesClassVersion(*name);
 }
 
 // Lower a class `new` expression (LRM 8.7): allocate + power-on the object body

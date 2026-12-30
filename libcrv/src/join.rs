@@ -38,6 +38,9 @@ pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
         starts.push(variables.len());
         variables.extend(appended);
     }
+    // Once, after all parts: a variable that several declare is declared by each. The sort is
+    // stable, so the order of one variable's declarations is that of the parts.
+    builder.model.declared.sort_by_key(|&(number, _)| number);
     Joined {
         model: builder.finish(),
         variables,
@@ -84,7 +87,8 @@ fn check(models: &[Model], earlier: &[Part], model: &Model, links: &[Link]) {
 }
 
 impl ModelBuilder {
-    /// Adds the blocks, constraints and declared values of `model` after those here.
+    /// Adds the blocks, constraints and declared values of `model` after those here, the
+    /// declared values out of order.
     /// Variable `n` of it becomes variable `same(n, earlier)` here, which has to have
     /// its width, or else a new one; `earlier` is what the variables before `n` became.
     /// Returns the variable that each became.
@@ -116,7 +120,6 @@ impl ModelBuilder {
         let declared = model.declared().iter();
         let declared = declared.map(|&(number, inside)| (variables[number], exprs[inside.index()]));
         self.model.declared.extend(declared);
-        self.model.declared.sort_by_key(|&(number, _)| number);
         for (id, expr) in model.constraints() {
             let block = BlockId(first_block + model.block(id).index());
             self.constraint(block, exprs[expr.index()]);

@@ -1,0 +1,10 @@
+fails=0 wrong_size=0
+size 0: ok
+size 1: ok
+size 2: ok
+size 3: ok
+size 4: ok
+size 5: ok
+size 6: ok
+size 7: ok
+size 8: ok

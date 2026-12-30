@@ -932,6 +932,31 @@ std::optional<uint32_t> Lowerer::count_control_class(const Expression& ctrl) {
     return bit.value != 0 ? ir::CountOne : ir::CountZero;
 }
 
+std::optional<Lowerer::ElementCount> Lowerer::element_count_of(const CallExpression& call) {
+    if (!call.isSystemCall() || call.arguments().empty()) {
+        return std::nullopt;
+    }
+    const Expression&       array = unwrap_conversion(*call.arguments()[0]);
+    const slang::ast::Type& t     = array.type->getCanonicalType();
+    if (t.kind != slang::ast::SymbolKind::DynamicArrayType && t.kind != slang::ast::SymbolKind::QueueType) {
+        return std::nullopt;
+    }
+    const std::string_view name = call.getSubroutineName();
+    if (name == "size" || name == "$bits") {
+        return ElementCount{ &array, name == "size" };
+    }
+    if (name != "$size" && name != "$high" && name != "$right") {
+        return std::nullopt;
+    }
+    if (call.arguments().size() > 1) {
+        const slang::ConstantValue* dim = call.arguments()[1]->getConstant();
+        if (dim != nullptr && dim->isInteger() && dim->integer().as<int32_t>() != 1) {
+            return std::nullopt;
+        }
+    }
+    return ElementCount{ &array, false };
+}
+
 // The array query functions (LRM 20.7). A call slang folds is a constant. Otherwise the
 // dimension number is only known at run time, or slang has no value for the operand. An
 // answer the operand's type decides is slang's (Type::getArrayQuery); the rest reads the
@@ -977,8 +1002,11 @@ ir::Index Lowerer::lower_array_query(const CallExpression& call,
             return b.select(found, index, constant(slang::SVInt::createFillX(32, true)), l);
         }
         // A string is one dynamic dimension of its characters (LRM 6.16, 20.7).
-        const ir::Index elements = arr.type->isString() ? b.unary(hir::Inst::Tag::StrLen, lower_expr(arr, b), l)
-                                                        : b.container_size(lower_lvalue(arr, b, Access::Read), l);
+        const std::optional<ir::Index> chosen =
+          constraint_scope_ != nullptr ? constraint_scope_->element_count(arr, b) : std::nullopt;
+        const ir::Index elements = chosen                 ? *chosen
+                                   : arr.type->isString() ? b.unary(hir::Inst::Tag::StrLen, lower_expr(arr, b), l)
+                                                          : b.container_size(lower_lvalue(arr, b, Access::Read), l);
         const ir::Index size     = b.convert(elements, result_ty, call.type->isSigned(), l);
         // $right and $high of an empty one are -1.
         return query == Name::Size ? size : b.binary(hir::Inst::Tag::Sub, size, constant(slang::SVInt(32, 1, true)), l);
@@ -1197,6 +1225,15 @@ ir::Index Lowerer::bits_of_expr(const Expression& e, hir::Builder& b, ir::Source
     }
     const slang::ast::Type& ct   = t.getCanonicalType();
     const Expression&       bare = unwrap_conversion(e);
+    if (constraint_scope_ != nullptr) {
+        if (const std::optional<ir::Index> count = constraint_scope_->element_count(bare, b)) {
+            const ir::Ref u64 = make_int_type(64, false);
+            return b.binary(hir::Inst::Tag::Mul,
+                            b.convert(*count, u64, false, l),
+                            b.constant(module_.pool.put_int(u64, ct.getArrayElementType()->getBitstreamWidth()), l),
+                            l);
+        }
+    }
     if (is_struct_lvalue_shape(bare)) {
         return bitstream_width(lower_lvalue(bare, b, Access::Read), t, b, l);
     }

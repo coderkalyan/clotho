@@ -1004,3 +1004,50 @@ fn circles_in_the_parts_of_a_split_leave_no_solution() {
     let found = solver.solve(request, &mut seeded(1));
     assert!(matches!(found, Ok(None)), "{found:?}");
 }
+
+#[test]
+fn reach_stops_at_what_known_values_decide() {
+    let bit = Width::BOOLEAN;
+    let mut m = ModelBuilder::new();
+    let g = m.variable(bit).expr();
+    let x = m.variable(bit).expr();
+    let y = m.variable(bit).expr();
+    let z = m.variable(bit).expr();
+    let one = m.constant(bit, 1);
+    // One constraint to a block, with `g` known to be 0: what each reaches.
+    let guarded = m.logical_and(g, y);
+    let cases = [
+        m.implies(g, x),
+        m.logical_or(guarded, z),
+        m.select(g, x, y),
+        m.and(x, g),
+        // Arms that agree decide, as `x -> 1`.
+        m.implies(x, one),
+        m.implies(x, y),
+        // In a block that is off.
+        x,
+    ];
+    let blocks: Vec<_> = cases.iter().map(|_| m.block()).collect();
+    for (block, case) in blocks.iter().zip(cases) {
+        m.constraint(*block, case);
+    }
+    let mut solver = Solver::new();
+    let id = solver.add(m.finish());
+    let values = [Value::Known(0), Value::Random, Value::Random, Value::Random];
+    let mut enabled = vec![true; cases.len()];
+    enabled[cases.len() - 1] = false;
+    let mut found = Vec::new();
+    solver.reach(id, &values, &enabled, true, |block, variable| {
+        found.push((block, variable))
+    });
+    found.sort_unstable();
+    assert_eq!(found, [(1, 3), (2, 2), (5, 1), (5, 2)]);
+    // As a solve takes them, a logical and with a known 0 is still decided, while a bit-wise
+    // one and arms that agree are not.
+    found.clear();
+    solver.reach(id, &values, &enabled, false, |block, variable| {
+        found.push((block, variable))
+    });
+    found.sort_unstable();
+    assert_eq!(found, [(1, 3), (2, 2), (3, 1), (4, 1), (5, 1), (5, 2)]);
+}

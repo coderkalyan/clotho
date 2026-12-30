@@ -549,6 +549,15 @@ llvm::Constant* BodyEmitter::crv_model_global(const RandInfo& info) {
         entries.push_back(llvm::ConstantStruct::get(
           entry, { b_.CreateGlobalString(ir_->extra_bytes(c.block, c.block_size), "crv.block"), loc_global(text) }));
     }
+    const std::string            all = ir_->extra_bytes(model.names, model.names_size);
+    std::vector<llvm::Constant*> names;
+    for (size_t at = 0; at < all.size(); at = all.find('\0', at) + 1) {
+        names.push_back(b_.CreateGlobalString(all.c_str() + at, "crv.name"));
+    }
+    llvm::Constant* const name_table =
+      names.empty() ? llvm::cast<llvm::Constant>(llvm::ConstantPointerNull::get(ptr))
+                    : llvm::cast<llvm::Constant>(
+                        global(llvm::ConstantArray::get(llvm::ArrayType::get(ptr, names.size()), names), "crv.names"));
     auto* const table = llvm::ConstantArray::get(llvm::ArrayType::get(entry, entries.size()), entries);
     return global(llvm::ConstantStruct::getAnon(
                     { global(bytes, "crv.bytes"),
@@ -557,7 +566,10 @@ llvm::Constant* BodyEmitter::crv_model_global(const RandInfo& info) {
                       global(table, "crv.constraints"),
                       llvm::ConstantInt::get(i32, entries.size()),
                       llvm::ConstantInt::get(i32, model.variables),
-                      llvm::ConstantInt::get(i32, model.blocks) }),
+                      llvm::ConstantInt::get(i32, model.blocks),
+                      name_table,
+                      llvm::ConstantInt::get(i32, names.size()),
+                      llvm::ConstantInt::get(i32, model.chooses_sizes) }),
                   "crv.model");
 }
 
@@ -661,13 +673,19 @@ void BodyEmitter::lower_rand(Index i) {
             call(RUNTIME_FN(rt_rand_swap), { word(0), addr(1) });
             return;
         case RandOp::CrvBegin:
-            call(RUNTIME_FN(rt_crv_begin), {});
+            call(RUNTIME_FN(rt_crv_begin), { u32(0) });
             return;
         case RandOp::CrvRef:
-            call(RUNTIME_FN(rt_crv_ref), { u32(0), word(1), u32(2), word(3), u32(4), word(5) });
+            call(RUNTIME_FN(rt_crv_ref), { u32(0), word(1), u32(2), word(3), u32(4), u32(5), word(6) });
             return;
         case RandOp::CrvPut:
             call(RUNTIME_FN(rt_crv_put), { u32(0), word(1) });
+            return;
+        case RandOp::CrvDep:
+            call(RUNTIME_FN(rt_crv_dep), { u32(0), u32(1), u32(2) });
+            return;
+        case RandOp::CrvSize:
+            call(RUNTIME_FN(rt_crv_size), { u32(0), word(1), u32(2) });
             return;
         case RandOp::CrvBlock:
             call(RUNTIME_FN(rt_crv_block), { u32(0), word(1) });
@@ -682,7 +700,7 @@ void BodyEmitter::lower_rand(Index i) {
             call(RUNTIME_FN(rt_crv_solve), { word(0), addr(1) });
             return;
         case RandOp::CrvResult:
-            call(RUNTIME_FN(rt_crv_result), { word(0), word(1), u32(2), word(3) });
+            call(RUNTIME_FN(rt_crv_result), { word(0), word(1), u32(2), word(3), u32(4) });
             return;
         case RandOp::CrvValue:
             call(RUNTIME_FN(rt_crv_value), { word(0) });

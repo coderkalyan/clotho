@@ -1252,15 +1252,10 @@ TEST_CASE("the size method of a rand array reached through a handle is refused i
     CHECK(clotho::test::check_error(r, ErrorReason::Unsupported, "through a handle").code == "E0409");
 }
 
-// The dynamic arrays and queues of a base class, those that rand_mode turns off and those of another
-// object are refused like the object's own: a constraint reads neither their size nor their elements.
-TEST_CASE("a rand dynamic array or queue of a base class or another object is refused in a constraint") {
+// What a constraint may not do with a rand dynamic array or queue: reduce it, take it as a set, read
+// one of another object, or use the size of one of class handles.
+TEST_CASE("a use of a rand dynamic array or queue that nothing solves is refused in a constraint") {
     const std::pair<std::string_view, std::string_view> cases[] = {
-        { "d.size() == 3;", "E0412" },
-        { "d[0] == 3;", "E0412" },
-        { "y == q[0];", "E0412" },
-        { "foreach (d[i]) d[i] < 3;", "E0412" },
-        { "foreach (d[i]) y != i;", "E0412" },
         { "d.sum() == 3;", "E0407" },
         { "y inside {d};", "E0405" },
         { "h.d.size() == 3;", "E0409" },
@@ -1268,15 +1263,24 @@ TEST_CASE("a rand dynamic array or queue of a base class or another object is re
         { "foreach (h.d[i]) y != i;", "E0409" },
         // The size of an array of handles is random too.
         { "hd.size() == 1;", "E0412" },
-        { "hd[0] == null;", "E0412" },
-        { "foreach (hd[i]) y != i;", "E0412" },
+        // Through a rand handle the array is a random variable of another object, whose size
+        // may be chosen with it (18.5.8).
+        { "$size(rh.d) == 3;", "E0409" },
+        { "$high(hd[0].d) == 3;", "E0409" },
+        // A query reads the number of elements of the array it is given, and of no part of one.
+        { "$size(q[1:$]) == 3;", "E0412" },
+        { "$size(q[y+:2]) == 2;", "E0412" },
+        { "y == $bits(q[0:$-1]) / 32;", "E0412" },
+        { "$size(rh.q[1:$]) == 3;", "E0412" },
+        { "$bits(S'{q, 1}) == 64;", "E0412" },
     };
     for (const auto& [item, code] : cases) {
         const LowerResult r = lower_text(std::string(R"(
             module m;
-                class D; rand int d[]; endclass
+                typedef struct { int q[$]; int n; } S;
+                class D; rand int d[]; rand int q[$]; rand D hd[]; endclass
                 class B; rand int d[]; rand int q[$]; rand D hd[]; endclass
-                class C extends B; D h = new; rand int y; constraint k { )") +
+                class C extends B; D h = new; rand D rh = new; rand int y; constraint k { )") +
                                          std::string(item) + R"( } endclass
                 initial begin automatic C p = new; p.d.rand_mode(0); void'(p.randomize()); end
             endmodule
@@ -1285,6 +1289,154 @@ TEST_CASE("a rand dynamic array or queue of a base class or another object is re
         CHECK(clotho::test::check_error(r, ErrorReason::Unsupported, "not supported").code == code);
     }
 }
+
+// The arrays of a base class take their sizes and elements from the constraints of a derived one, and
+// the handles of an array are state.
+TEST_CASE("a derived class constrains the rand arrays of its base") {
+    CHECK(run_capture(R"(
+        module m;
+            class D; int v = 7; endclass
+            class B; rand int d[]; rand int q[$]; rand D hd[]; function new(); hd = '{ D::new }; endfunction endclass
+            class C extends B;
+                rand int y;
+                constraint k { d.size() == 3; q.size() == 2; foreach (d[i]) d[i] == i + 2; q[0] == hd[0].v;
+                               q[1] == q[0] + d.size(); hd[0] != null; y == q[1] + $size(hd) - $size(hd); }
+            endclass
+            initial begin
+                automatic C p = new;
+                $write("%0d", p.randomize());
+                $display(" %p %p %0d", p.d, p.q, p.y);
+            end
+        endmodule
+    )") == "1 '{2, 3, 4} '{7, 10} 10\n");
+}
+
+// The arms of a long if-else chain that uses sizes are alike: none reads an element, and no state
+// makes a guard of them false. The chain stays one constraint, which the solver can choose an arm of.
+TEST_CASE("a long if-else chain over sizes solves") {
+    CHECK(run_capture(R"(
+        module m;
+            class C;
+                rand bit [6:0] op;
+                rand bit [15:0] a, b;
+                rand bit [7:0] d[];
+                constraint ops { op <= 16; }
+                constraint arms {
+                    if (op == 0) { d.size() == 1; a + b == 5; } else
+                    if (op == 1) { d.size() == 2; a + b == 8; } else
+                    if (op == 2) { d.size() == 3; a + b == 11; } else
+                    if (op == 3) { d.size() == 4; a + b == 14; } else
+                    if (op == 4) { d.size() == 5; a + b == 17; } else
+                    if (op == 5) { d.size() == 6; a + b == 20; } else
+                    if (op == 6) { d.size() == 7; a + b == 23; } else
+                    if (op == 7) { d.size() == 1; a + b == 26; } else
+                    if (op == 8) { d.size() == 2; a + b == 29; } else
+                    if (op == 9) { d.size() == 3; a + b == 32; } else
+                    if (op == 10) { d.size() == 4; a + b == 35; } else
+                    if (op == 11) { d.size() == 5; a + b == 38; } else
+                    if (op == 12) { d.size() == 6; a + b == 41; } else
+                    if (op == 13) { d.size() == 7; a + b == 44; } else
+                    if (op == 14) { d.size() == 1; a + b == 47; } else
+                    if (op == 15) { d.size() == 2; a + b == 50; } else
+                    { d.size() == 3; a + b == 53; }
+                }
+                constraint sizes { d.size() <= 8; foreach (d[i]) d[i] < a + 1; }
+            endclass
+            initial begin
+                automatic C c = new;
+                int bad;
+                repeat (50)
+                    if (!c.randomize() || c.a + c.b != 16'(c.op * 3 + 5) ||
+                        c.d.size() != (c.op == 16 ? 3 : c.op % 7 + 1))
+                        bad++;
+                $display("%0d", bad);
+            end
+        endmodule
+    )") == "0\n");
+}
+
+// Clotho does not choose sizes that wait for each other, each for elements of the other's array, also
+// where each size has constraints of its own.
+TEST_CASE("array sizes that wait for each other are not supported") {
+    const char* const cases[] = {
+        "a.size() == b[0]; b.size() == a[0];",
+        "a.size() == 2; b.size() == 2; foreach (a[i]) a[i] < b.size(); foreach (b[i]) b[i] < a.size();",
+        "foreach (a[i]) b.size() == 2; foreach (b[i]) c.size() == 2; foreach (c[i]) a.size() == 2;",
+    };
+    for (const char* const items : cases) {
+        const LowerResult r = lower_text(std::string(R"(
+            module m;
+                class C; rand int a[], b[], c[]; constraint k { )") +
+                                         items + R"( } endclass
+                initial begin automatic C p = new; void'(p.randomize()); end
+            endmodule
+        )");
+        CAPTURE(items);
+        CHECK(clotho::test::check_error(r, ErrorReason::Unsupported, "wait for each other").code == "E0419");
+    }
+}
+
+#if !defined(_WIN32)
+// The solver chooses among all the sizes the constraints allow, and stops the run on one above the limit.
+TEST_CASE("a size above the limit stops the run with the array and the constraint") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class Packet; rand int data[]; constraint c { data.size() > 20000000; data.size() < 20000010; } endclass
+            initial begin
+                automatic Packet p = new;
+                void'(p.randomize());
+                $display("not reached");
+            end
+        endmodule
+    )");
+    CHECK(run.out.empty());
+    CHECK(run.err.find("chosen for the rand array 'data' is above the limit of 16777216 elements") !=
+          std::string::npos);
+    CHECK(run.err.find("data.size() > 20000000;") != std::string::npos);
+}
+
+// Where a false guard lets a constraint through at compile time, sizes that wait for each other
+// are found when the call solves.
+TEST_CASE("array sizes that wait for each other in a call fail it with their constraints") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class C;
+                bit g = 1;
+                rand bit [3:0] a[$:2], b[$:2];
+                constraint c1 { (g || b[0] == 1) -> b.size() == a[0]; }
+                constraint c0 { a.size() > 0; }
+                constraint c2 { foreach (b[i]) a.size() > b[i]; }
+            endclass
+            initial begin
+                automatic C p = new;
+                $display("%0d %0d %0d", p.randomize(), p.a.size(), p.b.size());
+            end
+        endmodule
+    )");
+    CHECK(run.out == "0 0 0\n");
+    CHECK(run.err.find("array sizes that wait for each other are not supported") != std::string::npos);
+    CHECK(run.err.find("constraint c1") != std::string::npos);
+    CHECK(run.err.find(":8:") != std::string::npos);
+}
+
+// A call that fails after sizes were chosen says which (LRM 18.5.7.1).
+TEST_CASE("a failure after the sizes are chosen names them") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class C;
+                rand int a[], q[$];
+                constraint c { a.size() == 2; q.size() == 1; foreach (a[i]) a[i] == q[0] && a[i] != q[0]; }
+            endclass
+            initial begin
+                automatic C p = new;
+                $display("%0d %0d", p.randomize(), p.a.size());
+            end
+        endmodule
+    )");
+    CHECK(run.out == "0 0\n");
+    CHECK(run.err.find("with the sizes chosen first: a = 2 q = 1") != std::string::npos);
+}
+#endif
 
 // An array of rand handles is state, as a single handle is: randomize() assigns it no value (LRM 18.4),
 // and a constraint reads what its elements refer to.
@@ -1304,49 +1456,243 @@ TEST_CASE("a constraint reads state through an array of rand handles") {
     )") == "v=3 w=3 4\n");
 }
 
-// A query of a random array reads its type or its size, not a value (LRM 20.6.2, 20.7): `$size` and `$bits`
-// of an array in the object's constraint are accepted, static or not. The size is not random, so 34 here.
-TEST_CASE("queries of a random array in a constraint read no value (LRM 20.7)") {
+// A query of a fixed-size random array, or of an array that is not random, reads its type or its
+// size, not a value (LRM 20.6.2, 20.7).
+TEST_CASE("queries of an array in a constraint read no value (LRM 20.7)") {
+    CHECK(run_capture(R"(
+        class C;
+            rand int d[2];
+            static rand int sd[];
+            int st[];
+            rand int x, y;
+            constraint k { x == $size(d) + $bits(d[0]) + $high(d); y == $size(st) + $high(st) + $size(sd); }
+        endclass
+        module top;
+            C p = new;
+            initial begin
+                p.st = new[3];
+                C::sd = new[2];
+                if (p.randomize()) $display("x=%0d y=%0d", p.x, p.y);
+            end
+        endmodule
+    )") == "x=35 y=7\n");
+}
+
+// The same call may choose the number of elements of a rand array of another object, which every
+// handle may reach (LRM 18.5.8), so a query of one is refused as its value would be.
+TEST_CASE("a query of a rand array of another object is refused through any handle") {
+    for (const char* members : { "D h; rand int x; constraint k { x == $size(h.d); }",
+                                 "rand D h; rand int x; constraint k { x == $bits(h.d) / 32; }",
+                                 "rand int d[]; C me; rand int x; constraint k { x == $size(me.d); }" }) {
+        CAPTURE(members);
+        const LowerResult r = lower_text(std::string("module m;\n class D; rand int d[]; rand D kids[]; "
+                                                     "endclass\n class C; ") +
+                                         members + " endclass\n C p = new;\nendmodule\n");
+        CHECK(clotho::test::check_error(r, ErrorReason::Unsupported, "through a handle").code == "E0409");
+    }
+}
+
+// Nothing chooses how many handles an array has, so the count of one of another object is state,
+// through any handle and in every form.
+TEST_CASE("the count of a rand array of handles of another object is state") {
+    CHECK(run_capture(R"(
+        class Agent; rand int id; endclass
+        class Cfg; rand Agent agents[]; endclass
+        class C;
+            Cfg plain = new;
+            rand Cfg cfg = new;
+            rand int a, b, c, d, n;
+            constraint k {
+                a == plain.agents.size();
+                b == cfg.agents.size();
+                c == $size(plain.agents) * 10 + $high(cfg.agents);
+                foreach (cfg.agents[i]) n > i;
+                n < 8;
+            }
+        endclass
+        module top;
+            C p = new;
+            initial begin
+                p.plain.agents = new[3];
+                p.cfg.agents = new[5];
+                $write("%0d", p.randomize());
+                $display(" %0d %0d %0d %0d", p.a, p.b, p.c, p.n > 4);
+            end
+        endmodule
+    )") == "1 3 5 34 1\n");
+}
+
+// An element, a number of elements, a slice of an array that no call resizes and a slice of a
+// fixed number of elements are queries that no choice of a size changes.
+TEST_CASE("queries beside a random array in a constraint are accepted") {
+    CHECK(run_capture(R"(
+        class C;
+            rand bit [7:0] q[$];
+            static rand int sd[$];
+            rand int d[];
+            int st[$] = '{1, 2, 3};
+            rand int f[4];
+            rand int a, b;
+            constraint k {
+                q.size() == 4;
+                a == $bits(q[0]) + $bits(q.size()) * 100 + $size(st[1:$]) * 10000;
+                b == $size(sd[0:$]) + $size(f[0:1]) * 10 + $size(d[0:2]) * 100;
+            }
+        endclass
+        module top;
+            C p = new;
+            initial begin
+                C::sd = '{1, 2};
+                $write("%0d", p.randomize());
+                $display(" %0d %0d", p.a, p.b);
+            end
+        endmodule
+    )") == "1 23208 322\n");
+}
+
+// A query that reads a type reads no value through any handle (LRM 20.6.2, 20.7).
+TEST_CASE("queries of a type through a rand handle are accepted") {
+    CHECK(run_capture(R"(
+        class S; rand bit [7:0] x; rand bit f[4]; endclass
+        class T; rand S s = new; rand int n; constraint c { n == $bits(s.x) * 10 + $size(s.f); } endclass
+        module top;
+            T t = new;
+            initial begin
+                $write("%0d", t.randomize());
+                $display(" %0d", t.n);
+            end
+        endmodule
+    )") == "1 84\n");
+}
+
+// In an index, `$` is the last element of the innermost queue that is being selected (LRM 6.20.7).
+TEST_CASE("$ in an index of a random queue is of the queue it is written in") {
+    CHECK(run_capture(R"(
+        class C;
+            int s[$] = '{3, 3, 2, 0, 1};
+            rand int q[$];
+            constraint k { q.size() == 3; q[s[$]] == 9; q[$] == 7; q[$ - 2] == 5; }
+        endclass
+        module top;
+            C p = new;
+            initial begin
+                $write("%0d", p.randomize());
+                $display(" %p", p.q);
+            end
+        endmodule
+    )") == "1 '{5, 9, 7}\n");
+    // In the index of another queue, `$` is of the inner one (LRM 6.20.7).
+    CHECK(run_capture(R"(
+        class C;
+            int s[$] = '{0, 2, 0, 1, 0};
+            rand int q[$];
+            constraint k { q.size() == 3; q[s[$ - 1]] == 9; }
+        endclass
+        module top;
+            C p = new;
+            int a[$] = '{10, 11, 12};
+            initial begin
+                $write("%0d", p.randomize());
+                $display(" %0d", p.q[1]);
+                $display("%p %p", a[p.s[$-1]:$], a[a[$]-11:$]);
+            end
+        endmodule
+    )") == "1 9\n'{11, 12} '{11, 12}\n");
+}
+
+// A query of a rand dynamic array or queue reads the size it has in the call, that which the
+// constraints chose (LRM 18.5.7.1, 20.6.2, 20.7), and `$` in its index is its last element (7.10.4).
+TEST_CASE("the queries of a rand dynamic array read the size the call chose") {
+    CHECK(run_capture(R"(
+        class C;
+            rand int d[], q[$];
+            rand int n;
+            constraint k {
+                d.size() == 3; q.size() == 2; q[$] == 9; q[$ - 1] == 8;
+                n == $size(d) * 10 + $size(q) + $high(d) + $right(d, 1) + $bits(q);
+                foreach (d[i]) d[i] == $size(d) + $high(d) + i;
+            }
+        endclass
+        module top;
+            C p = new;
+            initial begin
+                $write("%0d", p.randomize());
+                $display(" %p %p %0d", p.d, p.q, p.n);
+            end
+        endmodule
+    )") == "1 '{5, 6, 7} '{8, 9} 100\n");
+    // Without `size()` a query chooses no size: the arrays keep theirs.
     CHECK(run_capture(R"(
         class C;
             rand int d[];
             rand int x;
-            constraint k { x == $size(d) + $bits(d[0]); }
+            constraint k { x < $size(d); x == $high(d); }
         endclass
         module top;
             C p = new;
             initial begin
-                p.d = new[2];
-                if (p.randomize()) $display("x=%0d", p.x);
+                p.d = new[5];
+                $write("%0d", p.randomize());
+                $display(" %0d %0d", p.d.size(), p.x);
             end
         endmodule
-    )") == "x=34\n");
+    )") == "1 5 4\n");
+}
+
+// A scalar that a model of the class names takes the value of the solve with no draw of its own: also
+// where only a block that is off names it, and where only a constraint of a later solve does, after
+// the sizes are chosen. Both are then free over their whole range.
+TEST_CASE("a scalar only an off block or a later solve names still takes a value") {
     CHECK(run_capture(R"(
         class C;
-            static rand int d[];
-            rand int x;
-            constraint k { x == $size(d) + $bits(d[0]); }
+            rand bit [1:0] x, y;
+            rand bit [1:0] z;
+            rand bit [1:0] d[];
+            constraint off { x < 2; }
+            constraint sizes { d.size() == 1; }
+            constraint late { d[0] <= z; y == d[0]; }
         endclass
         module top;
             C p = new;
             initial begin
-                C::d = new[2];
-                if (p.randomize()) $display("x=%0d", p.x);
+                bit [3:0] seen_x, seen_y, seen_z;
+                int bad;
+                p.off.constraint_mode(0);
+                repeat (200) begin
+                    if (!p.randomize() || p.d.size() != 1 || p.d[0] > p.z || p.y != p.d[0]) bad++;
+                    seen_x[p.x] = 1;
+                    seen_y[p.y] = 1;
+                    seen_z[p.z] = 1;
+                end
+                $display("%0d %b %b %b", bad, seen_x, seen_y, seen_z);
+                p.late.constraint_mode(0);
+                seen_y = 0;
+                seen_z = 0;
+                repeat (200) begin
+                    if (!p.randomize()) bad++;
+                    seen_y[p.y] = 1;
+                    seen_z[p.z] = 1;
+                end
+                $display("%0d %b %b", bad, seen_y, seen_z);
             end
         endmodule
-    )") == "x=34\n");
-    // Nor of an array of another object.
+    )") == "0 1111 1111 1111\n0 1111 1111\n");
+}
+
+// The queries of a fixed-size rand array of another object read its declaration, not a value.
+TEST_CASE("size queries of a fixed rand array of another object are read as state") {
     CHECK(run_capture(R"(
-        class D; rand int d[]; endclass
-        class C; D h = new; rand int x; constraint k { x == $size(h.d); } endclass
+        class D; rand int f[4]; rand int m[2][3]; endclass
+        class C;
+            D h = new;
+            rand int x;
+            constraint k { x == $size(h.f) * 100 + $high(h.f) * 10 + $size(h.m, 2); }
+        endclass
         module top;
             C p = new;
-            initial begin
-                p.h.d = new[3];
-                if (p.randomize()) $display("x=%0d", p.x);
-            end
+            initial if (p.randomize()) $display("%0d", p.x);
         endmodule
-    )") == "x=3\n");
+    )") == "433\n");
 }
 
 // A rand property of a type step 1 cannot draw (LRM 18.3 / 18.4), one case per kind,

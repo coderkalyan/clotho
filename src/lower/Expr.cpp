@@ -399,7 +399,8 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
                 unsupported(E(159), "'$' is not supported in this context");
             }
             const ir::Ref   i32  = make_int_type(32, false);
-            const ir::Index size = b.container_size(queue_dollar_->src, l);
+            const ir::Index size = queue_dollar_->count ? b.convert(*queue_dollar_->count, i32, false, l)
+                                                        : b.container_size(queue_dollar_->src, l);
             return b.binary(hir::Inst::Tag::Sub, size, b.constant(module_.pool.put_int(i32, 1), l), l);
         }
         case ExpressionKind::MinTypMax:

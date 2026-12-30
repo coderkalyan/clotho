@@ -1,0 +1,6 @@
+fails=0 others=0
+size 1 n 1: ok
+size 1 n 2: ok
+size 1 n 3: ok
+size 2 n 2: ok
+size 2 n 3: ok
