@@ -125,21 +125,9 @@ milestones its shapes fall in:
     is not produced, so an ambiguous `?:` over an aggregate holding an unpacked union is refused.
   - [ ] **Unpacked tagged union in `force` / `release`, DPI and container elements** (7.3.2) —
     each position is refused for the unpacked form.
-- [~] **Bit-level stream buffer** (11.4.14, 6.24.3; M3) — streaming handles only what packs at
-  a width and granule known at compile time.
-  - [ ] **`with` clause on a stream operand** — refused.
-  - [ ] **Width not a multiple of the destination granule** — e.g. `bit [5:0] q[$]` into a
-    string, or a 12-bit value into a byte queue, is refused.
-  - [ ] **Block reversal of a dynamically sized stream** (11.4.14.2) — `{<<S{...}}` into a
-    string, queue or dynamic array is refused; block placement needs the total width.
-  - [ ] **Unpack from a dynamically sized source** (11.4.14.3) — `{>>{q}} = s` is refused.
-  - [ ] **Associative-array operand or member** (11.4.14.1) — streamed in index-sorted order;
-    refused.
-  - [ ] **Non-integral leaf or element in a streamed aggregate or container** (11.4.14.1,
-    20.6.2) — a string leaf, a class handle (also under `$bits`) and a container of aggregates
-    or containers are refused, packing and unpacking.
-  - [ ] **Unpack into a nested `{<<S{...}}` or with a slice size that does not divide the
-    target** (11.4.14.3) — refused.
+- [~] **Bit-level stream buffer** (11.4.14, 6.24.3; M3) — streams are built in a run-time
+  buffer, which does not yet reach class objects or bit-stream casts.
+  - [ ] **Class object in a stream** (11.4.14.1, 20.6.2) — refused, also under `$bits`.
   - [ ] **Bit-stream casting** (6.24.3) — `{<<{...}}` / `{>>{...}}` as cast operands, and a cast
     from a queue or dynamic array to a packed type.
 
@@ -351,8 +339,8 @@ milestones its shapes fall in:
 
 - [~] **Constraint solver and the random-variable model** (18; M4) — a random variable is a
   whole integral property with one mode bit.
-  - [ ] **Constraint blocks** — `inside`, `->`, `if`/`else`, `foreach`, `unique`, `dist`, `soft`,
-    `disable soft`, `solve … before`, `**`, tolerance ranges and function calls.
+  - [ ] **Constraint blocks** — `foreach`, `unique`, `dist`, `soft`, `disable soft`,
+    `solve … before`, `**`, `inside` over an array, tolerance ranges and function calls.
   - [ ] **Random variables in constraints** — array reductions, random array elements and random
     indexes, `randc` and `static rand` variables, variables wider than 64 bits, and reads of a
     `rand` variable through a handle.

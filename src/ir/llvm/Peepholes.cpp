@@ -71,6 +71,16 @@ llvm::Value* reverse_whole_blocks(LlvmBuilder& b, llvm::Value* v, uint32_t width
     if (slice == 8) {
         return byte_reverse(b, v, width);
     }
+    // Blocks of whole bytes are the elements of a vector, whose order one shuffle reverses.
+    if (slice % 8 == 0 && width / slice >= 16) {
+        const uint32_t   count = width / slice;
+        llvm::Value*     split = b.CreateBitCast(v, llvm::FixedVectorType::get(b.getIntNTy(slice), count));
+        std::vector<int> order(count);
+        for (uint32_t k = 0; k < count; ++k) {
+            order[k] = static_cast<int>(count - 1 - k);
+        }
+        return b.CreateBitCast(b.CreateShuffleVector(split, order), v->getType());
+    }
     // A term of the loop below costs `width`, so many narrow blocks take O(width^2) in all. Blocks
     // of up to 4 bits measured faster bit-reversed and put back in order than moved one by one, and
     // wider ones did not. The limit of 16 blocks is approximate: some widths below 100 bits run a

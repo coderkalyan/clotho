@@ -153,7 +153,7 @@ public:
     // storage, so a later write to the variable changes what it reads.
     Index load(Place place, SourceLoc loc);
     // A string method or stream target that writes the string at `dst` from `value`
-    // (StrItoa, StrHextoa, StrOctoa, StrBintoa, StrRealtoa, StrAppendPacked, StrAppendByte).
+    // (StrItoa, StrHextoa, StrOctoa, StrBintoa, StrRealtoa, StrAppendByte).
     Index str_write(Tag tag, Place dst, Index value, SourceLoc loc);
 
     // Nonblocking intra-assignment delay `lvalue <= #delay value` (LRM 9.4.5):
@@ -233,6 +233,24 @@ public:
     // {<<slice{...}} block reversal of the built stream value `op` (LRM
     // 11.4.14.2). The result keeps op's width.
     Index stream_reverse(Index op, uint32_t slice, SourceLoc loc);
+    // The stream buffer operations; see Opcodes.def.
+    Index stream_begin(SourceLoc loc);
+    Index stream_end(SourceLoc loc);
+    Index stream_join(SourceLoc loc);
+    Index stream_put(Index value, SourceLoc loc);
+    Index stream_put_place(Place array, SourceLoc loc);
+    // The run of `count` elements from index `first`; see Opcodes.def.
+    Index stream_put_run(Place array, Index first, Index count, SourceLoc loc);
+    // `two_state`: no x or z bit can be in the stream.
+    Index stream_fill(Place array, Index pos, bool two_state, SourceLoc loc);
+    Index stream_fill_run(Place array, Index pos, Index first, Index count, bool two_state, SourceLoc loc);
+    Index stream_fill_string(Place string, Index pos, Index count, SourceLoc loc);
+    Index stream_reorder(uint32_t slice, SourceLoc loc);
+    Index stream_undo(Index length, uint32_t slice, SourceLoc loc);
+    Index stream_trial_begin(SourceLoc loc);
+    Index stream_trial_end(SourceLoc loc);
+    Index stream_length(SourceLoc loc);
+    Index stream_get(Index pos, Ref type, SourceLoc loc);
     // Resistive pull of a resolved tri0/tri1 net value: a still-Z bit becomes
     // `pull` (0 or 1), everything else is unchanged (LRM 6.6.4). Keeps op's width.
     Index net_pull(Index op, uint32_t pull, SourceLoc loc);

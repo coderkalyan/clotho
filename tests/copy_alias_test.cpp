@@ -38,10 +38,9 @@ std::string run_vcd(std::string source) {
     REQUIRE(r.module != nullptr);
     ir::run_jit(*r.module);
 
-    std::ifstream in(path);
-    REQUIRE(in.good());
+    REQUIRE(std::filesystem::exists(path));
     std::stringstream ss;
-    ss << in.rdbuf();
+    ss << std::ifstream(path).rdbuf(); // closed here: Windows cannot remove an open file
     std::remove(path.c_str());
     return ss.str();
 }

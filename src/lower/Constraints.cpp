@@ -11,9 +11,9 @@
 // builder in which the random variables are stand-ins, and the HIR that gives is turned
 // into nodes of the model. Widths, signs and conversions are therefore decided where those
 // of any other expression are. Casts (LRM 6.24.1) and `$countones`, `$onehot` and `$onehot0`
-// (LRM 20.9) are translated, also over random variables. A bit-vector or size system function
-// that reads no random variable is an input. Every other call, a user function included, is
-// refused.
+// (LRM 20.9) are translated, also over random variables. A bit-vector or size system function, and
+// the size method of an array, that reads no random variable is an input. Every other call, a user
+// function included, is refused.
 
 #include "lower/Lowerer.h"
 
@@ -383,8 +383,21 @@ private:
           });
         e.visit(scan);
         // Folding an expression with a constant error would hide the error: such an expression is left to
-        // the call, where each node that has the error fails the input.
-        return selects || holds_constant_error(e) ? slang::ConstantValue() : fold(e);
+        // the call, where each node that has the error fails the input. So is an `inside`, which slang folds
+        // with the type of its whole set (see holds_inside).
+        return selects || holds_constant_error(e) || holds_inside(e) ? slang::ConstantValue() : fold(e);
+    }
+
+    // Whether `e` holds an `inside`. slang gives the set one type for all its operands, so its fold is not the
+    // comparisons of the members (LRM 11.4.13), and an `inside` is translated, never folded or made an input.
+    static bool holds_inside(const Expression& e) {
+        bool found = false;
+        auto scan  = slang::ast::makeVisitor([&](auto& v, const slang::ast::InsideExpression& n) {
+            found = true;
+            v.visitDefault(n);
+        });
+        e.visit(scan);
+        return found;
     }
 
     // Whether `e` holds an evaluation error that is constant (LRM 18.3, 18.5.12): a node that folds to an
@@ -621,8 +634,26 @@ private:
               }
               v.visitDefault(n);
           },
-          [&](auto&, const slang::ast::InsideExpression& n) {
-              refuse(E(405), n, "inside in a constraint is not supported");
+          [&](auto& v, const slang::ast::InsideExpression& n) {
+              // Each member is compared with the value on its own (memberComparisons). A member with no comparison
+              // is an array, a queue, a string or a tolerance range, which a constraint does not support (LRM 11.4.13).
+              const auto comparisons = n.memberComparisons();
+              if (comparisons.size() != n.rangeList().size()) {
+                  refuse(E(405), n, "inside without the comparisons of its members is not supported in a constraint");
+                  return;
+              }
+              for (size_t k = 0; k < n.rangeList().size(); ++k) {
+                  if (!comparisons[k].empty()) {
+                      continue;
+                  }
+                  const Expression* m = n.rangeList()[k];
+                  if (m->kind == ExpressionKind::ValueRange &&
+                      m->as<slang::ast::ValueRangeExpression>().rangeKind != slang::ast::ValueRangeKind::Simple) {
+                      refuse(E(405), n, "a tolerance range in a constraint is not supported");
+                  }
+                  refuse(E(405), n, "inside over an array, queue or string is not supported in a constraint");
+              }
+              v.visitDefault(n);
           },
           [&](auto&, const slang::ast::DistExpression& n) { refuse(E(405), n, "dist constraints are not supported"); },
           [&](auto& v, const slang::ast::ElementSelectExpression& n) {
@@ -654,16 +685,16 @@ private:
           [&](auto& v, const slang::ast::CallExpression& n) {
               // A query does not read its operand, so the operand is not visited. A cast (LRM 6.24.1),
               // a count of ones or a one-hot test is translated, also over random variables, and a
-              // bit-vector function or $clog2 that reads no random variable is an input. Any other
-              // function call is not supported.
+              // bit-vector function, $clog2 or the size method of an array (LRM 7.5.2, 7.10.2) that reads no
+              // random variable is an input. Any other function call is not supported.
               if (is_query_call(n)) {
                   return;
               }
               const std::string_view name  = n.getSubroutineName();
               const bool             cast  = n.isSystemCall() && (name == "$signed" || name == "$unsigned");
               const bool count = n.isSystemCall() && (name == "$countones" || name == "$onehot" || name == "$onehot0");
-              const bool state =
-                n.isSystemCall() && !reads_random(n) && (Lowerer::is_pure_bitvec_sysfn(name) || name == "$clog2");
+              const bool state = n.isSystemCall() && !reads_random(n) &&
+                                 (Lowerer::is_pure_bitvec_sysfn(name) || name == "$clog2" || name == "size");
               if (!cast && !count && !state) {
                   refuse(E(407), n, "a function call in a constraint is not supported");
               }
@@ -672,9 +703,13 @@ private:
         e.visit(scan);
     }
 
-    // Whether `e` is a connective of a constraint, a node of the model (LRM 18.5.12).
+    // Whether `e` is a connective of a constraint, a node of the model (LRM 18.5.12). An `inside` is one: its
+    // members are alternatives, each the comparisons of the value (LRM 11.4.13).
     static bool is_connective(const Expression& e) {
         using slang::ast::BinaryOperator;
+        if (e.kind == ExpressionKind::Inside) {
+            return true;
+        }
         // A `?:` that selects a handle is no predicate and no node.
         if (e.kind == ExpressionKind::ConditionalOp) {
             return e.type->isIntegral();
@@ -702,6 +737,10 @@ private:
           [&](auto& v, const slang::ast::UnaryExpression& n) {
               found |= is_connective(n);
               v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::InsideExpression& n) {
+              found |= is_connective(n);
+              v.visitDefault(n);
           });
         e.visit(scan);
         return found;
@@ -719,6 +758,9 @@ private:
     // (LRM 18.5.12).
     Term term(const Expression& e) {
         using slang::ast::BinaryOperator;
+        if (const auto* set = e.as_if<slang::ast::InsideExpression>()) {
+            return inside_set(*set, e);
+        }
         if (const auto* bin = e.as_if<slang::ast::BinaryExpression>(); bin != nullptr && is_connective(e)) {
             const Term x = truth(term(bin->left()));
             const Term y = truth(term(bin->right()));
@@ -1064,29 +1106,179 @@ private:
         return model_.table(model_.logical_not(defined), width, zero);
     }
 
+    // `value inside {...}` (LRM 11.4.13). A member is alternative to the others, and it holds when its comparisons
+    // with the value all hold, so the set is the strict or of the members, each the strict and of its comparisons:
+    // an error in any of them is an error of the set (LRM 11.3.5, 18.5.12). A member whose comparisons are constant
+    // bounds on one value, in one type, is a range of the solver's `inside` instead, which draws from it.
+    Term inside_set(const slang::ast::InsideExpression& n, const Expression& at) {
+        std::vector<Join>        joins;
+        std::optional<crv::Expr> any;
+        for (const auto& group : n.memberComparisons()) {
+            if (!join_member(group, joins)) {
+                std::optional<crv::Expr> all;
+                for (const Expression* c : group) {
+                    const crv::Expr t = truth(term(*c)).expr;
+                    all               = all ? model_.and_(*all, t) : t;
+                }
+                if (!all) {
+                    refuse(E(405), at, "inside over an array, queue or string is not supported in a constraint");
+                }
+                any = any ? model_.or_(*any, *all) : *all;
+            }
+        }
+        for (const Join& j : joins) {
+            const crv::Expr in =
+              j.is_signed ? model_.inside_signed(j.value, j.signed_ranges) : model_.inside(j.value, j.ranges);
+            any = any ? model_.or_(*any, in) : in;
+        }
+        return { any ? *any : model_.constant(1, 0), 1 };
+    }
+
+    // A range of the solver's `inside`: the values of one value expression in one type, given as bounds in that
+    // type's order (unsigned or signed numbers).
+    struct Join {
+        crv::Expr                     value;
+        uint32_t                      width;
+        bool                          is_signed;
+        std::vector<crv::Range>       ranges;
+        std::vector<crv::SignedRange> signed_ranges;
+    };
+
+    // Adds the comparisons of one member to `joins` when they are constant bounds on one value in one type: `value
+    // == c`, or `value >= lo` and `value <= hi`, or either alone. A comparison with no value (both sides constant)
+    // is not of that form. Returns false when the member is not of that form, and nothing is added.
+    bool join_member(std::span<const Expression* const> group, std::vector<Join>& joins) {
+        using slang::ast::BinaryOperator;
+        std::optional<crv::Expr> value;
+        uint32_t                 width     = 0;
+        bool                     is_signed = false;
+        std::optional<uint64_t>  low, high, point;
+        for (const Expression* c : group) {
+            const auto* bin = c->as_if<slang::ast::BinaryExpression>();
+            if (bin == nullptr) {
+                return false;
+            }
+            if (bin->op != BinaryOperator::Equality && bin->op != BinaryOperator::GreaterThanEqual &&
+                bin->op != BinaryOperator::LessThanEqual) {
+                return false;
+            }
+            if (!bin->left().type->isIntegral() || !bin->right().type->isIntegral()) {
+                return false;
+            }
+            // A comparison of constants holds or does not; one that holds leaves nothing to draw. One that
+            // does not, or has an unknown bit, is left to the comparisons of the member.
+            if (const slang::ConstantValue folded = constant_of(*c); folded.isInteger()) {
+                if (folded.integer().hasUnknown() || !folded.isTrue()) {
+                    return false;
+                }
+                continue;
+            }
+            const Term bound   = term(bin->right());
+            const Term subject = term(bin->left());
+            if (!bound.known || subject.known) {
+                return false;
+            }
+            if (!value) {
+                value     = subject.expr;
+                width     = subject.width;
+                is_signed = bin->left().type->isSigned();
+            } else if (subject.expr.number != value->number || subject.width != width ||
+                       bin->left().type->isSigned() != is_signed) {
+                return false;
+            }
+            if (bin->op == BinaryOperator::Equality) {
+                point = bound.known;
+            } else if (bin->op == BinaryOperator::GreaterThanEqual) {
+                low = bound.known;
+            } else {
+                high = bound.known;
+            }
+        }
+        if (!value || (point && (low || high))) {
+            return false;
+        }
+        // The solver's range of this member, in the order of the comparisons: unsigned or signed numbers.
+        const auto number = [&](uint64_t bits) {
+            const bool negative = ((bits >> (width - 1)) & 1) != 0;
+            return static_cast<int64_t>(negative ? bits | ~mask(width) : bits);
+        };
+        // Constant bounds out of order in this type hold for no value (LRM 11.4.13). The member is left to its
+        // comparisons, which keep an evaluation error in the value (LRM 18.5.12).
+        if (low && high && (is_signed ? number(*low) > number(*high) : *low > *high)) {
+            return false;
+        }
+        const uint64_t top_u = mask(width);
+        const int64_t  top_s = width == 64 ? INT64_MAX : (int64_t{ 1 } << (width - 1)) - 1;
+        Join*          join  = nullptr;
+        for (Join& j : joins) {
+            if (j.value.number == value->number && j.width == width && j.is_signed == is_signed) {
+                join = &j;
+            }
+        }
+        if (join == nullptr) {
+            joins.push_back({ *value, width, is_signed, {}, {} });
+            join = &joins.back();
+        }
+        if (is_signed) {
+            const int64_t lo = point ? number(*point) : low ? number(*low) : -top_s - 1;
+            const int64_t hi = point ? number(*point) : high ? number(*high) : top_s;
+            join->signed_ranges.push_back({ lo, hi });
+        } else {
+            const uint64_t lo = point ? *point : low ? *low : 0;
+            const uint64_t hi = point ? *point : high ? *high : top_u;
+            join->ranges.push_back({ lo, hi });
+        }
+        return true;
+    }
+
     // The items of a block, each a constraint of the model.
     void top(const slang::ast::Constraint& c) {
+        if (c.kind == slang::ast::ConstraintKind::List) {
+            for (const slang::ast::Constraint* item : c.as<slang::ast::ConstraintList>().list) {
+                top(*item);
+            }
+            return;
+        }
+        (void)model_.constraint(block_, holds(c));
+        constraints_.emplace_back(to_source_span(range_of(c)), block_name_);
+    }
+
+    // Whether the constraint `c` holds (LRM 18.5). An implication and an if-else are guards: a false guard
+    // leaves its body out, so the body restricts nothing (LRM 18.5.5, 18.5.6). The guard is a node of the
+    // model, so an evaluation error in it is an error of the whole constraint (LRM 18.5.12). A guarded body is
+    // one constraint, and an if/else is one select.
+    crv::Expr holds(const slang::ast::Constraint& c) {
         using slang::ast::ConstraintKind;
         switch (c.kind) {
-            case ConstraintKind::List:
+            case ConstraintKind::List: {
+                // The items of a set are constraints each, not a conjunction: an error in one is an error of the
+                // set even when another item is false (LRM 18.5.5, 18.5.12), so they join with the strict and_.
+                std::optional<crv::Expr> all;
                 for (const slang::ast::Constraint* item : c.as<slang::ast::ConstraintList>().list) {
-                    top(*item);
+                    const crv::Expr h = holds(*item);
+                    all               = all ? model_.and_(*all, h) : h;
                 }
-                return;
+                return all ? *all : model_.constant(1, 1);
+            }
             case ConstraintKind::Expression: {
                 const auto& item = c.as<slang::ast::ExpressionConstraint>();
                 if (item.isSoft) {
                     refuse_range(E(405), range_of(c), "soft constraints are not supported");
                 }
-                const crv::Expr condition = predicate(item.expr);
-                (void)model_.constraint(block_, condition);
-                constraints_.emplace_back(to_source_span(range_of(c)), block_name_);
-                return;
+                return predicate(item.expr);
             }
-            case ConstraintKind::Implication:
-                refuse_range(E(405), range_of(c), "-> constraints are not supported");
-            case ConstraintKind::Conditional:
-                refuse_range(E(405), range_of(c), "if and else constraints are not supported");
+            case ConstraintKind::Implication: {
+                const auto&     item = c.as<slang::ast::ImplicationConstraint>();
+                const crv::Expr when = predicate(item.predicate);
+                return model_.implies(when, holds(item.body));
+            }
+            case ConstraintKind::Conditional: {
+                const auto&     item = c.as<slang::ast::ConditionalConstraint>();
+                const crv::Expr when = predicate(item.predicate);
+                const crv::Expr then = holds(item.ifBody);
+                return item.elseBody != nullptr ? model_.select(when, then, holds(*item.elseBody))
+                                                : model_.implies(when, then);
+            }
             case ConstraintKind::Uniqueness:
                 refuse_range(E(405), range_of(c), "unique constraints are not supported");
             case ConstraintKind::Foreach:

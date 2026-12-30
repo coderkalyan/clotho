@@ -3,6 +3,7 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -191,8 +192,9 @@ TEST_CASE("package initializers with repeated array-method iterator and pattern-
     std::fclose(tmp);
 
     CHECK(out == "99 12 18 24 30 5 6 12 18\n");
-    std::ifstream     vcd("pkg_iter.vcd");
-    const std::string text((std::istreambuf_iterator<char>(vcd)), std::istreambuf_iterator<char>());
+    std::stringstream vcd;
+    vcd << std::ifstream("pkg_iter.vcd").rdbuf(); // closed here: Windows cannot remove an open file
+    const std::string text = vcd.str();
     CHECK(text.find("$scope module p $end") != std::string::npos);
     CHECK(text.find("item $end") != std::string::npos);
     CHECK(text.find("__item") == std::string::npos);

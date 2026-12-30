@@ -1534,6 +1534,12 @@ void SensitivityCollector::record_write(const Expression& lhs) {
                 record_write(*op);
             }
             break;
+        case ExpressionKind::Streaming:
+            for (const auto& stream : lhs.as<StreamingConcatenationExpression>().streams()) {
+                // A `with` range is a select of the operand it follows.
+                record_write(stream.withExpr != nullptr ? *stream.withExpr : *stream.operand);
+            }
+            break;
         case ExpressionKind::SimpleAssignmentPattern:
         case ExpressionKind::StructuredAssignmentPattern:
         case ExpressionKind::ReplicatedAssignmentPattern: {

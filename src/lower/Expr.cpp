@@ -371,12 +371,10 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             // Conversion to the assignment target, and a Streaming operand has
             // void type, so the string tests below would see "not integral" and
             // reject `s = {>>{...}}` before ever reaching the stream path.
-            if (cv.conversionKind == ConversionKind::StreamingConcat) {
+            if (cv.operand().kind == ExpressionKind::Streaming) {
                 const auto& sc = cv.operand().as<StreamingConcatenationExpression>();
                 if (is_string_expr(expr)) {
-                    std::vector<StreamChunk> chunks;
-                    collect_stream_chunks(sc, chunks, b, l);
-                    return stream_to_string(chunks, b, l);
+                    return stream_to_string(sc, b, l);
                 }
                 return lower_streaming_concat(sc, lower_type(*expr.type), b, l);
             }
@@ -1156,7 +1154,6 @@ ir::Index Lowerer::inside_assoc_pred(const Expression& m,
                                      hir::Builder&     b,
                                      ir::SourceLoc     l) {
     using T                    = hir::Inst::Tag;
-    using Step                 = hir::Builder::AssocStep;
     const slang::ast::Type& et = *m.type->getArrayElementType();
     if (et.getCanonicalType().isUnpackedArray() || is_agg_abi_type(et.getCanonicalType())) {
         // TODO: descend into a non-singular element, as for a queue or dynamic
@@ -1165,44 +1162,17 @@ ir::Index Lowerer::inside_assoc_pred(const Expression& m,
                     "inside operator with an associative-array member whose elements are "
                     "not singular is not supported");
     }
-    const ir::Ref  aty = lower_type(*m.type);
-    const ir::Type at  = std::get<ir::Type>(module_.pool.get(aty));
-    // A wildcard `[*]` index lowers to a synthetic u64 key (see build_assoc_p_string).
-    const ir::Ref   kr     = at.right != 0 ? make_int_type(64, false) : static_cast<ir::Ref>(at.fields_id);
-    const ir::Ref   log1   = make_int_type(1, true);
-    const ir::Ref   bit1   = make_int_type(1, false);
-    const ir::Place arr    = lower_lvalue(m, b, Access::Read);
-    const TempCell  hit    = make_temp_cell(log1, "inside_hit");
-    const TempCell  key    = make_temp_cell(kr, "inside_key");
-    const TempCell  ok     = make_temp_cell(bit1, "inside_ok");
-
-    const ir::Place hit_lv   = hit.lv(b, l);
-    const ir::Index hit_init = b.constant(module_.pool.put_int(log1, 0), l);
-    b.assign(hit_lv, hit_init, l);
-    const ir::Place ok_lv    = ok.lv(b, l);
-    const ir::Index ok_first = b.convert(b.assoc_traverse(arr, key.lv(b, l), Step::First, aty, l), bit1, false, l);
-    b.assign(ok_lv, ok_first, l);
-
-    b.open_region();
-    const ir::Index      pred = b.load(ok.lv(b, l), l);
-    const ir::ExtraSlice cond = b.close_region();
-
-    b.open_region();
-    const ir::Index elem     = b.load(b.assoc_select(arr, read(key.lv(b, l), kr, b, l), aty, l), l);
-    const ir::Place hit_slot = hit.lv(b, l);
-    const ir::Index seen     = b.load(hit.lv(b, l), l);
-    const ir::Index match    = inside_leaf_eq(sel, elem, et, ty, real, b, l);
-    b.assign(hit_slot, b.binary(T::Lor, seen, match, l), l);
-    const ir::ExtraSlice body = b.close_region();
-
-    b.open_region();
-    const ir::Place ok_step = ok.lv(b, l);
-    const ir::Index ok_next = b.convert(b.assoc_traverse(arr, key.lv(b, l), Step::Next, aty, l), bit1, false, l);
-    b.assign(ok_step, ok_next, l);
-    const ir::ExtraSlice step = b.close_region();
-
-    b.loop(cond, pred, body, step, /*bottom_test=*/false, l);
-    return b.load(hit.lv(b, l), l);
+    const ir::Ref   aty  = lower_type(*m.type);
+    const ir::Ref   log1 = make_int_type(1, true);
+    const ir::Place arr  = lower_lvalue(m, b, Access::Read);
+    const TempCell  hit  = make_temp_cell(log1, "inside_hit");
+    hit.set(b.constant(module_.pool.put_int(log1, 0), l), b, l);
+    emit_entry_loop(arr, aty, b, l, [&](ir::Place entry) {
+        const ir::Index seen  = hit.get(b, l);
+        const ir::Index match = inside_leaf_eq(sel, b.load(entry, l), et, ty, real, b, l);
+        hit.set(b.binary(T::Lor, seen, match, l), b, l);
+    });
+    return hit.get(b, l);
 }
 
 // The lowest or highest value of the comparison type `ty` as a constant. LRM
@@ -1841,17 +1811,30 @@ bool Lowerer::may_share_storage(const Expression& a, const Expression& b) {
     if (ar == nullptr || br == nullptr || vif_member_access(a) != nullptr || vif_member_access(b) != nullptr) {
         return true;
     }
-    const ValueSymbol& x = canonical_value_symbol(*ar);
-    const ValueSymbol& y = canonical_value_symbol(*br);
+    return may_be_one_variable(*ar, *br) || (selects_property(a) && selects_property(b));
+}
+
+// may_share_storage for whole variables.
+bool Lowerer::may_be_one_variable(const ValueSymbol& a, const ValueSymbol& b) {
+    const ValueSymbol& x = canonical_value_symbol(a);
+    const ValueSymbol& y = canonical_value_symbol(b);
     if (&x == &y || SpeculationScan::is_ref_formal(x) || SpeculationScan::is_ref_formal(y)) {
-        return true;
-    }
-    if (selects_property(a) && selects_property(b)) {
         return true;
     }
     const bool x_port = x.getFirstPortBackref() != nullptr;
     const bool y_port = y.getFirstPortBackref() != nullptr;
     return (x_port || y_port) && !(x_port != y_port && x.getParentScope() == y.getParentScope());
+}
+
+// may_share_storage for what the bodies of called subroutines read.
+bool Lowerer::may_read_storage(const CalleeReads& reads, const Expression& e) {
+    const ValueSymbol* root = lvalue_root(e);
+    if (root == nullptr || vif_member_access(e) != nullptr) {
+        return !reads.values.empty() || !reads.props.empty() || !reads.vif.empty();
+    }
+    return !reads.vif.empty() || (!reads.props.empty() && selects_property(e)) ||
+           std::ranges::any_of(reads.values,
+                               [&](const ValueSymbol* read) { return may_be_one_variable(*read, *root); });
 }
 
 // Lower an element select on a packed place. A 1-bit

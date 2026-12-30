@@ -30,7 +30,6 @@
 #include <array>
 #include <bit>
 #include <cstdint>
-#include <functional>
 #include <span>
 #include <string>
 #include <tuple>
@@ -39,6 +38,7 @@
 
 #include "Array.h"
 #include "InternPool.h"
+#include "SourceLoc.h"
 
 namespace clotho::ir {
 
@@ -50,64 +50,6 @@ enum class Index : uint32_t {};
 inline constexpr Index kNoIndex = static_cast<Index>(~uint32_t{ 0 });
 // Offset into the flat u32 extra side-table.
 enum class ExtraIndex : uint32_t {};
-// Opaque, frontend-defined per-instruction source location (no reserved values).
-// A point, not an extent: the instruction column is one of the hottest arrays in
-// the compiler, so it stays 8 bytes per instruction. Constructs a report or an
-// editor points AT carry a SourceSpan instead (see below).
-enum class SourceLoc : uint64_t {};
-
-// Source extent of one construct: [start, end], both inclusive-of-the-token-start
-// in the frontend's encoding. `end == start` means only a point is known — a
-// compiler-synthesized construct, or a diagnostic reported at a bare location.
-//
-// Deliberately NOT stored per instruction. It is attached to the construct-level
-// entities that span-based tooling actually addresses (a process, a function, a
-// diagnostic), where the count is thousands rather than millions and 16 bytes is
-// free. Signals get a bare SourceLoc instead: there can be a million of them and
-// "go to declaration" only needs a point.
-struct SourceSpan {
-    SourceLoc start{ 0 };
-    SourceLoc end{ 0 };
-
-    // True when the span carries any location at all. SourceLoc{0} is the
-    // frontend's "no location" value (buffer id 0 is slang's invalid buffer).
-    [[nodiscard]] bool valid() const {
-        return start != SourceLoc{ 0 };
-    }
-
-    bool operator==(const SourceSpan&) const = default;
-};
-
-// What a resolver can say about a source construct: enough to print a location,
-// and enough to draw the snippet-and-underline block under it.
-struct SourceText {
-    // "<file>:<line>:<col>", or "<unknown>" when the location cannot be
-    // resolved.
-    std::string where;
-    // The source line the construct starts on, verbatim and without its
-    // newline. Empty when unavailable, which callers must tolerate.
-    std::string line;
-    // 1-based line and column of the construct's first character; 0 when
-    // unknown.
-    uint32_t line_no = 0;
-    uint32_t column  = 0;
-    // 1-based column one past the construct's last character, so the underline
-    // spans [column, end_column). Equals `column` when no extent was recorded
-    // or the construct runs onto another line — draw a single caret then.
-    uint32_t end_column = 0;
-};
-
-// Optional hook turning a source extent into the above. The span's `end` is
-// SourceLoc{0} for a construct recorded as a bare point.
-//
-// The IR core cannot decode a SourceLoc itself: the (buffer, offset) mapping
-// lives in the slang-aware frontend, and keeping this library free of slang is
-// the point of the clotho_ir_core / clotho split. So a caller that wants
-// located output passes a resolver (in practice one built over
-// `SourceContext`). Default-constructed means "no locations available", which
-// is what tests want -- golden IR text must not depend on file paths.
-using LocResolver = std::function<SourceText(SourceSpan)>;
-
 // Opaque handle to a module signal (net / variable / port). Resolved by the
 // enclosing module; the process IR never interprets it.
 enum class Signal : uint32_t {};
@@ -556,6 +498,26 @@ struct DynArrayNewInitInfo {
 
     static constexpr auto fields =
       std::tuple{ &DynArrayNewInitInfo::size, &DynArrayNewInitInfo::src, &DynArrayNewInitInfo::array_type };
+};
+
+// Extra payload for `stream_put` and `stream_fill`. The value or array is the instruction's op.
+struct StreamInfo {
+    // What the op is: a packed or string value of a put; a place used whole, which is every
+    // element of an array or a packed value where it is stored; a run of an array's elements; or
+    // the string that a fill appends to.
+    enum class Kind : uint32_t { Value, Whole, Run, String };
+    Kind kind;
+    // Where in the stream a fill reads from; kNoIndex for a put.
+    Index pos;
+    // The index of the first element of a run and the number of elements, a 64-bit value. A
+    // string's fill has `count` alone, of bytes.
+    Index first;
+    Index count;
+    // A fill of a stream that no x or z bit can be in. A u32 because the record has no padding.
+    uint32_t two_state;
+
+    static constexpr auto fields =
+      std::tuple{ &StreamInfo::kind, &StreamInfo::pos, &StreamInfo::first, &StreamInfo::count, &StreamInfo::two_state };
 };
 
 // Extra payload for the one-operand queue tags (QueuePushBack / QueuePushFront
@@ -2084,6 +2046,19 @@ struct TagInfo {
     // `break` or `continue` leaves only a loop.
     bool leaves_body = false;
 };
+
+// What a stream_op does to the buffers. The immediate is `kind | value << 3`, the value being
+// the slice size of a reorder.
+namespace stream_step {
+inline constexpr uint32_t begin     = 0;
+inline constexpr uint32_t end       = 1;
+inline constexpr uint32_t join      = 2;
+inline constexpr uint32_t reorder   = 3; // reverse blocks cut from the last bit (LRM 11.4.14.2)
+inline constexpr uint32_t trial_begin = 4; // stores until trial_end tell no waiter
+inline constexpr uint32_t trial_end   = 5;
+inline constexpr uint32_t kind_bits = 3;
+inline constexpr uint32_t max_value = (1u << (32 - kind_bits)) - 1;
+} // namespace stream_step
 
 // The effect combinations the opcodes have.
 namespace fx {

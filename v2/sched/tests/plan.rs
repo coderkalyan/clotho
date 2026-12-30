@@ -13,6 +13,7 @@ use std::num::NonZeroU64;
 use sched::{Dominator, Plan, Root};
 use sched_model::{
     ControlId, Delay, Design, EdgeSet, EventControl, EventId, Few, Node, NodeId, ProcessId, Region,
+    Spawns,
 };
 
 const ANY: EdgeSet = EdgeSet::ANY;
@@ -155,6 +156,29 @@ fn a_loop_is_one_component_between_its_neighbours() {
     // u is the loop's one way in; the loop is v's.
     assert_eq!(plan.dominator(px), under(&plan, pu));
     assert_eq!(plan.dominator(v), under(&plan, px));
+    let cyclic = |n: NodeId| plan.components[comp(n) as usize].cyclic;
+    assert!(cyclic(px));
+    assert!(!cyclic(pu) && !cyclic(v));
+}
+
+/// A node is a loop by itself when it may make itself pending in the pass it
+/// runs in, and not when that is a later pass.
+#[test]
+fn a_node_that_may_schedule_itself_in_its_pass_is_cyclic() {
+    let mut b = B::default();
+    let clk = b.event();
+    let tick = b.clock(clk);
+    let (_, again) = b.process(Region::Active);
+    b.schedules(again, again, Region::Active, Delay::Zero);
+    let (_, inactive) = b.process(Region::Active);
+    b.schedules(inactive, inactive, Region::Inactive, Delay::Zero);
+    let plan = b.plan();
+    let cyclic = |n: NodeId| plan.components[plan.component[n.0 as usize] as usize].cyclic;
+    assert!(cyclic(again));
+    assert!(!cyclic(tick));
+    // `#0` puts it in Inactive, which 4.5 moves into Active only once Active
+    // is empty: a later pass.
+    assert!(!cyclic(inactive));
 }
 
 /// A writer of posedges only cannot wake a negedge waiter, so the waiter
@@ -450,7 +474,9 @@ fn a_spawned_instance_is_placed_under_its_spawner() {
     b.writes(child, started, ALL);
     b.waits(child, &[(clk, EdgeSet::NEG)], resumed);
     b.writes(resumed, q, ALL);
-    b.d.nodes[parent.0 as usize].may_spawn.push(child);
+    b.d.nodes[parent.0 as usize]
+        .may_spawn
+        .push((child, Spawns::Once));
     let watcher = b.always(Region::Active, &[(started, ANY)], &[]);
     let plan = b.plan();
     assert_eq!(plan.dominator(child), under(&plan, parent));
@@ -469,7 +495,9 @@ fn spawns_and_interrupts_start_where_their_targets_resume() {
     let (_, p0) = b.process(Region::Active);
     let (_, program_child) = b.template(Region::Reactive);
     b.writes(program_child, x, ALL);
-    b.d.nodes[p0.0 as usize].may_spawn.push(program_child);
+    b.d.nodes[p0.0 as usize]
+        .may_spawn
+        .push((program_child, Spawns::Once));
     let on_x = b.always(Region::Active, &[(x, ANY)], &[]);
     let (q, _) = b.process(Region::Active);
     let after = b.node(Some(q));
