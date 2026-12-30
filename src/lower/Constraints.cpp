@@ -2011,37 +2011,61 @@ private:
     }
 
     // `value inside {...}` (LRM 11.4.13). A member is alternative to the others, and it holds when its comparisons
-    // with the value all hold, so the set is the strict or of the members, each the strict and of its comparisons:
-    // an error in any of them is an error of the set (LRM 11.3.5, 18.5.12). A member whose comparisons are constant
-    // bounds on one value, in one type, is a range of the solver's `inside` instead, which draws from it.
+    // with the value all hold. The set is the solver's `any_of` of the members, which is strict, so that an error in
+    // any of them is an error of the set (LRM 11.3.5, 18.5.12). A member whose comparisons are constant bounds on
+    // one value, in one type, is a range of the solver's `inside` instead, which draws from it.
     Term inside_set(const slang::ast::InsideExpression& n, const Expression& at) {
-        std::vector<Join>        joins;
-        std::optional<crv::Expr> any;
+        std::vector<Join>      joins;
+        std::vector<crv::Expr> members;
         for (size_t k = 0; k < n.memberComparisons().size(); ++k) {
             const auto group = n.memberComparisons()[k];
             if (const slang::ast::ValueRangeExpression* range = tolerance_of(*n.rangeList()[k])) {
-                const crv::Expr in = within_tolerance(group.front()->as<slang::ast::BinaryExpression>(), *range);
-                any                = any ? model_.or_(*any, in) : in;
+                members.push_back(within_tolerance(group.front()->as<slang::ast::BinaryExpression>(), *range));
                 continue;
             }
-            if (!join_member(group, joins)) {
-                std::optional<crv::Expr> all;
-                for (const Expression* c : group) {
-                    const crv::Expr t = truth(term(*c)).expr;
-                    all               = all ? model_.and_(*all, t) : t;
-                }
-                if (!all) {
-                    refuse(E(405), at, "inside over an array, queue or string is not supported in a constraint");
-                }
-                any = any ? model_.or_(*any, *all) : *all;
+            if (join_member(group, joins)) {
+                continue;
             }
+            if (group.empty()) {
+                refuse(E(405), at, "inside over an array, queue or string is not supported in a constraint");
+            }
+            members.push_back(member(group));
         }
         for (const Join& j : joins) {
-            const crv::Expr in =
-              j.is_signed ? model_.inside_signed(j.value, j.signed_ranges) : model_.inside(j.value, j.ranges);
-            any = any ? model_.or_(*any, in) : in;
+            members.push_back(j.is_signed ? model_.inside_signed(j.value, j.signed_ranges)
+                                          : model_.inside(j.value, j.ranges));
         }
-        return { any ? *any : model_.constant(1, 0), 1 };
+        return { members.empty() ? model_.constant(1, 0) : model_.any_of(members), 1 };
+    }
+
+    // Whether one member of a set holds, `group` being its comparisons with the value. A range around a random value
+    // whose bounds have its type is two comparisons, a lower and an upper bound, and is the solver's `in_range`.
+    // Every other member is the `and` of its comparisons, also a range with a bound of another type, to which slang
+    // adds a third. Where the value reads no random variable each comparison is one term, so that constants fold and
+    // state is computed in the call, at any width.
+    crv::Expr member(std::span<const Expression* const> group) {
+        using slang::ast::BinaryExpression;
+        using slang::ast::BinaryOperator;
+        const BinaryExpression* low  = group.size() == 2 ? group[0]->as_if<BinaryExpression>() : nullptr;
+        const BinaryExpression* high = group.size() == 2 ? group[1]->as_if<BinaryExpression>() : nullptr;
+        if (low != nullptr && high != nullptr && low->op == BinaryOperator::GreaterThanEqual &&
+            high->op == BinaryOperator::LessThanEqual && low->left().type->isIntegral() &&
+            high->left().type->isIntegral() && low->left().type->isSigned() == high->left().type->isSigned() &&
+            reads_random(low->left())) {
+            const Term value = term(low->left());
+            const Term from  = term(low->right());
+            const Term again = term(high->left());
+            const Term to    = term(high->right());
+            if (value.expr.number == again.expr.number && value.width == again.width) {
+                return model_.in_range(value.expr, from.expr, to.expr, low->left().type->isSigned());
+            }
+        }
+        std::optional<crv::Expr> all;
+        for (const Expression* c : group) {
+            const crv::Expr t = truth(term(*c)).expr;
+            all               = all ? model_.and_(*all, t) : t;
+        }
+        return *all;
     }
 
     // `member` if it is a tolerance range, `[A +/- B]` or `[A +%- B]`.
@@ -2094,9 +2118,7 @@ private:
             lo                                 = translate(bounds.lo, range);
             hi                                 = translate(bounds.hi, range);
         }
-        return type.isSigned()
-                 ? model_.and_(model_.less_equal_signed(lo.expr, x.expr), model_.less_equal_signed(x.expr, hi.expr))
-                 : model_.and_(model_.less_equal(lo.expr, x.expr), model_.less_equal(x.expr, hi.expr));
+        return model_.in_range(x.expr, lo.expr, hi.expr, type.isSigned());
     }
 
     // A range of the solver's `inside`: the values of one value expression in one type, given as bounds in that
