@@ -7190,7 +7190,8 @@ private:
     struct QueueDollarCtx {
         ir::Place                src;
         ir::Ref                  qty;
-        std::optional<ir::Index> count; // else the queue's size, read at the `$`
+        // Emits the queue's size into the builder that lowers the `$`; else it is read there.
+        std::function<ir::Index(hir::Builder&)> count;
         // In the range of a streaming target, the expression for the queue: an operand before the range
         // can have given it another size.
         const Expression* in_range = nullptr;
@@ -7230,7 +7231,7 @@ private:
     std::pair<ir::Index, ir::Index> cut_to_queue(ir::Index     first,
                                                  ir::Index     count,
                                                  ir::Index     unknown,
-                                                 ir::Place     queue,
+                                                 ir::Index     size,
                                                  hir::Builder& b,
                                                  ir::SourceLoc l);
 

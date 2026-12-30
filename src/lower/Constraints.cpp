@@ -478,7 +478,7 @@ public:
         // An input is a largest state expression without a connective: the connectives
         // are nodes of the model wherever they stand, since they decide which
         // evaluation errors a constraint hides (LRM 18.5.12).
-        if (!reads_random(e) && !holds_connective(e) && !holds_list(e)) {
+        if (is_input(e)) {
             const uint32_t width = e.type->getBitWidth();
             if (const slang::ConstantValue value = constant_of(e); value.isInteger()) {
                 if (value.integer().hasUnknown()) {
@@ -618,8 +618,9 @@ private:
         const slang::ast::ElementSelectExpression* found = nullptr;
         for (const Expression* at = &path; at != nullptr && bound(*at) == nullptr;) {
             if (const auto* select = at->as_if<slang::ast::ElementSelectExpression>()) {
-                if (select->value().type->isUnpackedArray() &&
-                    (index_reads_random(select->selector()) || holds_list(select->selector()))) {
+                const slang::ast::Type& of = select->value().type->getCanonicalType();
+                if (of.isUnpackedArray() && of.kind != slang::ast::SymbolKind::AssociativeArrayType &&
+                    !is_index_input(select->selector())) {
                     found = select;
                 }
                 at = &select->value();
@@ -702,40 +703,61 @@ private:
         const auto&         range = of.array->as<slang::ast::RangeSelectExpression>();
         const ir::SourceLoc l     = l_.loc(range);
         const ir::Ref       i64   = l_.make_int_type(64, false);
-        const auto          wide  = [&](ir::Index v) {
+        // An x or z bit in a bound is an error in a constraint (18.3). The bound keeps its
+        // width: one too wide to be an index must not be cut to one that is.
+        const auto known = [&](ir::Index v) {
             const ir::ValueType t = out_.type_of(v);
             if (t.four_state) {
                 require(out_, out_.unary(hir::Inst::Tag::IsUnknown, v, l), *of.array);
                 v = out_.to_two(v, l_.make_int_type(t.width, false), l);
             }
-            return out_.convert(v, i64, true, l);
+            return v;
         };
         ir::Index first{};
         ir::Index count{};
         if (of.array->type->getCanonicalType().kind == slang::ast::SymbolKind::QueueType) {
-            // A slice of a queue ends at its last element (LRM 7.10.1).
             const ir::Place place =
               of.random ? naming_.place(of.random->prop) : l_.lower_array_operand(of.base(), out_).value;
             const ir::Index size = of.random ? held_count(of.random->prop) : out_.container_size(place, l);
-            const Lowerer::QueueDollarCtx queue{ place, l_.lower_type(*of.base().type), size };
+            const Lowerer::QueueDollarCtx queue{ place, l_.lower_type(*of.base().type), [size](hir::Builder&) {
+                                                    return size;
+                                                } };
             const auto [left, right] = l_.lower_queue_bounds(range, queue, out_);
-            const ir::Index zero     = word(0, l);
-            const ir::Index lo       = wide(left);
-            const ir::Index hi       = wide(right);
-            const ir::Index last = out_.binary(hir::Inst::Tag::Sub, out_.convert(size, i64, false, l), word(1, l), l);
-            first                = out_.select(out_.binary(hir::Inst::Tag::SLt, lo, zero, l), zero, lo, l);
-            const ir::Index end  = out_.select(out_.binary(hir::Inst::Tag::SLt, last, hi, l), last, hi, l);
+            // Each bound has its own width.
+            ir::Index      lo    = known(left);
+            ir::Index      hi    = known(right);
+            const ir::Ref  wide  = l_.make_int_type(std::max(out_.type_of(lo).width, out_.type_of(hi).width), false);
+            lo                   = out_.convert(lo, wide, true, l);
+            hi                   = out_.convert(hi, wide, true, l);
+            const ir::Index one      = out_.constant(l_.module_.pool.put_int(wide, 1), l);
             const ir::Index n =
-              out_.binary(hir::Inst::Tag::Add, out_.binary(hir::Inst::Tag::Sub, end, first, l), word(1, l), l);
-            count = out_.select(out_.binary(hir::Inst::Tag::SLt, n, zero, l), zero, n, l);
+              out_.binary(hir::Inst::Tag::Add, out_.binary(hir::Inst::Tag::Sub, hi, lo, l), one, l);
+            const ir::Index none = out_.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 0), l);
+            const auto [start, held] = l_.cut_to_queue(lo, n, none, size, out_, l);
+            first                    = out_.convert(start, i64, false, l);
+            count                    = held;
         } else {
             const ir::Index left  = l_.lower_select_bound(range.left(), std::nullopt, out_, l);
             const ir::Index right = l_.lower_select_bound(range.right(), std::nullopt, out_, l);
             const auto [a, z]     = l_.select_ends(range, left, right, out_);
             // As written for `[a:b]`, the lowest and highest index for the indexed forms.
             const bool simple = range.getSelectionKind() == slang::ast::RangeSelectionKind::Simple;
-            first             = wide(simple || of.window->step > 0 ? a : z);
-            count             = word(of.array->type->getCanonicalType().getFixedRange().width(), l);
+            const auto of_array = of.array->type->getCanonicalType().getFixedRange();
+            count               = word(of_array.width(), l);
+            // A first index far outside the array is brought to one that is still outside it
+            // and that the walk can hold.
+            const slang::ConstantRange base  = of.base().type->getCanonicalType().getFixedRange();
+            const ir::Index            value = known(simple || of.window->step > 0 ? a : z);
+            const ir::Ref              wide  = l_.make_int_type(out_.type_of(value).width, false);
+            const auto                 bound = [&](int64_t v) {
+                return out_.convert(out_.constant(l_.module_.pool.put_int(i64, static_cast<uint64_t>(v)), l), wide, true, l);
+            };
+            const int64_t   span = of_array.width();
+            const ir::Index low  = bound(int64_t{ base.lower() } - span);
+            const ir::Index high = bound(int64_t{ base.upper() } + span);
+            ir::Index       kept = out_.select(out_.binary(hir::Inst::Tag::SLt, value, low, l), low, value, l);
+            kept                 = out_.select(out_.binary(hir::Inst::Tag::SLt, high, kept, l), high, kept, l);
+            first                = out_.convert(kept, i64, true, l);
         }
         out_.assign(of.window->first.lv(out_, l), first, l);
         out_.assign(of.window->count.lv(out_, l), count, l);
@@ -1109,18 +1131,20 @@ private:
         const ir::SourceLoc l     = l_.loc(select);
         // In the index of a queue, `$` is its last element (LRM 7.10.4).
         const Lowerer::Restore<std::optional<Lowerer::QueueDollarCtx>> dollar(l_.queue_dollar_);
-        if (array.type->getCanonicalType().kind == slang::ast::SymbolKind::QueueType && holds_dollar(index)) {
-            const ir::Ref                  i32    = l_.make_int_type(32, false);
-            const Term                     count  = new_variable(32);
-            const uint32_t                 number = variables_ - 1;
+        if (array.type->getCanonicalType().kind == slang::ast::SymbolKind::QueueType) {
             const std::optional<RandomRef> random = random_of(array);
-            give(l, { number }, [&] {
-                const ir::Index n = random ? held_count(random->prop)
-                                           : out_.container_size(l_.lower_lvalue(array, out_, Access::Read), l);
-                l_.give_value(out_, word(number, l), out_.convert(n, i32, false, l), l);
-            });
-            const ir::Place place = random ? naming_.place(random->prop) : l_.lower_lvalue(array, out_, Access::Read);
-            l_.queue_dollar_ = Lowerer::QueueDollarCtx{ place, l_.lower_type(*array.type), stand_in(count, i32, l) };
+            const ir::Place                place =
+              random ? naming_.place(random->prop) : l_.lower_lvalue(array, out_, Access::Read);
+            // Emitted where the `$` is lowered, which may be the code of an input.
+            l_.queue_dollar_ = Lowerer::QueueDollarCtx{ place,
+                                                        l_.lower_type(*array.type),
+                                                        [this, &array, place, random, l](hir::Builder& b) {
+                                                            if (const auto size = element_count(array, b)) {
+                                                                return *size;
+                                                            }
+                                                            return random ? naming_.current(random->prop)
+                                                                          : b.container_size(place, l);
+                                                        } };
         }
         const Term                  at        = term(index);
         const bool                  is_signed = index.type->isSigned();
@@ -1132,13 +1156,6 @@ private:
         const Term wide  = resize(at, 64, is_signed);
         const Term first = constant(64, static_cast<uint64_t>(static_cast<int64_t>(map.first)));
         return { map.step == 1 ? model_.subtract(wide.expr, first.expr) : model_.subtract(first.expr, wide.expr), 64 };
-    }
-
-    static bool holds_dollar(const Expression& e) {
-        bool found = false;
-        auto scan  = slang::ast::makeVisitor([&](auto&, const slang::ast::UnboundedLiteral&) { found = true; });
-        e.visit(scan);
-        return found;
     }
 
     // What has the random index of `select`: the solver chooses among what `body` gives for
@@ -1218,9 +1235,12 @@ private:
             return;
         }
         if (const auto* range = e.as_if<slang::ast::RangeSelectExpression>()) {
-            if (index_reads_random(range->left()) || index_reads_random(range->right()) || holds_list(range->left()) ||
-                holds_list(range->right())) {
-                refuse(E(412), *range, "a random bound of a slice in a constraint is not supported");
+            // The bounds are computed by the code of the call.
+            if (!is_index_input(range->left()) || !is_index_input(range->right())) {
+                refuse(E(412),
+                       *range,
+                       "a random bound of a slice in a constraint, or one with `?:`, a logical operator or a "
+                       "reduction, is not supported");
             }
             check(range->left());
             check(range->right());
@@ -2366,6 +2386,18 @@ private:
         return found;
     }
 
+    // Whether the code of a call may compute `e` as statements do: it reads no random
+    // variable, and holds neither a connective, which decides which errors are hidden
+    // (LRM 18.5.12), nor an operation over a whole array, which statements do otherwise.
+    bool is_input(const Expression& e) {
+        return !reads_random(e) && !holds_connective(e) && !holds_list(e);
+    }
+
+    // The same for the index of a select.
+    bool is_index_input(const Expression& e) {
+        return !index_reads_random(e) && !holds_connective(e) && !holds_list(e);
+    }
+
     Term truth(Term t) {
         if (t.width == 1) {
             return t;
@@ -2413,7 +2445,7 @@ private:
             const Term b      = term(c->right());
             return { model_.select(select.expr, a.expr, b.expr), width };
         }
-        if (!reads_random(e) && !holds_connective(e) && !holds_list(e)) {
+        if (is_input(e)) {
             return new_input(e, width);
         }
         return translate(l_.lower_expr(e, *scratch), e);
@@ -2775,8 +2807,9 @@ private:
             if (!ref.selects.empty() && shape.dynamic()) {
                 count = held_count(ref.prop);
                 if (shape.dims.front().array->kind == slang::ast::SymbolKind::QueueType) {
-                    l_.queue_dollar_ =
-                      Lowerer::QueueDollarCtx{ place, l_.lower_type(*shape.dims.front().array), count };
+                    l_.queue_dollar_ = Lowerer::QueueDollarCtx{ place,
+                                                                l_.lower_type(*shape.dims.front().array),
+                                                                [held = *count](hir::Builder&) { return held; } };
                 }
             }
             std::vector<ir::Index> indexes;
@@ -2945,7 +2978,7 @@ private:
         const ir::Ref ty = l_.lower_type(type);
         Term          lo{};
         Term          hi{};
-        if (!reads_random(a) && !reads_random(b) && !holds_connective(a) && !holds_connective(b)) {
+        if (is_input(a) && is_input(b)) {
             lo                  = new_variable(width);
             const uint32_t at   = variables_ - 1;
             hi                  = new_variable(width);
@@ -2963,8 +2996,8 @@ private:
                        range,
                        random ? "a tolerance range with a random operand needs an integral tolerance, and a relative "
                                 "one operands of at most 53 bits"
-                              : "a tolerance range with `?:` or a logical operator in A or B needs an integral "
-                                "tolerance, and a relative one operands of at most 53 bits");
+                              : "a tolerance range with `?:`, a logical operator or a reduction in A or B needs an "
+                                "integral tolerance, and a relative one operands of at most 53 bits");
             }
             const Lowerer::InsideBounds bounds = l_.inside_range_bounds(range, a, ty, type.isSigned(), *scratch);
             lo                                 = translate(bounds.lo, range);
