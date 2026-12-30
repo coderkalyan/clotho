@@ -1336,12 +1336,18 @@ struct rt_crv_model {
 // bit k of word `word` for block word*64+k, the flag set when the block is in force. A block
 // without a flag is in force. Each part is given its flags by the calls before its rt_crv_part.
 //
-// rt_crv_part: returns the number of the part. `iteration` counts the parts of the current run
-// of its `foreach`, or is RT_CRV_ROOT; `parent` is the number of the part whose `foreach` that
-// is, unused for a root part.
+// rt_crv_part: returns the number of the part, from 0 in the solve. `iteration` counts the parts
+// of the current run of its `foreach`, or is RT_CRV_ROOT; `parent` is the number of the part
+// whose `foreach` that is, unused for a root part.
 //
-// rt_crv_holds: whether `model`, one without random variables, is satisfied by the values given
-// since the last part, which it drops. It reports nothing.
+// rt_crv_member: the part described next is a member of list `list` of the model of part
+// `part`, as one element of an array that a constraint of that part reads as a whole.
+//
+// rt_crv_random: the variable is one that the solver chooses and nothing else names.
+// rt_crv_link: it is variable `other` of part `part`, an earlier one.
+//
+// rt_crv_held: whether part `part` and those after it, which have no random variables, are
+// satisfied; it drops them. It reports nothing.
 //
 // rt_crv_size: with `loop`, the length of a foreach over the array, which is 0 where the solve
 // has yet to choose the size: what the loop reads waits for it.
@@ -1368,8 +1374,11 @@ void     rt_crv_ref(uint32_t variable,
                     uint32_t active,
                     uint64_t value);
 uint64_t rt_crv_part(const struct rt_crv_model* model, uint64_t iteration, uint64_t parent);
+void     rt_crv_member(uint64_t part, uint32_t list);
+void     rt_crv_random(uint32_t variable);
+void     rt_crv_link(uint32_t variable, uint64_t part, uint32_t other);
+uint64_t rt_crv_held(uint64_t part);
 void     rt_crv_dep(uint32_t variable, uint32_t key, uint32_t kind);
-uint64_t rt_crv_holds(const struct rt_crv_model* model);
 uint64_t rt_crv_solve(uint64_t session, uint64_t* rng);
 uint64_t rt_crv_result(uint64_t session, uint64_t object, uint32_t key, uint64_t element, uint32_t size);
 uint64_t rt_crv_value(uint64_t found);

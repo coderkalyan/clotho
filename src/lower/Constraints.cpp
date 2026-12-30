@@ -197,7 +197,47 @@ public:
         // around it that a solve may resize.
         const Sizes::Kind*    kind = nullptr;
         std::vector<uint32_t> over;
+        // The variable of this model that is the value of each of guards, where the guard holds
+        // a list: described once here, and each iteration refers to it.
+        std::vector<std::optional<uint32_t>> shared;
     };
+
+    // The index of one dimension of an element: that of a select, or the one that a walk of
+    // an array holds.
+    struct Index {
+        const slang::ast::ElementSelectExpression* select = nullptr;
+        Lowerer::TempCell                          at{};
+    };
+    // A random variable of the object: a scalar property, or what `selects` select of an array,
+    // the outermost dimension's first, which can be an element or a sub-array of it.
+    struct RandomRef {
+        uint32_t                prop;
+        std::vector<Index>      selects{};
+        const slang::ast::Type* type = nullptr;
+    };
+    // The indexes that a slice of a random array names: `count` of them from `first`, up or down.
+    struct Window {
+        Lowerer::TempCell first;
+        Lowerer::TempCell count;
+        int               step = 1;
+    };
+    // An array, or an element of one: random variables of the object, or state at `place`,
+    // which is emitted anew wherever it is read.
+    struct Element {
+        std::optional<RandomRef>                random;
+        std::function<ir::Place(hir::Builder&)> place;
+        const slang::ast::Type*                 type = nullptr;
+        std::optional<Window>                   window;
+    };
+    // What stands for an element of the array that a member of a list walks: the select with a
+    // random index, or the iterator of a reduction over a random array.
+    using Bound = std::vector<std::pair<const void*, Element>>;
+
+    // Makes the part of `sheet` a member of list `list` of the part `owner` of the solve, and
+    // describes the members of its own lists.
+    using Member = std::function<void(ConstraintBuilder& sheet, ir::Index owner, uint32_t list)>;
+    // Emits the loops that describe the members of one list, its model's part being `owner`.
+    using Members = std::function<void(ir::Index owner, const Member& member)>;
 
     // What the code that says which random variable a variable of a model stands for needs.
     struct Naming {
@@ -213,6 +253,10 @@ public:
         // Emits the code that says that `variable`, or for RT_CRV_PART every block of the
         // part, has to do with the size of `prop` what `kind` says.
         std::function<void(uint32_t variable, uint32_t prop, ir::CrvDepKind kind)> dep;
+        // Emit the code that says that `variable` is one that the solver chooses and nothing
+        // else refers to, and that `variable` is variable `other` of the part `part`.
+        std::function<void(uint32_t variable)>                                 random;
+        std::function<void(uint32_t variable, ir::Index part, uint32_t other)> link;
     };
 
     ConstraintBuilder(Lowerer&                                     lowerer,
@@ -239,6 +283,8 @@ public:
     // The `foreach` constraints of the model, in source order, and their conditions, each
     // after those around it.
     std::vector<Loop>      loops;
+    // The members of the model's lists, described after its part.
+    std::vector<Members>   lists;
     std::vector<Condition> conditions;
     // The source constraint block of each block of the model. In a class that uses a size each
     // constraint has a block of its own, so that a solve can leave it out; else each source
@@ -255,8 +301,9 @@ public:
         }
     }
 
-    // The constraints of the body of `loop`, for a model of its own.
-    void body(const Loop& loop) {
+    // The constraints of the body of `loop`, for a model of its own, whose part comes after
+    // `owner`, the part with the loop.
+    void body(const Loop& loop, ir::Index owner) {
         enter(*loop.from);
         guards_ = loop.guards;
         source_ = loop.source;
@@ -266,8 +313,26 @@ public:
         for (const uint32_t prop : over_) {
             naming_.dep(kEveryBlock, prop, ir::CrvDepKind::Read);
         }
-        for (const Guard& guard : guards_) {
-            outer_.push_back(node(guard));
+        for (size_t k = 0; k < guards_.size(); ++k) {
+            if (!loop.shared[k]) {
+                outer_.push_back(node(guards_[k]));
+                shared_.push_back(std::nullopt);
+                continue;
+            }
+            // The guard's value is a variable of the part with the loop.
+            const Term     t      = new_variable(1);
+            const uint32_t number = variables_ - 1;
+            naming_.link(number, owner, *loop.shared[k]);
+            // What reads its value waits for what it reads, as if it held the guard.
+            if (kind_ != nullptr) {
+                for (const uint32_t prop : kind_->needs) {
+                    if (sizes_->set[prop]) {
+                        naming_.dep(number, prop, ir::CrvDepKind::Read);
+                    }
+                }
+            }
+            outer_.push_back(t.expr);
+            shared_.push_back(number);
         }
         top(loop.node->body);
     }
@@ -379,28 +444,36 @@ public:
     // elements the constraint reads is state: that array is sized first (18.5.7.1).
     bool reads_random(const Expression& e) {
         bool found = false;
-        const auto maybe = [&](const Expression& n) { return resolve(n).has_value(); };
-        auto       scan  = slang::ast::makeVisitor(
-          [&](auto&, const slang::ast::NamedValueExpression& n) { found |= maybe(n); },
-          [&](auto& v, const slang::ast::MemberAccessExpression& n) {
-              found |= maybe(n);
-              v.visitDefault(n);
-          },
-          [&](auto& v, const slang::ast::CallExpression& n) {
-              if (const std::optional<uint32_t> prop = size_use(n)) {
-                  found |= !in_state_ || !std::ranges::binary_search(kind_->needs, *prop);
-              } else if (!is_query_call(n) && !counted_array(n)) {
-                  const bool                   takes_state = constraint_call(n) == ConstraintCall::State;
-                  const Lowerer::Restore<bool> state(in_state_, in_state_ || takes_state);
-                  v.visitDefault(n);
-              }
-          },
-          [&](auto& v, const slang::ast::ElementSelectExpression& n) {
-              found |= maybe(n);
-              n.value().visit(v);
-              const Lowerer::Restore<bool> state(in_state_, true);
-              n.selector().visit(v);
-          });
+        const auto maybe = [&](const Expression& n) { return random_of(n).has_value(); };
+        auto       scan =
+          slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& n) { found |= maybe(n); },
+                                  [&](auto& v, const slang::ast::MemberAccessExpression& n) {
+                                      found |= maybe(n);
+                                      v.visitDefault(n);
+                                  },
+                                  [&](auto& v, const slang::ast::CallExpression& n) {
+                                      if (is_iterator_index(n)) {
+                                          return; // the walk's, not the element's
+                                      }
+                                      if (const std::optional<uint32_t> prop = size_use(n)) {
+                                          found |= !in_state_ || !std::ranges::binary_search(kind_->needs, *prop);
+                                      } else if (!is_query_call(n) && !counted_array(n)) {
+                                          const bool takes_state = constraint_call(n) == ConstraintCall::State;
+                                          const Lowerer::Restore<bool> state(in_state_, in_state_ || takes_state);
+                                          v.visitDefault(n);
+                                      }
+                                  },
+                                  [&](auto& v, const slang::ast::ElementSelectExpression& n) {
+                                      // What a member binds stands for the whole select, its index included.
+                                      if (bound(n) != nullptr) {
+                                          found |= maybe(n);
+                                          return;
+                                      }
+                                      found |= maybe(n);
+                                      n.value().visit(v);
+                                      const Lowerer::Restore<bool> state(in_state_, true);
+                                      n.selector().visit(v);
+                                  });
         e.visit(scan);
         return found;
     }
@@ -461,6 +534,11 @@ public:
         if (is_block_object(e, names_)) {
             return b.load(call_->self->lv(b, l_.loc(e)), l_.loc(e));
         }
+        if (const Element* const element = bound(e); element != nullptr && !element->random) {
+            const ir::Index value = b.load(element->place(b), l_.loc(e));
+            read(e, value, b);
+            return value;
+        }
         if (&b != scratch) {
             const auto* call = e.as_if<slang::ast::CallExpression>();
             const auto  read = call != nullptr ? Lowerer::element_count_of(*call) : std::nullopt;
@@ -473,16 +551,19 @@ public:
         if (!e.type->isIntegral()) {
             return std::nullopt;
         }
+        if (const std::optional<Term> list = list_term(e)) {
+            return stand_in(*list, l_.make_int_type(list->width, e.type->isFourState()), l_.loc(e));
+        }
         if (const std::optional<uint32_t> prop = size_use(e)) {
             return stand_in(size_of(*prop), l_.make_int_type(32, e.type->isFourState()), l_.loc(e));
         }
-        if (const std::optional<RandRef> ref = resolve(e)) {
+        if (const std::optional<RandomRef> ref = resolve(e)) {
             return scratch->load(array_stand_in(*ref, *e.type, l_.loc(e)), l_.loc(e));
         }
         // An input is a largest state expression without a connective: the connectives
         // are nodes of the model wherever they stand, since they decide which
         // evaluation errors a constraint hides (LRM 18.5.12).
-        if (!reads_random(e) && !holds_connective(e)) {
+        if (is_input(e)) {
             const uint32_t width = e.type->getBitWidth();
             if (const slang::ConstantValue value = constant_of(e); value.isInteger()) {
                 if (value.integer().hasUnknown()) {
@@ -547,16 +628,18 @@ public:
             property_name(vs.as<slang::ast::ClassPropertySymbol>(), names_).reach != NameReach::Own) {
             return std::nullopt;
         }
-        return array_stand_in(RandRef{ .prop = &vs.as<slang::ast::ClassPropertySymbol>(), .own = it->second },
-                              vs.getType(),
-                              to_source_loc(vs.location));
+        return array_stand_in(
+          RandomRef{ .prop = it->second, .type = &vs.getType() }, vs.getType(), to_source_loc(vs.location));
     }
 
     std::optional<ir::Place> lvalue(const Expression& e, hir::Builder& b) override {
+        if (const Element* const element = bound(e); element != nullptr && !element->random) {
+            return element->place(b);
+        }
         if (&b != scratch) {
             return std::nullopt;
         }
-        if (const std::optional<RandRef> ref = resolve(e)) {
+        if (const std::optional<RandomRef> ref = resolve(e)) {
             return array_stand_in(*ref, *e.type, l_.loc(e));
         }
         return std::nullopt;
@@ -565,21 +648,696 @@ public:
 private:
     // The selects of an element of an array, through each of its unpacked dimensions.
     using Selects = std::vector<const slang::ast::ElementSelectExpression*>;
-    // A rand property of the object as an expression reaches it, whichever way it is
-    // written: the property, or the element of an array property that `selects` selects,
-    // the outermost dimension's first.
-    struct RandRef {
-        const slang::ast::ClassPropertySymbol* prop;
-        uint32_t                               own = 0; // among vars_
-        Selects                                selects{};
-    };
     // What a local of the scratch builder stands for.
-    using StandIn = std::variant<Term, RandRef>;
+    using StandIn = std::variant<Term, RandomRef>;
     // One step of a select from a stand-in to what is read.
     struct Step {
         ir::Index      instruction;
         hir::Inst::Tag tag;
     };
+
+    // ---- Lists: a constraint over all elements of an array ----------------------------
+    //
+    // A reduction, `unique` or `inside` over an array, and a select with a random index
+    // have as many terms as the array has elements in the call. The model holds a list
+    // for each, and after its part a loop gives one member part per element, each of a
+    // small model of its own whose output is what the element gives (crv's lists). One
+    // path serves random and state arrays.
+
+    // The call of a reduction method on an unpacked array that `e` is (LRM 7.12.3).
+    static const slang::ast::CallExpression* reduction_of(const Expression& e) {
+        const auto* call = e.as_if<slang::ast::CallExpression>();
+        const bool  is   = call != nullptr && call->isSystemCall() && !call->arguments().empty() &&
+                           Lowerer::is_reduction_method(call->getSubroutineName()) &&
+                           call->arguments()[0]->type->isUnpackedArray();
+        return is ? call : nullptr;
+    }
+
+    // Whether `n` is `item.index` of a `with` clause (LRM 7.12.4).
+    static bool is_iterator_index(const slang::ast::CallExpression& n) {
+        if (!n.isSystemCall() || n.getSubroutineName() != "index" || n.arguments().empty()) {
+            return false;
+        }
+        const auto* named = n.arguments()[0]->as_if<slang::ast::NamedValueExpression>();
+        return named != nullptr && named->symbol.kind == slang::ast::SymbolKind::Iterator;
+    }
+
+    // Whether `e` holds an operation over a whole array. It is translated, never computed
+    // by the code of a call, whose statements differ (`||` in a `with` clause, and an
+    // empty reduction, which is 0 there).
+    static bool holds_list(const Expression& e) {
+        bool found = false;
+        auto scan  = slang::ast::makeVisitor(
+          [&](auto& v, const slang::ast::CallExpression& n) {
+              found |= reduction_of(n) != nullptr;
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::InsideExpression& n) {
+              for (const Expression* member : n.rangeList()) {
+                  found |= member->type->isUnpackedArray();
+              }
+              v.visitDefault(n);
+          });
+        e.visit(scan);
+        return found;
+    }
+
+    // The select with a random index along `path` that is closest to its base. A
+    // reduction is along the path of its array.
+    const slang::ast::ElementSelectExpression* random_select(const Expression& path) {
+        const slang::ast::ElementSelectExpression* found = nullptr;
+        for (const Expression* at = &path; at != nullptr && bound(*at) == nullptr;) {
+            if (const auto* select = at->as_if<slang::ast::ElementSelectExpression>()) {
+                const slang::ast::Type& of = select->value().type->getCanonicalType();
+                if (of.isUnpackedArray() && of.kind != slang::ast::SymbolKind::AssociativeArrayType &&
+                    !is_index_input(select->selector())) {
+                    found = select;
+                }
+                at = &select->value();
+            } else if (const auto* member = at->as_if<slang::ast::MemberAccessExpression>()) {
+                at = &member->value();
+            } else if (const auto* range = at->as_if<slang::ast::RangeSelectExpression>()) {
+                at = &range->value();
+            } else if (const auto* cast = at->as_if<slang::ast::ConversionExpression>()) {
+                at = &cast->operand();
+            } else if (const auto* call = reduction_of(*at)) {
+                at = call->arguments()[0];
+            } else {
+                at = nullptr;
+            }
+        }
+        return found;
+    }
+
+    // `e` as a list of the model, if it is a reduction or selects with a random index.
+    std::optional<Term> list_term(const Expression& e) {
+        const slang::ast::CallExpression* call = reduction_of(e);
+        if (call == nullptr && e.kind != ExpressionKind::ElementSelect && e.kind != ExpressionKind::RangeSelect &&
+            e.kind != ExpressionKind::MemberAccess) {
+            return std::nullopt;
+        }
+        const slang::ast::ElementSelectExpression* select = random_select(e);
+        if (select == nullptr && call == nullptr) {
+            return std::nullopt;
+        }
+        // Reached once for each kind of part (Sizes::Kind): one list serves.
+        const auto at = lists_of_.find({ &e, source_ });
+        if (at != lists_of_.end()) {
+            return at->second;
+        }
+        const uint32_t width = e.type->getBitWidth();
+        check_width(width, e);
+        const Term t = select != nullptr
+                         ? over_index(*select, width, [&e](ConstraintBuilder& member) { return member.term(e); })
+                         : reduction(*call);
+        lists_of_.emplace(std::pair{ &e, source_ }, t);
+        return t;
+    }
+
+    // What a list reads of `array`: its random variables, or else it is state.
+    struct Source {
+        const Expression*        array;
+        std::optional<RandomRef> random;
+        std::optional<Window>    window;
+
+        // The array the elements are selected from: that of a slice, else `array` itself.
+        const Expression& base() const {
+            const auto* range = window ? &array->as<slang::ast::RangeSelectExpression>() : nullptr;
+            return range != nullptr ? range->value() : *array;
+        }
+    };
+
+    Source source(const Expression& array) {
+        Source     found{ .array = &array };
+        const auto range = array.as_if<slang::ast::RangeSelectExpression>();
+        found.random     = random_of(range != nullptr ? range->value() : array);
+        if (range != nullptr) {
+            const ir::Ref i64 = l_.make_int_type(64, false);
+            found.window      = Window{ .first = l_.make_temp_cell(i64, "crv_slice_first"),
+                                        .count = l_.make_temp_cell(i64, "crv_slice_count") };
+            if (array.type->getCanonicalType().kind != slang::ast::SymbolKind::QueueType) {
+                const auto* of =
+                  range->value().type->getCanonicalType().as_if<slang::ast::FixedSizeUnpackedArrayType>();
+                if (of != nullptr && of->range.left > of->range.right) {
+                    found.window->step = -1;
+                }
+            }
+        }
+        return found;
+    }
+
+    // Emits the indexes that the slice of a random array names, into its window.
+    void slice_window(const Source& of) {
+        const auto&         range = of.array->as<slang::ast::RangeSelectExpression>();
+        const ir::SourceLoc l     = l_.loc(range);
+        const ir::Ref       i64   = l_.make_int_type(64, false);
+        // An x or z bit in a bound is an error in a constraint (18.3). The bound keeps its
+        // width: one too wide to be an index must not be cut to one that is.
+        const auto known = [&](ir::Index v) {
+            const ir::ValueType t = out_.type_of(v);
+            if (t.four_state) {
+                require(out_, out_.unary(hir::Inst::Tag::IsUnknown, v, l), *of.array);
+                v = out_.to_two(v, l_.make_int_type(t.width, false), l);
+            }
+            return v;
+        };
+        ir::Index first{};
+        ir::Index count{};
+        if (of.array->type->getCanonicalType().kind == slang::ast::SymbolKind::QueueType) {
+            const ir::Place place =
+              of.random ? naming_.place(of.random->prop) : l_.lower_array_operand(of.base(), out_).value;
+            const ir::Index size = of.random ? held_count(of.random->prop) : out_.container_size(place, l);
+            const Lowerer::QueueDollarCtx queue{ place, l_.lower_type(*of.base().type), [size](hir::Builder&) {
+                                                    return size;
+                                                } };
+            const auto [left, right] = l_.lower_queue_bounds(range, queue, out_);
+            // Each bound has its own width.
+            ir::Index     lo    = known(left);
+            ir::Index     hi    = known(right);
+            const ir::Ref wide  = l_.make_int_type(std::max(out_.type_of(lo).width, out_.type_of(hi).width), false);
+            lo                  = out_.convert(lo, wide, true, l);
+            hi                  = out_.convert(hi, wide, true, l);
+            const ir::Index one = out_.constant(l_.module_.pool.put_int(wide, 1), l);
+            const ir::Index n   = out_.binary(hir::Inst::Tag::Add, out_.binary(hir::Inst::Tag::Sub, hi, lo, l), one, l);
+            const ir::Index none     = out_.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 0), l);
+            const auto [start, held] = l_.cut_to_queue(lo, n, none, size, out_, l);
+            first                    = out_.convert(start, i64, false, l);
+            count                    = held;
+        } else {
+            const ir::Index left  = l_.lower_select_bound(range.left(), std::nullopt, out_, l);
+            const ir::Index right = l_.lower_select_bound(range.right(), std::nullopt, out_, l);
+            const auto [a, z]     = l_.select_ends(range, left, right, out_);
+            // As written for `[a:b]`, the lowest and highest index for the indexed forms.
+            const bool simple   = range.getSelectionKind() == slang::ast::RangeSelectionKind::Simple;
+            const auto of_array = of.array->type->getCanonicalType().getFixedRange();
+            count               = word(of_array.width(), l);
+            // A first index far outside the array is brought to one that is still outside it
+            // and that the walk can hold.
+            const slang::ConstantRange base  = of.base().type->getCanonicalType().getFixedRange();
+            const ir::Index            value = known(simple || of.window->step > 0 ? a : z);
+            const ir::Ref              wide  = l_.make_int_type(out_.type_of(value).width, false);
+            const auto                 bound = [&](int64_t v) {
+                return out_.convert(
+                  out_.constant(l_.module_.pool.put_int(i64, static_cast<uint64_t>(v)), l), wide, true, l);
+            };
+            const int64_t   span = of_array.width();
+            const ir::Index low  = bound(int64_t{ base.lower() } - span);
+            const ir::Index high = bound(int64_t{ base.upper() } + span);
+            ir::Index       kept = out_.select(out_.binary(hir::Inst::Tag::SLt, value, low, l), low, value, l);
+            kept                 = out_.select(out_.binary(hir::Inst::Tag::SLt, high, kept, l), high, kept, l);
+            first                = out_.convert(kept, i64, true, l);
+        }
+        out_.assign(of.window->first.lv(out_, l), first, l);
+        out_.assign(of.window->count.lv(out_, l), count, l);
+    }
+
+    // The number of elements that `prop` has in this solve.
+    ir::Index held_count(uint32_t prop) {
+        return sizes_ != nullptr ? naming_.extent(prop, false) : naming_.current(prop);
+    }
+
+    // The Boolean of a list that says that its array is there, and the fault of reaching it,
+    // without which no member is described.
+    struct Present {
+        crv::Expr                expr{};
+        std::optional<ir::Index> fault{};
+    };
+
+    Present present(const Source& of, const Expression* with) {
+        const std::optional<uint32_t> prop  = of.random ? std::optional(of.random->prop) : std::nullopt;
+        const bool                    sized = prop && resizable(*prop) && sizes_ != nullptr && sizes_->set[*prop];
+        // A random array of the object is always there. One whose size a solve may choose
+        // is a variable all the same: the walk of the sizes takes it as random until then.
+        if (of.random && !of.window && !sized) {
+            return { .expr = model_.constant(1, 1) };
+        }
+        const ir::SourceLoc l      = l_.loc(*of.array);
+        const Term          t      = new_variable(1);
+        const uint32_t      number = variables_ - 1;
+        if (sized) {
+            listed(*prop);
+            naming_.dep(number, *prop, ir::CrvDepKind::Read);
+            // The sizes that the members use wait for this one, also while there are none.
+            if (with != nullptr) {
+                auto scan = slang::ast::makeVisitor([&](auto& v, const slang::ast::CallExpression& n) {
+                    if (const std::optional<uint32_t> used = size_use(n)) {
+                        naming_.dep(number, *used, ir::CrvDepKind::May);
+                    }
+                    v.visitDefault(n);
+                });
+                with->visit(scan);
+            }
+        }
+        const ir::Index fault = reached(l, "crv_list_fault", [&] {
+            if (!of.random) {
+                read_place(l_.lower_array_operand(of.base(), out_).value, *of.base().type, l);
+            }
+            if (of.window) {
+                slice_window(of);
+            }
+            const ir::Index one = out_.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 1), l);
+            l_.give_value(out_, word(number, l), one, l);
+        });
+        return { .expr = t.expr, .fault = fault };
+    }
+
+    // Emits the loops of the members of a list where its array is there, `body` for each
+    // of the array's elements, in the order of positions from its left bound.
+    void emit_members(const Source& of, const Present& there, const std::function<void(const Element& array)>& body) {
+        const ir::SourceLoc l    = l_.loc(*of.array);
+        const auto          emit = [&] {
+            const Lowerer::Restore<ConstraintScope*> scope(l_.constraint_scope_, this);
+            Element array{ .random = of.random, .type = of.base().type.get(), .window = of.window };
+            if (array.random) {
+                array.random->type = array.type;
+            } else {
+                const ir::Place place = l_.lower_array_operand(of.base(), out_).value;
+                array.place           = [place](hir::Builder&) { return place; };
+            }
+            body(array);
+        };
+        // A list of a block that is off takes no members (18.9).
+        if (!there.fault) {
+            when_on(l, emit);
+            return;
+        }
+        out_.open_region();
+        emit();
+        const ir::ExtraSlice then = out_.close_region();
+        out_.open_region();
+        const ir::ExtraSlice other = out_.close_region();
+        out_.cond(out_.binary(hir::Inst::Tag::Eq, *there.fault, none_fault(l), l), then, other, l);
+    }
+
+    // Emits a loop over the positions of the array `of`, from 0, with `body` for the element
+    // at each and the cell of the position.
+    void walk(const Element&                                                                 of,
+              ir::SourceLoc                                                                  l,
+              const std::function<void(const Element& element, const Lowerer::TempCell& k)>& body) {
+        using T                         = hir::Inst::Tag;
+        const ir::Ref               i32 = l_.make_int_type(32, false);
+        const Lowerer::DeclIndexMap map = Lowerer::decl_index_map(*of.type);
+        const auto              integer = [&](uint64_t v) { return out_.constant(l_.module_.pool.put_int(i32, v), l); };
+        const Lowerer::TempCell k       = l_.make_temp_cell(i32, "crv_position");
+        const Lowerer::TempCell bound   = l_.make_temp_cell(i32, "crv_positions");
+        const Lowerer::TempCell at      = l_.make_temp_cell(i32, "crv_index");
+        ir::Index               count{};
+        if (of.window) {
+            count = out_.convert(out_.load(of.window->count.lv(out_, l), l), i32, false, l);
+        } else if (map.fixed) {
+            count = integer(map.fixed_count);
+        } else if (of.random) {
+            // Never the length of a loop, which asks for the walk of the sizes: that walk has
+            // to see every member of the root parts' lists. A list over an array whose size is
+            // yet to be chosen is in a constraint that the solve leaves out.
+            count = out_.convert(held_count(of.random->prop), i32, false, l);
+        } else {
+            count = out_.convert(out_.container_size(of.place(out_), l), i32, false, l);
+        }
+        out_.assign(bound.lv(out_, l), count, l);
+        out_.assign(k.lv(out_, l), integer(0), l);
+
+        out_.open_region();
+        const ir::Index more = out_.binary(T::SLt, out_.load(k.lv(out_, l), l), out_.load(bound.lv(out_, l), l), l);
+        const ir::ExtraSlice cond = out_.close_region();
+
+        out_.open_region();
+        const ir::Index position = out_.load(k.lv(out_, l), l);
+        ir::Index       index{};
+        if (of.window) {
+            const ir::Index first = out_.convert(out_.load(of.window->first.lv(out_, l), l), i32, true, l);
+            index                 = out_.binary(of.window->step > 0 ? T::Add : T::Sub, first, position, l);
+        } else {
+            index = l_.decl_index_at(map, position, i32, out_, l);
+        }
+        out_.assign(at.lv(out_, l), index, l);
+        const slang::ast::Type& type = *of.type->getArrayElementType();
+        Element                 element{ .type = &type };
+        if (of.random) {
+            element.random = of.random;
+            element.random->selects.push_back({ .at = at });
+            element.random->type = &type;
+        } else {
+            const ir::Ref array = l_.lower_type(*of.type);
+            element.place       = [this, place = of.place, at, array, l](hir::Builder& b) {
+                return b.elem_select(place(b), b.load(at.lv(b, l), l), array, l);
+            };
+        }
+        body(element, k);
+        const ir::ExtraSlice each = out_.close_region();
+
+        out_.open_region();
+        out_.assign(k.lv(out_, l), out_.binary(T::Add, out_.load(k.lv(out_, l), l), integer(1), l), l);
+        const ir::ExtraSlice step = out_.close_region();
+        out_.loop(cond, more, each, step, /*bottom_test*/ false, l);
+    }
+
+    // The same, over the singular elements, descending into the elements that are arrays
+    // (LRM 11.4.13, 18.5.4).
+    void walk_leaves(const Element& of, ir::SourceLoc l, const std::function<void(const Element& leaf)>& body) {
+        walk(of, l, [&](const Element& element, const Lowerer::TempCell&) {
+            if (element.type->isUnpackedArray()) {
+                walk_leaves(element, l, body);
+            } else {
+                body(element);
+            }
+        });
+    }
+
+    // Where in the source a list stands, which the sheets of its members take over. A list
+    // keeps it: the loops of the members are emitted after the whole model is translated.
+    struct Context {
+        const ConstraintSource*  from   = nullptr;
+        size_t                   source = 0;
+        const Sizes::Kind*       kind   = nullptr;
+        std::vector<uint32_t>    over;
+        Bound                    bound;
+        std::optional<ir::Index> on;
+    };
+
+    Context context() const {
+        return { symbol_, source_, kind_, over_, bound_, on_ };
+    }
+
+    // Emits the model of one member of list `list`, whose part follows that of `owner`.
+    void one_member(const Context&                                 at,
+                    ir::Index                                      owner,
+                    const Member&                                  member,
+                    uint32_t                                       list,
+                    const std::function<void(ConstraintBuilder&)>& translate) {
+        ConstraintBuilder                        sheet(l_, vars_, out_, naming_, sizes_, call_);
+        const Lowerer::Restore<ConstraintScope*> scope(l_.constraint_scope_, &sheet);
+        sheet.enter(*at.from);
+        sheet.source_ = at.source;
+        sheet.kind_   = at.kind;
+        sheet.over_   = at.over;
+        sheet.bound_  = at.bound;
+        sheet.on_     = at.on;
+        translate(sheet);
+        member(sheet, owner, list);
+    }
+
+    // The value of the singular element `of` of `array`.
+    Term element_term(const Element& of, const Expression& array) {
+        if (of.random) {
+            return variable(*of.random, array);
+        }
+        if (!of.type->isIntegral()) {
+            refuse(E(413), array, "a constraint over a value that is not integral is not supported");
+        }
+        const uint32_t width = of.type->getBitWidth();
+        check_width(width, array);
+        const Term          t      = new_variable(width);
+        const uint32_t      number = variables_ - 1;
+        const ir::SourceLoc l      = l_.loc(array);
+        give(l, { number }, [&] { l_.give_value(out_, word(number, l), out_.load(of.place(out_), l), l); });
+        return t;
+    }
+
+    // A reduction (LRM 7.12.3, 18.5.7.2): the operator over the value of the `with` clause,
+    // or the element, for each element.
+    Term reduction(const slang::ast::CallExpression& call) {
+        const Expression& array = *call.arguments()[0];
+        const auto [with, iterator] =
+          std::get<slang::ast::CallExpression::SystemCallInfo>(call.subroutine).getIteratorInfo();
+        const std::string_view name      = call.getSubroutineName();
+        const auto             operation = name == "sum"       ? CRV_LIST_OPERATION_SUM
+                                           : name == "product" ? CRV_LIST_OPERATION_PRODUCT
+                                           : name == "and"     ? CRV_LIST_OPERATION_AND
+                                           : name == "or"      ? CRV_LIST_OPERATION_OR
+                                                               : CRV_LIST_OPERATION_XOR;
+        if (!call.type->isIntegral()) {
+            refuse(E(413), call, "a constraint over a value that is not integral is not supported");
+        }
+        const uint32_t width = call.type->getBitWidth();
+        check_width(width, call);
+        const bool      is_signed = call.type->isSigned();
+        const Source    of        = source(array);
+        const Present   there     = present(of, with);
+        const crv::List list      = model_.list(operation, width, there.expr, {});
+        lists.emplace_back(
+          [this, from = context(), of, there, width, is_signed, with, iterator, &array, number = list.index](
+            ir::Index owner, const Member& member) {
+              const ir::SourceLoc l = l_.loc(array);
+              if (iterator != nullptr) {
+                  l_.declare_storage(iterator->as<slang::ast::VariableSymbol>(), /*force_frame*/ true);
+              }
+              emit_members(of, there, [&](const Element& walked) {
+                  walk(walked, l, [&](const Element& element, const Lowerer::TempCell& k) {
+                      if (iterator != nullptr && !element.random) {
+                          const ir::Place item = l_.value_lvalue(*iterator, out_, l);
+                          l_.emit_agg_copy(item, element.place(out_), l_.lower_type(*element.type), out_, l);
+                      }
+                      l_.iter_stack_.push_back({ .var = iterator, .index = k, .map = Lowerer::decl_index_map(array) });
+                      one_member(from, owner, member, number, [&](ConstraintBuilder& sheet) {
+                          if (iterator != nullptr && element.random) {
+                              sheet.bound_.emplace_back(iterator, element);
+                          }
+                          const Term v = with != nullptr ? sheet.term(*with) : sheet.element_term(element, array);
+                          sheet.model_.output(sheet.resize(v, width, is_signed).expr);
+                      });
+                      l_.iter_stack_.pop_back();
+                  });
+              });
+          });
+        return { list.expr, width };
+    }
+
+    // Whether `value` is an element of the array `member` of a set (LRM 11.4.13), `compared`
+    // being their comparison, which gives the types of both.
+    Term contains(const slang::ast::BinaryExpression& compared, const Expression& member) {
+        if (const slang::ast::ElementSelectExpression* select = random_select(member)) {
+            return over_index(*select, 1, [&](ConstraintBuilder& sheet) { return sheet.contains(compared, member); });
+        }
+        const slang::ast::Type& type      = *compared.right().type;
+        const uint32_t          width     = type.getBitWidth();
+        const bool              is_signed = type.isSigned();
+        check_width(width, member);
+        const Term      value     = term(compared.left());
+        const Source    of        = source(member);
+        const Present   there     = present(of, nullptr);
+        const crv::Expr operand[] = { value.expr };
+        const crv::List list      = model_.list(CRV_LIST_OPERATION_CONTAINS, 1, there.expr, operand);
+        lists.emplace_back([this, from = context(), of, there, width, is_signed, &member, number = list.index](
+                             ir::Index owner, const Member& part) {
+            const ir::SourceLoc l = l_.loc(member);
+            emit_members(of, there, [&](const Element& walked) {
+                walk_leaves(walked, l, [&](const Element& leaf) {
+                    one_member(from, owner, part, number, [&](ConstraintBuilder& sheet) {
+                        const Term v = sheet.element_term(leaf, member);
+                        sheet.model_.output(sheet.resize(v, width, is_signed).expr);
+                    });
+                });
+            });
+        });
+        return { list.expr, 1 };
+    }
+
+    // `unique` over its group (LRM 18.5.4): the variables listed and the leaf elements of the
+    // arrays and slices.
+    crv::Expr unique_group(const slang::ast::UniquenessConstraint& c) {
+        for (const Expression* item : c.items) {
+            if (selects_by_random_index(*item)) {
+                refuse(E(412), *item, "a random index in a unique constraint is not supported");
+            }
+        }
+        std::vector<crv::Expr>         scalars;
+        std::vector<crv::Expr>         covered; // evaluated, but in the group through their array
+        std::vector<Source>            arrays;
+        std::vector<Present>           there;
+        std::vector<const Expression*> states;
+        for (const Expression* item : c.items) {
+            if (!reads_random(*item)) {
+                // A state operand written the same way twice counts once (docs/lrm/990.md).
+                if (std::ranges::any_of(states, [&](const Expression* s) { return s->isEquivalentTo(*item); })) {
+                    continue;
+                }
+                states.push_back(item);
+                // An element of a state array that the list has as a whole is one member with
+                // it (docs/lrm/990.md). It is still read, for the errors of its index.
+                if (!item->type->isUnpackedArray() && element_of_item(*item, c)) {
+                    const Term t = term(*item);
+                    covered.push_back(model_.equal(t.expr, t.expr));
+                    continue;
+                }
+            }
+            if (item->type->isUnpackedArray()) {
+                check_array(*item);
+                arrays.push_back(source(*item));
+                there.push_back(present(arrays.back(), nullptr));
+            } else {
+                check(*item);
+                scalars.push_back(term(*item).expr);
+            }
+        }
+        // Which of the members are one variable is the solver's to say, and a group of fewer
+        // than two has no effect (docs/lrm/990.md, 991.md).
+        crv::Expr all{};
+        if (arrays.empty()) {
+            all = model_.unique(scalars);
+        } else {
+            all = there.front().expr;
+            for (size_t k = 1; k < there.size(); ++k) {
+                all = model_.and_(all, there[k].expr);
+            }
+        }
+        const std::optional<crv::List> list =
+          arrays.empty() ? std::nullopt : std::optional(model_.list(CRV_LIST_OPERATION_UNIQUE, 1, all, scalars));
+        for (size_t k = 0; k < arrays.size(); ++k) {
+            lists.emplace_back([this, from = context(), of = arrays[k], at = there[k], number = list->index](
+                                 ir::Index owner, const Member& member) {
+                const ir::SourceLoc l = l_.loc(*of.array);
+                emit_members(of, at, [&](const Element& walked) {
+                    walk_leaves(walked, l, [&](const Element& leaf) {
+                        one_member(from, owner, member, number, [&](ConstraintBuilder& sheet) {
+                            sheet.model_.output(sheet.element_term(leaf, *of.array).expr);
+                        });
+                    });
+                });
+            });
+        }
+        crv::Expr holds = list ? list->expr : all;
+        for (const crv::Expr& read : covered) {
+            holds = model_.and_(holds, read);
+        }
+        return holds;
+    }
+
+    // Whether `e` selects an element of an array by a random index.
+    bool selects_by_random_index(const Expression& e) {
+        bool found = false;
+        auto scan  = slang::ast::makeVisitor([&](auto& v, const slang::ast::ElementSelectExpression& n) {
+            found |= n.value().type->isUnpackedArray() && index_reads_random(n.selector());
+            v.visitDefault(n);
+        });
+        e.visit(scan);
+        return found;
+    }
+
+    // Whether `e` selects an element of an array that is itself an item of `c`.
+    static bool element_of_item(const Expression& e, const slang::ast::UniquenessConstraint& c) {
+        for (const Expression* at = &e; const auto* select = at->as_if<slang::ast::ElementSelectExpression>();) {
+            at = &select->value();
+            if (std::ranges::any_of(c.items, [&](const Expression* item) { return item->isEquivalentTo(*at); })) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The position in the array of `select`, from 0 at its left bound, that its index names,
+    // as a walk of the array counts them. A position past the elements is none.
+    Term position_of(const slang::ast::ElementSelectExpression& select) {
+        const Expression&   array = select.value();
+        const Expression&   index = select.selector();
+        const ir::SourceLoc l     = l_.loc(select);
+        // In the index of a queue, `$` is its last element (LRM 7.10.4).
+        const Lowerer::Restore<std::optional<Lowerer::QueueDollarCtx>> dollar(l_.queue_dollar_);
+        if (array.type->getCanonicalType().kind == slang::ast::SymbolKind::QueueType) {
+            const std::optional<RandomRef> random = random_of(array);
+            const ir::Place place = random ? naming_.place(random->prop) : l_.lower_lvalue(array, out_, Access::Read);
+            // Emitted where the `$` is lowered, which may be the code of an input.
+            l_.queue_dollar_ =
+              Lowerer::QueueDollarCtx{ place,
+                                       l_.lower_type(*array.type),
+                                       [this, &array, place, random, l](hir::Builder& b) {
+                                           if (const auto size = element_count(array, b)) {
+                                               return *size;
+                                           }
+                                           return random ? naming_.current(random->prop) : b.container_size(place, l);
+                                       } };
+        }
+        const Term                  at        = term(index);
+        const bool                  is_signed = index.type->isSigned();
+        const Lowerer::DeclIndexMap map       = Lowerer::decl_index_map(*array.type);
+        if (!is_signed && map.first == 0 && map.step == 1) {
+            return at;
+        }
+        // As wide as any index, so that one below the range reads as one far above it.
+        const Term wide  = resize(at, 64, is_signed);
+        const Term first = constant(64, static_cast<uint64_t>(static_cast<int64_t>(map.first)));
+        return { map.step == 1 ? model_.subtract(wide.expr, first.expr) : model_.subtract(first.expr, wide.expr), 64 };
+    }
+
+    // What has the random index of `select`: the solver chooses among what `body` gives for
+    // each element of the array in its place (18.5.7.1).
+    Term over_index(const slang::ast::ElementSelectExpression&     select,
+                    uint32_t                                       width,
+                    const std::function<Term(ConstraintBuilder&)>& body) {
+        const Expression& array     = select.value();
+        const Term        at        = position_of(select);
+        const Source      of        = source(array);
+        const Present     there     = present(of, nullptr);
+        const crv::Expr   operand[] = { at.expr };
+        const crv::List   list      = model_.list(CRV_LIST_OPERATION_ELEMENT, width, there.expr, operand);
+        lists.emplace_back([this, from = context(), of, there, width, body, &select, number = list.index](
+                             ir::Index owner, const Member& member) {
+            const ir::SourceLoc l = l_.loc(select);
+            emit_members(of, there, [&](const Element& walked) {
+                walk(walked, l, [&](const Element& element, const Lowerer::TempCell&) {
+                    one_member(from, owner, member, number, [&](ConstraintBuilder& sheet) {
+                        sheet.bound_.emplace_back(static_cast<const Expression*>(&select), element);
+                        // Where the element has no value, the member has an error, and the solver
+                        // selects no such member (docs/lrm/1005.md).
+                        const Term v = body(sheet);
+                        sheet.model_.output(sheet.resize(v, width, false).expr);
+                    });
+                });
+            });
+        });
+        return { list.expr, width };
+    }
+
+    // The array or slice `e` of a reduction, `inside` or `unique`.
+    void check_array(const Expression& e) {
+        if (e.type->getCanonicalType().kind == slang::ast::SymbolKind::AssociativeArrayType) {
+            refuse(E(412), e, "a constraint over an associative array is not supported");
+        }
+        if (bound(e) != nullptr) {
+            return;
+        }
+        if (const auto* range = e.as_if<slang::ast::RangeSelectExpression>()) {
+            // The bounds are computed by the code of the call.
+            if (!is_index_input(range->left()) || !is_index_input(range->right())) {
+                refuse(E(412),
+                       *range,
+                       "a random bound of a slice in a constraint, or one with `?:`, a logical operator or a "
+                       "reduction, is not supported");
+            }
+            check(range->left());
+            check(range->right());
+            check_array(range->value());
+            return;
+        }
+        if (const auto* select = e.as_if<slang::ast::ElementSelectExpression>()) {
+            check(select->selector());
+            check_array(select->value());
+            return;
+        }
+        if (const std::optional<uint32_t> prop = property_of(e)) {
+            check_random_property(*prop, e);
+            return;
+        }
+        check(e);
+    }
+
+    // The variable of this model that is the value of guard `k` of guards_, where the guards
+    // before it hold, described by a constraint of its own.
+    uint32_t shared_guard(size_t k) {
+        if (k < shared_.size() && shared_[k]) {
+            return *shared_[k];
+        }
+        const Term     t      = new_variable(1);
+        const uint32_t number = variables_ - 1;
+        naming_.random(number);
+        crv::Expr value = node(guards_[k]);
+        for (size_t j = k; j-- > 0;) {
+            value = model_.select(node(guards_[j]), value, model_.constant(1, 0));
+        }
+        (void)model_.constraint(blocks_[unit()], model_.equal(t.expr, value));
+        constraints_.push_back({ to_source_span(guards_[k].predicate->sourceRange), symbol_->name });
+        return number;
+    }
 
     [[noreturn]] void refuse(Code code, const Expression& e, std::string why) {
         l_.cur_range_ = e.sourceRange;
@@ -756,6 +1514,11 @@ private:
               }
               v.visitDefault(n);
           },
+          [&](auto&, const slang::ast::NamedValueExpression& n) { whole_array(n, around); },
+          [&](auto& v, const slang::ast::MemberAccessExpression& n) {
+              whole_array(n, around);
+              v.visitDefault(n);
+          },
           [&](auto& v, const slang::ast::CallExpression& n) {
               if (const std::optional<uint32_t> prop = counted_array(n)) {
                   if (n.getSubroutineName() == "size") {
@@ -769,6 +1532,13 @@ private:
               }
           });
         e.visit(scan);
+    }
+
+    // A constraint that reads an array as a whole reads each of its elements.
+    void whole_array(const Expression& e, Around& around) {
+        if (const std::optional<uint32_t> prop = property_of(e); prop && resizable(*prop) && !vars_[*prop].shared) {
+            around.needs.push_back(*prop);
+        }
     }
 
     void analyze_items(const slang::ast::Constraint& c, const Around& around, Sizes& found) {
@@ -881,9 +1651,8 @@ private:
 
     // Reads as much of `array` as shows that it is there: the size of a container, or else one
     // element, since a fixed array has its size from its type.
-    void read_array(const Expression& array, ir::SourceLoc l) {
-        ir::Place               place = l_.lower_lvalue(array, out_, Access::Read);
-        const slang::ast::Type* type  = &array.type->getCanonicalType();
+    void read_place(ir::Place place, const slang::ast::Type& array, ir::SourceLoc l) {
+        const slang::ast::Type* type  = &array.getCanonicalType();
         ir::Ref                 ref   = l_.lower_type(*type);
         while (type->kind == slang::ast::SymbolKind::FixedSizeUnpackedArrayType) {
             const auto index = static_cast<uint32_t>(type->getFixedRange().left);
@@ -918,24 +1687,27 @@ private:
                 naming_.dep(number, prop, ir::CrvDepKind::May);
             }
         }
-        const auto read = [&] {
-            return attempt(l, [&] {
-                read_array(array, l);
-                const ir::Index one = out_.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 1), l);
-                l_.give_value(out_, word(number, l), one, l);
-            });
-        };
+        loop.fault = reached(l, "foreach_fault", [&] {
+            read_place(l_.lower_lvalue(array, out_, Access::Read), *array.type, l);
+            const ir::Index one = out_.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 1), l);
+            l_.give_value(out_, word(number, l), one, l);
+        });
+        return t.expr;
+    }
+
+    // Emits `code`, which reaches an array, as an attempt where the block is in force, and
+    // returns its fault, which is none where the block is off.
+    template<typename Code>
+    ir::Index reached(ir::SourceLoc l, const char* cell, Code&& code) {
         if (!on_) {
-            loop.fault = read();
-            return t.expr;
+            return attempt(l, code);
         }
         // Where the block is off, the array is not read and the fault is none.
         const ir::Ref           i32   = l_.make_int_type(32, false);
-        const Lowerer::TempCell fault = l_.make_temp_cell(i32, "foreach_fault");
+        const Lowerer::TempCell fault = l_.make_temp_cell(i32, cell);
         out_.assign(fault.lv(out_, l), none_fault(l), l);
-        when_on(l, [&] { out_.assign(fault.lv(out_, l), read(), l); });
-        loop.fault = out_.load(fault.lv(out_, l), l);
-        return t.expr;
+        when_on(l, [&] { out_.assign(fault.lv(out_, l), attempt(l, code), l); });
+        return out_.load(fault.lv(out_, l), l);
     }
 
     // The fault value of an attempt that did not fail.
@@ -1048,56 +1820,90 @@ private:
 
     // The property of the object of the block that `e` names as a whole, if it names one:
     // property_name decides whose a name is.
-    std::optional<RandRef> named_property(const Expression& e) const {
+    std::optional<const slang::ast::ClassPropertySymbol*> named_property(const Expression& e) const {
         const std::optional<PropertyName> name = property_name(e, names_);
         if (!name || name->reach != NameReach::Own) {
             return std::nullopt;
         }
-        return RandRef{ .prop = name->prop };
+        return name->prop;
+    }
+
+    // What stands for `key`, an expression or an iterator of a reduction, if a list's member
+    // binds it.
+    const Element* bound_to(const void* key) const {
+        for (const auto& [other, element] : bound_) {
+            if (other == key) {
+                return &element;
+            }
+        }
+        return nullptr;
+    }
+
+    const Element* bound(const Expression& e) const {
+        if (const auto* named = e.as_if<slang::ast::NamedValueExpression>()) {
+            if (const Element* const element = bound_to(&named->symbol)) {
+                return element;
+            }
+        }
+        return bound_to(&e);
+    }
+
+    // The random variables of the object that `e` names, if it names them: a property, or an
+    // element or sub-array of one.
+    std::optional<RandomRef> random_of(const Expression& e) {
+        if (const Element* const element = bound(e)) {
+            return element->random;
+        }
+        if (const std::optional<const slang::ast::ClassPropertySymbol*> named = named_property(e)) {
+            const auto it = prop_index_.find(*named);
+            if (it == prop_index_.end()) {
+                return std::nullopt;
+            }
+            return RandomRef{ .prop = it->second, .type = &(*named)->getType() };
+        }
+        const auto* select = e.as_if<slang::ast::ElementSelectExpression>();
+        if (select == nullptr || !select->value().type->isUnpackedArray()) {
+            return std::nullopt;
+        }
+        std::optional<RandomRef> ref = random_of(select->value());
+        if (ref) {
+            ref->selects.push_back({ .select = select });
+            ref->type = e.type;
+        }
+        return ref;
     }
 
     // The random variable of the object, or element of one, that `e` reaches, if it reaches
-    // one.
-    std::optional<RandRef> resolve(const Expression& e) {
-        Selects           selects;
-        const Expression* at = &e;
-        while (const auto* select = at->as_if<slang::ast::ElementSelectExpression>()) {
-            if (!select->value().type->isUnpackedArray()) {
-                break;
-            }
-            selects.push_back(select);
-            at = &select->value();
-        }
-        std::ranges::reverse(selects);
-        std::optional<RandRef> ref = named_property(*at);
-        if (!ref) {
+    // one. A part of an array that is an array itself is no variable.
+    std::optional<RandomRef> resolve(const Expression& e) {
+        std::optional<RandomRef> ref = random_of(e);
+        if (ref && !ref->selects.empty() && e.type->isUnpackedArray()) {
             return std::nullopt;
         }
-        const auto it = prop_index_.find(ref->prop);
-        // A part of an array that is an array itself is no variable: the array is refused.
-        if (it == prop_index_.end() || (!selects.empty() && e.type->isUnpackedArray())) {
-            return std::nullopt;
-        }
-        ref->own     = it->second;
-        ref->selects = std::move(selects);
         return ref;
     }
 
     // The random variable of the object that `e` names as a whole.
     std::optional<uint32_t> property_of(const Expression& e) {
-        const std::optional<RandRef> ref = resolve(e);
-        return ref && ref->selects.empty() ? std::optional(ref->own) : std::nullopt;
+        const std::optional<RandomRef> ref = resolve(e);
+        return ref && ref->selects.empty() ? std::optional(ref->prop) : std::nullopt;
     }
 
     // The random array of the object that `e` selects an element of, through every unpacked
     // dimension, by a name of its own. `selects` is given the selects.
     std::optional<uint32_t> element_of(const Expression& e, Selects& selects) {
-        std::optional<RandRef> ref = resolve(e);
+        const std::optional<RandomRef> ref = resolve(e);
         if (!ref || ref->selects.empty()) {
             return std::nullopt;
         }
-        selects = std::move(ref->selects);
-        return ref->own;
+        for (const Index& index : ref->selects) {
+            // An element that a walk holds is selected by no expression.
+            if (index.select == nullptr) {
+                return std::nullopt;
+            }
+            selects.push_back(index.select);
+        }
+        return ref->prop;
     }
 
     static const slang::ast::Type& leaf_of(const slang::ast::ClassPropertySymbol& prop) {
@@ -1127,7 +1933,8 @@ private:
         // Folding an expression with a constant error would hide the error: such an expression is left to
         // the call, where each node that has the error fails the input. So is an `inside`, which slang folds
         // with the type of its whole set (see holds_inside).
-        return selects || holds_constant_error(e) || holds_inside(e) ? slang::ConstantValue() : fold(e);
+        return selects || holds_constant_error(e) || holds_inside(e) || holds_list(e) ? slang::ConstantValue()
+                                                                                      : fold(e);
     }
 
     // Whether `e` holds an `inside`. slang gives the set one type for all its operands, so its fold is not the
@@ -1325,10 +2132,10 @@ private:
 
     // The rand dynamic array or queue of the object, of whatever elements, that `e` names.
     const slang::ast::ClassPropertySymbol* resizable_of(const Expression& e) {
-        const std::optional<RandRef> ref = named_property(e);
-        return ref && ref->prop->randMode != slang::ast::RandMode::None &&
-                   Lowerer::rand_shape(ref->prop->getType()).dynamic()
-                 ? ref->prop
+        const std::optional<const slang::ast::ClassPropertySymbol*> named = named_property(e);
+        return named && (*named)->randMode != slang::ast::RandMode::None &&
+                   Lowerer::rand_shape((*named)->getType()).dynamic()
+                 ? *named
                  : nullptr;
     }
 
@@ -1462,10 +2269,17 @@ private:
               }
               for (const slang::ast::SetMember& member : n.members()) {
                   if (member.kind == slang::ast::SetMember::Kind::NotNumeric) {
-                      refuse(E(405), n, "inside over an array, queue or string is not supported in a constraint");
+                      refuse(E(405), n, "inside over an array of strings or a string is not supported in a constraint");
                   }
               }
-              v.visitDefault(n);
+              n.left().visit(v);
+              for (const Expression* member : n.rangeList()) {
+                  if (member->type->isUnpackedArray()) {
+                      check_array(*member);
+                  } else {
+                      member->visit(v);
+                  }
+              }
           },
           [&](auto&, const slang::ast::DistExpression& n) { refuse(E(405), n, "dist constraints are not supported"); },
           [&](auto& v, const slang::ast::ElementSelectExpression& n) {
@@ -1476,8 +2290,15 @@ private:
                   selects = { &n };
               }
               for (const slang::ast::ElementSelectExpression* select : selects) {
-                  if (index_reads_random(select->selector())) {
-                      refuse(E(412), *select, "a random index in a constraint is not supported");
+                  // A random index of an array chooses among its elements (over_index).
+                  const slang::ast::Type& of = select->value().type->getCanonicalType();
+                  if (of.kind == slang::ast::SymbolKind::AssociativeArrayType
+                        ? index_reads_random(select->selector())
+                        : !of.isUnpackedArray() && index_reads_random(select->selector())) {
+                      refuse(E(412),
+                             *select,
+                             "a random index of a packed value or an associative array in a "
+                             "constraint is not supported");
                   }
                   // The index of a random element is lowered as that of a statement (see name), where
                   // an `inside` has one type for its whole set (holds_inside): it would name another
@@ -1518,6 +2339,17 @@ private:
               v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::CallExpression& n) {
+              if (reduction_of(n) != nullptr) {
+                  check_array(*n.arguments()[0]);
+                  const auto info = std::get<slang::ast::CallExpression::SystemCallInfo>(n.subroutine);
+                  if (const Expression* with = info.getIteratorInfo().first) {
+                      with->visit(v);
+                  }
+                  return;
+              }
+              if (is_iterator_index(n)) {
+                  return;
+              }
               // The number of elements of a rand array of another object may be chosen in
               // the same call, which every handle may reach (LRM 18.5.8): by the size method or
               // a query.
@@ -1652,6 +2484,18 @@ private:
         return found;
     }
 
+    // Whether the code of a call may compute `e` as statements do: it reads no random
+    // variable, and holds neither a connective, which decides which errors are hidden
+    // (LRM 18.5.12), nor an operation over a whole array, which statements do otherwise.
+    bool is_input(const Expression& e) {
+        return !reads_random(e) && !holds_connective(e) && !holds_list(e);
+    }
+
+    // The same for the index of a select.
+    bool is_index_input(const Expression& e) {
+        return !index_reads_random(e) && !holds_connective(e) && !holds_list(e);
+    }
+
     Term truth(Term t) {
         if (t.width == 1) {
             return t;
@@ -1699,7 +2543,7 @@ private:
             const Term b      = term(c->right());
             return { model_.select(select.expr, a.expr, b.expr), width };
         }
-        if (!reads_random(e) && !holds_connective(e)) {
+        if (is_input(e)) {
             return new_input(e, width);
         }
         return translate(l_.lower_expr(e, *scratch), e);
@@ -1978,7 +2822,8 @@ private:
         }
         // A copy: translating an index makes further stand-ins.
         const StandIn what = standins_[local - kStandIn];
-        Term value = std::holds_alternative<Term>(what) ? std::get<Term>(what) : variable(std::get<RandRef>(what), at);
+        Term          value =
+          std::holds_alternative<Term>(what) ? std::get<Term>(what) : variable(std::get<RandomRef>(what), at);
         for (const Step& step : steps) {
             value = packed_select(value, step, at);
         }
@@ -2007,21 +2852,23 @@ private:
 
     // Whether `a` and `b` are one random variable in every call: indexes that are equivalent
     // expressions select one element.
-    static bool same(const RandRef& a, const RandRef& b) {
-        return a.own == b.own && std::ranges::equal(a.selects, b.selects, [](const auto* x, const auto* y) {
-                   return x->selector().isEquivalentTo(y->selector());
+    static bool same(const RandomRef& a, const RandomRef& b) {
+        return a.prop == b.prop && std::ranges::equal(a.selects, b.selects, [](const Index& x, const Index& y) {
+                   if (x.select != nullptr && y.select != nullptr) {
+                       return x.select->selector().isEquivalentTo(y.select->selector());
+                   }
+                   return x.select == y.select && x.at.local == y.at.local && x.at.is_local == y.at.is_local &&
+                          x.at.sig == y.at.sig;
                });
     }
 
     // The variable of the model that stands for `ref`, which `at` reads. The first read makes
     // it and says which random variable it is.
-    Term variable(const RandRef& ref, const Expression& at) {
-        const uint32_t own = ref.own;
-        if (!ref.selects.empty() && resizable(own)) {
-            listed(own);
+    Term variable(const RandomRef& ref, const Expression& at) {
+        if (!ref.selects.empty() && resizable(ref.prop)) {
+            listed(ref.prop);
         }
-        const slang::ast::Type& ty =
-          (ref.selects.empty() ? *vars_[own].type : *ref.selects.back()->type).getCanonicalType();
+        const slang::ast::Type& ty = ref.type->getCanonicalType();
         for (const auto& [other, var] : random_) {
             if (same(other, ref)) {
                 return { var.expr, static_cast<uint32_t>(ty.getBitWidth()) };
@@ -2029,7 +2876,7 @@ private:
         }
         const crv::Variable var = new_random(ty, at);
         random_.emplace_back(ref, var);
-        name(ref, var.index, l_.loc(at));
+        name(ref, var.index, at);
         return { var.expr, static_cast<uint32_t>(ty.getBitWidth()) };
     }
 
@@ -2040,38 +2887,45 @@ private:
 
     // Says which random variable `variable` stands for, with the indexes of this call. An
     // index that is unknown or out of range ends the attempt (LRM 18.5.12).
-    void name(const RandRef& ref, uint32_t variable, ir::SourceLoc l) {
-        const uint32_t own = ref.own;
+    void name(const RandomRef& ref, uint32_t variable, const Expression& at) {
+        const ir::SourceLoc l = l_.loc(at);
         // Said whether or not the element can be named: a size the array has yet to get can
         // put the index out of range.
-        if (sizes_ != nullptr && !ref.selects.empty() && resizable(own) && sizes_->set[own]) {
-            naming_.dep(variable, own, ir::CrvDepKind::Read);
+        if (sizes_ != nullptr && !ref.selects.empty() && resizable(ref.prop) && sizes_->set[ref.prop]) {
+            naming_.dep(variable, ref.prop, ir::CrvDepKind::Read);
         }
         counted_.clear();
         attempt(l, [&] {
-            const Lowerer::RandShape shape = Lowerer::rand_shape(*vars_[own].type);
-            const ir::Place          place = naming_.place(own);
+            const Lowerer::RandShape shape = Lowerer::rand_shape(*vars_[ref.prop].type);
+            const ir::Place          place = naming_.place(ref.prop);
             // In the index of a queue, `$` is its last element (LRM 7.10.4), of the size it has
             // in this solve.
             const Lowerer::Restore<std::optional<Lowerer::QueueDollarCtx>> dollar(l_.queue_dollar_);
             std::optional<ir::Index>                                       count;
             if (!ref.selects.empty() && shape.dynamic()) {
-                count = sizes_ != nullptr ? naming_.extent(own, false) : naming_.current(own);
+                count = held_count(ref.prop);
                 if (shape.dims.front().array->kind == slang::ast::SymbolKind::QueueType) {
-                    l_.queue_dollar_ =
-                      Lowerer::QueueDollarCtx{ place, l_.lower_type(*shape.dims.front().array), count };
+                    l_.queue_dollar_ = Lowerer::QueueDollarCtx{ place,
+                                                                l_.lower_type(*shape.dims.front().array),
+                                                                [held = *count](hir::Builder&) { return held; } };
                 }
             }
             std::vector<ir::Index> indexes;
             indexes.reserve(ref.selects.size());
-            for (const slang::ast::ElementSelectExpression* s : ref.selects) {
-                indexes.push_back(l_.lower_index(s->selector(), out_));
+            for (const Index& index : ref.selects) {
+                indexes.push_back(index.select != nullptr ? l_.lower_index(index.select->selector(), out_)
+                                                          : out_.load(index.at.lv(out_, l), l));
             }
             const Lowerer::RandElement element = l_.rand_element_at(place, shape, indexes, count, out_, l);
             if (!ref.selects.empty()) {
-                require(out_, out_.unary(hir::Inst::Tag::Lnot, element.valid, l), ref.selects.front()->selector());
+                const ir::Index invalid = out_.unary(hir::Inst::Tag::Lnot, element.valid, l);
+                if (ref.selects.front().select != nullptr) {
+                    require(out_, invalid, ref.selects.front().select->selector());
+                } else {
+                    require(out_, invalid, at);
+                }
             }
-            naming_.name(own, variable, element.number, false, element.held);
+            naming_.name(ref.prop, variable, element.number, false, element.held);
         });
         if (sizes_ != nullptr) {
             depends_on_counted({ variable });
@@ -2146,6 +3000,11 @@ private:
         std::vector<crv::Expr> members;
         for (size_t k = 0; k < n.members().size(); ++k) {
             const slang::ast::SetMember& each = n.members()[k];
+            if (n.rangeList()[k]->type->isUnpackedArray() && each.equality) {
+                members.push_back(
+                  contains((*each.equality)->as<slang::ast::BinaryExpression>(), *n.rangeList()[k]).expr);
+                continue;
+            }
             if (each.kind == Kind::NotNumeric) {
                 refuse(E(405), at, "inside over an array, queue or string is not supported in a constraint");
             }
@@ -2218,7 +3077,7 @@ private:
         const ir::Ref ty = l_.lower_type(type);
         Term          lo{};
         Term          hi{};
-        if (!reads_random(a) && !reads_random(b) && !holds_connective(a) && !holds_connective(b)) {
+        if (is_input(a) && is_input(b)) {
             lo                  = new_variable(width);
             const uint32_t at   = variables_ - 1;
             hi                  = new_variable(width);
@@ -2236,8 +3095,8 @@ private:
                        range,
                        random ? "a tolerance range with a random operand needs an integral tolerance, and a relative "
                                 "one operands of at most 53 bits"
-                              : "a tolerance range with `?:` or a logical operator in A or B needs an integral "
-                                "tolerance, and a relative one operands of at most 53 bits");
+                              : "a tolerance range with `?:`, a logical operator or a reduction in A or B needs an "
+                                "integral tolerance, and a relative one operands of at most 53 bits");
             }
             const Lowerer::InsideBounds bounds = l_.inside_range_bounds(range, a, ty, type.isSigned(), *scratch);
             lo                                 = translate(bounds.lo, range);
@@ -2362,29 +3221,6 @@ private:
         }
     }
 
-    // The members of a `unique` constraint (LRM 18.5.4). Each is a singular operand: arrays and
-    // slices are refused. A random variable listed or reached twice is one member, which the
-    // model's builder sees to. A state operand is only a value: one that is written the same way
-    // twice counts once, and every other pair is compared (docs/lrm/990.md).
-    std::vector<crv::Expr> unique_members(const slang::ast::UniquenessConstraint& c) {
-        std::vector<crv::Expr>         members;
-        std::vector<const Expression*> states;
-        for (const Expression* item : c.items) {
-            if (item->type->isUnpackedArray()) {
-                refuse(E(412), *item, "a unique constraint over an array or a slice is not supported");
-            }
-            if (!reads_random(*item)) {
-                if (std::ranges::any_of(states, [&](const Expression* s) { return s->isEquivalentTo(*item); })) {
-                    continue;
-                }
-                states.push_back(item);
-            }
-            check(*item);
-            members.push_back(term(*item).expr);
-        }
-        return members;
-    }
-
     // Whether `c` has parts, and none of them is of the kind being translated: nothing of it
     // is translated then, its guards neither.
     bool other_kind(const slang::ast::Constraint& c) const {
@@ -2499,8 +3335,7 @@ private:
                                                 : model_.implies(when, then);
             }
             case ConstraintKind::Uniqueness:
-                // Fewer than two members constrain nothing (LRM 18.5.4).
-                return model_.unique(unique_members(c.as<slang::ast::UniquenessConstraint>()));
+                return unique_group(c.as<slang::ast::UniquenessConstraint>());
             case ConstraintKind::Foreach: {
                 const auto& item = c.as<slang::ast::ForeachConstraint>();
                 // The loop reads no element of a whole random array: its body does.
@@ -2514,6 +3349,12 @@ private:
                 loop.source = source_;
                 loop.kind   = kind_;
                 loop.over   = over_;
+                loop.shared.resize(guards_.size());
+                for (size_t k = 0; k < guards_.size(); ++k) {
+                    if (holds_list(*guards_[k].predicate)) {
+                        loop.shared[k] = shared_guard(k);
+                    }
+                }
                 if (sizes_ != nullptr && prop && resizable(*prop)) {
                     loop.resized = prop;
                     if (sizes_->set[*prop]) {
@@ -2569,7 +3410,7 @@ private:
     bool                                                              in_input_ = false;
     std::vector<StandIn>                                              standins_;
     // The variables of the model that stand for random variables.
-    std::vector<std::pair<RandRef, crv::Variable>> random_;
+    std::vector<std::pair<RandomRef, crv::Variable>> random_;
     // The source extent, block name and sized arrays of each constraint, in the order they were made.
     std::vector<ir::CrvConstraint> constraints_;
     // The blocks of the model (see units), and the source block of the constraints being
@@ -2587,6 +3428,12 @@ private:
     std::vector<crv::Expr> outer_;
     // What tells whose a name in the block being translated is.
     RandScope                                                names_;
+    // What stands for elements that the walks around this sheet hold.
+    Bound bound_;
+    // By number, the variable of each shared guard in outer_.
+    std::vector<std::optional<uint32_t>> shared_;
+    // The list of each expression of each source block that is one.
+    std::map<std::pair<const Expression*, size_t>, Term>     lists_of_;
     uint32_t                                                 variables_ = 0;
     // The input of each state expression of each source block.
     ankerl::unordered_dense::map<std::pair<const Expression*, size_t>, Term> inputs_;
@@ -2818,6 +3665,14 @@ Lowerer::ConstraintSolve Lowerer::solve_variables(const SolveInput&             
                                                word(static_cast<uint32_t>(kind)) };
         b.rand_ctl(ir::RandOp::CrvDep, args, l);
     };
+    naming.random = [&](uint32_t variable) {
+        const std::array<ir::Operand, 1> args{ word(variable) };
+        b.rand_ctl(ir::RandOp::CrvRandom, args, l);
+    };
+    naming.link = [&](uint32_t variable, ir::Index part, uint32_t other) {
+        const std::array<ir::Operand, 3> args{ word(variable), part, word(other) };
+        b.rand_ctl(ir::RandOp::CrvLink, args, l);
+    };
     naming.extent = [&](uint32_t prop, bool loop) {
         const std::array<ir::Operand, 3> args{ word(in.variables[prop].key), naming.current(prop), word(loop) };
         return b.rand_query(ir::RandOp::CrvSize, args, u64, l);
@@ -2902,6 +3757,17 @@ Lowerer::NamedVariables Lowerer::describe_parts(const ConstraintParts& of, hir::
         const std::array<ir::Operand, 2> args{ iteration, parent };
         return b.rand_model(ir::RandOp::CrvPart, args, sheet.finish(name), u64, l);
     };
+    // Describes the members of the lists of `sheet`, whose model is that of part `own`.
+    const std::function<void(ConstraintBuilder&, ir::Index)> members = [&](ConstraintBuilder& sheet, ir::Index own) {
+        const ConstraintBuilder::Member member = [&](ConstraintBuilder& each, ir::Index owner, uint32_t list) {
+            const std::array<ir::Operand, 2> args{ owner, word(list) };
+            b.rand_ctl(ir::RandOp::CrvMember, args, l);
+            members(each, part(each, word(0), owner, nullptr));
+        };
+        for (const ConstraintBuilder::Members& describe : sheet.lists) {
+            describe(own, member);
+        }
+    };
     // Whether the condition of `cell` and those around it hold.
     const auto holding = [&](const TempCell& cell) {
         return b.binary(hir::Inst::Tag::Ne, b.load(cell.lv(b, l), l), word(0), l);
@@ -2929,7 +3795,11 @@ Lowerer::NamedVariables Lowerer::describe_parts(const ConstraintParts& of, hir::
                 ConstraintBuilder               guard(*this, variables, b, naming, nullptr, call);
                 const Restore<ConstraintScope*> scope(constraint_scope_, &guard);
                 guard.only(condition);
-                b.assign(cell.lv(b, l), b.rand_model(ir::RandOp::CrvHolds, {}, guard.finish(name), u64, l), l);
+                // The guard and the members of its lists are parts, which this solves and drops.
+                const ir::Index own = part(guard, word(0), word(0), nullptr);
+                members(guard, own);
+                const std::array<ir::Operand, 1> first{ own };
+                b.assign(cell.lv(b, l), b.rand_query(ir::RandOp::CrvHeld, first, u64, l), l);
             };
             if (condition.outer) {
                 where(holding(*cells[*condition.outer]), ask);
@@ -2962,13 +3832,14 @@ Lowerer::NamedVariables Lowerer::describe_parts(const ConstraintParts& of, hir::
                                .body  = [&](hir::Builder&) {
                             ConstraintBuilder               sheet(*this, variables, b, naming, size_uses, call);
                             const Restore<ConstraintScope*> scope(constraint_scope_, &sheet);
-                            sheet.body(loop);
-                            const ir::Index at = b.load(count.lv(b, l), l);
-                            const ir::Index number = part(sheet, at, parent, nullptr);
+                            sheet.body(loop, parent);
+                            const ir::Index at  = b.load(count.lv(b, l), l);
+                            const ir::Index own = part(sheet, at, parent, nullptr);
                             b.assign(count.lv(b, l), b.binary(hir::Inst::Tag::Add, at, word(1), l), l);
+                            members(sheet, own);
                             const Cells inner = evaluate(sheet, nullptr);
                             for (const ConstraintBuilder::Loop& nested : sheet.loops) {
-                                run(nested, inner, number, nullptr);
+                                run(nested, inner, own, nullptr);
                             }
                         } };
           const ir::Index none =
@@ -3025,8 +3896,11 @@ Lowerer::NamedVariables Lowerer::describe_parts(const ConstraintParts& of, hir::
     if (size_uses != nullptr) {
         model.describe_class();
     }
-    const ir::Index root  = part(model, word(ir::kCrvRootPart), word(ir::kCrvRootPart), flag_of);
-    const Cells     cells = evaluate(model, flag_of);
+    const ir::Index own = part(model, word(ir::kCrvRootPart), word(ir::kCrvRootPart), flag_of);
+    // The members of an inline block's lists come before the class's part, so that the walk
+    // of the sizes, which a loop of the class asks for, has them.
+    members(model, own);
+    const Cells cells = evaluate(model, flag_of);
     if (call != nullptr) {
         call->describe();
     }
@@ -3034,7 +3908,7 @@ Lowerer::NamedVariables Lowerer::describe_parts(const ConstraintParts& of, hir::
         // A loop reads how many elements its array has, and names it as its block does.
         const Restore<ConstraintScope*> scope(constraint_scope_, call != nullptr ? &model : constraint_scope_);
         for (const ConstraintBuilder::Loop& loop : model.loops) {
-            in_constraint_block(loop.from->block, b, [&] { run(loop, cells, root, flag_of); });
+            in_constraint_block(loop.from->block, b, [&] { run(loop, cells, own, flag_of); });
         }
     }
     return named;

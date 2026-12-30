@@ -232,14 +232,14 @@ std::pair<ir::Index, ir::Index> Lowerer::lower_queue_bounds(const RangeSelectExp
 std::pair<ir::Index, ir::Index> Lowerer::cut_to_queue(ir::Index     first,
                                                       ir::Index     count,
                                                       ir::Index     unknown,
-                                                      ir::Place     queue,
+                                                      ir::Index     elements,
                                                       hir::Builder& b,
                                                       ir::SourceLoc l) {
     using T                = hir::Inst::Tag;
     const ir::Ref   wide   = make_int_type(b.type_of(first).width, false);
     const ir::Ref   bit1   = make_int_type(1, false);
     const ir::Index zero   = b.constant(module_.pool.put_int(wide, 0), l);
-    const ir::Index size   = b.convert(b.container_size(queue, l), wide, false, l);
+    const ir::Index size   = b.convert(elements, wide, false, l);
     const ir::Index past   = b.binary(T::Add, first, b.convert(count, wide, false, l), l);
     const ir::Index start  = b.select(b.binary(T::SLt, first, zero, l), zero, first, l);
     const ir::Index end    = b.select(b.binary(T::SLt, size, past, l), size, past, l);

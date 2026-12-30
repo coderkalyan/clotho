@@ -408,7 +408,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             }
             const ir::Ref   i32  = make_int_type(32, false);
             const QueueDollarCtx& queue = *queue_dollar_;
-            const ir::Index size = queue.count                 ? b.convert(*queue.count, i32, false, l)
+            const ir::Index size = queue.count                 ? b.convert(queue.count(b), i32, false, l)
                                    : queue.in_range != nullptr ? container_size_of(*queue.in_range, queue.src, b, l)
                                                                : b.container_size(queue.src, l);
             return b.binary(hir::Inst::Tag::Sub, size, b.constant(module_.pool.put_int(i32, 1), l), l);

@@ -1,0 +1,8 @@
+failed: 0
+sum differs: 0
+sum differs from the object's: 0
+inside: 1 3 4 5 9
+unique broken: 0
+element differs: 0, caller's element differs: 0
+indexes: 0 1 2 3
+caller's indexes: 0 1 2

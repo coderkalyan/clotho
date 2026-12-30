@@ -869,7 +869,7 @@ void Lowerer::lower_item_range(std::span<StreamItem> items, size_t k, hir::Build
     item.count              = range.count;
     if (!item.checked && !item.const_count) {
         std::tie(item.first, item.count) =
-          cut_to_queue(range.first, item.counted->count, range.unknown, item.bounds->array, b, l);
+          cut_to_queue(range.first, item.counted->count, range.unknown, b.container_size(item.bounds->array, l), b, l);
         return;
     }
     if (!item.checked) {
