@@ -2306,6 +2306,13 @@ private:
         std::function<ir::Place()> place;
         SolvedBy                   solved; // what the solves of the call can have of it
     };
+    // `query()` where `cond`, `otherwise` where not: as a question to the runtime that only a
+    // call with a session asks.
+    ir::Index emit_query_if(ir::Index                        cond,
+                            slang::function_ref<ir::Index()> query,
+                            ir::Index                        otherwise,
+                            hir::Builder&                    b,
+                            ir::SourceLoc                    l);
     // A dynamic array or queue whose size the solve chose takes it, and then the elements
     // take, one by one, the value of the solve where that had the element, and else a `draw`
     // (LRM 18.4). `unnamed` assigns a variable whose elements no solve takes.

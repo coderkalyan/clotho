@@ -2114,14 +2114,8 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         b.cond(cond, then_region, else_region, l);
     };
     const auto is_nonzero = [&](ir::Index v) { return b.binary(hir::Inst::Tag::Ne, v, word(0), l); };
-    // `query()` if `cond`, `otherwise` if not.
-    const auto query_if = [&](ir::Index cond, auto&& query, ir::Index otherwise) {
-        b.open_region();
-        const ir::Index      answer      = query();
-        const ir::ExtraSlice then_region = b.close_region();
-        b.open_region();
-        const ir::ExtraSlice else_region = b.close_region();
-        return b.select_lazy(cond, then_region, answer, else_region, otherwise, l);
+    const auto query_if   = [&](ir::Index cond, auto&& query, ir::Index otherwise) {
+        return emit_query_if(cond, query, otherwise, b, l);
     };
     const auto in_session = [&](auto&& query, ir::Index otherwise) {
         return query_if(is_nonzero(session()), query, otherwise);
@@ -2524,6 +2518,19 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     finish();
 }
 
+ir::Index Lowerer::emit_query_if(ir::Index                        cond,
+                                 slang::function_ref<ir::Index()> query,
+                                 ir::Index                        otherwise,
+                                 hir::Builder&                    b,
+                                 ir::SourceLoc                    l) {
+    b.open_region();
+    const ir::Index      answer      = query();
+    const ir::ExtraSlice then_region = b.close_region();
+    b.open_region();
+    const ir::ExtraSlice else_region = b.close_region();
+    return b.select_lazy(cond, then_region, answer, else_region, otherwise, l);
+}
+
 void Lowerer::emit_assign_solved(const SolvedVariable&       var,
                                  const RandDraw&             draw,
                                  slang::function_ref<void()> unnamed,
@@ -2549,15 +2556,9 @@ void Lowerer::emit_assign_solved(const SolvedVariable&       var,
         if (how != Solved::InSession) {
             return ask();
         }
-        const ir::Index none    = word(0);
-        const ir::Index current = var.session();
-        const ir::Index open    = is_nonzero(current);
-        b.open_region();
-        const ir::Index      answer      = ask();
-        const ir::ExtraSlice then_region = b.close_region();
-        b.open_region();
-        const ir::ExtraSlice else_region = b.close_region();
-        return b.select_lazy(open, then_region, answer, else_region, none, l);
+        const ir::Index none = word(0);
+        const ir::Index open = is_nonzero(var.session());
+        return emit_query_if(open, ask, none, b, l);
     };
     const auto value_of = [&](ir::Index found) {
         const std::array<ir::Operand, 1> had{ found };
