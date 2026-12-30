@@ -19,11 +19,15 @@ crashed on `super.x`.
 The receiver of a class randomize call is recorded as its `thisClass()`, as for any
 method, with or without a block: the arguments of the call are only those written.
 
+Names in a randomize call are looked up among the temporary variables declared in the block,
+then in the object, then in the scope containing the call, its iterators, pattern variables
+and sequence locals included, where `local::` begins (18.7, 18.7.1).
+
 diff --git a/include/slang/ast/ASTContext.h b/include/slang/ast/ASTContext.h
-index aacfdfdde..375590710 100644
+index aacfdfdde..0804db188 100644
 --- a/include/slang/ast/ASTContext.h
 +++ b/include/slang/ast/ASTContext.h
-@@ -289,11 +289,18 @@ public:
+@@ -289,11 +289,22 @@ public:
          /// the the class handle symbol.
          const Symbol* thisVar = nullptr;
  
@@ -39,10 +43,14 @@ index aacfdfdde..375590710 100644
 +        /// The call has an identifier list, which restricts the block also when empty.
 +        bool restricted = false;
 +
++        /// The temporary variables of the scope containing the call, such as the iterators
++        /// around it: those before this one in the chain are declared in the block.
++        const TempVarSymbol* callerTempVar = nullptr;
++
          /// A set of variables for a scope randomize call that should be
          /// treated as a rand variable.
          flat_hash_set<const Symbol*> scopeRandVars;
-@@ -305,6 +312,10 @@ public:
+@@ -305,6 +316,10 @@ public:
      /// for example.
      const RandomizeDetails* randomizeDetails = nullptr;
  
@@ -115,10 +123,19 @@ index 4fed30f55..c515519b1 100644
      void elaborate();
      void insertDefinition(Symbol& symbol, const Scope& scope);
 diff --git a/include/slang/ast/Lookup.h b/include/slang/ast/Lookup.h
-index df9b95f15..520f5835b 100644
+index df9b95f15..ccad40a42 100644
 --- a/include/slang/ast/Lookup.h
 +++ b/include/slang/ast/Lookup.h
-@@ -331,7 +331,8 @@ public:
+@@ -324,20 +324,22 @@ public:
+     /// Searches a linked list of temporary variable symbols to see if any match the given name.
+     /// If one is found, populates @a result and returns true. Otherwise returns false.
+     static bool findTempVar(const Scope& scope, const TempVarSymbol& symbol,
+-                            const syntax::NameSyntax& name, LookupResult& result);
++                            const syntax::NameSyntax& name, LookupResult& result, const TempVarSymbol* end = nullptr,
++                            bool allowLocal = false);
+ 
+     /// Performs a lookup within the given class randomize() scope, respecting the name
+     /// restrictions provided. If the symbol is not found, or if the name starts with 'local::',
      /// it is expected that the caller will then perform a normal lookup in the local scope.
      /// Returns true if the symbol is found and false otherwise.
      static bool withinClassRandomize(const ASTContext& context, const syntax::NameSyntax& syntax,
@@ -128,6 +145,13 @@ index df9b95f15..520f5835b 100644
  
      /// Performs a lookup within an expanding sequence or property to try to find a
      /// local variable matching the given name. If one is found, populates @a result
+     /// and returns true. Otherwise returns false.
+     static bool findAssertionLocalVar(const ASTContext& context, const syntax::NameSyntax& name,
+-                                      LookupResult& result);
++                                      LookupResult& result, bool allowLocal = false);
+ 
+     /// Searches @a scope for a member whose name is similar to @a name (typo correction).
+     /// If a close enough match is found, a NoteDidYouMean note is appended to @a diag and
 diff --git a/include/slang/ast/expressions/CallExpression.h b/include/slang/ast/expressions/CallExpression.h
 index 59fca361f..db2b46e18 100644
 --- a/include/slang/ast/expressions/CallExpression.h
@@ -174,7 +198,7 @@ index 6db2cbc97..c29bf84e1 100644
          while (symbol) {
              if (symbol->kind == SymbolKind::GenerateBlock)
 diff --git a/source/ast/Expression.cpp b/source/ast/Expression.cpp
-index ac1cdfdf2..7d9100c3f 100644
+index ac1cdfdf2..e50fa8017 100644
 --- a/source/ast/Expression.cpp
 +++ b/source/ast/Expression.cpp
 @@ -1168,6 +1168,14 @@ Expression& Expression::bindName(Compilation& comp, const NameSyntax& syntax,
@@ -192,7 +216,7 @@ index ac1cdfdf2..7d9100c3f 100644
      bitmask<LookupFlags> flags = LookupFlags::None;
      if (invocation && invocation->arguments)
          flags |= LookupFlags::AllowDeclaredAfter | LookupFlags::AlwaysAllowUpward;
-@@ -1187,6 +1195,10 @@ Expression& Expression::bindName(Compilation& comp, const NameSyntax& syntax,
+@@ -1187,14 +1195,23 @@ Expression& Expression::bindName(Compilation& comp, const NameSyntax& syntax,
          flags |= LookupFlags::AllowIncompleteForwardTypedefs | LookupFlags::TypeReference;
      }
  
@@ -203,7 +227,22 @@ index ac1cdfdf2..7d9100c3f 100644
      // Special case scenarios: temporary variables, class-scoped randomize calls,
      // and expanding sequences and properties.
      if (context.firstTempVar || context.randomizeDetails || context.assertionInstance) {
-@@ -1204,13 +1216,49 @@ Expression& Expression::bindName(Compilation& comp, const NameSyntax& syntax,
+         // If we have any temporary variables, they need to be findable even though they aren't
+         // added to any scope. Check for that case and manually look for its name here.
+-        if (context.firstTempVar) {
++        // In a randomize call, those declared in the block come before the object of the
++        // call, and those of the scope containing it, such as iterators, after it (18.7).
++        auto callerTempVar = context.randomizeDetails ? context.randomizeDetails->callerTempVar
++                                                      : nullptr;
++        if (context.firstTempVar && context.firstTempVar != callerTempVar) {
+             LookupResult result;
+-            if (Lookup::findTempVar(*context.scope, *context.firstTempVar, syntax, result)) {
++            if (Lookup::findTempVar(*context.scope, *context.firstTempVar, syntax, result,
++                                    callerTempVar)) {
+                 result.reportDiags(context);
+                 return bindLookupResult(comp, result, invocation, withClause, context);
+             }
+@@ -1204,20 +1221,66 @@ Expression& Expression::bindName(Compilation& comp, const NameSyntax& syntax,
              // Inside a class-scoped randomize call, first do a lookup in the class scope.
              // If it's not found, we proceed to do a normal lookup.
              LookupResult result;
@@ -253,10 +292,28 @@ index ac1cdfdf2..7d9100c3f 100644
 +                if (!trial.unresolved)
 +                    return badExpr(comp, nullptr);
 +                unresolved = std::move(trial.unresolved);
++            }
++        }
++
++        const bool inRandomize = context.randomizeDetails != nullptr;
++        if (callerTempVar) {
++            LookupResult result;
++            if (Lookup::findTempVar(*context.scope, *callerTempVar, syntax, result, nullptr,
++                                    /* allowLocal */ true)) {
++                result.reportDiags(context);
++                return bindLookupResult(comp, result, invocation, withClause, context);
              }
          }
  
-@@ -1227,6 +1275,10 @@ Expression& Expression::bindName(Compilation& comp, const NameSyntax& syntax,
+         if (context.assertionInstance) {
+             // Look for a matching local assertion variable.
+             LookupResult result;
+-            if (Lookup::findAssertionLocalVar(context, syntax, result)) {
++            if (Lookup::findAssertionLocalVar(context, syntax, result, inRandomize)) {
+                 result.reportDiags(context);
+                 return bindLookupResult(comp, result, invocation, withClause, context);
+             }
+@@ -1227,6 +1290,10 @@ Expression& Expression::bindName(Compilation& comp, const NameSyntax& syntax,
      // Normal name lookup and resolution.
      LookupResult result;
      Lookup::name(syntax, context, flags, result);
@@ -267,7 +324,7 @@ index ac1cdfdf2..7d9100c3f 100644
      result.reportDiags(context);
  
      if (result.systemSubroutine) {
-@@ -1408,8 +1460,17 @@ Expression& Expression::bindLookupResult(Compilation& comp, LookupResult& result
+@@ -1408,8 +1475,17 @@ Expression& Expression::bindLookupResult(Compilation& comp, LookupResult& result
          }
      }
  
@@ -286,7 +343,7 @@ index ac1cdfdf2..7d9100c3f 100644
          auto& selector = result.selectors[i];
          auto memberSelect = std::get_if<LookupResult::MemberSelector>(&selector);
          if (memberSelect) {
-@@ -1457,6 +1518,8 @@ Expression& Expression::bindLookupResult(Compilation& comp, LookupResult& result
+@@ -1457,6 +1533,8 @@ Expression& Expression::bindLookupResult(Compilation& comp, LookupResult& result
          }
      }
  
@@ -295,7 +352,7 @@ index ac1cdfdf2..7d9100c3f 100644
      if (!expr->bad() && !errorIfInvoke())
          return badExpr(comp, expr);
  
-@@ -1541,6 +1604,9 @@ Expression* Expression::tryBindInterfaceRef(const ASTContext& context,
+@@ -1541,6 +1619,9 @@ Expression* Expression::tryBindInterfaceRef(const ASTContext& context,
  
      // Try to look up that name.
      LookupResult result;
@@ -306,7 +363,7 @@ index ac1cdfdf2..7d9100c3f 100644
      Lookup::name(expr->as<NameSyntax>(), context, flags, result);
  
 diff --git a/source/ast/Lookup.cpp b/source/ast/Lookup.cpp
-index cabe5f883..4b60e6609 100644
+index cabe5f883..2dca811dc 100644
 --- a/source/ast/Lookup.cpp
 +++ b/source/ast/Lookup.cpp
 @@ -1632,6 +1632,7 @@ bool Lookup::ensureVisible(const Symbol& symbol, const ASTContext& context,
@@ -317,7 +374,72 @@ index cabe5f883..4b60e6609 100644
          Lookup::isAccessibleFrom(symbol, context.randomizeDetails->classType->asSymbol())) {
          return true;
      }
-@@ -1693,7 +1694,8 @@ bool Lookup::findTempVar(const Scope& scope, const TempVarSymbol& symbol, const
+@@ -1653,36 +1654,52 @@ bool Lookup::ensureAccessible(const Symbol& symbol, const ASTContext& context,
+     return true;
+ }
+ 
++// `local::` names the scope containing a randomize call, where temporary and sequence local
++// variables are searched like any other.
++static bool popLocal(const NameSyntax& first, SmallVectorBase<NamePlusLoc>& nameParts,
++                     int& colonParts, NameComponents& name) {
++    if (colonParts != 1 || first.kind != SyntaxKind::LocalScope)
++        return false;
++    name = nameParts.back().name;
++    nameParts.pop_back();
++    colonParts = 0;
++    return true;
++}
++
+ bool Lookup::findTempVar(const Scope& scope, const TempVarSymbol& symbol, const NameSyntax& syntax,
+-                         LookupResult& result) {
++                         LookupResult& result, const TempVarSymbol* end, bool allowLocal) {
+     int colonParts = 0;
+     SmallVector<NamePlusLoc, 4> nameParts;
+     const NameSyntax* first = &syntax;
++    NameComponents name;
++    bool local = false;
+     if (syntax.kind == SyntaxKind::ScopedName) {
+         first = splitScopedName(syntax.as<ScopedNameSyntax>(), nameParts, colonParts);
++        local = allowLocal && popLocal(*first, nameParts, colonParts, name);
+         if (colonParts)
+             return false;
+     }
+ 
+-    NameComponents name;
+-    switch (first->kind) {
+-        case SyntaxKind::IdentifierName:
+-        case SyntaxKind::IdentifierSelectName:
+-        case SyntaxKind::ClassName:
+-            name = *first;
+-            break;
+-        default:
+-            return false;
++    if (!local) {
++        switch (first->kind) {
++            case SyntaxKind::IdentifierName:
++            case SyntaxKind::IdentifierSelectName:
++            case SyntaxKind::ClassName:
++                name = *first;
++                break;
++            default:
++                return false;
++        }
+     }
+ 
+     const TempVarSymbol* curr = &symbol;
+-    do {
++    while (curr != end) {
+         if (curr->name == name.text) {
+             result.found = curr;
+             break;
+         }
+         curr = curr->nextTemp;
+-    } while (curr);
++    }
+ 
+     if (!result.found)
+         return false;
+@@ -1693,7 +1710,8 @@ bool Lookup::findTempVar(const Scope& scope, const TempVarSymbol& symbol, const
  }
  
  bool Lookup::withinClassRandomize(const ASTContext& context, const NameSyntax& syntax,
@@ -327,7 +449,7 @@ index cabe5f883..4b60e6609 100644
      int colonParts = 0;
      SmallVector<NamePlusLoc, 4> nameParts;
      const NameSyntax* first = &syntax;
-@@ -1704,16 +1706,9 @@ bool Lookup::withinClassRandomize(const ASTContext& context, const NameSyntax& s
+@@ -1704,16 +1722,9 @@ bool Lookup::withinClassRandomize(const ASTContext& context, const NameSyntax& s
      auto& details = *context.randomizeDetails;
      auto& classScope = *details.classType;
  
@@ -347,7 +469,7 @@ index cabe5f883..4b60e6609 100644
      NameComponents name = *first;
      result.nameRange = syntax.sourceRange();
  
-@@ -1724,10 +1719,9 @@ bool Lookup::withinClassRandomize(const ASTContext& context, const NameSyntax& s
+@@ -1724,10 +1735,9 @@ bool Lookup::withinClassRandomize(const ASTContext& context, const NameSyntax& s
              if (name.text.empty())
                  return false;
  
@@ -361,7 +483,7 @@ index cabe5f883..4b60e6609 100644
                  if (std::ranges::find(details.nameRestrictions, name.text) ==
                      details.nameRestrictions.end()) {
                      return false;
-@@ -1735,6 +1729,24 @@ bool Lookup::withinClassRandomize(const ASTContext& context, const NameSyntax& s
+@@ -1735,6 +1745,24 @@ bool Lookup::withinClassRandomize(const ASTContext& context, const NameSyntax& s
              }
  
              result.found = classScope.find(name.text);
@@ -386,7 +508,7 @@ index cabe5f883..4b60e6609 100644
  
              // Warn if the same identifier is also declared as a value in an enclosing
              // scope. This is a common source of bugs in testbench code: the programmer
-@@ -1752,21 +1764,23 @@ bool Lookup::withinClassRandomize(const ASTContext& context, const NameSyntax& s
+@@ -1752,21 +1780,23 @@ bool Lookup::withinClassRandomize(const ASTContext& context, const NameSyntax& s
  
              break;
          case SyntaxKind::ThisHandle:
@@ -414,7 +536,47 @@ index cabe5f883..4b60e6609 100644
              colonParts = 1; // pretend we used colon access to resolve class scoped name
              break;
          default:
-@@ -2325,7 +2339,8 @@ void Lookup::qualified(const ScopedNameSyntax& syntax, const ASTContext& context
+@@ -1798,25 +1828,29 @@ bool Lookup::withinClassRandomize(const ASTContext& context, const NameSyntax& s
+ }
+ 
+ bool Lookup::findAssertionLocalVar(const ASTContext& context, const NameSyntax& syntax,
+-                                   LookupResult& result) {
++                                   LookupResult& result, bool allowLocal) {
+     int colonParts = 0;
+     SmallVector<NamePlusLoc, 4> nameParts;
+     const NameSyntax* first = &syntax;
++    NameComponents name;
++    bool local = false;
+     if (syntax.kind == SyntaxKind::ScopedName) {
+         first = splitScopedName(syntax.as<ScopedNameSyntax>(), nameParts, colonParts);
++        local = allowLocal && popLocal(*first, nameParts, colonParts, name);
+         if (colonParts)
+             return false;
+     }
+ 
+-    NameComponents name;
+-    switch (first->kind) {
+-        case SyntaxKind::IdentifierName:
+-        case SyntaxKind::IdentifierSelectName:
+-        case SyntaxKind::ClassName:
+-            name = *first;
+-            break;
+-        default:
+-            return false;
++    if (!local) {
++        switch (first->kind) {
++            case SyntaxKind::IdentifierName:
++            case SyntaxKind::IdentifierSelectName:
++            case SyntaxKind::ClassName:
++                name = *first;
++                break;
++            default:
++                return false;
++        }
+     }
+ 
+     auto inst = context.assertionInstance;
+@@ -2325,7 +2359,8 @@ void Lookup::qualified(const ScopedNameSyntax& syntax, const ASTContext& context
              return;
          case SyntaxKind::ThisHandle:
              result.found = findThisHandle(scope, flags, first.range, result);
@@ -438,7 +600,7 @@ index f01fb3103..f51543019 100644
              ct = Lookup::getContainingClass(*context.scope).first;
  
 diff --git a/source/ast/expressions/CallExpression.cpp b/source/ast/expressions/CallExpression.cpp
-index 857fc4dfe..724c14bdc 100644
+index 857fc4dfe..fe92bd3ef 100644
 --- a/source/ast/expressions/CallExpression.cpp
 +++ b/source/ast/expressions/CallExpression.cpp
 @@ -16,6 +16,7 @@
@@ -467,7 +629,15 @@ index 857fc4dfe..724c14bdc 100644
      SystemCallInfo callInfo{&subroutine, context.scope, {}};
      SmallVector<const Expression*> buffer;
      if (firstArg)
-@@ -591,8 +596,10 @@ Expression& CallExpression::createSystemCall(
+@@ -555,6 +560,7 @@ Expression& CallExpression::createSystemCall(
+             // If this is a class-scoped randomize call, setup the scope properly
+             // so that class members can be found in the constraint block.
+             argContext.randomizeDetails = &randomizeDetails;
++            randomizeDetails.callerTempVar = argContext.firstTempVar;
+             if (firstArg) {
+                 randomizeDetails.classType = &firstArg->type->getCanonicalType().as<ClassType>();
+                 randomizeDetails.thisVar = firstArg->getSymbolReference();
+@@ -591,8 +597,10 @@ Expression& CallExpression::createSystemCall(
                      }
  
                      randInfo.constraintRestrictions = names.copy(argContext.getCompilation());
@@ -478,7 +648,7 @@ index 857fc4dfe..724c14bdc 100644
                  callInfo.extraInfo = randInfo;
              }
              else {
-@@ -698,14 +705,46 @@ Expression& CallExpression::createSystemCall(
+@@ -698,14 +706,46 @@ Expression& CallExpression::createSystemCall(
  
              auto& randInfo = std::get<2>(callInfo.extraInfo);
              randomizeDetails.nameRestrictions = randInfo.constraintRestrictions;
