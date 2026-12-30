@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Lower.h"
+#include "lower/RandNames.h"
 
 #include <algorithm>
 #include <any>
@@ -91,8 +92,6 @@
 #include "runtime/Format.h"
 
 namespace clotho::lower {
-
-struct RandScope;
 
 // Whether class `type`, or a class it extends, declares `prop`.
 bool class_has(const slang::ast::Type& type, const slang::ast::ClassPropertySymbol& prop);
@@ -2223,16 +2222,39 @@ private:
         std::vector<RandBlock> blocks;      // the constraint blocks of the chain
         ModeWords              block_modes; // the constraint_mode bits, when the design has constraint_mode calls
     };
-    // A solve of a class's constraints as emitted: whether it succeeded, and for each of
-    // ClassRand::props, whether a constraint names it.
+    // What a solve can have of a random variable, or of its size.
+    enum class Solved : uint8_t {
+        Never,     // no solve of the call takes it
+        InSession, // only a call with a session has a solve that does
+        Maybe,     // a solve may have it, element by element
+        Certain,   // each solve that succeeds has the scalar
+    };
+    // What the solves of a call can have of one variable.
+    struct SolvedBy {
+        Solved elements = Solved::Never;
+        Solved size     = Solved::Never; // of a dynamic array or queue; never Certain
+    };
+    // A solve as emitted: whether it succeeded, and what it has of each of its variables.
     struct ConstraintSolve {
-        ir::Index         ok{};
-        std::vector<bool> named;
-        // Whether a constraint uses the size of the property, which the solve may then choose.
-        std::vector<bool> sized;
-        // Scalars that the model of the class names, outside every foreach: each solve that
-        // succeeds has their values.
-        std::vector<bool> certain;
+        ir::Index             ok{};
+        std::vector<SolvedBy> variables;
+    };
+    // Whether `prop` is a random variable to a constraint, whose elements a solve gives values.
+    // A handle or an array of handles is followed and assigned no value, and a type with no
+    // value to take has none (LRM 18.4). This says nothing about the size of a dynamic array
+    // or queue, which can be random where no element takes a value (has_chosen_count).
+    bool is_rand_value(const slang::ast::ClassPropertySymbol& prop);
+    // A variable of the object whose constraints are solved, at its index in ClassRand::props.
+    struct ConstraintVariable {
+        const slang::ast::Symbol* symbol = nullptr; // what a name of its own resolves to
+        const slang::ast::Type*   type   = nullptr;
+        std::string_view          name;
+        slang::SourceLocation     location;       // where it is declared or given
+        uint32_t                  key    = 0;     // in the runtime (rand_key)
+        bool                      cyclic = false; // randc (LRM 18.4.2)
+        bool                      shared = false; // static: one for all objects (18.6.3)
+        // Whether a name of its own is a random variable of the solve (is_rand_value).
+        bool value = false;
     };
     static std::vector<const slang::ast::ConstraintBlockSymbol*> constraint_blocks(const slang::ast::ClassType& clt);
     // The signal of each static constraint block's mode (static_constraint_state).
@@ -2264,31 +2286,66 @@ private:
     // object's own has it.
     struct InlineCall {
         const slang::ast::Constraint* constraints = nullptr;
-        const slang::ast::Symbol*     object      = nullptr; // what names the object in them
-        const slang::ast::ClassType*  cls         = nullptr; // of the handle
-        const Expression*             receiver    = nullptr; // of the call, null for `this`
-        const TempCell*               self        = nullptr; // and holds it
-        // The steps of the object's $randomize: it describes the parts of its class, and
-        // solves all of them, returning as rt_crv_solve does.
-        std::function<void()>      describe;
-        std::function<ir::Index()> solve;
+        RandScope                     names;          // whose a name in them is
+        const TempCell*               self = nullptr; // holds the object called
+        // The step of the object's $randomize that describes the parts of its class.
+        std::function<void()> describe;
     };
-    // Where a solve is emitted.
-    struct ConstraintSite {
-        // In a $randomize of a design with inline constraints: true where the step only
-        // describes the class's parts, for a solve that the call site runs.
-        std::optional<ir::Index> describe_only;
-        // At a call with inline constraints: theirs are the only parts described here.
-        const InlineCall* call = nullptr;
+    struct SolveInput;
+    // Describes and solves (solve_until_done) the sources of `in` over its variables.
+    ConstraintSolve solve_variables(const SolveInput& in, slang::function_ref<ir::Index()> solve, hir::Builder& b);
+    // A source of one 32-bit draw. The object's own RNG inside a generated
+    // `$randomize` (LRM 18.14.2), the calling thread's for `std::randomize`.
+    using RandDraw = std::function<ir::Index()>;
+    // A random variable as the code that assigns it after a solve has it.
+    struct SolvedVariable {
+        std::function<ir::Index()> session; // of the solve, 0 where the call has none
+        ir::Index                  object;  // the runtime keeps its values under it
+        uint32_t                   key  = 0;
+        const slang::ast::Type*    type = nullptr;
+        std::function<ir::Place()> place;
+        SolvedBy                   solved; // what the solves of the call can have of it
     };
-    ConstraintSolve  emit_constraint_solve(const slang::ast::ClassType&                     clt,
-                                           const ClassRand&                                 rd,
-                                           ir::Index                                        self,
-                                           ir::Ref                                          class_ref,
-                                           ir::Index                                        session,
-                                           const std::function<ir::Index(const RandProp&)>& active,
-                                           hir::Builder&                                    b,
-                                           const ConstraintSite&                            site);
+    // A dynamic array or queue whose size the solve chose takes it, and then the elements
+    // take, one by one, the value of the solve where that had the element, and else a `draw`
+    // (LRM 18.4). `unnamed` assigns a variable whose elements no solve takes.
+    void            emit_assign_solved(const SolvedVariable&       var,
+                                       const RandDraw&             draw,
+                                       slang::function_ref<void()> unnamed,
+                                       hir::Builder&               b,
+                                       ir::SourceLoc               l);
+    ConstraintSolve emit_constraint_solve(const slang::ast::ClassType&                     clt,
+                                          const ClassRand&                                 rd,
+                                          ir::Index                                        self,
+                                          ir::Ref                                          class_ref,
+                                          const std::function<ir::Index(const RandProp&)>& active,
+                                          hir::Builder&                                    b,
+                                          const InlineCall*                                call,
+                                          std::optional<ir::Index>                         describing,
+                                          slang::function_ref<ir::Index()>                 solve_step);
+    struct ConstraintParts;
+    // What the description of the parts of a solve names, for each variable: anywhere, and,
+    // for a scalar, outside every foreach.
+    struct NamedVariables {
+        std::vector<bool> anywhere;
+        std::vector<bool> certain;
+    };
+    NamedVariables describe_parts(const ConstraintParts& of, hir::Builder& b);
+    // Runs `emit`, reporting what it refuses at the constraint block `block`, if there is one.
+    void in_constraint_block(const slang::ast::ConstraintBlockSymbol* block,
+                             hir::Builder&                            b,
+                             slang::function_ref<void()>              emit);
+    // Describes and solves until a solve takes every constraint, returning what the last
+    // `solve` returned. `describe` emits the description of the parts, once; `may_repeat`
+    // says that a solve may take only the sizes, for another to follow. Each solve begins
+    // anew (RandOp::CrvBegin), save where `describing` holds: the code then only describes
+    // its parts, for a solve that the call site runs, neither beginning nor solving one.
+    ir::Index        solve_until_done(bool                             may_repeat,
+                                      std::optional<ir::Index>         describing,
+                                      slang::function_ref<void()>      describe,
+                                      slang::function_ref<ir::Index()> solve,
+                                      hir::Builder&                    b,
+                                      ir::SourceLoc                    l);
     ConstraintScope* constraint_scope_ = nullptr;
     friend class ConstraintBuilder;
     friend void collect_constraint_props(const slang::ast::Constraint&,
@@ -3038,7 +3095,6 @@ private:
     void record_net_driver_whole(const ValueSymbol& sym);
 
     void force_net_resolved(ir::Signal net);
-
 
     static bool is_elaboration_constant(const ValueSymbol& s);
 
@@ -6238,11 +6294,11 @@ private:
                              ir::SourceLoc   l);
 
     void add_bit_count(const StreamOperand& operand,
-                       bool              string,
-                       uint32_t          mask,
-                       const TempCell&   acc,
-                       hir::Builder&     b,
-                       ir::SourceLoc     l);
+                       bool                 string,
+                       uint32_t             mask,
+                       const TempCell&      acc,
+                       hir::Builder&        b,
+                       ir::SourceLoc        l);
 
     // Leaves the stream of `sc` on top of the buffers; the caller ends it.
     void build_stream(const StreamingConcatenationExpression& sc, hir::Builder& b, ir::SourceLoc l);
@@ -8159,10 +8215,6 @@ private:
                               ir::SourceLoc    l);
 
     static uint32_t rand_key(uint32_t ordinal, bool shared);
-
-    // A source of one 32-bit draw. The object's own RNG inside a generated
-    // `$randomize` (LRM 18.14.2), the calling thread's for `std::randomize`.
-    using RandDraw = std::function<ir::Index()>;
 
     void emit_rand_assign(const RandProp&  p,
                           const ClassRand& rd,
