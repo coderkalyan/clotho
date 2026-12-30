@@ -48,7 +48,6 @@ enum class Status : std::uint32_t {
   Solved = CRV_STATUS_SOLVED,
   NoSolution = CRV_STATUS_NO_SOLUTION,
   InvalidConstraint = CRV_STATUS_INVALID_CONSTRAINT,
-  LimitReached = CRV_STATUS_LIMIT_REACHED,
   InternalError = CRV_STATUS_INTERNAL_ERROR,
 };
 
@@ -86,8 +85,8 @@ struct SolveResult {
   // If solved, whether the exact draws ran out of work: the values are then legal, but
   // only roughly as likely as the others, and can be far from it (crv_result).
   bool approximate;
-  // The constraints that an approximate solution or a reached limit is due to
-  // (crv_result), valid until the next call on the solver.
+  // The constraints that an approximate solution is due to (crv_result), valid until
+  // the next call on the solver.
   std::span<const PartConstraint> constraints;
 };
 
@@ -113,8 +112,6 @@ inline Status status(crv_status status) {
     return Status::NoSolution;
   case CRV_STATUS_INVALID_CONSTRAINT:
     return Status::InvalidConstraint;
-  case CRV_STATUS_LIMIT_REACHED:
-    return Status::LimitReached;
   case CRV_STATUS_INTERNAL_ERROR:
     break;
   }

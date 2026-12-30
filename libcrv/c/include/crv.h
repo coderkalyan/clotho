@@ -30,11 +30,6 @@ enum crv_status
    */
   CRV_STATUS_INVALID_CONSTRAINT,
   /**
-   * No solution was found within the limit of work, and none was ruled out. The
-   * result names the constraints.
-   */
-  CRV_STATUS_LIMIT_REACHED,
-  /**
    * The arguments do not fit the model, or the library failed. The solver can then
    * only be freed; crv_solver_error says what happened.
    */
@@ -454,10 +449,9 @@ struct crv_result {
    */
   bool approximate;
   /**
-   * For an approximate solution, the constraints on such variables, and for
-   * CRV_STATUS_LIMIT_REACHED, those on the variables for which no solution was
-   * found: for each group of variables, those that the most tries missed first.
-   * Valid until the next call on the solver; null for no constraints.
+   * For an approximate solution, the constraints on such variables: for each group
+   * of variables, those that the most tries missed first. Valid until the next
+   * call on the solver; null for no constraints.
    */
   const struct crv_constraint *constraints;
   /**

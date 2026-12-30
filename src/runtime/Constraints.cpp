@@ -321,16 +321,16 @@ crv::SolveResult solve_parts(std::span<const uint8_t> flags, uint64_t* rng) {
                                      std::span(g_links).subspan(before.links, p.links - before.links)));
         before = p;
     }
-    crv::SolveResult result = g_solver->solve(g_solved, [rng] { return xoshiro_next(rng); });
-    // A run that took an approximate result would have to say so (LRM 18.5.9 asks for equal
-    // probabilities), which it cannot yet: it ends instead.
-    if (result.status == crv::Status::Solved && result.approximate) {
-        result.status = crv::Status::LimitReached;
-    }
-    return result;
+    return g_solver->solve(g_solved, [rng] { return xoshiro_next(rng); });
 }
 
-// Returns for a solve that did not succeed: 0, after its report, or a fatal one.
+// A run that took an approximate result would have to say so (LRM 18.5.9 asks for equal
+// probabilities), which it cannot yet: it ends instead.
+bool exact(const crv::SolveResult& result) {
+    return result.status == crv::Status::Solved && !result.approximate;
+}
+
+// Returns for a solve without exact values: 0, after its report, or a fatal one.
 uint64_t failed(const crv::SolveResult& result) {
     const rt_crv_model* const model = g_parts.front().model;
     switch (result.status) {
@@ -346,14 +346,12 @@ uint64_t failed(const crv::SolveResult& result) {
         case crv::Status::InvalidConstraint:
             report_invalid(result.part, result.constraint.index);
             return 0;
-        case crv::Status::LimitReached:
-            // solve_parts gives an approximate result this status too.
-            fatal_report(
-              { .kind     = ReportKind::Fatal,
-                .headline = fmt::format("randomize() of class {}: the solver reached its limit {}",
-                                        model->class_name,
-                                        result.approximate ? "for exact random values" : "without a solution") });
         case crv::Status::Solved:
+            assert(result.approximate && "exact values are no failure");
+            fatal_report({ .kind     = ReportKind::Fatal,
+                           .headline = fmt::format("randomize() of class {}: the solver reached its limit for exact "
+                                                   "random values",
+                                                   model->class_name) });
         case crv::Status::InternalError:
             break;
     }
@@ -556,7 +554,7 @@ uint64_t solve_sized(uint64_t session, uint64_t* rng) {
     }
     if (unfixed.empty()) {
         const crv::SolveResult result = solve_parts(flags, rng);
-        if (result.status != crv::Status::Solved) {
+        if (!exact(result)) {
             return failed(result);
         }
         g_names.solve(result.values);
@@ -630,7 +628,7 @@ uint64_t solve_sized(uint64_t session, uint64_t* rng) {
         return 0;
     }
     const crv::SolveResult result = solve_parts(flags, rng);
-    if (result.status != crv::Status::Solved) {
+    if (!exact(result)) {
         return failed(result);
     }
     for (const uint32_t key : ready) {
@@ -751,7 +749,6 @@ extern "C" uint64_t rt_crv_holds(const rt_crv_model* model) {
         case crv::Status::NoSolution:
         case crv::Status::InvalidConstraint:
             return 0;
-        case crv::Status::LimitReached:
         case crv::Status::InternalError:
             break;
     }
@@ -786,7 +783,7 @@ extern "C" uint64_t rt_crv_solve(uint64_t session, uint64_t* rng) {
         return solve_sized(session, rng);
     }
     const crv::SolveResult result = solve_parts({}, rng);
-    if (result.status != crv::Status::Solved) {
+    if (!exact(result)) {
         return failed(result);
     }
     g_names.solve(result.values);

@@ -11,14 +11,8 @@ use crate::prepare::{Component, GroupPlan, Ready};
 use crate::random::Choose;
 use crate::request::Request;
 
-/// Why drawing ends without values.
-pub(crate) enum Failed {
-    /// Proved: there is no solution.
-    NoSolution,
-    /// Neither a solution nor that there is none was found. The constraints are
-    /// those of the group where the work ran out.
-    LimitReached(Vec<ConstraintId>),
-}
+/// Proved: there is no solution.
+pub(crate) struct NoSolution;
 
 /// What drawing the groups of a call works on.
 pub(crate) struct Drawing<'a, C> {
@@ -50,7 +44,7 @@ impl<C: Choose> Drawing<'_, C> {
         component: &Component,
         request: Request,
         open: &Ready,
-    ) -> Result<(), Failed> {
+    ) -> Result<(), NoSolution> {
         for &(number, value) in &open.decided {
             self.solution[number] = value;
         }
@@ -98,10 +92,7 @@ impl<C: Choose> Drawing<'_, C> {
                 Fallback::Solved(constraints) => {
                     self.approximate.get_or_insert_default().extend(constraints);
                 }
-                Fallback::NoSolution => return Err(Failed::NoSolution),
-                Fallback::LimitReached(constraints) => {
-                    return Err(Failed::LimitReached(constraints));
-                }
+                Fallback::NoSolution => return Err(NoSolution),
             }
         }
         Ok(())
