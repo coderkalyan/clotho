@@ -185,7 +185,7 @@ std::vector<uint32_t>   g_open;       // the keys of the arrays taken to get a s
 uint64_t g_result_value = 0;
 
 // What the last solve of each object of each live randomize() call gave: [session token]
-// [object of the session]; token 0 is a call without a session.
+// [object of the session].
 std::vector<std::vector<Names>> g_results;
 
 // The greatest size the solver may give an array: a larger one is taken for a missing
@@ -197,7 +197,7 @@ std::optional<crv::Solver>                                      g_solver;
 ankerl::unordered_dense::map<const rt_crv_model*, crv::ModelId> g_models;
 
 Names& results_of(uint64_t session) {
-    const uint32_t object = session == 0 ? 0 : rand_object_index(session);
+    const uint32_t object = rand_object_index(session);
     if (g_results.size() <= session) {
         g_results.resize(session + 1);
     }
@@ -208,37 +208,9 @@ Names& results_of(uint64_t session) {
     return objects[object];
 }
 
-// The randomize() calls that run.
-uint64_t g_depth = 0;
-
-// The warning of a solve, held until its call has returned 1: a call that returns 0
-// stores none of the values that it is about (LRM 18.6.3).
-struct Held {
-    uint64_t depth; // g_depth at the solve
-    uint64_t key;
-    Report   report;
-};
-std::vector<Held> g_held;
-
 void drop_solver() {
     g_solver.reset();
     g_models.clear();
-    g_depth = 0;
-    g_held.clear();
-}
-
-// Ends a call that has warnings, or left some inside it: says those of its solves if it
-// returned 1, and drops them and those of calls inside it that were left without
-// returning. g_depth is that around the call again.
-void end_held(bool succeeded) {
-    for (Held& held : g_held) {
-        if (succeeded && held.depth == g_depth + 1) {
-            report_capped(held.key, 1, "further warnings of this class from this call are suppressed", [&] {
-                return std::move(held.report);
-            });
-        }
-    }
-    std::erase_if(g_held, [](const Held& held) { return held.depth > g_depth; });
 }
 
 // A variable of the part that is being described.
@@ -380,14 +352,14 @@ std::string missed_note(std::span<const crv::PartConstraint> constraints) {
     return note;
 }
 
-// Holds the warning that the values of a solve are not uniformly distributed, as they
-// are to be (LRM 18.5.9), to be said once for each randomize() call and class.
-void warn_approximate(const crv::SolveResult& result) {
+// Holds in `session` the warning that the values of a solve are not uniformly distributed,
+// as they are to be (LRM 18.5.9), to be said once for each randomize() call and class.
+void warn_approximate(uint64_t session, const crv::SolveResult& result) {
     if (!result.approximate) {
         return;
     }
     const rt_crv_model* const model = g_parts.front().model;
-    const rt_loc* const       call  = g_randomize_call.load(std::memory_order_relaxed);
+    const rt_loc* const       call  = rand_call(session).at;
     // A key of its own for each pair: an address takes 48 bits, and the classes of a
     // design are numbered in the order in which the solver was given them.
     const auto     number  = static_cast<uint64_t>(g_models.find(model) - g_models.begin());
@@ -395,27 +367,24 @@ void warn_approximate(const crv::SolveResult& result) {
     assert(number < (1u << 15) && (address >> 48) == 0);
     const uint64_t key = (uint64_t{ 1 } << 63) | (number << 48) | address;
     // One for the class is enough, however many of its objects the call solves.
-    const auto held = [&](const Held& h) { return h.key == key && h.depth == g_depth; };
-    if (g_report_hits.contains(key) || std::ranges::any_of(g_held, held)) {
-        return;
-    }
-    Report report{ .kind     = ReportKind::Warning,
-                   .headline = fmt::format("randomize() of class {}: the values meet the constraints but are not "
-                                           "equally likely",
-                                           model->class_name),
-                   .loc      = call };
-    if (!result.constraints.empty()) {
-        report.notes.push_back(missed_note(result.constraints));
-    }
-    if (!g_chosen.empty()) {
-        report.notes.push_back(chosen_note());
-    }
-    g_held.push_back({ g_depth, key, std::move(report) });
+    rand_warn(session, key, [&] {
+        Report report{ .kind     = ReportKind::Warning,
+                       .headline = fmt::format("randomize() of class {}: the values meet the constraints but are not "
+                                               "equally likely",
+                                               model->class_name) };
+        if (!result.constraints.empty()) {
+            report.notes.push_back(missed_note(result.constraints));
+        }
+        if (!g_chosen.empty()) {
+            report.notes.push_back(chosen_note());
+        }
+        return report;
+    });
 }
 
 // Solves the parts with the block flags `flags`, one for each block of each part in turn, or
 // with those of rt_crv_part where that is empty.
-crv::SolveResult solve_parts(std::span<const uint8_t> flags, uint64_t* rng) {
+crv::SolveResult solve_parts(uint64_t session, std::span<const uint8_t> flags, uint64_t* rng) {
     static constexpr uint8_t in_force[] = { 1 };
     g_solved.clear();
     Part   before{};
@@ -434,9 +403,11 @@ crv::SolveResult solve_parts(std::span<const uint8_t> flags, uint64_t* rng) {
                                      std::span(g_links).subspan(before.links, p.links - before.links)));
         before = p;
     }
+    g_solving_call.store(rand_call(session).at, std::memory_order_relaxed);
     g_solving_class.store(g_parts.front().model->class_name, std::memory_order_relaxed);
     const crv::SolveResult result = g_solver->solve(g_solved, [rng] { return xoshiro_next(rng); });
     g_solving_class.store(nullptr, std::memory_order_relaxed);
+    g_solving_call.store(nullptr, std::memory_order_relaxed);
     return result;
 }
 
@@ -658,11 +629,11 @@ uint64_t solve_sized(uint64_t session, uint64_t* rng) {
         }
     }
     if (unfixed.empty()) {
-        const crv::SolveResult result = solve_parts(flags, rng);
+        const crv::SolveResult result = solve_parts(session, flags, rng);
         if (result.status != crv::Status::Solved) {
             return failed(result);
         }
-        warn_approximate(result);
+        warn_approximate(session, result);
         g_names.solve(result.values);
         // A size chosen earlier that this solve did not name.
         for (const auto& [key, size] : g_chosen) {
@@ -733,7 +704,7 @@ uint64_t solve_sized(uint64_t session, uint64_t* rng) {
         report_cycle(blocked);
         return 0;
     }
-    const crv::SolveResult result = solve_parts(flags, rng);
+    const crv::SolveResult result = solve_parts(session, flags, rng);
     if (result.status != crv::Status::Solved) {
         return failed(result);
     }
@@ -754,27 +725,11 @@ uint64_t solve_sized(uint64_t session, uint64_t* rng) {
         }
         g_chosen.emplace_back(key, static_cast<uint32_t>(size));
     }
-    warn_approximate(result);
+    warn_approximate(session, result);
     return 2;
 }
 
 } // namespace
-
-// The token of rt_crv_enter has the call around it and, in the bits that an address
-// leaves free, the depth around it.
-extern "C" uint64_t rt_crv_enter(const rt_loc* call) {
-    const auto outer = reinterpret_cast<uint64_t>(g_randomize_call.exchange(call, std::memory_order_relaxed));
-    return outer | (g_depth++ << 48);
-}
-
-extern "C" void rt_crv_leave(uint64_t token, uint64_t succeeded) {
-    g_depth = token >> 48;
-    if (!g_held.empty()) [[unlikely]] {
-        end_held(succeeded != 0);
-    }
-    const uint64_t outer = token & ((uint64_t{ 1 } << 48) - 1);
-    g_randomize_call.store(reinterpret_cast<const rt_loc*>(outer), std::memory_order_relaxed);
-}
 
 extern "C" void rt_crv_begin(uint32_t first) {
     if (first != 0) {
@@ -909,11 +864,11 @@ extern "C" uint64_t rt_crv_solve(uint64_t session, uint64_t* rng) {
     if (chooses_sizes()) {
         return solve_sized(session, rng);
     }
-    const crv::SolveResult result = solve_parts({}, rng);
+    const crv::SolveResult result = solve_parts(session, {}, rng);
     if (result.status != crv::Status::Solved) {
         return failed(result);
     }
-    warn_approximate(result);
+    warn_approximate(session, result);
     g_names.solve(result.values);
     std::swap(results_of(session), g_names); // cleared by the next rt_crv_begin
     return 1;

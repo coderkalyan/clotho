@@ -1335,19 +1335,12 @@ struct rt_crv_model {
 // number of elements the array has in this solve. rt_crv_begin's `first` is 1 in the first solve
 // of an object in a call.
 //
-// `session` is that of the randomize() call, or 0; in one, the values are kept for each of
-// its objects. rt_crv_solve returns 1 if solved; 2 if it has only chosen sizes, and the
-// parts are to be described again; 0 leaves no values and reports an invalid constraint.
-// rt_crv_result: 1 if the solve had the random variable, or the size, whose value
-// rt_crv_value then returns, else 0. The value is returned and not stored through a pointer:
-// an address of a frame variable that is given to a call keeps LLVM from splitting up the
-// whole frame.
+// `session` is that of the randomize() call; the values are kept for each of its objects. rt_crv_solve returns 1 if
+// solved; 2 if it has only chosen sizes, and the parts are to be described again; 0 leaves no values and reports an
+// invalid constraint. rt_crv_result: 1 if the solve had the random variable, or the size, whose value rt_crv_value then
+// returns, else 0. The value is returned and not stored through a pointer: an address of a frame variable that is given
+// to a call keeps LLVM from splitting up the whole frame.
 void     rt_crv_begin(uint32_t first);
-// Around a randomize() call, in a design with constraints: what is solved from
-// rt_crv_enter to rt_crv_leave is of the call at `call`. Leave takes what enter returned
-// and whether the call returned 1: only then are the warnings of its solves printed.
-uint64_t rt_crv_enter(const rt_loc* call);
-void     rt_crv_leave(uint64_t token, uint64_t succeeded);
 void     rt_crv_put(uint32_t variable, uint64_t value);
 void     rt_crv_block(uint32_t word, uint64_t bits);
 void     rt_crv_ref(uint32_t variable,
@@ -1369,19 +1362,27 @@ void rt_crv_forget(uint64_t session);
 
 // -- randomize() sessions (LRM 18.5.8, Randomize.cpp) --
 //
-// One per call of randomize() that reaches objects through handles or has arguments, and
-// per std::randomize of class handles; the token is its depth among the calls in
-// progress. `key` identifies a random variable of an object: twice its ordinal, plus 1
-// for a static one. The code that begins a session ends it.
+// One per call of randomize() that needs one (SessionNeed, lower/Random.cpp), and per
+// std::randomize of class handles; the token is its depth among the calls in progress. `key` identifies a random
+// variable of an object: twice its ordinal, plus 1 for a static one. The code that begins a session ends it, saying
+// whether the call returned 1: only then are the warnings of its solves printed.
 // A call with inline constraints (LRM 18.7) begins its session at the call site, with
-// rt_rand_begin_scope and rt_rand_root, and then gives it what rt_rand_begin does:
-// rt_rand_use_names and rt_rand_use_rng. rt_rand_member: 0 if `object` is not among the
-// objects the call takes, as the last walk found them, 1 if it is the one called, else 2.
-void     rt_rand_use_names(uint64_t session, const uint64_t* names);
+// rt_rand_begin_scope and rt_rand_root, and then gives it the called object's generator
+// with rt_rand_use_rng. rt_rand_member: 0 if `object` is not among the objects the call
+// takes, as the last walk found them, 1 if it is the one called, else 2.
+
+// What is constant about one call of randomize() in the design. `names` is what its
+// arguments name (LRM 18.11), or null when it has none: the number of words for object
+// variables, the number for static ones, then those words, with bit `ordinal % 64` of word
+// `ordinal / 64` set for a variable they name.
+struct rt_rand_call {
+    const struct rt_loc* at;
+    const uint64_t*      names;
+};
 void     rt_rand_use_rng(uint64_t session, uint64_t* rng);
 uint64_t rt_rand_member(uint64_t session, uint64_t object);
-uint64_t rt_rand_begin(const uint64_t* names, uint64_t object, uint64_t* rng);
-uint64_t rt_rand_begin_scope(uint64_t seed);
+uint64_t rt_rand_begin(const struct rt_rand_call* call, uint64_t object, uint64_t* rng);
+uint64_t rt_rand_begin_scope(const struct rt_rand_call* call, uint64_t seed);
 void     rt_rand_root(uint64_t session, uint64_t object);
 uint64_t rt_rand_next(uint64_t session);
 uint64_t rt_rand_ask(uint64_t session);
@@ -1415,7 +1416,7 @@ void     rt_rand_alias_offer_container(uint64_t    session,
                                        uint64_t    state);
 uint64_t rt_rand_alias(uint64_t session, uint64_t which);
 void     rt_rand_swap(uint64_t session, uint64_t* rng);
-void     rt_rand_end(uint64_t session);
+void     rt_rand_end(uint64_t session, uint64_t succeeded);
 
 // -- Plusargs (LRM §21.6) --
 //
