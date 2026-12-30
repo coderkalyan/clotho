@@ -777,6 +777,9 @@ void CalleeReadScan::enter(const SubroutineSymbol& sub, const CalleeScope& calle
 void CalleeReadScan::handle(const CallExpression& call) {
     // The receiver and the arguments belong to the expression the call sits in.
     visitDefault(call);
+    if (queried_block(call) != nullptr) {
+        out->mode_calls.push_back(&call);
+    }
     if (call.isSystemCall() || call.subroutine.index() != 0) {
         return;
     }
@@ -839,6 +842,33 @@ CalleeReads callee_reads(const Expression& e, const MethodOverrides& overrides) 
     e.visit(scan);
     drop_written_reads(reads.vif, scan.written);
     return reads;
+}
+
+const ConstraintBlockSymbol* named_block(const CallExpression& call) {
+    if (call.getSubroutineName() != "constraint_mode") {
+        return nullptr;
+    }
+    if (!call.isSystemCall() && !called_subroutine(call).flags.has(slang::ast::MethodFlags::BuiltIn)) {
+        return nullptr;
+    }
+    // The block is arguments()[0] of a named call. The unnamed form names no block: it is only a set,
+    // since an unnamed query is illegal (LRM 18.9).
+    const auto args = call.arguments();
+    if (args.empty()) {
+        return nullptr;
+    }
+    const Expression&         target = *args[0];
+    const slang::ast::Symbol* symbol = target.getSymbolReference();
+    if (const auto* any = target.as_if<slang::ast::ArbitrarySymbolExpression>()) {
+        symbol = any->symbol;
+    }
+    return symbol != nullptr ? symbol->as_if<ConstraintBlockSymbol>() : nullptr;
+}
+
+// The block a query reads (LRM 18.9). The set form, `obj.c.constraint_mode(on)`, reads no mode: its
+// argument is the value written.
+const ConstraintBlockSymbol* queried_block(const CallExpression& call) {
+    return call.arguments().size() == 1 ? named_block(call) : nullptr;
 }
 
 // The design-wide notifiers `e` needs: one per instance property and per built-in
@@ -1049,6 +1079,11 @@ void RngReceiverScan::handle(const slang::ast::ConstraintBlockSymbol& /*block*/)
 
 void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
     bool scope_randomize = false;
+    if (call.getSubroutineName() == "constraint_mode") {
+        out->constraint_modes = true;
+        visitDefault(call);
+        return;
+    }
     if (call.subroutine.index() == 0) {
         const SubroutineSymbol& sub = *std::get<0>(call.subroutine);
         const Scope*            own = sub.getParentScope();
@@ -1731,6 +1766,17 @@ static void refuse_unwatched_default(const CallExpression& call) {
 // add anything"), and under ImplicitEvent (@*) rules no callee body does (9.2.2.2.2).
 void SensitivityCollector::handle(const CallExpression& c) {
     note_call_writes(c);
+    // A query of a block's mode is not a read this walk lists, so a process that waits on the mode would
+    // not wake when it changes (E0085). A static block's mode is a signal, but this walk lists no signal
+    // for it. An object's mode is a sensitivity only where this walk lists an object's property, which is
+    // ImplicitEvent (@*, see handle(MemberAccessExpression)); always_comb does not (LRM 9.2.2.2.1, note 57).
+    if (mode_read == nullptr) {
+        const ConstraintBlockSymbol* block = queried_block(c);
+        if (block != nullptr &&
+            (block->flags.has(slang::ast::ConstraintBlockFlags::Static) || mode != SensitivityMode::Comb)) {
+            mode_read = &c;
+        }
+    }
     const Expression* receiver = c.thisClass();
     // A virtual interface is no class object: a method called through one is a
     // hierarchical call, analyzed as a normal function (9.2.2.2.1).
@@ -2919,19 +2965,13 @@ void ValueRefScan::handle(const VariableDeclStatement& d) {
 // method failed with "class method call without an object handle" -- which is
 // exactly what uvm_task_phase::execute does.
 //
-// The condition mirrors resolve_method_this: no explicit receiver, and a callee
-// that is an instance method. A pure virtual has a null thisVar in slang's
-// degenerate representation yet is still one, hence the virtualness test; the
-// BuiltIn exclusion keeps slang's synthesized `randomize` out, as is_user_virtual
-// does.
+// The condition is uses_implicit_object, the one test for a call that needs `this`:
+// no explicit receiver, and an instance callee (a pure virtual has a null thisVar in
+// slang's degenerate representation, so virtualness counts too), or a bare built-in
+// randomization method.
 void ValueRefScan::handle(const CallExpression& call) {
-    if (implicit_this != nullptr && call.thisClass() == nullptr && call.subroutine.index() == 0) {
-        const auto& sub = called_subroutine(call);
-        const bool  virt =
-          sub.isVirtual() && !sub.flags.has(slang::ast::MethodFlags::BuiltIn);
-        if (sub.thisVar != nullptr || virt) {
-            *implicit_this = true;
-        }
+    if (implicit_this != nullptr && uses_implicit_object(call)) {
+        *implicit_this = true;
     }
     visitDefault(call);
 }
@@ -3033,16 +3073,10 @@ void ForkCaptureDetector::handle(const VariableDeclStatement& d) {
 // ("class method call without an object handle") -- which is what
 // uvm_task_phase::execute does with `exec_task(comp, phase)`.
 //
-// Same condition as resolve_method_this: no explicit receiver and an instance
-// callee. A pure virtual has a null thisVar in slang's degenerate representation
-// yet is still one, hence the virtualness test.
+// Same condition as ValueRefScan (uses_implicit_object).
 void ForkCaptureDetector::handle(const CallExpression& call) {
-    if (this_var != nullptr && call.thisClass() == nullptr && call.subroutine.index() == 0) {
-        const auto& sub  = called_subroutine(call);
-        const bool  virt = sub.isVirtual() && !sub.flags.has(slang::ast::MethodFlags::BuiltIn);
-        if (sub.thisVar != nullptr || virt) {
-            check(*this_var);
-        }
+    if (this_var != nullptr && uses_implicit_object(call)) {
+        check(*this_var);
     }
     visitDefault(call);
 }
