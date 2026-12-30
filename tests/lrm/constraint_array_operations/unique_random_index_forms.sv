@@ -11,6 +11,7 @@ module t;
       unique {a, a[i]};
       unique {a[1:2], a[j]};
       unique {a[k], a[0]};
+      unique {this.a[j], a};
     }
   endclass
 

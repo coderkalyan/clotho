@@ -967,6 +967,13 @@ fn unique_compares_a_member_by_position_as_its_variable() {
     // `x != a[i]`.
     let beside = want(4, |v| v[2] != v[v[3] as usize]);
     assert_eq!(found(specs(&[2], 1)), beside);
+    // Two elements that are one variable, as handles to one object give (18.5.8): both
+    // members link to `a[0]`, so any positions select it, and it counts once.
+    let mut aliased = specs(&[], 2);
+    for spec in &mut aliased[1..] {
+        spec.links[0].other = 0;
+    }
+    assert_eq!(found(aliased), want(5, |_| true));
 }
 
 /// Which variables a walk reaches into the members of a list.
