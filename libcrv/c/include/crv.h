@@ -34,6 +34,11 @@ enum crv_status
    * only be freed; crv_solver_error says what happened.
    */
   CRV_STATUS_INTERNAL_ERROR,
+  /**
+   * The `solve before` orderings that count in the call are circular: the block
+   * `block` of part `part` has one of them.
+   */
+  CRV_STATUS_CIRCULAR_ORDER,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -697,7 +702,8 @@ struct crv_result {
    */
   crv_status status;
   /**
-   * The number of the part with the invalid constraint, for that status.
+   * The number of the part with the invalid constraint or the circular order, for
+   * those statuses.
    */
   uint32_t part;
   /**
@@ -753,6 +759,11 @@ struct crv_result {
    * The number of elements of `soft`.
    */
   size_t soft_count;
+  /**
+   * For a circular order, a block of that part's model with an ordering on the
+   * circle.
+   */
+  uint32_t block;
 };
 
 #ifdef __cplusplus
@@ -928,6 +939,25 @@ uint32_t crv_builder_disable_soft(struct crv_builder *builder,
                                   size_t count,
                                   const uint32_t *priority,
                                   size_t priority_count);
+
+/**
+ * `solve before` (18.5.9): while the block is enabled, the variables of `before` are
+ * solved before those of `after`. This changes how likely each solution is, never
+ * which values are solutions. An ordering counts between the variables that are
+ * random in the call, and a call in which those that count are circular fails with
+ * CRV_STATUS_CIRCULAR_ORDER.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use. `before`
+ * and `after` point to as many variables as their counts say.
+ */
+void crv_builder_solve_before(struct crv_builder *builder,
+                              uint32_t block,
+                              const struct crv_variable *before,
+                              size_t before_count,
+                              const struct crv_variable *after,
+                              size_t after_count);
 
 /**
  * Applies a crv_unary.

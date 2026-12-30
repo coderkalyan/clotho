@@ -17,14 +17,15 @@
 //! constraint, which then must not size anything (18.4), and where a later solve
 //! cannot keep what a size solve has kept.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
+use crate::kept::Store;
 use crate::model::ConstraintId;
 use crate::random::RandomSource;
 use crate::request::Part;
 use crate::soft::SoftOutcome;
 use crate::solver::{PartConstraint, Solution, SolveError, Solver};
-use crate::steps::{Carried, Choices};
+use crate::steps::Choices;
 
 const UNPROBED: &str = "a soft constraint on an array size would have to be probed, \
      which crv_call does not do yet";
@@ -47,10 +48,15 @@ pub struct CallPart<'a> {
 /// are solved together. They are solves of one [`Solver`].
 #[derive(Debug, Default)]
 pub struct Call {
-    /// What later solves have to require, by the key of the part and the constraint.
-    carried: BTreeMap<(u64, usize), Carried>,
-    /// The distributions whose carried items have been given up, as in `carried`.
+    /// What later solves have to require.
+    store: Store,
+    /// The variables that solves have chosen as sizes.
+    sizes: BTreeSet<(u64, usize)>,
+    /// The distributions whose carried items have been given up, by the key of the
+    /// part and the constraint.
     dropped: BTreeSet<(u64, usize)>,
+    /// Set once a carried value has been given up.
+    dropped_values: bool,
     /// The soft constraints that size solves have kept.
     sized_softs: BTreeSet<(u64, usize)>,
 }
@@ -87,20 +93,25 @@ impl Call {
         // is gone would be required of nothing, or the keys do not stand for the
         // same parts in all solves.
         let gone = self
-            .carried
+            .store
             .keys()
-            .find(|(key, _)| keys.binary_search(key).is_err());
-        if let Some(&(key, _)) = gone {
+            .find(|key| keys.binary_search(key).is_err());
+        if let Some(key) = gone {
             panic!("no part has the key {key}, for which a choice is carried");
         }
         let mut choices = Choices::default();
         let (mut constraints, mut values) = (0, 0);
+        // The position of the first value of each part.
+        let mut starts = Vec::with_capacity(parts.len());
         for part in parts {
+            starts.push(values);
+            self.store
+                .part(part.key, constraints, values, &mut choices.carried);
+            let chosen = self.sizes.range((part.key, 0)..=(part.key, usize::MAX));
+            choices
+                .chosen_sizes
+                .extend(chosen.map(|&(_, v)| values + v));
             let model = solver.model(part.part.model);
-            let carried = self.carried.range((part.key, 0)..=(part.key, usize::MAX));
-            let carried =
-                carried.map(|(&(_, c), carried)| (ConstraintId(constraints + c), carried.clone()));
-            choices.carried.extend(carried);
             choices
                 .sizes
                 .extend(part.sizes.iter().map(|&variable| values + variable));
@@ -119,14 +130,21 @@ impl Call {
             let at = solver.part_of(constraint);
             (parts[at.part].key, at.constraint.index())
         };
-        for constraint in choices.dropped {
-            let key = key(constraint);
-            self.carried.remove(&key);
-            self.dropped.insert(key);
+        for part in parts {
+            self.sizes
+                .extend(part.sizes.iter().map(|&variable| (part.key, variable)));
         }
-        for (constraint, carried) in choices.chosen {
-            self.carried.insert(key(constraint), carried);
+        // The key and number of the variable at a position among the values.
+        let at = |position: usize| {
+            // Of parts without values, which start where the next does, the last.
+            let part = starts.partition_point(|&start| start <= position) - 1;
+            (parts[part].key, position - starts[part])
+        };
+        for &(id, _) in &choices.dropped.dists {
+            self.dropped.insert(key(id));
         }
+        self.dropped_values |= !choices.dropped.values.is_empty();
+        self.store.update(&choices.dropped, choices.chosen, key, at);
         // What was given up stays so in the solves after.
         for (number, part) in parts.iter().enumerate() {
             let dropped = self.dropped.range((part.key, 0)..=(part.key, usize::MAX));
@@ -137,7 +155,8 @@ impl Call {
                 });
             }
         }
-        let solution = solver.solution(approximate || !self.dropped.is_empty());
+        let dropped = !self.dropped.is_empty() || self.dropped_values;
+        let solution = solver.solution(approximate || dropped);
         for soft in solution.soft {
             let key = parts[soft.constraint.part].key;
             let id = (key, soft.constraint.constraint.index());

@@ -635,6 +635,36 @@ pub unsafe extern "C" fn crv_builder_disable_soft(
     }
 }
 
+/// `solve before` (18.5.9): while the block is enabled, the variables of `before` are
+/// solved before those of `after`. This changes how likely each solution is, never
+/// which values are solutions. An ordering counts between the variables that are
+/// random in the call, and a call in which those that count are circular fails with
+/// CRV_STATUS_CIRCULAR_ORDER.
+///
+/// # Safety
+///
+/// `builder` is null or from crv_builder_new, not yet freed and not in use. `before`
+/// and `after` point to as many variables as their counts say.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_solve_before(
+    builder: *mut CrvBuilder,
+    block: u32,
+    before: *const CrvVariable,
+    before_count: usize,
+    after: *const CrvVariable,
+    after_count: usize,
+) {
+    // SAFETY: the caller's guarantee about the builder and the arrays.
+    unsafe {
+        build(builder, |m| {
+            let before = variables(m, "solve_before", array(before, before_count));
+            let after = variables(m, "solve_before", array(after, after_count));
+            let block = block_of(m, "solve_before", block);
+            m.solve_before(block, &before, &after);
+        })
+    }
+}
+
 /// Applies a crv_unary.
 ///
 /// # Safety

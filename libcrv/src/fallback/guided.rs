@@ -74,10 +74,13 @@ fn attempt(
     work.spend(stuck.state.len() as u64);
     let mut state = stuck.state.clone();
     let mut weight = Weight::ONE;
-    while let Some(variable) = stuck.most_constrained(&state, work) {
+    while let Some(variable) = stuck.most_constrained(&state, stuck.first, work) {
         let values = &state.domain(variable).values;
         let count = values.count();
-        weight = weight.times(count);
+        // The choices of a later step do not weigh those of this one.
+        if stuck.first.is_empty() || super::among(stuck.first, variable) {
+            weight = weight.times(count);
+        }
         let value = Some(values.nth(choose.below(count)));
         let only = Domain::only(stuck.model.width(variable), value);
         state.require(stuck.model, variable, &only, work)?;

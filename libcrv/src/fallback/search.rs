@@ -88,7 +88,7 @@ fn run(
         } else if work.is_spent() {
             return None;
         }
-        if let Some(variable) = stuck.most_constrained(&state, work) {
+        if let Some(variable) = stuck.most_constrained(&state, &[], work) {
             let set = &state.domain(variable).values;
             let width = stuck.model.width(variable);
             let half = set.count() / 2;

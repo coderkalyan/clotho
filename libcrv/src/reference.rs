@@ -538,6 +538,37 @@ pub(crate) fn preferences(model: &Model, request: Request) -> Result<Preferred, 
     })
 }
 
+/// The height of each variable for the orderings that count in a call: the length of
+/// the longest chain of variables to be solved after it. `None`: they are circular.
+pub(crate) fn heights(model: &Model, request: Request) -> Option<Vec<usize>> {
+    let random = |v: &usize| request.values[*v] == Value::Random;
+    let mut pairs = Vec::new();
+    for ordering in model.orderings() {
+        if request.enabled[ordering.block.index()] {
+            for &first in ordering.before.iter().filter(|&v| random(v)) {
+                let after = ordering.after.iter().filter(|&v| random(v));
+                pairs.extend(after.map(|&then| (first, then)));
+            }
+        }
+    }
+    let count = model.variables().len();
+    let mut heights = vec![0; count];
+    // A chain without a circle has fewer links than there are variables.
+    for _ in 0..=count {
+        let mut grown = false;
+        for &(first, then) in &pairs {
+            if heights[first] < heights[then] + 1 {
+                heights[first] = heights[then] + 1;
+                grown = true;
+            }
+        }
+        if !grown {
+            return Some(heights);
+        }
+    }
+    None
+}
+
 /// The probability of each solution of a call, by enumeration (18.5.3, 18.5.9). Empty
 /// if there is no solution.
 ///
@@ -549,6 +580,13 @@ pub(crate) fn preferences(model: &Model, request: Request) -> Result<Preferred, 
 /// item of each of its distributions that apply, in proportion to the product of
 /// their weights, among the combinations that a solution has, and the solutions that
 /// have them are left. Those left at the end are equally likely.
+///
+/// With `solve before` this goes step by step, the variables of the greatest
+/// [`heights`] first: the distributions whose expression's last variable is of the
+/// step, as above, then each tuple of values that the step's variables have among
+/// the solutions left is equally likely. What a stage reads is then taken from a
+/// tuple drawn so. A distribution that reads a variable of a later step does not
+/// weigh unless the solutions left agree on what it reads.
 pub(crate) fn weighted(model: &Model, request: Request) -> Vec<(Vec<u64>, f64)> {
     let Ok(preferred) = preferences(model, request) else {
         panic!("no constraint is invalid");
@@ -598,26 +636,56 @@ pub(crate) fn weighted(model: &Model, request: Request) -> Vec<(Vec<u64>, f64)> 
             inputs.flat_map(variables).collect()
         })
         .collect();
-    let mut left: Vec<usize> = (0..dists.len()).collect();
-    let mut stages: Vec<Vec<usize>> = Vec::new();
-    let state: Vec<usize> = left.extract_if(.., |&mut d| reads[d].is_empty()).collect();
-    if !state.is_empty() {
-        stages.push(state);
-    }
-    while !left.is_empty() {
-        let waits = |&d: &usize| {
-            let on = |&other: &usize| {
-                let expression = variables(dists[other].expr);
-                other != d && reads[d].iter().any(|v| expression.contains(v))
-            };
-            left.iter().any(on)
+    let height = heights(model, request).expect("no circular ordering");
+    let numbers: Vec<usize> = (0..model.variables().len())
+        .filter(|&v| request.values[v] == Value::Random)
+        .collect();
+    let mut levels: Vec<usize> = numbers.iter().map(|&v| height[v]).collect();
+    levels.sort_unstable_by(|a, b| b.cmp(a));
+    levels.dedup();
+    let mut actions = Vec::new();
+    for (step, &level) in levels.iter().enumerate() {
+        // The distributions of which the last variable is of this step, or the last
+        // step for those of none.
+        let own = |d: &usize| {
+            let last = variables(dists[*d].expr).iter().map(|&v| height[v]).min();
+            last.unwrap_or(levels[levels.len() - 1]) == level
         };
-        let mut now: Vec<usize> = left.iter().copied().filter(|d| !waits(d)).collect();
-        if now.is_empty() {
-            now = left.clone();
+        let mut left: Vec<usize> = (0..dists.len()).filter(own).collect();
+        let tuple: Vec<usize> = numbers
+            .iter()
+            .copied()
+            .filter(|&v| height[v] == level)
+            .collect();
+        let later: Vec<usize> = numbers
+            .iter()
+            .copied()
+            .filter(|&v| height[v] < level)
+            .collect();
+        let step = (step + 1 < levels.len()).then_some(Step { tuple, later });
+        let mut stage = |now: Vec<usize>| actions.push(Action::Choose(now, step.clone()));
+        let state: Vec<usize> = left.extract_if(.., |&mut d| reads[d].is_empty()).collect();
+        if !state.is_empty() {
+            stage(state);
         }
-        left.retain(|d| !now.contains(d));
-        stages.push(now);
+        while !left.is_empty() {
+            let waits = |&d: &usize| {
+                let on = |&other: &usize| {
+                    let expression = variables(dists[other].expr);
+                    other != d && reads[d].iter().any(|v| expression.contains(v))
+                };
+                left.iter().any(on)
+            };
+            let mut now: Vec<usize> = left.iter().copied().filter(|d| !waits(d)).collect();
+            if now.is_empty() {
+                now = left.clone();
+            }
+            left.retain(|d| !now.contains(d));
+            stage(now);
+        }
+        if let Some(step) = step {
+            actions.push(Action::Tuple(step.tuple));
+        }
     }
     let results: Vec<Vec<Option<u64>>> = all.iter().map(|s| evaluate_all(model, s)).collect();
     let mut probabilities = vec![0.0; all.len()];
@@ -627,15 +695,30 @@ pub(crate) fn weighted(model: &Model, request: Request) -> Vec<(Vec<u64>, f64)> 
         offs,
         reads,
         results,
+        values: all.clone(),
     };
     let every: Vec<usize> = (0..all.len()).collect();
     if !every.is_empty() {
-        weights.stage(&stages, &every, 1.0, &mut probabilities);
+        weights.stage(&actions, &every, 1.0, &mut probabilities);
     }
     let solutions = all.into_iter().zip(probabilities);
     solutions
         .filter(|&(_, probability)| probability > 0.0)
         .collect()
+}
+
+/// A step that has later ones: its variables and theirs, by number.
+#[derive(Clone)]
+struct Step {
+    tuple: Vec<usize>,
+    later: Vec<usize>,
+}
+
+enum Action {
+    /// The items of one stage of distributions, in a step.
+    Choose(Vec<usize>, Option<Step>),
+    /// The values of the variables of a step.
+    Tuple(Vec<usize>),
 }
 
 struct Weights<'a> {
@@ -646,6 +729,8 @@ struct Weights<'a> {
     reads: Vec<Vec<usize>>,
     /// The value of each expression in each solution.
     results: Vec<Vec<Option<u64>>>,
+    /// The values of the variables in each solution.
+    values: Vec<Vec<u64>>,
 }
 
 impl Weights<'_> {
@@ -653,33 +738,72 @@ impl Weights<'_> {
         self.results[solution][expr.index()].expect("a defined value")
     }
 
-    /// Adds `probability` over the solutions `set`, the `stages` still to be taken.
-    fn stage(&self, stages: &[Vec<usize>], set: &[usize], probability: f64, out: &mut [f64]) {
-        let Some((stage, later)) = stages.split_first() else {
+    /// The solutions of `set` by the values that the variables `tuple` have.
+    fn tuples(&self, set: &[usize], tuple: &[usize]) -> BTreeMap<Vec<u64>, Vec<usize>> {
+        let mut found: BTreeMap<Vec<u64>, Vec<usize>> = BTreeMap::new();
+        for &solution in set {
+            let values = tuple.iter().map(|&v| self.values[solution][v]).collect();
+            found.entry(values).or_default().push(solution);
+        }
+        found
+    }
+
+    /// Adds `probability` over the solutions `set`, the `actions` still to be taken.
+    fn stage(&self, actions: &[Action], set: &[usize], probability: f64, out: &mut [f64]) {
+        let Some((action, later)) = actions.split_first() else {
             for &solution in set {
                 out[solution] += probability / set.len() as f64;
             }
             return;
         };
+        let (stage, step) = match action {
+            Action::Tuple(tuple) => {
+                let tuples = self.tuples(set, tuple);
+                for part in tuples.values() {
+                    self.stage(later, part, probability / tuples.len() as f64, out);
+                }
+                return;
+            }
+            Action::Choose(stage, step) => (stage, step),
+        };
+        let inputs = |d: usize| {
+            let inputs = self.dists[d].inputs();
+            inputs.chain(self.offs[d].iter().copied())
+        };
+        // One whose inputs read a later variable and can still take several values.
+        let waits = |d: &usize| {
+            step.as_ref().is_some_and(|step| {
+                let reads_later = self.reads[*d].iter().any(|v| step.later.contains(v));
+                reads_later
+                    && inputs(*d).any(|e| {
+                        let first = self.value(set[0], e);
+                        set.iter().any(|&solution| self.value(solution, e) != first)
+                    })
+            })
+        };
+        let stage: Vec<usize> = stage.iter().copied().filter(|d| !waits(d)).collect();
         if stage.iter().all(|&d| self.reads[d].is_empty()) {
-            self.items(stage, later, set, probability, out);
+            self.items(&stage, later, set, probability, out);
             return;
         }
-        let mut inputs: BTreeMap<Vec<u64>, Vec<usize>> = BTreeMap::new();
+        // The solutions by what the stage reads, and how many draws of the step give
+        // each.
+        let mut parts: BTreeMap<Vec<u64>, Vec<usize>> = BTreeMap::new();
         for &solution in set {
             let values = stage
                 .iter()
-                .flat_map(|&d| {
-                    let inputs = self.dists[d].inputs();
-                    let inputs = inputs.chain(self.offs[d].iter().copied());
-                    inputs.map(move |e| self.value(solution, e))
-                })
+                .flat_map(|&d| inputs(d).map(move |e| self.value(solution, e)))
                 .collect();
-            inputs.entry(values).or_default().push(solution);
+            parts.entry(values).or_default().push(solution);
         }
-        for part in inputs.values() {
-            let share = part.len() as f64 / set.len() as f64;
-            self.items(stage, later, part, probability * share, out);
+        let draws = |part: &[usize]| match step {
+            Some(step) => self.tuples(part, &step.tuple).len(),
+            None => part.len(),
+        };
+        let total: usize = parts.values().map(|part| draws(part)).sum();
+        for part in parts.values() {
+            let share = draws(part) as f64 / total as f64;
+            self.items(&stage, later, part, probability * share, out);
         }
     }
 
@@ -687,7 +811,7 @@ impl Weights<'_> {
     fn items(
         &self,
         stage: &[usize],
-        later: &[Vec<usize>],
+        later: &[Action],
         set: &[usize],
         probability: f64,
         out: &mut [f64],
@@ -985,6 +1109,59 @@ impl One {
         };
         self.solver.solve(&[part], random)
     }
+}
+
+/// Draws `draws` calls of the model and tests with Pearson's chi-square that each
+/// combination comes out with its probability, and no other.
+pub(crate) fn assert_distribution(
+    name: &str,
+    model: Model,
+    values: &[Value],
+    expected: &[(Vec<u64>, f64)],
+    draws: u32,
+) {
+    let enabled = vec![true; model.blocks()];
+    let request = Request {
+        values,
+        enabled: &enabled,
+    };
+    let mut solver = One::new(model);
+    let mut source = SplitMix64(1);
+    let mut random = move || source.next();
+    let mut counts: BTreeMap<Vec<u64>, u32> = BTreeMap::new();
+    for _ in 0..draws {
+        let drawn = solver.solve(request, &mut random);
+        let drawn = drawn.unwrap_or_else(|error| panic!("{name}: {error}"));
+        let Some(drawn) = drawn else {
+            assert!(expected.is_empty(), "{name}: no solution");
+            return;
+        };
+        *counts.entry(drawn.values.to_vec()).or_default() += 1;
+    }
+    assert!(
+        !expected.is_empty(),
+        "{name}: {counts:?}, but there is no solution"
+    );
+    for drawn in counts.keys() {
+        let listed = expected.iter().any(|(values, _)| values == drawn);
+        assert!(listed, "{name}: {drawn:?} cannot come out");
+    }
+    let statistic: f64 = expected
+        .iter()
+        .map(|(values, probability)| {
+            let mean = f64::from(draws) * probability;
+            let count = counts.get(values).copied().unwrap_or(0);
+            (f64::from(count) - mean).powi(2) / mean
+        })
+        .sum();
+    // As in the tests of `solver`: a failure by chance has probability 1e-6.
+    let freedom = (expected.len() - 1).max(1) as f64;
+    let spread = 2.0 / (9.0 * freedom);
+    let limit = freedom * (1.0 - spread + 4.753 * spread.sqrt()).powi(3);
+    assert!(
+        statistic < limit,
+        "{name}: {statistic} exceeds {limit}: {counts:?}"
+    );
 }
 
 /// Makes the expressions of a [`Problem`].
