@@ -1082,6 +1082,8 @@ refused "random_variables_and_randomize/rand_mode_array" TODO: `rand_mode()` on 
 refused "random_variables_and_randomize/rand_mode_element_in_constraint" TODO: `rand_mode()` on a subelement
 refused "random_variables_and_randomize/rand_mode_struct" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
 refused "random_variables_and_randomize/rand_mode_struct_in_constraint" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
+refused "constraint_blocks/foreach_state_guard" TODO: Random variables in constraints
+refused "constraint_blocks/foreach_state_of_handles" TODO: Random variables in constraints
 refused "constraint_blocks/inside_array" TODO: Constraint blocks
 refused "constraint_blocks/inside_array_two_state" TODO: Constraint blocks
 refused "constraint_blocks/inside_absolute_tolerance" TODO: Constraint blocks

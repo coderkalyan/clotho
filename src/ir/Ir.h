@@ -1293,13 +1293,15 @@ enum class RandOp : uint32_t {
     SwapRng,  // (session, generator's lvalue): exchange with the call's
     End,      // (session): end the session the body began last
     // The constraint solve of one object (runtime/Constraints.cpp). The calls from
-    // CrvBegin to CrvSolve describe it; a variable that none of them names has no value
-    // (LRM 18.5.12). RandCtl.
-    CrvBegin,  // ()
-    CrvRandom, // (variable): the solver chooses it
-    CrvPut,    // (variable, value): it has this value in the call
+    // CrvBegin to CrvSolve describe it, one part after another; a variable that none
+    // of those of its part names has no value (LRM 18.5.12). RandCtl.
+    CrvBegin, // ()
+    CrvRef,   // (variable, object, key, element, active, value): a random variable
+    CrvPut,   // (variable, value): it has this value in the call
+    CrvPart,  // (iteration): the values since the last part are one of the model at RandInfo::model
     // RandQuery.
-    CrvSolve,  // (session, generator's lvalue) -> 1 if solved, of the model at RandInfo::model
+    CrvHolds,  // () -> 1 if the values since the last part solve the model at RandInfo::model
+    CrvSolve,  // (session, generator's lvalue) -> 1 if the parts are solved
     CrvResult, // (session, variable) -> its value
 };
 
@@ -1317,7 +1319,7 @@ struct CrvConstraintInfo {
                   &CrvConstraintInfo::start_high, &CrvConstraintInfo::end_low,    &CrvConstraintInfo::end_high };
 };
 
-// The model of the constraints of a class, that a CrvSolve gives to the runtime.
+// A model of constraints, that a CrvPart or CrvHolds gives to the runtime.
 struct CrvModelInfo {
     ExtraIndex                  model      = {}; // libcrv's serialized model
     uint32_t                    model_size = 0;
@@ -1345,7 +1347,7 @@ struct RandInfo {
     // Result type, for RandQuery only.
     Ref    type = Ref::Invalid;
     RandOp op   = RandOp::Begin;
-    // CrvSolve only: the CrvModelInfo of the model.
+    // CrvPart and CrvHolds only: the CrvModelInfo of the model.
     ExtraIndex model = {};
 
     static constexpr auto fields = std::tuple{ &RandInfo::args, &RandInfo::type, &RandInfo::op, &RandInfo::model };
