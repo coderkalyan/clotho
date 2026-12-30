@@ -164,6 +164,8 @@ fn format_number_follows_the_encoding() {
     let second = m.block();
     m.constraint(second, p);
     m.constraint(first, q);
+    let [one, other] = [0, 2].map(|number| m.variable_at(number).expect("made above"));
+    m.solve_before(second, &[one], &[other]);
     let model = m.finish();
     let operators = |unary: bool| {
         let nodes = model.nodes().iter();
@@ -186,7 +188,7 @@ fn format_number_follows_the_encoding() {
         });
     assert_eq!(
         (FORMAT, hash),
-        (5, 0x341f_02fb_d6bb_3a0b),
+        (6, 0x06f3_9273_9cf2_ba7e),
         "the bytes of a model changed: increase FORMAT in bytes.rs, then update this value"
     );
 }

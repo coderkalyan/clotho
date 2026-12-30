@@ -1,16 +1,24 @@
 // SPDX-License-Identifier: MIT
 
-//! Drawing the values of a component (18.5.9): group by group, and before that the
-//! items of its distributions.
+//! Drawing the values of a component (18.5.9): group by group, and the variables
+//! that distributions or orderings connect, a [`Cluster`], step by step.
+//!
+//! A cluster without orderings has one step. With `solve ... before`, each step but
+//! the last draws its variables uniformly among the tuples of values with which the
+//! rest can be completed, however many ways there are to complete each, and requires
+//! the tuple of the later steps. A later step that misses is drawn again alone. A
+//! tuple is given up only with proof that the rest has no solution with it; the
+//! proofs are narrowing, planning and the fallback's final search.
 
 use std::borrow::Cow;
 
 use smallvec::SmallVec;
 
 use crate::budget::{Budget, DRAW_LIMIT, SEARCH_LIMIT, SPLIT_LIMIT};
-use crate::dist::{self, Cluster, Stage};
+use crate::dist::{self, Cluster};
 use crate::evaluate::evaluate;
 use crate::fallback::{self, Budgets, Fallback, Sets, Stuck};
+use crate::kept::{Carried, Kept, Numbers};
 use crate::model::{ConstraintId, Expr, Model, Node};
 use crate::narrow::Narrowed;
 use crate::plan::Plan;
@@ -18,7 +26,7 @@ use crate::plan::number;
 use crate::plan::split::Split;
 use crate::plan::weight::{Weight, branches, draw};
 use crate::prepare::{Component, GroupPlan, Ready, Scratch};
-use crate::random::Choose;
+use crate::random::{Choose, RandomSource, SplitMix64, Uniform};
 use crate::request::{Request, Value};
 use crate::rules::Domain;
 use crate::soft::SoftOutcome;
@@ -34,49 +42,24 @@ pub(crate) enum Stop {
     Undecided,
 }
 
-/// What a solve has fixed for a distribution, which a later solve of the call
-/// requires.
-#[derive(Clone, Debug)]
-pub(crate) enum Carried {
-    /// Its condition was random, and came to 0.
-    Off,
-    /// An item was chosen, with the values that these had where they were random.
-    Item {
-        item: usize,
-        /// The condition.
-        guard: Option<u64>,
-        /// The weights and bounds, each by its position among those of the items.
-        numbers: Numbers,
-    },
-}
-
-/// The random weights and bounds of a distribution, each with its position among
-/// [`Distribution::numbers`](crate::model::Distribution::numbers), and its value.
-pub(crate) type Numbers = SmallVec<[(usize, u64); 2]>;
-
-/// What a solve has to require for distributions and what it chooses for them.
+/// What a solve keeps and is given to keep, and what becomes of its soft
+/// constraints.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Choices {
-    /// Each constraint with something carried, in the order of the constraints.
-    pub(crate) carried: Vec<(ConstraintId, Carried)>,
-    /// What this solve fixes for distributions that constraints connect with a size.
-    pub(crate) chosen: Vec<(ConstraintId, Carried)>,
-    /// The constraints whose carried values have no solution with the rest, so that
-    /// the solve has not required them.
-    pub(crate) dropped: Vec<ConstraintId>,
+    /// What earlier solves of the call have kept, which this one has to require.
+    pub(crate) carried: Kept,
+    /// What this solve keeps for the later ones.
+    pub(crate) chosen: Kept,
+    /// What is carried that has no solution with the rest, so that the solve has not
+    /// required it.
+    pub(crate) dropped: Kept,
     /// The variables that the call keeps the values of.
     pub(crate) sizes: Vec<usize>,
     /// What has become of the soft constraints.
     pub(crate) outcomes: Vec<(ConstraintId, SoftOutcome)>,
-}
-
-impl Choices {
-    pub(crate) fn carried(&self, constraint: ConstraintId) -> Option<&Carried> {
-        let at = self
-            .carried
-            .binary_search_by_key(&constraint.index(), |(id, _)| id.index());
-        at.ok().map(|at| &self.carried[at].1)
-    }
+    /// The variables that an earlier solve has chosen as sizes. Orderings count them
+    /// as random.
+    pub(crate) chosen_sizes: Vec<usize>,
 }
 
 /// The tries with items chosen independently after which the distributions of a stage
@@ -88,6 +71,50 @@ const TUPLES: u32 = 32;
 
 /// The values of the variables of a cluster.
 type Values = SmallVec<[u64; 8]>;
+
+/// The tries of each group of the rest after which a step's tuple is given to the
+/// final search, which proves or refutes that the rest can be completed.
+const TRIES: u32 = 8;
+
+/// The seed of those searches.
+const SEED: u64 = 0x5eed_0bef;
+
+/// What the draw of a step's variables has left in the solution.
+enum Found {
+    /// Their values only: whether the rest of the cluster can be completed with them
+    /// is not known.
+    Tuple,
+    /// Also values of the later variables that go with them, found to show that
+    /// there are some.
+    Solution,
+    /// Also a draw of the later variables, so that the whole is a draw of the
+    /// cluster.
+    Draw,
+}
+
+/// What [`Drawing::in_steps`] holds for the variables of a cluster. Values that are
+/// not known to go with each other are in none of these, so that none are ever
+/// returned.
+enum Held {
+    Nothing,
+    /// A solution that satisfies all that is required by now, found only to show that
+    /// there is one: it has no particular probability.
+    Solution(Values),
+    /// A draw, with the probabilities of what is chosen so far.
+    Draw(Values),
+}
+
+/// What a test of whether the rest can be completed has found.
+enum Completion {
+    /// Proved: it cannot.
+    Never,
+    /// It can, with a draw of it in the solution.
+    Drawn,
+    /// It can, with some solution of it there.
+    Found,
+    /// Neither was shown within the limits.
+    Unknown,
+}
 
 /// A distribution that applies, with the items that it can choose and their weights.
 type Weighed = (ConstraintId, SmallVec<[(usize, Weight); 8]>);
@@ -144,6 +171,11 @@ pub(crate) struct Drawing<'a, C> {
     /// The groups of the call that can miss and are still to be drawn.
     pub(crate) waiting: u64,
     pub(crate) choices: &'a mut Choices,
+    /// The [height](crate::order::heights) of each variable, if an ordering counts.
+    pub(crate) heights: &'a [u32],
+    /// What the searches that test whether a step's tuple can be completed may take
+    /// for the component.
+    pub(crate) completing: Budget,
     /// Set while the component drawn may have no solution without narrowing showing
     /// it, as with carried values or soft constraints: the searches are then capped,
     /// and can end without a proof.
@@ -182,7 +214,7 @@ impl Default for Trials {
 #[derive(Clone, Copy)]
 pub(crate) struct Mark {
     approximate: Option<(usize, usize)>,
-    chosen: usize,
+    chosen: (usize, usize),
     outcomes: usize,
     waiting: u64,
 }
@@ -226,6 +258,7 @@ impl<C: Choose> Drawing<'_, C> {
             stuck: self.trials.stuck.take(),
             ..Trials::default()
         };
+        self.completing = Budget::new(SEARCH_LIMIT);
         if let Some(shared) = &mut self.shared {
             shared.search = Budget::new(SEARCH_LIMIT);
         }
@@ -235,7 +268,7 @@ impl<C: Choose> Drawing<'_, C> {
         Mark {
             approximate: (self.approximate.as_ref())
                 .map(|each| (each.constraints.len(), each.weights.len())),
-            chosen: self.choices.chosen.len(),
+            chosen: self.choices.chosen.mark(),
             outcomes: self.choices.outcomes.len(),
             waiting: self.waiting,
         }
@@ -252,7 +285,7 @@ impl<C: Choose> Drawing<'_, C> {
             }
             None => self.approximate = None,
         }
-        self.choices.chosen.truncate(mark.chosen);
+        self.choices.chosen.back(mark.chosen);
         self.choices.outcomes.truncate(mark.outcomes);
         self.waiting = mark.waiting;
     }
@@ -298,7 +331,9 @@ impl<C: Choose> Drawing<'_, C> {
             choosing: Budget::default(),
             waiting: 0,
             choices,
+            heights: &[],
             capped: true,
+            completing: Budget::new(SEARCH_LIMIT),
             trials: Trials::default(),
         }
     }
@@ -404,101 +439,440 @@ impl<C: Choose> Drawing<'_, C> {
         }
     }
 
-    /// Chooses the items of the distributions of a cluster and draws its variables.
+    /// Draws the variables of a cluster: the items of its distributions and its
+    /// steps.
     ///
-    /// An item is given up where there is proof that no solution has it with those
-    /// chosen before. Where neither that nor a solution is found within the limits,
-    /// the call chooses no further, and takes the last solution found, or else one
-    /// without the distributions' weights.
+    /// An ordering changes only how likely values are, so where drawing in steps ends
+    /// without a solution, which a tuple that no search could judge can make it do,
+    /// the cluster is drawn without orderings, with limits of its own, as in a call
+    /// that has none. So an ordering never makes a call fail.
     fn cluster(
         &mut self,
         component: &Component,
         cluster: &Cluster,
         splitting: &mut Budget,
     ) -> Result<(), Stop> {
+        if cluster.steps.is_empty() {
+            return self.in_steps(component, cluster, false, splitting);
+        }
+        let mark = self.mark();
+        // Every search of a draw in steps is capped: one that no limit ends can take
+        // minutes over what the orderings have fixed, where a draw without them takes
+        // no time.
+        let capped = std::mem::replace(&mut self.capped, true);
+        let mut own = splitting.clone();
+        let drawn = self.in_steps(component, cluster, true, &mut own);
+        self.capped = capped;
+        if drawn.is_ok() {
+            *splitting = own;
+            return Ok(());
+        }
+        self.back(mark);
+        self.work = Budget::new(DRAW_LIMIT);
+        self.choosing = Budget::new(DRAW_LIMIT);
+        // Else the draws take what the ordered ones have left of the shared limits.
+        self.shared = None;
+        self.renew_capped();
+        let constraints = component.constraints().iter().map(|&(id, _)| id);
+        let approximate = self.approximate.get_or_insert_default();
+        approximate.constraints.extend(constraints);
+        self.in_steps(component, cluster, false, splitting)
+    }
+
+    /// Chooses the items of the distributions of a cluster and draws its variables,
+    /// with its orderings if `ordered`.
+    ///
+    /// An item is given up where there is proof that no solution has it with those
+    /// chosen before. Where neither that nor a solution is found within the limits,
+    /// the call chooses no further, and takes the solution that it [holds](Held), if
+    /// it holds one. Without one it draws with each distribution as membership only,
+    /// or, with orderings, fails, for the cluster to be drawn without them.
+    ///
+    /// The distributions of a step are chosen before its tuple is drawn. One whose
+    /// condition, weights or bounds wait for a later step weighs nothing: they are
+    /// not settled in the step that chooses its expression (18.5.9). Where the tuple
+    /// turns out to settle them, the call is approximate.
+    fn in_steps(
+        &mut self,
+        component: &Component,
+        cluster: &Cluster,
+        ordered: bool,
+        splitting: &mut Budget,
+    ) -> Result<(), Stop> {
+        let model = self.model;
         let start = &cluster.narrowed;
         let mut narrowed = Cow::Borrowed(start);
-        // The values of the variables in the last solution found, which satisfies
-        // `narrowed`.
-        let mut known: Option<Values> = None;
+        let mut held = Held::Nothing;
+        // Whether `narrowed` requires something that has been drawn, so that it
+        // having no solution is no proof about the component.
+        let mut fixed = false;
         if !cluster.crossed.is_empty() {
             let crossed = cluster.crossed.iter().copied();
             self.roughly_weighed(crossed);
         }
-        for stage in &cluster.stages {
-            if known.is_some() && self.choosing.is_spent() {
-                return self.last(component, cluster, known, splitting);
-            }
-            if known.is_none() && !stage.cone.is_empty() {
-                self.require_items(cluster, narrowed.to_mut())?;
-                // Nothing is chosen yet, so a proof is one about the component.
-                match self.attempt(
-                    component,
-                    &cluster.variables,
-                    &narrowed,
-                    splitting,
-                    self.capped,
-                ) {
-                    Attempt::Drawn => known = Some(self.values(&cluster.variables)),
-                    Attempt::Refuted => return Err(Stop::NoSolution),
-                    Attempt::Undecided => return Err(Stop::Undecided),
+        let steps = if ordered { cluster.steps.len() } else { 1 };
+        for step in 0..steps {
+            // The variables of the later steps, ascending.
+            let mut later: Vec<Expr> = match ordered {
+                true => cluster.steps[step + 1..].concat(),
+                false => Vec::new(),
+            };
+            later.sort_unstable_by_key(|expr| expr.index());
+            // The distributions that the later steps keep from weighing.
+            let mut waiting = Vec::new();
+            for stage in &cluster.stages {
+                if ordered && stage.step != step {
+                    continue;
+                }
+                let (mut dists, mut cone) =
+                    (Cow::Borrowed(&stage.dists), Cow::Borrowed(&stage.cone));
+                if !later.is_empty() {
+                    let states = &self.scratch.states;
+                    let waits = |id: &ConstraintId| {
+                        let dist = model.dist(*id).expect("a distribution");
+                        dist::waits(model, dist, states, &narrowed, &later)
+                    };
+                    if stage.dists.iter().any(waits) {
+                        let (wait, now): (Vec<_>, Vec<_>) =
+                            stage.dists.iter().partition(|&id| waits(id));
+                        cone = Cow::Owned(dist::cone(model, &now, states));
+                        dists = Cow::Owned(now);
+                        waiting.extend(wait);
+                    }
+                }
+                if !matches!(held, Held::Nothing) && self.choosing.is_spent() {
+                    return self.last(component, cluster, ordered, held, splitting);
+                }
+                // The inputs take their values from a draw: of the step, where there
+                // are later ones, else of everything that is left, which what is
+                // held can already be.
+                let draws =
+                    !cone.is_empty() && (!later.is_empty() || !matches!(held, Held::Draw(_)));
+                if draws {
+                    self.require_items(cluster, narrowed.to_mut())?;
+                    if later.is_empty() {
+                        match self.attempt(
+                            component,
+                            &cluster.variables,
+                            &narrowed,
+                            splitting,
+                            self.capped,
+                        ) {
+                            Attempt::Drawn => {
+                                held = Held::Draw(self.values(&cluster.variables));
+                            }
+                            Attempt::Refuted if !fixed => return Err(Stop::NoSolution),
+                            Attempt::Undecided if matches!(held, Held::Solution(_)) => {
+                                return self.last(component, cluster, ordered, held, splitting);
+                            }
+                            Attempt::Refuted | Attempt::Undecided => return Err(Stop::Undecided),
+                        }
+                    } else {
+                        // The inputs read this step's variables and earlier ones,
+                        // which the solution has whatever was found for later ones.
+                        let tuple = &cluster.steps[step];
+                        let found = self.tuple(component, cluster, tuple, &narrowed, splitting)?;
+                        held = self.hold(found, &cluster.variables);
+                    }
+                } else if let Held::Solution(values) | Held::Draw(values) = &held {
+                    self.restore(&cluster.variables, values);
+                }
+                if draws || !matches!(held, Held::Nothing) {
+                    if !self.fix_inputs(&cone, &dists, narrowed.to_mut()) {
+                        return self.last(component, cluster, ordered, held, splitting);
+                    }
+                    fixed |= !cone.is_empty();
+                }
+                let chosen = self.choices.chosen.dists.len();
+                let applying = self.record(&dists);
+                let weighed = self.weighs(&dists);
+                if weighed.is_empty() {
+                    continue;
+                }
+                let ids: SmallVec<[ConstraintId; 4]> = weighed.iter().map(|&(id, _)| id).collect();
+                match self.items(component, cluster, &narrowed, weighed, splitting) {
+                    Items::Drawn(next, picked) => {
+                        narrowed = Cow::Owned(next);
+                        fixed = true;
+                        // The draw that shows that the items can be met is one of
+                        // everything, whatever the steps.
+                        let values = self.values(&cluster.variables);
+                        held = match later.is_empty() {
+                            true => Held::Draw(values),
+                            false => Held::Solution(values),
+                        };
+                        self.record_items(applying, &picked);
+                    }
+                    Items::Refuted if !fixed => return Err(Stop::NoSolution),
+                    Items::Refuted | Items::Undecided => {
+                        // Nothing of this stage is chosen.
+                        self.choices.chosen.dists.truncate(chosen);
+                        return self.last(component, cluster, ordered, held, splitting);
+                    }
+                }
+                if stage.circular {
+                    self.roughly_weighed(ids);
                 }
             }
-            let chosen = self.choices.chosen.len();
-            if let Some(values) = &known {
-                self.restore(&cluster.variables, values);
-                if !self.fix_inputs(stage, narrowed.to_mut()) {
-                    return self.last(component, cluster, known, splitting);
-                }
-            }
-            let applying = self.record(stage);
-            let dists = self.weighs(&stage.dists);
-            if dists.is_empty() {
+            if later.is_empty() {
                 continue;
             }
-            let ids: SmallVec<[ConstraintId; 4]> = dists.iter().map(|&(id, _)| id).collect();
-            match self.items(component, cluster, &narrowed, dists, splitting) {
-                Items::Drawn(next, picked) => {
-                    narrowed = Cow::Owned(next);
-                    known = Some(self.values(&cluster.variables));
-                    self.record_items(applying, &picked);
+            let tuple = &cluster.steps[step];
+            let found = self.tuple(component, cluster, tuple, &narrowed, splitting)?;
+            let required: Vec<(Expr, Domain)> = self.only(tuple);
+            self.require(narrowed.to_mut(), &required)
+                .ok_or(Stop::Undecided)?;
+            fixed = true;
+            held = self.hold(found, &cluster.variables);
+            for id in waiting {
+                let dist = model.dist(id).expect("a distribution");
+                let states = &self.scratch.states;
+                if !dist::waits(model, dist, states, &narrowed, &later) {
+                    self.roughly_weighed([id]);
                 }
-                // Without an earlier choice, that no item is left is a proof.
-                Items::Refuted if known.is_none() => return Err(Stop::NoSolution),
-                Items::Refuted | Items::Undecided => {
-                    // Nothing of this stage is chosen.
-                    self.choices.chosen.truncate(chosen);
-                    return self.last(component, cluster, known, splitting);
-                }
-            }
-            if stage.circular {
-                self.roughly_weighed(ids);
             }
         }
-        match known {
-            Some(values) => {
-                self.restore(&cluster.variables, &values);
-                Ok(())
+        // The values of the last step are a draw of it.
+        if let Held::Draw(values) = &held {
+            self.restore(&cluster.variables, values);
+            return Ok(());
+        }
+        // Distributions of which no stage has drawn anything are only membership.
+        if !ordered && matches!(held, Held::Nothing) && !cluster.stages.is_empty() {
+            return self.last(component, cluster, ordered, held, splitting);
+        }
+        match self.attempt(
+            component,
+            &cluster.variables,
+            &narrowed,
+            splitting,
+            self.capped,
+        ) {
+            Attempt::Drawn => Ok(()),
+            Attempt::Refuted if !fixed => Err(Stop::NoSolution),
+            Attempt::Undecided if matches!(held, Held::Solution(_)) => {
+                self.last(component, cluster, ordered, held, splitting)
             }
-            None => self.last(component, cluster, None, splitting),
+            Attempt::Refuted | Attempt::Undecided => Err(Stop::Undecided),
         }
     }
 
-    /// The call chooses no further. The last solution found stays; without one the
-    /// values are drawn with each distribution as membership only.
+    /// What is held after the draw of a step has `found` this.
+    fn hold(&self, found: Found, variables: &[Expr]) -> Held {
+        match found {
+            Found::Tuple => Held::Nothing,
+            Found::Solution => Held::Solution(self.values(variables)),
+            Found::Draw => Held::Draw(self.values(variables)),
+        }
+    }
+
+    /// Each of `variables` with the only value that the solution has for it.
+    fn only(&self, variables: &[Expr]) -> Vec<(Expr, Domain)> {
+        let only = |&variable: &Expr| {
+            let value = self.solution[number(self.model, variable)];
+            let width = self.model.width(variable);
+            (variable, Domain::only(width, Some(value)))
+        };
+        variables.iter().map(only).collect()
+    }
+
+    /// Writes into the solution values for `variables`, those of a step of `cluster`
+    /// that has later ones, uniform among the tuples that the rest of the cluster can
+    /// be completed with in `narrowed`.
+    ///
+    /// The tuple is drawn from the checks that read only the step's variables, each
+    /// that passes them equally likely, and drawn again while it is proved that the
+    /// rest cannot be completed. Out of work, guided draws give it.
+    fn tuple(
+        &mut self,
+        component: &Component,
+        cluster: &Cluster,
+        variables: &[Expr],
+        narrowed: &Narrowed,
+        splitting: &mut Budget,
+    ) -> Result<Found, Stop> {
+        let model = self.model;
+        let part = narrowed.checks_of(model, variables);
+        self.spend(part.len() as u64);
+        let ready = Ready::of(model, &part, variables, splitting, self.scratch);
+        let ready = ready.ok_or(Stop::NoSolution)?;
+        for rejected in 0.. {
+            // Many rejections can mean that no tuple has a solution, which one proof
+            // about all of them shows far sooner than the limit ends them.
+            if rejected == TRIES
+                && let Completion::Never =
+                    self.completes(component, narrowed, &cluster.variables, splitting)
+            {
+                return Err(Stop::NoSolution);
+            }
+            for &(number, value) in &ready.decided {
+                self.solution[number] = value;
+            }
+            for plan in &ready.groups {
+                let drawn = match plan {
+                    GroupPlan::Plain(plan) => self.planned(plan),
+                    GroupPlan::Split(split) => self.split_draw(split),
+                };
+                if !drawn {
+                    return self.guided(component, cluster, variables, narrowed);
+                }
+            }
+            // The copy of the domains, and a pass over them.
+            let mut next = narrowed.clone();
+            self.work.spend(next.len() as u64);
+            let required = self.only(variables);
+            if self.require(&mut next, &required).is_some() {
+                let found = self.completes(component, &next, &cluster.variables, splitting);
+                match found {
+                    Completion::Never => {}
+                    Completion::Drawn => return Ok(Found::Draw),
+                    Completion::Found => return Ok(Found::Solution),
+                    Completion::Unknown => return Ok(Found::Tuple),
+                }
+            }
+            if self.work.is_spent() {
+                break;
+            }
+        }
+        self.guided(component, cluster, variables, narrowed)
+    }
+
+    /// Whether what is left to draw of `variables` in `narrowed` has a solution, with
+    /// one in the solution if so: a few tries of the plans of its groups, and the
+    /// final search for a group that they miss.
+    fn completes(
+        &mut self,
+        component: &Component,
+        narrowed: &Narrowed,
+        variables: &[Expr],
+        splitting: &mut Budget,
+    ) -> Completion {
+        let model = self.model;
+        let Some(ready) = Ready::of(model, narrowed, variables, splitting, self.scratch) else {
+            return Completion::Never;
+        };
+        for &(number, value) in &ready.decided {
+            self.solution[number] = value;
+        }
+        let mut found = Completion::Drawn;
+        let mut sets = None;
+        for (plan, &(first, _)) in ready.groups.iter().zip(&ready.of_groups) {
+            if self.tries(plan) {
+                continue;
+            }
+            let scratch =
+                (self.stuck).get_or_insert_with(|| Box::new(fallback::Scratch::new(model)));
+            let sets =
+                sets.get_or_insert_with(|| Sets::new(model, narrowed.clone(), component, scratch));
+            let mut random = SplitMix64(SEED);
+            let solved = fallback::has_solution(
+                model,
+                sets,
+                first,
+                scratch,
+                &mut self.completing,
+                &mut Uniform::new(&mut random as &mut dyn RandomSource),
+                self.solution,
+            );
+            match solved {
+                Some(false) => return Completion::Never,
+                Some(true) => {
+                    if !matches!(found, Completion::Unknown) {
+                        found = Completion::Found;
+                    }
+                }
+                None => found = Completion::Unknown,
+            }
+        }
+        found
+    }
+
+    /// A few tries of a group's plan. `true`: one has hit, its values being in the
+    /// solution.
+    fn tries(&mut self, plan: &GroupPlan) -> bool {
+        for _ in 0..TRIES {
+            let hit = match plan {
+                GroupPlan::Plain(plan) => {
+                    let hit = plan.attempt(self.model, &mut self.scratch.buffer, &mut self.choose);
+                    self.work.spend(plan.cost());
+                    if hit.is_ok() {
+                        plan.write(self.model, &self.scratch.buffer, self.solution);
+                    }
+                    hit.is_ok()
+                }
+                GroupPlan::Split(split) => {
+                    let found = split.attempt(
+                        self.model,
+                        &mut self.scratch.buffer,
+                        &mut self.choose,
+                        self.solution,
+                        &mut self.work,
+                    );
+                    found.is_ok()
+                }
+            };
+            if hit {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The tuple of a step that is out of work, by guided draws, which leave the
+    /// call approximate.
+    fn guided(
+        &mut self,
+        component: &Component,
+        cluster: &Cluster,
+        variables: &[Expr],
+        narrowed: &Narrowed,
+    ) -> Result<Found, Stop> {
+        let model = self.model;
+        for &variable in &cluster.variables {
+            if let Some(Some(value)) = narrowed.decided(variable) {
+                self.solution[number(model, variable)] = value;
+            }
+        }
+        let budgets = self.shared.get_or_insert_default();
+        let scratch = (self.stuck).get_or_insert_with(|| Box::new(fallback::Scratch::new(model)));
+        let sets = Sets::new(model, narrowed.clone(), component, scratch);
+        let constraints = fallback::guided_step(
+            model,
+            &sets,
+            variables,
+            budgets,
+            scratch,
+            &mut self.choose,
+            self.solution,
+        );
+        let constraints = constraints.ok_or(Stop::Undecided)?;
+        let approximate = self.approximate.get_or_insert_default();
+        approximate.constraints.extend(constraints);
+        // The groups without a variable of the step are not drawn.
+        Ok(Found::Tuple)
+    }
+
+    /// The call chooses no further. A held solution stays. Without one the values are
+    /// drawn with each distribution as membership only, or, with orderings, the draw
+    /// fails.
     fn last(
         &mut self,
         component: &Component,
         cluster: &Cluster,
-        known: Option<Values>,
+        ordered: bool,
+        held: Held,
         splitting: &mut Budget,
     ) -> Result<(), Stop> {
         let constraints = cluster.stages.iter().flat_map(|stage| &stage.dists);
         let constraints = constraints.copied();
         self.roughly_weighed(constraints);
-        if let Some(values) = known {
-            self.restore(&cluster.variables, &values);
-            return Ok(());
+        match held {
+            Held::Solution(values) | Held::Draw(values) => {
+                self.restore(&cluster.variables, &values);
+                return Ok(());
+            }
+            Held::Nothing if ordered => return Err(Stop::Undecided),
+            Held::Nothing => {}
         }
         let mut narrowed = cluster.narrowed.clone();
         self.require_items(cluster, &mut narrowed)?;
@@ -519,9 +893,9 @@ impl<C: Choose> Drawing<'_, C> {
     /// has come to 0, and returns the others with the values of their random inputs,
     /// as [`fix_inputs`](Self::fix_inputs) has evaluated them.
     /// [`record_items`](Self::record_items) adds those with their items.
-    fn record(&mut self, stage: &Stage) -> Vec<(ConstraintId, Option<u64>, Numbers)> {
+    fn record(&mut self, dists: &[ConstraintId]) -> Vec<(ConstraintId, Option<u64>, Numbers)> {
         let mut applying = Vec::new();
-        for &id in &stage.dists {
+        for &id in dists {
             let dist = self.model.dist(id).expect("a distribution");
             let states = &self.scratch.states;
             let random = |expr: Expr| dist::random(self.model, states, expr);
@@ -529,7 +903,7 @@ impl<C: Choose> Drawing<'_, C> {
             let guard = dist.guard.filter(|&guard| random(guard)).map(known);
             if dist.applies(|guard| self.value(guard)) == Some(false) {
                 if guard.is_some() {
-                    self.choices.chosen.push((id, Carried::Off));
+                    self.choices.chosen.dists.push((id, Carried::Off));
                 }
                 continue;
             }
@@ -555,7 +929,7 @@ impl<C: Choose> Drawing<'_, C> {
                 guard,
                 numbers,
             };
-            self.choices.chosen.push((id, carried));
+            self.choices.chosen.dists.push((id, carried));
         }
     }
 
@@ -603,11 +977,16 @@ impl<C: Choose> Drawing<'_, C> {
     /// Requires what the conditions, weights and bounds of a stage are computed from
     /// to be as they come to in the solution. `false`: narrowing finds no solution with
     /// them, which the solution that they are read from rules out.
-    fn fix_inputs(&mut self, stage: &Stage, narrowed: &mut Narrowed) -> bool {
+    fn fix_inputs(
+        &mut self,
+        cone: &[Expr],
+        dists: &[ConstraintId],
+        narrowed: &mut Narrowed,
+    ) -> bool {
         let model = self.model;
         let states = &self.scratch.states;
         let buffer = &mut self.scratch.buffer;
-        for &expr in &stage.cone {
+        for &expr in cone {
             if let Node::Variable(_) = model.node(expr) {
                 buffer[expr.index()] = Some(self.solution[number(model, expr)]);
                 continue;
@@ -623,7 +1002,7 @@ impl<C: Choose> Drawing<'_, C> {
             let (node, width) = (model.node(expr), model.width(expr));
             buffer[expr.index()] = evaluate(node, width, self.solution, operand);
         }
-        let dists = stage.dists.iter().filter_map(|&id| model.dist(id));
+        let dists = dists.iter().filter_map(|&id| model.dist(id));
         let inputs = dists.flat_map(|dist| dist.inputs());
         let required: Vec<(Expr, Domain)> = inputs
             .filter(|&input| dist::random(model, states, input))
@@ -636,7 +1015,7 @@ impl<C: Choose> Drawing<'_, C> {
     }
 
     /// Requires each expression of `required` to have its values. `None`: narrowing
-    /// shows that there is no solution with them, or ran out of work.
+    /// shows that there is no solution with them.
     fn require(&mut self, narrowed: &mut Narrowed, required: &[(Expr, Domain)]) -> Option<()> {
         let required = required.iter().map(|(expr, domain)| (*expr, domain));
         self.spend(narrowed.len() as u64);

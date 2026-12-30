@@ -144,6 +144,9 @@ pub enum CrvStatus {
     /// The arguments do not fit the model, or the library failed. The solver can then
     /// only be freed; crv_solver_error says what happened.
     InternalError,
+    /// The `solve before` orderings that count in the call are circular: the block
+    /// `block` of part `part` has one of them.
+    CircularOrder,
 }
 
 /// What became of a soft constraint in a call.
@@ -179,7 +182,8 @@ pub struct CrvSoft {
 pub struct CrvResult {
     /// How the call ended.
     pub status: CrvStatus,
-    /// The number of the part with the invalid constraint, for that status.
+    /// The number of the part with the invalid constraint or the circular order, for
+    /// those statuses.
     pub part: u32,
     /// The number of the invalid constraint in that part's model, for that status.
     pub constraint: u32,
@@ -214,6 +218,9 @@ pub struct CrvResult {
     pub soft: *const CrvSoft,
     /// The number of elements of `soft`.
     pub soft_count: usize,
+    /// For a circular order, a block of that part's model with an ordering on the
+    /// circle.
+    pub block: u32,
 }
 
 impl CrvResult {
@@ -232,6 +239,7 @@ impl CrvResult {
             constraint_count: 0,
             soft: ptr::null(),
             soft_count: 0,
+            block: 0,
         }
     }
 
@@ -297,6 +305,12 @@ impl CrvResult {
                 part: part as u32,
                 constraint: constraint.index() as u32,
                 ..CrvResult::of(CrvStatus::InvalidConstraint)
+            },
+            Err(SolveError::CircularOrder { part, block }) => CrvResult {
+                // A model has fewer than 2^32 blocks, as its bytes store them.
+                part: part as u32,
+                block: block.index() as u32,
+                ..CrvResult::of(CrvStatus::CircularOrder)
             },
         }
     }

@@ -8,7 +8,8 @@ use std::fmt;
 
 use crate::budget::{Budget, DRAW_LIMIT};
 use crate::join::{Joined, join};
-use crate::model::{BinaryOperator, ConstraintId, Expr, Model, Node};
+use crate::model::{BinaryOperator, BlockId, ConstraintId, Expr, Model, Node};
+use crate::order;
 use crate::prepare::{Component, Layout, Prepared, Scratch, prepare};
 use crate::random::{Choose, RandomSource, Uniform};
 use crate::request::{ModelId, Part, Request, Value};
@@ -39,7 +40,8 @@ pub struct Solution<'a> {
     /// comparisons, and have no particular distribution where only the final search
     /// finds one. For each group of them, the constraints that the most tries missed
     /// come first. So are the soft constraints that could not be decided, or were
-    /// kept where the draw with them failed.
+    /// kept where the draw with them failed, and the constraints of variables that
+    /// were drawn without their orderings.
     pub approximate: Option<&'a [PartConstraint]>,
     /// The distributions whose weights are only roughly followed, or not at all, so
     /// that the result is approximate: constraints connect their variables, and
@@ -85,6 +87,13 @@ pub enum SolveError {
         /// The constraint of that part's model.
         constraint: ConstraintId,
     },
+    /// The `solve before` orderings that count in the call are circular (18.5.9).
+    CircularOrder {
+        /// The number of the part in the call, from 0.
+        part: usize,
+        /// The block of that part's model with an ordering on the circle.
+        block: BlockId,
+    },
 }
 
 impl fmt::Display for SolveError {
@@ -95,6 +104,11 @@ impl fmt::Display for SolveError {
                 "evaluating constraint {} of part {part} is an error that does not depend on \
                  the random variables",
                 constraint.index()
+            ),
+            SolveError::CircularOrder { part, block } => write!(
+                f,
+                "the variable ordering of block {} of part {part} is circular",
+                block.index()
             ),
         }
     }
@@ -140,8 +154,10 @@ fn absorbed(model: &Model, expr: Expr, values: &[Value]) -> Option<Value> {
 /// Draws values that satisfy the constraints of models.
 #[derive(Clone, Debug, Default)]
 pub struct Solver {
-    /// The number of the first constraint of each part of the last call.
+    /// The number of the first constraint of each part of the last call, and of its
+    /// first block.
     starts: Vec<usize>,
+    block_starts: Vec<usize>,
     /// Each at its [`ModelId::index`].
     models: Vec<Model>,
     scratch: Scratch,
@@ -359,10 +375,13 @@ impl Solver {
             check_part(number, &self.models[part.model.0], part);
         }
         self.starts.clear();
-        let mut start = 0;
+        self.block_starts.clear();
+        let (mut start, mut block_start) = (0, 0);
         for part in parts {
             self.starts.push(start);
             start += self.models[part.model.0].constraint_count();
+            self.block_starts.push(block_start);
+            block_start += self.models[part.model.0].blocks();
         }
         // One part without links is its model as it is, unless a `disable soft` has
         // to be applied to it or a list replaced.
@@ -389,15 +408,16 @@ impl Solver {
         }
         let joined = join(&self.models, parts);
         merge(&joined, parts, &mut self.values, &mut self.enabled);
+        // The variables that the choices name by their positions among the values of
+        // the parts are variables of the joined model.
+        let there = |variable: &mut usize| *variable = joined.variables[*variable];
+        choices.sizes.iter_mut().for_each(there);
+        choices.chosen_sizes.iter_mut().for_each(there);
+        choices.carried.join(&joined.variables);
         let request = Request {
             values: &self.values,
             enabled: &self.enabled,
         };
-        // The sizes, given by their positions among the values of the parts, are
-        // variables of the joined model.
-        for size in &mut choices.sizes {
-            *size = joined.variables[*size];
-        }
         let found = solve_model(
             &joined.model,
             request,
@@ -411,6 +431,8 @@ impl Solver {
             let joint = joined.variables.iter().map(|&number| self.joint[number]);
             self.solution.extend(joint);
         }
+        choices.chosen.split(&joined.variables);
+        choices.dropped.split(&joined.variables);
         sort_by_strength(&joined.model, &mut choices.outcomes, |&(id, _)| id);
         self.outcome(found, &choices.outcomes)
     }
@@ -442,7 +464,7 @@ impl Solver {
     /// model of the parts.
     fn outcome(
         &mut self,
-        found: Result<Option<Option<Approximate>>, ConstraintId>,
+        found: Result<Option<Option<Approximate>>, Failure>,
         outcomes: &[(ConstraintId, SoftOutcome)],
     ) -> Result<Option<bool>, SolveError> {
         let starts = &self.starts;
@@ -472,9 +494,14 @@ impl Solver {
                 }
                 Ok(Some(approximate))
             }
-            Err(constraint) => {
+            Err(Failure::Constraint(constraint)) => {
                 let PartConstraint { part, constraint } = in_parts(constraint, starts);
                 Err(SolveError::InvalidConstraint { part, constraint })
+            }
+            Err(Failure::Circle(block)) => {
+                let (part, number) = part_and_number(block.index(), &self.block_starts);
+                let block = BlockId(number);
+                Err(SolveError::CircularOrder { part, block })
             }
         }
     }
@@ -525,11 +552,25 @@ fn check_part(number: usize, model: &Model, part: &Part) {
 /// A constraint of the model of the parts in the numbers of the parts, `starts`
 /// having the number of the first constraint of each part.
 fn in_parts(constraint: ConstraintId, starts: &[usize]) -> PartConstraint {
-    let number = constraint.index();
-    // Of parts without constraints, which start where the next does, the last.
-    let part = starts.partition_point(|&start| start <= number) - 1;
-    let constraint = ConstraintId(number - starts[part]);
+    let (part, number) = part_and_number(constraint.index(), starts);
+    let constraint = ConstraintId(number);
     PartConstraint { part, constraint }
+}
+
+/// The part that has the constraint or block with this number in the joined model,
+/// and its number there, `starts` having the number of the first of each part.
+fn part_and_number(number: usize, starts: &[usize]) -> (usize, usize) {
+    // Of parts without any, which start where the next does, the last.
+    let part = starts.partition_point(|&start| start <= number) - 1;
+    (part, number - starts[part])
+}
+
+/// Why a model has no values, apart from there being no solution.
+enum Failure {
+    /// Evaluating this constraint fails.
+    Constraint(ConstraintId),
+    /// The orderings are circular, one of them being in this block.
+    Circle(BlockId),
 }
 
 /// Writes into `solution` a value for every variable of `model`, requiring what
@@ -543,16 +584,26 @@ fn solve_model(
     choices: &mut Choices,
     scratch: &mut Scratch,
     solution: &mut Vec<u64>,
-) -> Result<Option<Option<Approximate>>, ConstraintId> {
+) -> Result<Option<Option<Approximate>>, Failure> {
+    // For the lookups.
+    choices.sizes.sort_unstable();
+    choices.chosen_sizes.sort_unstable();
+    // A circle is found before anything is evaluated: without an order there is
+    // nothing to solve in.
+    let counts = |variable: usize| {
+        request.values[variable] == Value::Random
+            || choices.chosen_sizes.binary_search(&variable).is_ok()
+    };
+    let heights = order::heights(model, counts, request.enabled).map_err(Failure::Circle)?;
     let layout = Layout::new(model, request);
     let prepared: Vec<Prepared> = (layout.components.iter())
         .map(|component| {
-            let prepared = prepare(model, request, component, choices, scratch);
-            if !matches!(prepared, Prepared::Unsatisfiable) || !component.carries(choices) {
-                return prepared;
+            let mut prepared = prepare(model, request, component, choices, &heights, scratch);
+            while matches!(prepared, Prepared::Unsatisfiable) && give_up(model, component, choices)
+            {
+                prepared = prepare(model, request, component, choices, &heights, scratch);
             }
-            give_up(component, choices);
-            prepare(model, request, component, choices, scratch)
+            prepared
         })
         .collect();
 
@@ -564,7 +615,7 @@ fn solve_model(
         _ => None,
     });
     if let Some(failed) = failed.min_by_key(Unsettled::rank) {
-        return Err(failed.constraint());
+        return Err(Failure::Constraint(failed.constraint()));
     }
     let drawable = |prepared: &Prepared| matches!(prepared, Prepared::Ready(_) | Prepared::Soft(_));
     if !(prepared.iter()).all(drawable) {
@@ -595,7 +646,9 @@ fn solve_model(
         stuck: None,
         // Each component sets its own.
         choosing: Budget::default(),
+        completing: Budget::default(),
         choices,
+        heights: &heights,
         capped: false,
         trials: Trials::default(),
         waiting: (prepared.iter())
@@ -613,40 +666,56 @@ fn solve_model(
         // a limit of its own.
         drawing.work = Budget::new(DRAW_LIMIT);
         drawing.renew_capped();
-        let chosen = drawing.choices.chosen.len();
-        if component.carries(drawing.choices) {
-            // With what is carried there may be no solution that narrowing does not
-            // show, so the searches are capped, and a failure is no proof.
-            let mark = drawing.mark();
-            drawing.capped = true;
-            let drawn = draw(&mut drawing, component, request, prepared);
-            drawing.capped = false;
-            if drawn.is_err() {
-                drawing.back(mark);
-                give_up(component, drawing.choices);
-                let again = prepare(model, request, component, drawing.choices, drawing.scratch);
-                if !matches!(again, Prepared::Ready(_) | Prepared::Soft(_))
-                    || draw(&mut drawing, component, request, again).is_err()
-                {
-                    return Ok(None);
-                }
+        let chosen = drawing.choices.chosen.mark();
+        // With what is carried there may be no solution that narrowing does not show,
+        // so the searches are capped, and a failure is no proof: what is carried is
+        // given up.
+        let mark = drawing.mark();
+        let carries = |choices: &Choices| choices.carried.any_in(model, component);
+        drawing.capped = carries(drawing.choices);
+        let outcomes = drawing.choices.outcomes.len();
+        let mut drawn = draw(&mut drawing, component, request, prepared);
+        while drawn.is_err() && drawing.capped {
+            drawing.back(mark);
+            if !give_up(model, component, drawing.choices) {
+                break;
             }
-        } else if draw(&mut drawing, component, request, prepared).is_err() {
+            let again = prepare(
+                model,
+                request,
+                component,
+                drawing.choices,
+                &heights,
+                drawing.scratch,
+            );
+            drawing.capped = carries(drawing.choices);
+            if matches!(again, Prepared::Ready(_) | Prepared::Soft(_)) {
+                drawn = draw(&mut drawing, component, request, again);
+            }
+        }
+        drawing.capped = false;
+        if drawn.is_err() {
             return Ok(None);
         }
-        // A later solve has to require only what is chosen together with a size.
-        let sized = |&size: &usize| component.has(model.variables()[size]);
-        if drawing.choices.chosen.len() > chosen && !drawing.choices.sizes.iter().any(sized) {
-            drawing.choices.chosen.truncate(chosen);
-        }
+        let kept = &drawing.choices.outcomes[outcomes..];
+        component.verify(model, request, kept, drawing.scratch, drawing.solution);
+        keep(
+            model,
+            request,
+            component,
+            &heights,
+            drawing.choices,
+            chosen,
+            drawing.solution,
+        );
     }
     let mut approximate = drawing.approximate;
-    let dropped = std::mem::take(&mut drawing.choices.dropped);
+    let dropped = &drawing.choices.dropped;
     if !dropped.is_empty() {
         let approximate = approximate.get_or_insert_default();
-        approximate.weights.extend(dropped.iter().copied());
+        let dists = dropped.dists.iter().map(|&(id, _)| id);
+        approximate.weights.extend(dists);
     }
-    drawing.choices.dropped = dropped;
     Ok(Some(approximate))
 }
 
@@ -668,19 +737,39 @@ fn draw<C: Choose>(
     }
 }
 
-/// Gives up what `choices` carries for the constraints of a component.
-fn give_up(component: &Component, choices: &mut Choices) {
-    let constraints = component.constraints();
+/// [`Kept::give_up`] for what `choices` carries.
+fn give_up(model: &Model, component: &Component, choices: &mut Choices) -> bool {
     let Choices {
         carried, dropped, ..
     } = choices;
-    carried.retain(|&(id, _)| {
-        let found = constraints.binary_search_by_key(&id.index(), |(each, _)| each.index());
-        if found.is_ok() {
-            dropped.push(id);
-        }
-        found.is_err()
+    carried.give_up(model, component, dropped)
+}
+
+/// Settles what a later solve has to keep of a component that has been drawn:
+/// nothing without a size of this solve in it, and else what has been chosen since
+/// `chosen`, with the value in the solution of each variable that is ordered before
+/// one of its sizes.
+fn keep(
+    model: &Model,
+    request: Request,
+    component: &Component,
+    heights: &[u32],
+    choices: &mut Choices,
+    chosen: (usize, usize),
+    solution: &[u64],
+) {
+    let size = |variable: &usize| choices.sizes.binary_search(variable).is_ok();
+    let height = |variable: usize| heights.get(variable).copied().unwrap_or(0);
+    let lowest = component.numbers(model).filter(size).map(height).min();
+    let Some(lowest) = lowest else {
+        choices.chosen.back(chosen);
+        return;
+    };
+    let before = component.numbers(model).filter(|&variable| {
+        height(variable) > lowest && request.values[variable] == Value::Random && !size(&variable)
     });
+    let before: Vec<(usize, u64)> = before.map(|v| (v, solution[v])).collect();
+    choices.chosen.values.extend(before);
 }
 
 #[cfg(test)]

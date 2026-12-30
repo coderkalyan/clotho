@@ -22,12 +22,11 @@
 
 use smallvec::SmallVec;
 
-use crate::evaluate::evaluate;
-use crate::model::{ConstraintId, Expr, Model, Node};
+use crate::model::{ConstraintId, Expr, Model};
 use crate::plan::number;
 use crate::prepare::{Component, Ready};
 use crate::random::{Choose, RandomSource, SplitMix64, Uniform};
-use crate::request::{Request, Value};
+use crate::request::Request;
 use crate::settle::{self, Open};
 use crate::steps::{Choices, Drawing, Stop};
 
@@ -137,7 +136,7 @@ pub(crate) fn draw<C: Choose>(
         // draw can fail for that, which the witness does not have: it is given up
         // first.
         (Err(Stop::NoSolution | Stop::Undecided), Some(witness))
-            if preferring && !component.carries(drawing.choices) =>
+            if preferring && !drawing.choices.carried.any_in(model, component) =>
         {
             drawing.back(before);
             let variables = component.variables(model, request);
@@ -202,11 +201,15 @@ fn prepare<C: Choose>(
     let component = component.without_soft(model, softs);
     let none = Choices::default();
     let choices: &Choices = if carried { drawing.choices } else { &none };
+    // A try to select draws without orderings, which decide nothing about what can
+    // be kept.
+    let heights: &[u32] = if carried { drawing.heights } else { &[] };
     let mut ready = Ready::narrow(
         model,
         request,
         &component,
         &dists,
+        heights,
         choices,
         drawing.scratch,
         true,
@@ -298,27 +301,6 @@ fn satisfies<C: Choose>(
     solution: &[u64],
     softs: &[(ConstraintId, Expr)],
 ) -> bool {
-    let model = drawing.model;
-    let states = &drawing.scratch.states;
-    let buffer = &mut drawing.scratch.buffer;
-    if buffer.len() < model.nodes().len() {
-        buffer.resize(model.nodes().len(), None);
-    }
-    for &expr in component.expressions() {
-        buffer[expr.index()] = match (states[expr.index()], model.node(expr)) {
-            (_, Node::Variable(number)) => match request.values[*number] {
-                Value::Error(_) => None,
-                _ => Some(solution[*number]),
-            },
-            (Value::Known(value), _) => Some(value),
-            (Value::Error(_), _) => None,
-            (Value::Random, node) => {
-                let operand = |operand: Expr| (model.width(operand), buffer[operand.index()]);
-                evaluate(node, model.width(expr), solution, operand)
-            }
-        };
-    }
-    softs
-        .iter()
-        .all(|&(_, expr)| buffer[expr.index()] == Some(1))
+    let holds = component.holding(drawing.model, request, drawing.scratch, solution);
+    softs.iter().all(|&(_, expr)| holds(expr))
 }
