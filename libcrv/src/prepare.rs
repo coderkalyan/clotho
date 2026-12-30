@@ -276,9 +276,8 @@ pub(crate) struct Ready {
     /// The number and value of each random variable with one possible value.
     pub(crate) decided: Vec<(usize, u64)>,
     pub(crate) groups: Vec<GroupPlan>,
-    /// For each group, the number of its variables and of the expressions that it
-    /// evaluates, or 0 if no try of it misses.
-    pub(crate) sizes: SmallVec<[u64; 2]>,
+    /// For each group, whether a try of it can miss.
+    pub(crate) can_miss: SmallVec<[bool; 8]>,
 }
 
 /// How a group is drawn.
@@ -335,11 +334,7 @@ impl Ready {
             })
             .collect();
         let groups = narrowed.groups(model);
-        let size = |group: &Group| match group.unsettled.is_empty() {
-            true => 0,
-            false => (group.variables.len() + group.evaluated.len()) as u64,
-        };
-        let sizes = groups.iter().map(size).collect();
+        let can_miss = groups.iter().map(|g| !g.unsettled.is_empty()).collect();
         // Each group that may be split has an equal share of the work of splitting
         // that is left when its turn comes. Among many groups, a share can be too
         // small to split one as far as its draws need.
@@ -367,7 +362,7 @@ impl Ready {
             work,
             decided,
             groups,
-            sizes,
+            can_miss,
         }))
     }
 }

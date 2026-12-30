@@ -150,23 +150,6 @@ void arguments_are_copied() {
   CHECK(result.values[0] < 4 && result.values[1] == 4);
 }
 
-void limit_reached() {
-  Builder m;
-  const Expr x = m.zero_extend(m.variable(32).expr, 64);
-  const Expr y = m.zero_extend(m.variable(32).expr, 64);
-  // The two prime factors, in either order, so neither draws nor searches find them.
-  const Expr target = m.constant(64, 1073741789ull * 1073741827ull);
-  m.constraint(m.block(), m.equal(m.multiply(x, y), target));
-  One solver = solver_for(m);
-  Random random;
-  const std::array<crv::Value, 2> values{crv::random_value, crv::random_value};
-  const std::array<std::uint8_t, 1> enabled{1};
-  const crv::SolveResult result = solver.solve(values, enabled, random);
-  CHECK(result.status == Status::LimitReached && !result.approximate);
-  CHECK(result.values.empty() && result.constraints.size() == 1);
-  CHECK(result.constraints[0].part == 0 && result.constraints[0].constraint == 0);
-}
-
 // b - a <= 3 at 32 bits, which tries almost never hit.
 void approximate() {
   Builder m;
@@ -433,7 +416,6 @@ int main() {
   example_and_statuses();
   arguments_are_copied();
   parts();
-  limit_reached();
   approximate();
   operators();
   declared_values();

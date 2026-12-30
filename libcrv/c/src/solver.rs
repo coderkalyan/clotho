@@ -467,3 +467,29 @@ fn parts<'a>(
     }
     parts
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reached limit, which a call comes to only after seconds, gives its status and
+    /// the constraints by part and number.
+    #[test]
+    fn a_reached_limit_names_its_constraints() {
+        let mut builder = crv::ModelBuilder::new();
+        let block = builder.block();
+        let one = builder.constant(crv::Width::BOOLEAN, 1);
+        let constraint = builder.constraint(block, one);
+        let constraints = vec![PartConstraint {
+            part: 1,
+            constraint,
+        }];
+        let mut named = Vec::new();
+        let result = CrvResult::from(Err(SolveError::LimitReached { constraints }), &mut named);
+        assert!(matches!(result.status, CrvStatus::LimitReached));
+        assert!(result.values.is_null() && !result.approximate);
+        assert_eq!(result.constraint_count, 1);
+        assert_eq!((named[0].part, named[0].constraint), (1, 0));
+        assert_eq!(result.constraints, named.as_ptr());
+    }
+}
