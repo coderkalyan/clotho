@@ -454,89 +454,6 @@ Lowerer::Checked<ir::Place> Lowerer::regrouped_place(const ConversionExpression&
     return { temp, fits };
 }
 
-// Whether `a` and `b`, each a variable or a part of one, may be the same storage. Unlike
-// may_share_storage this is about the variable that holds the part, and not about the handles it is
-// reached through: a property of an object or a member of an interface is a variable of its own.
-bool Lowerer::may_be_one_place(const Expression& a, const Expression& b) {
-    struct Holder {
-        const slang::ast::Symbol* symbol    = nullptr;
-        bool                      interface = false; // a member of what a virtual interface refers to
-
-        // A static property is a variable like any other.
-        bool property() const {
-            const auto* p = symbol->as_if<slang::ast::ClassPropertySymbol>();
-            return p != nullptr && p->lifetime != slang::ast::VariableLifetime::Static;
-        }
-        // Whether other names can reach it: it has a port or modport, or is one, or lies in an
-        // interface and is not named through it here.
-        bool exposed() const {
-            const auto* variable = symbol->as_if<slang::ast::VariableSymbol>();
-            if (variable == nullptr) {
-                return true;
-            }
-            const auto* body = symbol->getParentScope()->asSymbol().as_if<slang::ast::InstanceBodySymbol>();
-            const bool  in_interface =
-              body != nullptr && body->getDefinition().definitionKind == slang::ast::DefinitionKind::Interface;
-            return variable->getFirstPortBackref() != nullptr || (in_interface && !interface);
-        }
-    };
-    const auto holder = [](const Expression& of) -> Holder {
-        for (const Expression* e = &of;;) {
-            switch (e->kind) {
-                case ExpressionKind::NamedValue:
-                case ExpressionKind::HierarchicalValue:
-                    return { &e->as<ValueExpressionBase>().symbol };
-                case ExpressionKind::ElementSelect:
-                    e = &e->as<ElementSelectExpression>().value();
-                    break;
-                case ExpressionKind::RangeSelect:
-                    e = &e->as<RangeSelectExpression>().value();
-                    break;
-                case ExpressionKind::Conversion:
-                    e = &e->as<ConversionExpression>().operand();
-                    break;
-                case ExpressionKind::MemberAccess: {
-                    const auto& ma = e->as<MemberAccessExpression>();
-                    if (ma.value().type->getCanonicalType().isVirtualInterface()) {
-                        return { &ma.member, true };
-                    }
-                    if (ma.member.kind == SymbolKind::ClassProperty) {
-                        return { &ma.member };
-                    }
-                    e = &ma.value();
-                    break;
-                }
-                default:
-                    return {};
-            }
-        }
-    };
-    const Holder x = holder(a);
-    const Holder y = holder(b);
-    if (x.symbol == nullptr || y.symbol == nullptr || x.symbol == y.symbol) {
-        return true;
-    }
-    const auto ref = [](const Holder& h) {
-        const auto* value = h.symbol->as_if<ValueSymbol>();
-        return value != nullptr && SpeculationScan::is_ref_formal(*value);
-    };
-    if (ref(x) || ref(y)) {
-        return true;
-    }
-    if (x.property() && y.property()) {
-        return false;
-    }
-    if (x.interface || y.interface) {
-        const Holder& member = x.interface ? x : y;
-        const Holder& other  = x.interface ? y : x;
-        // Each instance has symbols of its own for the same member.
-        return member.exposed() || (!other.property() && other.exposed()) ||
-               (other.interface && member.symbol->name == other.symbol->name);
-    }
-    return !x.property() && !y.property() &&
-           may_be_one_variable(x.symbol->as<ValueSymbol>(), y.symbol->as<ValueSymbol>());
-}
-
 // Whether evaluating the bounds of `range` can read what `operand` names.
 bool Lowerer::range_may_read(const Expression& range, const Expression& operand) {
     if (const auto* parts = operand.as_if<slang::ast::ConcatenationExpression>()) {
@@ -593,7 +510,7 @@ std::vector<Lowerer::StreamItem> Lowerer::stream_items(const StreamingConcatenat
             const slang::ast::Type& ct = whole.type->getCanonicalType();
             item.shape                 = stream_shape(*ct.getArrayElementType());
             item.const_count           = const_stream_range(*range);
-            item.down                  = ct.hasFixedRange() && ct.getFixedRange().left > ct.getFixedRange().right;
+            item.down                  = is_descending(ct);
             for (StreamItem& before : items) {
                 const bool reads = !slice && range_may_read(*range, *before.operand);
                 before.read_early |= reads;
@@ -897,6 +814,13 @@ void Lowerer::store_stream_range(StreamItem&   item,
         });
         return;
     }
+    const slang::ast::Type& array = item.operand->type->getCanonicalType();
+    if (item.checked && !src.trial && array.hasFixedRange()) {
+        const StreamRange range{
+            .first = item.first.get(b, l), .count = item.count.get(b, l), .bad = ir::kNoIndex, .down = item.down
+        };
+        report_outside(range, array, *item.range, "only the elements inside it are assigned", b, l);
+    }
     write_stream_range(item, lv, ty, src, b, l, when);
 }
 
@@ -937,10 +861,6 @@ void Lowerer::write_stream_range(StreamItem&   item,
             emit_default_init(fresh, it.element, b, l);
             emit_count_loop(more, b, l, [&](ir::Index) { push_stream_element(lv, ty, fresh, it.element, b, l); });
         });
-    }
-    if (item.checked && !src.trial && ct.hasFixedRange()) {
-        const StreamRange range{ .first = first(), .count = count, .bad = ir::kNoIndex, .down = item.down };
-        report_outside(range, ct, *item.range, "only the elements inside it are assigned", b, l);
     }
     const auto elem = [&](ir::Index k) { return stream_range_elem(lv, ty, first(), k, item.down, b, l); };
     const auto fill = [&](ir::Index k) { fill_from_stream(elem(k), it.element, et, src, b, l, when); };

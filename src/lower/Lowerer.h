@@ -493,6 +493,9 @@ struct VifRead {
     bool inner = false;
 };
 
+// Whether `array` is a fixed-size array whose left index is the higher one.
+bool is_descending(const slang::ast::Type& array);
+
 // The instance body `sym` is declared in, or null when it is local to a subroutine or a
 // block of statements, or declared outside every instance.
 const slang::ast::InstanceBodySymbol* declaring_body(const slang::ast::Symbol& sym);
@@ -5229,7 +5232,6 @@ private:
 
     void lower_queue_slice_target(const RangeSelectExpression& rs, MemTarget& t, hir::Builder& b, Access access);
 
-    std::pair<ir::Index, ir::Index> lower_queue_bounds(const RangeSelectExpression& rs, hir::Builder& b);
 
     std::vector<char> scan_conversion_chars(std::string_view fmt);
 
@@ -5895,6 +5897,33 @@ private:
         bool      down;
     };
 
+    // A `with` range being evaluated: lower_stream_count evaluates what the number of elements
+    // depends on, and place_stream_range what is left, each expression once.
+    struct StreamBounds {
+        const Expression& range;
+        ir::Place         array;
+        ir::Index         left  = ir::kNoIndex; // `a`, `p` or `i`
+        ir::Index         right = ir::kNoIndex; // `b` or `m`
+    };
+
+    // The number of elements, a 64-bit value. `bad` holds where the bounds it depends on are not
+    // legal, and `count` is 0 then.
+    struct StreamCount {
+        ir::Index count;
+        ir::Index bad;
+    };
+
+    ir::Index lower_stream_bound(const Expression& bound, const StreamBounds& bounds, hir::Builder& b);
+
+    // `a`, `p` or `i`, evaluated at the first call.
+    ir::Index stream_left_bound(StreamBounds& bounds, hir::Builder& b);
+
+    StreamCount lower_stream_count(StreamBounds& bounds, hir::Builder& b);
+
+    // `count` is that of `bounds`.
+    StreamRange place_stream_range(StreamBounds& bounds, const StreamCount& count, hir::Builder& b);
+
+    // Evaluates a range whole, the left bound before the right one.
     StreamRange lower_stream_range(const Expression& range, ir::Place array, hir::Builder& b);
 
     // The size of a `with` range that is known without running it.
@@ -6382,8 +6411,6 @@ private:
 
     bool range_may_read(const Expression& range, const Expression& operand);
 
-    static bool may_be_one_place(const Expression& a, const Expression& b);
-
     void measure_stream_place(ir::Place               lv,
                               ir::Ref                 ty,
                               const slang::ast::Type& t,
@@ -6585,7 +6612,7 @@ private:
 
     static bool may_be_one_variable(const ValueSymbol& a, const ValueSymbol& b);
 
-    bool may_share_storage(const Expression& a, const Expression& b);
+    static bool may_be_one_place(const Expression& a, const Expression& b);
 
     bool may_read_storage(const CalleeReads& reads, const Expression& e);
 
@@ -6967,6 +6994,37 @@ private:
         ir::Ref                  qty;
         std::optional<ir::Index> count; // else the queue's size, read at the `$`
     };
+
+    // What a select `[a:b]`, `[p +: m]`, `[p -: m]` or `[i]` names (LRM 11.5.1) is computed here for
+    // queue slices and streaming `with` ranges alike.
+    //
+    // One bound, evaluated: two bits wider than it is, and than an `int`, so that the sum or
+    // difference of two does not wrap. It keeps its value by its own signedness (LRM 11.8.3), and an
+    // x or z bit stays in it. `dollar` is the queue selected from, for `$`, when it is one.
+    ir::Index lower_select_bound(const Expression&             bound,
+                                 std::optional<QueueDollarCtx> dollar,
+                                 hir::Builder&                 b,
+                                 ir::SourceLoc                 l);
+
+    // The last index of a range select minus its first as the array is written: `b - a` of `[a:b]`,
+    // `a - b` when the array is `descending`, and `m - 1` of the indexed forms, which do not take
+    // `p`. `left` and `right` are the bounds as written.
+    ir::Index select_span(const RangeSelectExpression& rs,
+                          bool                         descending,
+                          ir::Index                    left,
+                          ir::Index                    right,
+                          hir::Builder&                b);
+
+    // `a` and `b` of `[a:b]`, and the lowest and highest index of the indexed forms.
+    std::pair<ir::Index, ir::Index> select_ends(const RangeSelectExpression& rs,
+                                                ir::Index                    left,
+                                                ir::Index                    right,
+                                                hir::Builder&                b);
+
+    // The ends of a slice of a queue, for a read and a load alike.
+    std::pair<ir::Index, ir::Index> lower_queue_bounds(const RangeSelectExpression& rs,
+                                                       const QueueDollarCtx&        queue,
+                                                       hir::Builder&                b);
 
     // Restore a saved piece of Lowerer state when the scope exits — on the throwing
     // path too. A lowering failure is an exception that `recover` catches per member

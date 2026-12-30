@@ -211,48 +211,18 @@ void Lowerer::lower_queue_slice_target(const RangeSelectExpression& rs, MemTarge
     t.target    = lower_lvalue(rs.value(), b, access);
     t.base_type = lower_type(*rs.value().type);
     t.slice     = ir::kMemSliceQueue;
-    const Restore<std::optional<QueueDollarCtx>> dollar_guard(queue_dollar_, QueueDollarCtx{ *t.target, t.base_type });
-    std::tie(t.slice_base, t.slice_end) = lower_queue_bounds(rs, b);
+    std::tie(t.slice_base, t.slice_end) = lower_queue_bounds(rs, { *t.target, t.base_type }, b);
 }
 
 // The first and last index `q[a:b]`, `q[i +: n]` or `q[i -: n]` of a queue names (LRM 7.10.1,
-// 11.5.1), for a slice read and a load alike, with `$` resolved by the caller's queue_dollar_.
-// Each is a value wide enough to hold the bound, widened by its own signedness (11.8.3, `$` is a
-// signed `int`), so a negative or unsigned-narrow bound keeps its value; an x or z bit stays in
-// it, for the backend to make the slice empty. The far end of an indexed slice is computed in a
-// type that holds the sum of two operands.
-std::pair<ir::Index, ir::Index> Lowerer::lower_queue_bounds(const RangeSelectExpression& rs, hir::Builder& b) {
-    const ir::SourceLoc l = loc(rs);
-    struct Operand {
-        ir::Index     value;
-        bool          is_signed;
-        ir::ValueType type;
-    };
-    const auto operand = [&](const Expression& x) {
-        const ir::Index v = lower_expr(x, b);
-        return Operand{ v, x.type->isUnbounded() || x.type->isSigned(), b.type_of(v) };
-    };
-    // Two bits wider than `width`, which is no narrower than an `int`.
-    const auto widen = [&](const Operand& x, uint32_t width, bool four) {
-        return b.convert(x.value, make_int_type(width + 2, four), x.is_signed, l);
-    };
-
-    const Operand first = operand(rs.left());
-    const Operand last  = operand(rs.right());
-    if (rs.getSelectionKind() == RangeSelectionKind::Simple) {
-        return { widen(first, std::max(first.type.width, 32u), first.type.four_state),
-                 widen(last, std::max(last.type.width, 32u), last.type.four_state) };
-    }
-    const uint32_t  width = std::max({ first.type.width, last.type.width, 32u });
-    const bool      four  = first.type.four_state || last.type.four_state;
-    const ir::Ref   wide  = make_int_type(width + 2, four);
-    const ir::Index base  = widen(first, width, four);
-    const ir::Index count = widen(last, width, four);
-    const ir::Index nm1   = b.binary(hir::Inst::Tag::Sub, count, b.constant(module_.pool.put_int(wide, 1), l), l);
-    if (rs.getSelectionKind() == RangeSelectionKind::IndexedUp) {
-        return { base, b.binary(hir::Inst::Tag::Add, base, nm1, l) };
-    }
-    return { b.binary(hir::Inst::Tag::Sub, base, nm1, l), base };
+// 11.5.1), for a slice read and a load alike, with `$` the last index of `queue`. An x or z bit
+// stays in an index, for the backend to make the slice empty.
+std::pair<ir::Index, ir::Index> Lowerer::lower_queue_bounds(const RangeSelectExpression& rs,
+                                                            const QueueDollarCtx&        queue,
+                                                            hir::Builder&                b) {
+    const ir::Index left  = lower_select_bound(rs.left(), queue, b, loc(rs));
+    const ir::Index right = lower_select_bound(rs.right(), queue, b, loc(rs));
+    return select_ends(rs, left, right, b);
 }
 
 // $readmemh / $readmemb (LRM §21.4): load a file into an unpacked-array memory, and
