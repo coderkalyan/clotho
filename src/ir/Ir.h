@@ -1332,6 +1332,9 @@ enum class RandOp : uint32_t {
     // A call with inline constraints (LRM 18.7). RandCtl.
     UseRng,    // (session, generator's lvalue): the called object's, which the call draws from
     CrvForget, // (session): the object in turn has no solve, so no results
+    // () with the class_name of a CrvModelInfo: the `$randomize` that the call reached was not
+    // compiled for it, an internal error. Stops the run.
+    NotCompiled,
 };
 
 // The `iteration` of a CrvPart that is not one of a foreach.

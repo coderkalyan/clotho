@@ -8694,6 +8694,9 @@ private:
     static constexpr uint64_t kRandStepDescribe       = 8;  // describe the class's parts of the solve
     static constexpr uint64_t kRandStepSolveDescribed = 9;  // solve the parts described
     static constexpr uint64_t     kRandStepActive         = 10; // plus w: which of ordinals 32w.. are random
+    // What `$randomize` compiled for a call with inline constraints returns for kRandStepBind,
+    // the first step such a call asks. Any other body returns 0 or 1, as a call does.
+    static constexpr uint64_t                                             kRandBound = 2;
     std::optional<ir::FunctionId> rand_driver_;
     std::optional<ir::FunctionId>                                         rand_gather_;
     std::optional<ir::FunctionId>                                         rand_finish_;

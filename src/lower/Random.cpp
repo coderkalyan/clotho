@@ -2350,8 +2350,10 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
             b.ret(b.convert(b.rand_query(ir::RandOp::CrvSolve, args, u64, l), i32, false, l), l);
         });
     };
+    const auto bound = [&] { b.ret(b.constant(module_.pool.put_int(i32, kRandBound), l), l); };
     if (inlines && nothing) {
         // Such an object has no variable: the other steps have nothing to do.
+        when(step_is(hir::Inst::Tag::Eq, kRandStepBind), bound);
         solve_described();
         finish();
         return;
@@ -2365,7 +2367,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                 b.rand_ctl(ir::RandOp::UseRng, args, l);
             }
             when(is_nonzero(ask_about(ir::RandOp::Named, self)), leave_out_statics);
-            one_result();
+            bound();
         });
         // Which variables of this object are random in the call, 32 to a step, by ordinal.
         std::vector<uint32_t> halves;
@@ -2540,7 +2542,9 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         }
         swap_call_rng();
     };
-    when(step_is(hir::Inst::Tag::Ne, kRandStepPost), [&] {
+    // The start and Assign steps alone: an unmarked body asked for kRandStepBind (kRandBound)
+    // must return to its caller, and has no solve to assign from.
+    when(step_is(hir::Inst::Tag::ULe, kRandStepAssign), [&] {
         if (!std::ranges::all_of(rd.props, [&](const RandProp& p) { return is_rand_handle(p); })) {
             assign_step();
         }
@@ -3179,8 +3183,16 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
     };
     const std::array<ir::Operand, 2> root{ session, b.load(object.lv(b, l), l) };
     b.rand_ctl(ir::RandOp::Root, root, l);
-    // Dispatch on a null handle fails here, before anything of the block is evaluated.
-    (void)step(kRandStepBind);
+    // Dispatch on a null handle fails here, before anything of the block is evaluated. A body
+    // that the scan of the design did not mark would take the steps of this call for a draw and
+    // report success, so the first of them says which it is.
+    const ir::Index answer = step(kRandStepBind);
+    b.open_region();
+    b.rand_model(ir::RandOp::NotCompiled, {}, ir::CrvModel{ .class_name = std::string(clt.name) }, ir::Ref::Invalid, l);
+    const ir::ExtraSlice unmarked = b.close_region();
+    b.open_region();
+    const ir::ExtraSlice marked = b.close_region();
+    b.cond(b.binary(hir::Inst::Tag::Ne, answer, word(kRandBound), l), unmarked, marked, l);
     // The object called is solved here with the block, and the other objects of the call
     // then in their turns (LRM 18.5.8).
     const auto solve_all = [&]() -> std::optional<ir::Index> {
