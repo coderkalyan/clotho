@@ -1,5 +1,5 @@
 // 11.4.14.4, 25.9: a range can refer to data the same operator unpacks before its array, also where
-// that variable is in a generate block or a subroutine of an interface and one of its two names
+// that variable is in a generate block, a subroutine or a class of an interface and one of its two names
 // goes through a virtual interface.
 interface I;
   if (1) begin : g byte n; end
@@ -9,6 +9,10 @@ interface I;
   function static void f();
     static byte n;
   endfunction
+  class C;
+    byte n, m;
+  endclass
+  C h = new;
   function void own(virtual I other);
     byte a[$];
     g.n = 1;
@@ -49,6 +53,20 @@ module top;
     a = {};
     {>>{i.f.n, a with [0 +: v.f.n]}} = 24'h020A0B;
     $display("function reversed %h %p", i.f.n, a);
+
+    i.h.n = 1;
+    a = {};
+    {>>{v.h.n, a with [0 +: i.h.n]}} = 24'h020A0B;
+    $display("class %h %p", i.h.n, a);
+    i.h.n = 1;
+    a = {};
+    {<<8{i.h.n, a with [0 +: v.h.n]}} = 24'h0B0A02;
+    $display("class reversed %h %p", i.h.n, a);
+    // Another property is no part of the stream, so the source may be longer (11.4.14.3).
+    i.h.m = 1;
+    a = {};
+    {<<8{i.h.n, a with [0 +: v.h.m]}} = 24'h0B0A02;
+    $display("other property %h %p", i.h.n, a);
 
     i.g.n = 0;
     {>>{i.g.n, b with [v.g.n]}} = 16'h020A;

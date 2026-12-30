@@ -1822,8 +1822,9 @@ bool Lowerer::selects_property(const Expression& e) {
 // told, they may:
 //
 //   - either names no variable (a concatenation, a value);
-//   - both are rooted at one variable, modport names seen through (LRM 25.5), or are the same
-//     property or interface member, whatever object or instance holds it;
+//   - both are rooted at one variable, modport names seen through (LRM 25.5);
+//   - both come from one declaration, of a property or of something in an interface: which object
+//     or instance a handle refers to is not known, and slang has a symbol for each instance;
 //   - either is a `ref` formal (13.5.2);
 //   - either is a port's variable or net, which can be its connection's storage (23.3.3),
 //     unless the other is declared beside it and is no port.
@@ -1837,31 +1838,11 @@ bool Lowerer::may_be_one_place(const Expression& a, const Expression& b) {
             const auto* p = symbol->as_if<slang::ast::ClassPropertySymbol>();
             return p != nullptr && p->lifetime != slang::ast::VariableLifetime::Static;
         }
-        // Whether other names can reach it: it has a port or modport, or is one, or lies in an
-        // interface and is not named through it here.
-        bool exposed() const {
+        // Whether it can be the storage of something that has another declaration: it has a port or
+        // modport, or is one.
+        bool port() const {
             const auto* variable = symbol->as_if<slang::ast::VariableSymbol>();
-            if (variable == nullptr) {
-                return true;
-            }
-            return variable->getFirstPortBackref() != nullptr || (in_interface() && !interface);
-        }
-        // Whether the variable belongs to each instance of an interface, in its body or in a generate
-        // block, subroutine or block of it, so that hierarchical names and virtual interfaces reach it.
-        bool in_interface() const {
-            if (symbol->as<slang::ast::VariableSymbol>().lifetime == slang::ast::VariableLifetime::Automatic) {
-                return false;
-            }
-            const slang::ast::Scope* scope = symbol->getParentScope();
-            for (; scope != nullptr; scope = scope->asSymbol().getParentScope()) {
-                if (const auto* body = scope->asSymbol().as_if<slang::ast::InstanceBodySymbol>()) {
-                    return body->getDefinition().definitionKind == slang::ast::DefinitionKind::Interface;
-                }
-                if (scope->asSymbol().kind == SymbolKind::ClassType) {
-                    break;
-                }
-            }
-            return false;
+            return variable == nullptr || variable->getFirstPortBackref() != nullptr;
         }
     };
     const auto holder = [](const Expression& of) -> Holder {
@@ -1907,15 +1888,12 @@ bool Lowerer::may_be_one_place(const Expression& a, const Expression& b) {
     if (ref(x) || ref(y)) {
         return true;
     }
+    const bool one_declaration = x.symbol->getSyntax() == y.symbol->getSyntax();
     if (x.property() && y.property()) {
-        return false;
+        return one_declaration;
     }
     if (x.interface || y.interface) {
-        const Holder& member = x.interface ? x : y;
-        const Holder& other  = x.interface ? y : x;
-        // Each instance has symbols of its own for the same member.
-        return member.exposed() || (!other.property() && other.exposed()) ||
-               (other.interface && member.symbol->name == other.symbol->name);
+        return one_declaration || (!x.property() && x.port()) || (!y.property() && y.port());
     }
     return !x.property() && !y.property() &&
            may_be_one_variable(x.symbol->as<ValueSymbol>(), y.symbol->as<ValueSymbol>());
