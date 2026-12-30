@@ -255,6 +255,34 @@ fn the_final_search_finds_what_guided_draws_miss() {
     assert!(values.len() > 1, "{values:?}");
 }
 
+/// `x * y % 100 == 14` at 16 bits: the search decides `x` first, and a multiple of 4
+/// has no `y`, which narrowing does not see before `y` has a value. Going through
+/// every `y` takes some millions of units, a solution from another `x` far fewer.
+#[test]
+fn the_final_search_leaves_a_value_that_leads_nowhere() {
+    let mut m = ModelBuilder::new();
+    let [x, y] = [(); 2].map(|()| m.variable(width(16)).expr());
+    let product = m.multiply(x, y);
+    let hundred = m.constant(width(16), 100);
+    let rest = m.remainder_unsigned(product, hundred);
+    let fourteen = m.constant(width(16), 14);
+    let equal = m.equal(rest, fourteen);
+    require(&mut m, equal);
+    let problem = OneGroup::new(m.finish());
+    let mut scratch = Scratch::new(&problem.model);
+    let mut stuck = problem.stuck(&mut scratch);
+    let mut solution = vec![0; 2];
+    for seed in 0..20 {
+        let mut stream = SplitMix64(seed);
+        let mut choose = Uniform::new(&mut stream);
+        let spent = units_spent(|| {
+            assert!(search::search(&mut stuck, &mut choose, &mut solution));
+        });
+        assert!(problem.model.accepts(&solution), "{solution:?}");
+        assert!(spent < 1_000_000, "seed {seed}: {spent} units");
+    }
+}
+
 /// `x * x == 3` has no solution, as no square is 3 modulo 4, which neither narrowing
 /// nor splitting proves at this width. The final search goes through everything.
 #[test]
