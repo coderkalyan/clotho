@@ -501,11 +501,12 @@ void Lowerer::lower_stmt(const Statement& stmt, hir::Builder& b) {
             break;
         case StatementKind::WaitFork:
             if (proc_defers_) {
-                // TODO: LRM 16.4.2 makes a process resuming from "an event control or wait
-                // statement" a flush point, and the grammar's wait_statement includes `wait fork`
-                // (9.6.1), but the clause does not say whether that is meant. Flushing needs the
-                // resume to be known (a `wait fork` with no live child never suspends), which the
-                // frontend cannot tell.
+                // TODO: A process that resumes from `wait fork` after being suspended reaches a flush
+                // point, which discards its pending reports (docs/lrm/18.md). Until #1347 is fixed,
+                // `wait fork` is refused in a process that holds a deferred assertion, and until
+                // #704 is fixed, `unique` and `priority` violation reports are kept across it.
+                // Flushing needs the resume to be known (a `wait fork` with no live child never
+                // suspends), which the frontend cannot tell.
                 unsupported(E(231),
                             "wait fork in a process that holds a deferred assertion is not supported yet "
                             "(whether resuming from it flushes the process's pending reports is not settled)");
@@ -887,8 +888,8 @@ void Lowerer::lower_fork(const BlockStatement& blk, hir::Builder& b) {
 // definitely 1, may = any bit could be 1 (Z bits read as X via `may`). This
 // also normalizes a multi-bit predicate to the 1-bit value `b.cond`/`b.select`
 // require; without it the backend emits a mismatched-width icmp.
-// A string condition is true iff non-empty: the LRM is silent, and slang's
-// const-eval takes it as len != 0 (docs/LRM_NOTES.md, note 17).
+// A string condition is illegal (docs/lrm/17.md). Until it is rejected (#504) it
+// is true iff non-empty, as slang's const-eval takes it.
 // RedOr of the non-negative 2-state length is exactly len != 0, definite
 // 0/1, so it also satisfies the backend's definite-1 loop rule.
 ir::Index Lowerer::lower_predicate(const Expression& cond, hir::Builder& b) {
@@ -2302,10 +2303,10 @@ bool Lowerer::has_real_case_operand(const CaseStatement& c) {
 // `==` exactly as it does for a string (6.16.9, the same call clotho's string
 // comparison lowering already makes). Clotho therefore matches with IEEE-754
 // equality: `-0.0` matches `0.0`, and a NaN selector matches nothing and
-// falls to `default` (docs/LRM_NOTES.md, note 19). iverilog 13 agrees. casez / casex
+// falls to `default` (docs/lrm/19.md). iverilog 13 agrees. casez / casex
 // are the same comparison: their do-not-care bits are a property of a
 // 4-state vector, and iverilog treats a real casez / casex exactly as a
-// plain case.
+// plain case. Until #383 is fixed, Clotho rejects a real in casez / casex.
 //
 // An integral operand on either side converts to real first (`coerce`, i.e.
 // ItoF), the ordinary mixed-operand rule of 11.8.1.
@@ -2531,7 +2532,8 @@ void Lowerer::lower_case_real_item(const CaseStatement& c,
 // integral machinery above is packed-only end to end -- a common compare
 // width, an SVInt dedup, a jump table keyed on the selector -- so a real
 // statement takes its own comparison chain instead (see real_case_label_pred
-// for the matching rule).
+// for the matching rule). A real is legal in casez / casex (docs/lrm/19.md)
+// but is rejected until #383 is fixed, so those two do not arrive here.
 //
 // The `(* full_case *)` / `(* parallel_case *)` analysis is skipped: it
 // enumerates the selector's integral value space, which a real does not have.

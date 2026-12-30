@@ -1,5 +1,7 @@
 unique: size 3
 unique_index: size 3
-min: size 1 beaten 0
-max: size 1 beaten 0
+min: size 1 value 3
+min, unknown first: size 1 value 3
+max: size 1 value 5
+max, unknown first: size 1 value 5
 all unknown: size 1

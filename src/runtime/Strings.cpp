@@ -273,11 +273,10 @@ extern "C" uint32_t rt_string_getc(const rt_string* s, int32_t i) {
 }
 namespace {
 
-// dst = sign + magnitude of `i` in `base`, lowercase digits (LRM §6.16.11-
-// 6.16.14). std::to_chars natively formats a negative signed integer as '-'
-// followed by the magnitude in any base, matching iverilog's convention for
-// hextoa/octtoa/bintoa (docs/LRM_NOTES.md, note 1) — not a two's-complement bit-pattern
-// dump.
+// dst = sign + magnitude of `i` in `base`, lowercase digits (LRM §6.16.11-6.16.14). Only itoa
+// writes a minus sign: hextoa, octtoa and bintoa write a negative value as two's complement
+// (docs/lrm/1.md). Until #741 is fixed, all four write '-' and the magnitude, as std::to_chars
+// formats a negative signed integer in any base.
 void str_toa_base(rt_string* dst, int32_t i, int base, const rt_alloc_site* site) {
     char       buf[36]; // sign + up to 32 binary digits
     const auto res = std::to_chars(buf, buf + sizeof(buf), i, base);

@@ -471,7 +471,7 @@ ir::Index Lowerer::lower_unary(const UnaryExpression& u, hir::Builder& b) {
             if (is_string_expr(u.operand())) {
                 // Illegal: LRM Table 11-1 restricts logical operators to
                 // integral/real/shortreal, and Table 6-9 defines no logical
-                // operators on strings (docs/LRM_NOTES.md, note 17).
+                // operators on strings (docs/lrm/17.md).
                 // TODO: fix upstream in slang — Type::isBooleanConvertible
                 // whitelists StringType, so UnaryLogicalNot binds with no
                 // diagnostic and reaches us.
@@ -492,7 +492,7 @@ ir::Index Lowerer::lower_unary(const UnaryExpression& u, hir::Builder& b) {
         case U::BitwiseXnor:
             return b.unary(T::Bnot, b.unary(T::RedXor, op, l), l);
         case U::Plus:
-            // LRM 11.4.3 (inferred ruling, docs/LRM_NOTES.md note 95): unary +
+            // LRM 11.4.3 (inferred ruling, docs/lrm/986.md): unary +
             // yields all x when any operand bit is x or z, as 0 + op does.
             if (!b.type_of(op).four_state) {
                 return op;

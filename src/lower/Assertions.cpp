@@ -9,7 +9,7 @@ namespace clotho::lower {
 // for simulation, LRM 16.4.3) additionally run the `else` action on a false
 // condition, or emit the default failure report (error severity) when there
 // is none. `cover` has no fail action — a false condition does nothing; it
-// counts its hits for the `--coverage` report (docs/LRM_NOTES.md, note 21).
+// counts its hits for the `--coverage` report (docs/lrm/21.md).
 // Emit one deferred assertion action (LRM 16.4): a single severity system
 // task ($error / $warning / $info), or the default $error when `action` is
 // null on a failing assert/assume. The report is rendered as a Severity node

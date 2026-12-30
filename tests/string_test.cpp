@@ -339,11 +339,11 @@ endmodule
 )") == line + line);
 }
 
-// itoa/hextoa/octtoa/bintoa (LRM 6.16.11-6.16.14): sign + magnitude in the
-// given base, lowercase digits — not a two's-complement bit-pattern dump
-// (docs/LRM_NOTES.md, note 1). x/z bits of the operand read as 0 (StrFromPacked's
-// must-plane convention). Expectations cross-checked vs iverilog.
-TEST_CASE("itoa family formats sign + magnitude per LRM 6.16.11-6.16.14") {
+// itoa/hextoa/octtoa/bintoa (LRM 6.16.11-6.16.14). Only itoa writes a minus sign: the other three
+// write a negative value as two's complement, and x and z digits are kept (docs/lrm/1.md). Until
+// #741 is fixed, all four write sign and magnitude in lowercase digits and read x/z bits as 0, and
+// this pins that. Expectations cross-checked vs iverilog.
+TEST_CASE("itoa family formats sign + magnitude (LRM 6.16.11-6.16.14, #741)") {
     constexpr std::string_view src = R"(
         module m;
             string s;
@@ -363,7 +363,7 @@ TEST_CASE("itoa family formats sign + magnitude per LRM 6.16.11-6.16.14") {
 }
 
 // realtoa (LRM 6.16.15): full round-trip precision, not iverilog's 6-sig-fig
-// %g truncation, a deliberate choice (docs/LRM_NOTES.md, note 2).
+// %g truncation, a deliberate choice (docs/lrm/2.md).
 TEST_CASE("realtoa formats at full round-trip precision") {
     constexpr std::string_view src = R"(
         module m;
@@ -1177,11 +1177,11 @@ TEST_CASE("aggregate with a queue member passes by value") {
     CHECK(run_capture(src) == "3 2 [caller]\n");
 }
 
-// -- String truthiness in conditions (docs/LRM_NOTES.md, note 17) --
+// -- String truthiness in conditions (docs/lrm/17.md) --
 //
-// The LRM leaves the truth of a string undefined (§12.4 tests a "numeric
-// value"), so clotho defines it: non-empty = true, empty = false, which is what
-// slang's const-eval also does. iverilog crashes on every one of these forms.
+// A string condition is illegal (docs/lrm/17.md). Until Clotho rejects it (#504), it is true iff
+// non-empty, as slang's const-eval takes it, and these tests pin that. iverilog crashes on every
+// one of these forms.
 
 TEST_CASE("if on a string tests emptiness") {
     constexpr std::string_view src = R"(
@@ -1417,7 +1417,8 @@ TEST_CASE("ternary over strings feeds concat, compare, argument and display") {
 }
 
 // A constant string condition (a string'() cast of a literal folds to a pooled
-// string constant at lowering) takes the same truthiness. A bare string literal
+// string constant at lowering) takes the same truthiness, although a string condition is
+// illegal (docs/lrm/17.md; accepted until #504 is fixed). A bare string literal
 // in a condition is NOT a string: slang types it as a packed byte vector (LRM
 // 5.9), and "" is 8'b0, so both routes agree that empty is false.
 TEST_CASE("constant string conditions fold with the same truthiness") {

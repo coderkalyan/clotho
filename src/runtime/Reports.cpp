@@ -87,8 +87,8 @@ namespace {
 // rendered where it executes, its arguments sampled then (LRM 16.4.1), and held until
 // the region it matures in. The executing thread bumps its generation counter at each of
 // its flush points (LRM 16.4.2: resuming from an event control or wait, or starting an
-// activation), so an entry whose counter has moved on is dropped (docs/LRM_NOTES.md,
-// note 18). Every entry leaves the queue at its region, so none crosses a time step.
+// activation), so an entry whose counter has moved on is dropped (LRM 12.4.2.1).
+// Every entry leaves the queue at its region, so none crosses a time step.
 
 enum class Region : uint8_t { Observed, Postponed };
 
@@ -247,7 +247,7 @@ ankerl::unordered_dense::map<uint64_t, uint32_t>  g_report_hits;
 // when the design was lowered except for the instance's path, which the instance
 // holds. They are only joined here, so a call site that does not report builds
 // nothing. The time is the current one, written as the $finish banner writes
-// it. The layout is not LRM-mandated (docs/LRM_NOTES.md, note 28).
+// it. The layout is not LRM-mandated (LRM 20.10).
 std::string severity_line(int32_t          level,
                           const char*      banner,
                           const rt_string* path,
@@ -649,11 +649,11 @@ extern "C" void rt_divzero_report(const rt_loc* site, uint64_t now) {
       });
 }
 
-// ---- Bounded queue overflow (docs/LRM_NOTES.md 6) ----
+// ---- Bounded queue overflow (LRM 7.10.5) ----
 
 extern "C" void rt_queue_overflow_report(const rt_alloc_site* site, uint64_t bound, uint64_t wanted,
                                          uint64_t now) {
-    // One report per overflowing operation, none suppressed: LRM_NOTES 6 has every
+    // One report per overflowing operation, none suppressed: LRM 7.10.5 has every
     // overflow announced, so a loop that overflows a queue prints a line per pass.
     const uint64_t    limit   = bound + 1;
     const std::string subject = site->name != nullptr && site->name[0] != '\0'

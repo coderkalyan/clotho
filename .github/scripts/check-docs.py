@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Check the reference entries in docs/errors/ and docs/lrm/, and the note numbers
-of docs/LRM_NOTES.md.
+"""Check the reference entries in docs/errors/ and docs/lrm/, and the LRM note
+numbers.
 
 The website publishes them, so a malformed entry has to fail before it reaches
 main. The formats are described in the README.md of each directory.
@@ -15,7 +15,17 @@ from pathlib import Path
 
 import yaml
 
-from lrm_notes import HEADING, NOTES, REF_PREFIX, headings, reserved
+from lrm_notes import (
+    ENTRIES,
+    HEADING,
+    NOTES,
+    REF_PREFIX,
+    entry_numbers,
+    git,
+    headings,
+    numbers_at_fork,
+    reserved,
+)
 
 SLUG = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 # Clotho's numbered diagnostics: the page E0012.md documents what the source writes E(12).
@@ -37,7 +47,7 @@ SEVERITIES = ("error", "warning")
 # ErrorReason in src/Diagnostic.h.
 REASONS = ("illegal", "unsupported", "disabled-by-default", "internal", "invocation")
 ORIGINS = ("clotho", "slang")
-KINDS = ("unspecified", "ambiguity", "contradiction", "deviation", "disagreement")
+KINDS = ("unspecified", "ambiguity", "contradiction", "deviation")
 SIMULATORS = ("icarus", "verilator")
 RESULTS = ("agrees", "differs", "unsupported")
 
@@ -61,8 +71,8 @@ def check_paths(key, paths, root):
         yield f"{key}: expected a list"
         return
     for path in paths:
-        if not is_text(path) or not (root / path).is_file():
-            yield f"{key}: no such file {path!r}"
+        if not is_text(path) or not (root / path).exists():
+            yield f"{key}: no such file or directory {path!r}"
 
 
 def check_error(slug, meta, root):
@@ -109,10 +119,6 @@ def check_lrm(slug, meta, root):
                 f"simulators: {entry!r} needs name ({', '.join(SIMULATORS)}), "
                 f"a quoted version and result ({', '.join(RESULTS)})"
             )
-    if kind == "disagreement" and not any(
-        isinstance(e, dict) and e.get("result") == "differs" for e in simulators
-    ):
-        yield "simulators: a disagreement needs a simulator that differs"
 
 
 COLLECTIONS = {
@@ -121,7 +127,7 @@ COLLECTIONS = {
         check_error,
     ),
     "lrm": (
-        {"title", "summary", "kind", "clauses", "simulators", "code", "tests"},
+        {"title", "summary", "kind", "clauses", "simulators", "tests"},
         check_lrm,
     ),
 }
@@ -225,24 +231,28 @@ SPACE = r"(?:\s|//|#)+"
 # "5", "3 and 4" or "3, 4".
 NUMBERS = rf"[0-9]+(?:(?:,| and|, and){SPACE}[0-9]+)*"
 CITATIONS = (
-    # "LRM_NOTES.md, note 5" and "LRM note 5".
-    re.compile(
-        rf"\bLRM(?:_NOTES(?:\.md)?`?| notes?),?{SPACE}(?:notes?{SPACE})?({NUMBERS})(?!\.?[0-9])"
-    ),
-    # "note 5 of docs/LRM_NOTES.md".
+    # "LRM note N".
+    re.compile(rf"\bLRM notes?,?{SPACE}({NUMBERS})(?!\.?[0-9])"),
+)
+# These say the note is a section of the file, so an entry does not satisfy them.
+SECTION_CITATIONS = (
+    # "LRM_NOTES.md, note N".
+    re.compile(rf"\bLRM_NOTES(?:\.md)?`?,?{SPACE}(?:notes?{SPACE})?({NUMBERS})(?!\.?[0-9])"),
+    # "note N of docs/LRM_NOTES.md".
     re.compile(rf"\bnotes?{SPACE}({NUMBERS}){SPACE}of{SPACE}`?(?:docs/)?LRM_NOTES"),
 )
-# Inside the notes file, "note 5" alone is a citation.
+# Inside the notes file, "note N" alone is a citation.
 OWN_CITATION = re.compile(rf"\bnotes?\s+({NUMBERS})(?!\.?[0-9])")
+ENTRY_PATH = re.compile(r"\bdocs/lrm/[a-z0-9]+(?:-[a-z0-9]+)*\.md\b")
 
 
-def git(root, *args):
-    command = ["git", "-C", str(root), *args]
-    return subprocess.run(command, check=True, capture_output=True, text=True).stdout
+def numbers_of(found):
+    return {int(n) for match in found for n in re.findall("[0-9]+", match)}
 
 
 def check_notes(root):
-    """Note numbers are unique, reserved (see reserve-lrm-note.py) and permanent."""
+    """Note numbers are unique, added and removed ones are reserved (see
+    reserve-lrm-note.py), and cited notes exist."""
     text = (root / NOTES).read_text(encoding="utf-8")
     numbers = headings(text)
     for number in sorted(set(numbers)):
@@ -252,31 +262,36 @@ def check_notes(root):
         if not HEADING.match(line):
             yield f"{NOTES}: a note starts '## <number>. ', not {line!r}"
     try:
-        yield from check_history(root, text, set(numbers))
+        entries = entry_numbers(path.name for path in (root / ENTRIES).glob("*.md"))
+        yield from check_history(root, text, set(numbers), set(numbers) | set(entries))
     except subprocess.CalledProcessError as error:
         yield f"note numbers not compared with main: {error.stderr.strip()}"
 
 
-def check_history(root, text, notes):
-    fork = git(root, "merge-base", "origin/main", "HEAD").strip()
-    before = set(headings(git(root, "show", f"{fork}:{NOTES}")))
-    for number in sorted(before - notes):
-        yield f"{NOTES}: note {number} is on main; its number cannot change or be removed"
-    if added := notes - before:
+def check_history(root, text, sections, notes):
+    before = numbers_at_fork(root)
+    # A number with no ref could be handed out again once its note is gone.
+    if changed := before ^ notes:
         refs = git(root, "ls-remote", "origin", f"{REF_PREFIX}*").split()[1::2]
-        for number in sorted(added - reserved(refs)):
+        for number in sorted(changed - reserved(refs)):
             yield (
-                f"{NOTES}: note {number} has no {REF_PREFIX}{number} on origin; "
+                f"note {number} has no {REF_PREFIX}{number} on origin; "
                 f"run .github/scripts/reserve-lrm-note.py {number}"
             )
 
-    for name in git(root, "grep", "-lI", "-E", "LRM(_NOTES| note)").splitlines():
+    for name in git(root, "grep", "-lI", "-E", "LRM(_NOTES| note)|docs/lrm/").splitlines():
         source = (root / name).read_text(encoding="utf-8")
         cited = [found for pattern in CITATIONS for found in pattern.findall(source)]
         if name == NOTES:
             cited += OWN_CITATION.findall(text)
-        for number in sorted({int(n) for found in cited for n in re.findall("[0-9]+", found)} - notes):
+        for number in sorted(numbers_of(cited) - notes):
             yield f"{name}: cites LRM note {number}, which does not exist"
+        in_file = [found for pattern in SECTION_CITATIONS for found in pattern.findall(source)]
+        for number in sorted(numbers_of(in_file) - sections):
+            yield f"{name}: cites {NOTES} for note {number}, which is not a section there"
+        for path in sorted(set(ENTRY_PATH.findall(source))):
+            if not (root / path).is_file():
+                yield f"{name}: cites {path}, which does not exist"
 
 
 def main():

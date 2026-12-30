@@ -296,13 +296,9 @@ TEST_CASE("real ++/-- steps by 1.0 in for loops") {
 
 // -- Rejections: illegal or unimplemented constructs fail loudly --
 
-// A real `case` selector is supported: it matches by IEEE-754 equality
-// (docs/LRM_NOTES.md, note 19), as the cases in case_test.cpp pin. What stays rejected is
-// `casez` / `casex` over a real: 12.5.1's do-not-care positions are bit
-// positions, and slang's binder refuses a non-integral selector for either
-// keyword before clotho sees it. (iverilog 13 accepts it and treats it as a
-// plain case; clotho follows slang's stricter reading, since a real has no bit
-// to be a don't-care.)
+// A real case expression is legal in every form of `case` and is compared by value (docs/lrm/19.md).
+// Clotho accepts it in `case`, as the cases in case_test.cpp pin, but until #383 is fixed it rejects
+// it in `casez` / `casex`, and this pins that.
 TEST_CASE("casez / casex over a real is rejected") {
     expect_reject(R"(
         module m;

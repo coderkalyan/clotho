@@ -152,7 +152,7 @@ constexpr unsigned char rt_finishing_stop = 2;
 // or unique, no default), 1 = more than one case item matched (unique /
 // unique0 overlap). `gen` is the executing thread's report generation counter (null
 // when nothing can flush the report): the report is dropped at the flush if the
-// counter has moved on since (docs/LRM_NOTES.md, note 18).
+// counter has moved on since (LRM 12.4.2.1).
 void rt_observed_case_violation(const char* banner, uint64_t now, int32_t kind, const uint64_t* gen);
 
 // A report generation counter for a fork child, and its release when the child ends
@@ -1247,7 +1247,7 @@ uint64_t rt_dist_erlang(int32_t seed, int32_t k, int32_t mean);
 // stream for a spawned child, or the user seed for $urandom(seed).
 // A modern integer PRNG (not the $random LCG) is chosen for quality and speed
 // per PRINCIPLES.md's "unspecified -> pick performance and simplicity"; the stream is
-// therefore intentionally not iverilog-identical (docs/LRM_NOTES.md, note 25).
+// therefore intentionally not iverilog-identical (docs/lrm/25.md).
 void rt_urandom_seed(uint64_t* state, uint64_t seed);
 
 // -- randc cyclic randomization (LRM §18.6) --
@@ -1753,7 +1753,7 @@ void rt_queue_overflow_report(const rt_alloc_site* site, uint64_t bound, uint64_
 //     element just pushed: pushing onto a full bounded queue has no effect.
 // The same rule governs insert(). LRM 7.10.5 discards the elements beyond the bound
 // after any write, and 7.10.3 names the highest-numbered element for insert and
-// push_front, so the tail is the end the LRM gives up (docs/LRM_NOTES.md, note 6).
+// push_front, so the tail is the end the LRM gives up.
 //
 // q.push_back(e) / q.push_front(e): append `elem` (a `stride`-byte element slot)
 // to the tail / head, growing the ring as needed. `site` is the push's source

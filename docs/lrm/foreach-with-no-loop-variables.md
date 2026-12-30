@@ -6,7 +6,6 @@ clauses: ["12.7.3"]
 simulators:
   - { name: icarus, version: "13", result: agrees }
   - { name: verilator, version: "5.050", result: agrees }
-code: [src/lower/Statements.cpp]
 tests: [tests/loop_test.cpp]
 ---
 

@@ -751,9 +751,9 @@ TEST_CASE("deferred assertion: what is not a resume from an event control keeps 
     }
 }
 
-// `wait fork` and `wait_order` are `wait_statement`s in the grammar whose resume the clause
-// does not settle: a process holding a deferred assertion is refused these rather than left to
-// report what the LRM may say is flushed.
+// Resuming from `wait fork` or `wait_order` after being suspended discards the pending reports
+// (docs/lrm/18.md). Until #1347 is fixed, a process holding a deferred assertion is refused
+// these.
 TEST_CASE("deferred assertion: wait fork and wait_order are refused") {
     const auto holds = [](std::string_view decls, std::string_view body) {
         return std::string("module t;\n  logic x = 0; event e;\n") + std::string(decls) +
@@ -980,6 +980,8 @@ TEST_CASE("deferred assertion: inside a function, a task and a fork child") {
             CHECK_EQ(count_occ(c.err, "at 1 s: child"), 1u);
         }
     }
+    // A disable of a block around the whole child, such as `outer`, also discards the report
+    // (docs/lrm/18.md); until #705 is fixed, Clotho keeps it.
     SUBCASE("of what ends a fork child, only a disable of its outermost scope clears its report (LRM 16.4.2)") {
         const auto run = [](const std::string& child, const std::string& parent) {
             const Captured c =

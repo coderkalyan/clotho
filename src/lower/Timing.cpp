@@ -641,8 +641,8 @@ void Lowerer::lower_vif_clocking_drive(const MemberAccessExpression& ma,
 //
 // A delay (`#n`, `#0`) and a cycle delay (`##n`) are not flush points: the clause names event
 // controls and wait statements, and a report queued ahead of a delay matures in the Observed
-// region the delay lets pass (the LRM's own a3 / a4 example under 16.4.2). Whether `##n`, which
-// waits for clocking events, should count as an event control is not said.
+// region the delay lets pass (the LRM's own a3 / a4 example under 16.4.2). That holds for `##n`
+// too, although it waits for clocking events (docs/lrm/18.md).
 void Lowerer::flush_deferred_on_resume(hir::Builder& b, ir::SourceLoc l) {
     if ((proc_flushes_ && fn_ctx_ == nullptr) || task_flushes_reports()) {
         b.defer_flush(ir::kNoDisableTarget, l);
@@ -807,10 +807,10 @@ void Lowerer::lower_inferred_loop(const Statement& body, bool comb, hir::Builder
 void Lowerer::lower_wait_order(const slang::ast::WaitOrderStatement& s, hir::Builder& b) {
     const ir::SourceLoc l = loc(s);
     if (proc_defers_ && fn_ctx_ == nullptr) {
-        // TODO: LRM 16.4.2 makes a process resuming from "an event control or wait statement" a
-        // flush point, and the grammar's wait_statement includes `wait_order` (15.5.4), but a
-        // violation resumes the process too and the clause does not say how that counts. It is
-        // refused rather than guessed at.
+        // TODO: A process that resumes from `wait_order` after being suspended reaches a flush
+        // point, which discards its pending reports (docs/lrm/18.md). Until #1347 is fixed,
+        // `wait_order` is refused in a process that holds a deferred assertion, and until #704
+        // is fixed, `unique` and `priority` violation reports are kept across it.
         unsupported(E(341),
                     "wait_order in a process that holds a deferred assertion is not supported yet "
                     "(whether resuming from it flushes the process's pending reports is not settled)");

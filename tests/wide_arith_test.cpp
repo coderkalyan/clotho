@@ -734,7 +734,7 @@ TEST_CASE("an operation above 128 bits calls the runtime and one at or below it 
     CHECK(wide.find("mul i129") == std::string::npos);
 }
 
-// LRM 11.4.3 (inferred ruling, note 95): unary + yields all x when any bit
+// LRM 11.4.3 (inferred ruling, docs/lrm/986.md): unary + yields all x when any bit
 // of a 4-state operand is x or z, at elaboration and at run time.
 TEST_CASE("unary plus turns an operand with x or z into all x") {
     const std::string out = test::run_capture(R"(

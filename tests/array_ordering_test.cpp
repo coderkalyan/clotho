@@ -15,7 +15,7 @@ using test::run_capture;
 
 // shuffle() produces a permutation (LRM 7.12.2): sorting the shuffled array
 // recovers the original, and the specific order is the process RNG's stable
-// stream, seeded from the process index like $urandom (docs/LRM_NOTES.md, note 25). Both the exact
+// stream, seeded from the process index like $urandom (docs/lrm/25.md). Both the exact
 // permutation and the sort-recovers invariant are pinned.
 TEST_CASE("dynamic array + queue shuffle is a stable permutation") {
     constexpr std::string_view src = R"(
