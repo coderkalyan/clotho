@@ -532,6 +532,23 @@ TEST_CASE("a function in a `with` range can write to an operand (LRM 11.4.14.4)"
     CHECK(c.out == "1: '{2, 5, 0, 1} '{10, 11}\n'{5, 7} '{12, 11}\n");
 }
 
+// Elements at negative indices do not exist, and those after them do (LRM 7.4.5).
+TEST_CASE("an unpack into a slice that starts before a dynamic array writes the rest of it (LRM 7.4.5)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            byte d [] = '{1, 2, 3};
+            int  i = -1;
+            initial begin
+                {>>{d[i +: 2]}} = 16'h0708;
+                $display("%p", d);
+                {>>{d[i -: 2]}} = 16'h090A;
+                $display("%p", d);
+            end
+        endmodule
+    )");
+    CHECK(c.out == "'{8, 2, 3}\n'{8, 2, 3}\n");
+}
+
 // The rule is the same for both sides and for constant bounds, and holds only where the range is used.
 TEST_CASE("a `with` range that is not legal ends the run (LRM 11.4.14.4)") {
     for (const std::string_view range : { "[-1:1]", "[n:1]", "[-1]", "[-2 +: 3]", "[0 +: -1]", "[3 -: n]", "['x:1]" }) {

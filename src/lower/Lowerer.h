@@ -5889,11 +5889,12 @@ private:
     // The elements a `with` range names (LRM 11.4.14.4), evaluated. `first` is the index of the
     // first in stream order, a signed number that may lie outside the array, and `count` their
     // number, a 64-bit value. `bad` holds where the range is not legal, and
-    // `count` is 0 then.
+    // `count` is 0 then. `unknown` holds where that is because a bound is unknown.
     struct StreamRange {
         ir::Index first;
         ir::Index count;
         ir::Index bad;
+        ir::Index unknown;
         bool      down;
     };
 
