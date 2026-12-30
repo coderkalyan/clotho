@@ -13,6 +13,7 @@ use super::*;
 use crate::model::{ConstraintId, Expr, Node};
 use crate::reference::for_seeds;
 use crate::reference::{Answer, Problem, SplitMix64, answer, operands, state_value};
+use crate::request::Cause;
 use crate::request::{ModelId, Request, Value};
 use crate::solver::{SolveError, Solver};
 use crate::width::Width;
@@ -133,7 +134,7 @@ fn split(problem: &Problem, seed: u64) -> [Side; 2] {
                 other,
             });
             // What a linked variable says about itself is ignored.
-            second.values[variable] = Value::Error;
+            second.values[variable] = Value::Error(Cause::Invalid);
         }
     }
     sides
@@ -191,7 +192,7 @@ fn split_problems_have_the_solutions_of_the_whole() {
             let at = side.constraints.iter().position(|&id| {
                 let (_, expr) = whole.constraints().nth(id.index()).expect("a constraint");
                 problem.enabled[whole.block(id).index()]
-                    && state_value(whole, &problem.values, expr) == Value::Error
+                    && state_value(whole, &problem.values, expr) == Value::Error(Cause::Invalid)
             });
             at.map(|constraint| (part, constraint))
         });

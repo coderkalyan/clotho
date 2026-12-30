@@ -13,9 +13,18 @@ pub enum Value {
     Random,
     /// It has this value in this call, which has to fit the width of the variable.
     Known(u64),
-    /// Evaluating it failed: a null handle, an index out of range, an x or z bit
-    /// (18.3, 18.5.12).
-    Error,
+    /// Evaluating it failed (18.3, 18.5.12).
+    Error(Cause),
+}
+
+/// Why a value could not be evaluated. Where several causes meet in one expression,
+/// the greatest is that of the expression.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Cause {
+    /// There is no value: an array element that does not exist, a null handle.
+    Missing,
+    /// A value that no constraint may have: an x or z bit, a division by zero.
+    Invalid,
 }
 
 /// A model that a [`Solver`](crate::Solver) has been given.

@@ -153,7 +153,7 @@ fn check(problem: &Problem, limit: Option<u64>, statistics: &mut Statistics) -> 
                 None => grouped.push(variable),
             },
             Value::Known(known) => base[number] = known,
-            Value::Error => {}
+            Value::Error(_) => {}
         }
     }
     let mut members: Vec<Expr> = groups
