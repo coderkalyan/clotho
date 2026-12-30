@@ -1262,17 +1262,25 @@ Lowerer::InsideBounds Lowerer::inside_range_bounds(const ValueRangeExpression& v
         return { lo, hi };
     }
 
-    const auto&     at    = *vr.leftType;
-    const ir::Index base  = b.convert(lower_expr(a, b), ty, is_signed, loc(a));
-    const ir::Index a_int = b.convert(base, lower_type(at), at.isSigned(), loc(a));
-    const ir::Index tol   = b.convert(inside_integral_tol(vr, a_int, b), ty, at.isSigned(), l);
-    const ir::Index lo0   = b.binary(T::Sub, base, tol, l);
-    const ir::Index hi0   = b.binary(T::Add, base, tol, l);
-    const ir::Index swap  = b.binary(is_signed ? T::SLt : T::ULt, hi0, lo0, l);
-    const ir::Index lo    = b.select(swap, hi0, lo0, l);
-    const ir::Index hi    = b.select(swap, lo0, hi0, l);
+    const auto&        at     = *vr.leftType;
+    const ir::Index    a_int  = b.convert(lower_expr(a, b), lower_type(at), at.isSigned(), loc(a));
+    const InsideBounds bounds = tolerance_bounds(vr, a_int, b);
 
-    return { lo, hi };
+    return { b.convert(bounds.lo, ty, is_signed, l), b.convert(bounds.hi, ty, is_signed, l) };
+}
+
+// The bounds of a tolerance range over an integral A, in the type of A (LRM 11.4.13: "the
+// resulting type of the range is always the same type as A"): the difference and the sum wrap
+// there, and are swapped as that type orders them.
+Lowerer::InsideBounds Lowerer::tolerance_bounds(const ValueRangeExpression& vr, ir::Index a_int, hir::Builder& b) {
+    using T                = hir::Inst::Tag;
+    const ir::SourceLoc l  = loc(vr);
+    const ir::Index     tol  = inside_integral_tol(vr, a_int, b);
+    const ir::Index     lo0  = b.binary(T::Sub, a_int, tol, l);
+    const ir::Index     hi0  = b.binary(T::Add, a_int, tol, l);
+    const ir::Index     swap = b.binary(vr.leftType->isSigned() ? T::SLt : T::ULt, hi0, lo0, l);
+
+    return { b.select(swap, hi0, lo0, l), b.select(swap, lo0, hi0, l) };
 }
 
 // One `inside` range over a REAL selector: `sel >= lo && sel <= hi`, inclusive
@@ -1308,18 +1316,20 @@ ir::Index Lowerer::inside_real_range_pred(const ValueRangeExpression& vr, ir::In
     const Expression& bx   = vr.right();
     const auto&       at   = *vr.leftType;
     const ir::Index   base = coerce(lower_expr(a, b), *a.type, rty, b, loc(a));
-    ir::Index         tol;
     if (at.isIntegral()) {
-        // LRM 11.4.13: compute and truncate the tolerance in A's integral type before forming A -/+ tol in real.
-        const ir::Index a_int = b.float_cvt(T::FtoITrunc, base, lower_type(at), loc(a));
-        tol = b.float_cvt(at.isSigned() ? T::SItoF : T::UItoF, inside_integral_tol(vr, a_int, b), rty, l);
-    } else {
-        const ir::Index bv = coerce(lower_expr(bx, b), *bx.type, rty, b, loc(bx));
-        tol                = bv;
-        if (vr.rangeKind == ValueRangeKind::RelativeTolerance) {
-            const ir::Index hundred = b.constant(module_.pool.put_real(rty, 100.0), l);
-            tol                     = b.binary(T::FDiv, b.binary(T::FMul, base, bv, l), hundred, l);
-        }
+        // The bounds are of A's type also where the value is real (LRM 11.4.13).
+        const ir::Index    a_int  = b.float_cvt(T::FtoITrunc, base, lower_type(at), loc(a));
+        const InsideBounds bounds = tolerance_bounds(vr, a_int, b);
+        const T            to     = at.isSigned() ? T::SItoF : T::UItoF;
+        const ir::Index    ge     = b.binary(T::FGe, sel, b.float_cvt(to, bounds.lo, rty, l), l);
+
+        return b.binary(T::Land, ge, b.binary(T::FLe, sel, b.float_cvt(to, bounds.hi, rty, l), l), l);
+    }
+    const ir::Index bv  = coerce(lower_expr(bx, b), *bx.type, rty, b, loc(bx));
+    ir::Index       tol = bv;
+    if (vr.rangeKind == ValueRangeKind::RelativeTolerance) {
+        const ir::Index hundred = b.constant(module_.pool.put_real(rty, 100.0), l);
+        tol                     = b.binary(T::FDiv, b.binary(T::FMul, base, bv, l), hundred, l);
     }
     const ir::Index lo0 = b.binary(T::FSub, base, tol, l);
     const ir::Index hi0 = b.binary(T::FAdd, base, tol, l);

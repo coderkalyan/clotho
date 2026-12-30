@@ -4500,3 +4500,17 @@ The LRM sets no limit on a size; Clotho stops the run with an error on one above
 
 Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`, `src/runtime/Constraints.cpp`. Tests:
 `tests/lrm/constraint_sizes`.
+
+## 988. The bounds of a tolerance range have the type of A (11.4.13)
+
+A tolerance range is `[A-type(A)'(B) : A+type(A)'(B)]`, and "the resulting type of the range is
+always the same type as A". Both bounds are computed in the type of an integral `A`, so they wrap
+there, are swapped where the first is the greater, and only then are compared with the value, also
+where the value is wider and also outside constraints. With `logic [7:0] a = 250`, the range
+`[a +/- 10]` is `[4:240]`, and `245 inside {[a +/- 10]}` is 0. Against it, the two bounds are
+written as expressions, which as the bounds of an ordinary range would be computed at the width of
+the comparison, giving `[240:260]`.
+
+Ruled by the LRM judges (Inferred). Code: `src/lower/Expr.cpp` (`tolerance_bounds`),
+`patches/slang-value-range-tolerance-width.patch`. Tests: `tests/inside_test.cpp`,
+`tests/lrm/constraint_forms` (`tolerance_wider_value`, `tolerance_wider_value_random`).
