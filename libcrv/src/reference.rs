@@ -14,12 +14,14 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use crate::evaluate::evaluate;
 use crate::model::{
-    BinaryOperator, ConstraintId, DistItem, Distribution, Expr, Model, ModelBuilder, Node,
+    BinaryOperator, ConstraintId, DistItem, Distribution, Expr, Model, ModelBuilder, Node, Soft,
+    SoftKind,
 };
 use crate::narrow::{Group, Narrowed};
 use crate::random::RandomSource;
 use crate::request::{Cause, ModelId, Part, Request, Value};
-use crate::settle::{self, Unsettled, Within, settle_within};
+use crate::settle::{Unsettled, Within, settle_within};
+use crate::soft::SoftOutcome;
 use crate::solver::{Solution, SolveError, Solver};
 use crate::width::Width;
 
@@ -48,12 +50,19 @@ fn check(model: &Model, request: Request) {
     );
 }
 
+/// What is left of the hard constraints of a call once it is settled.
+pub(crate) struct Open {
+    /// Those that depend on random variables, in the order they were made, then the
+    /// declarations in force.
+    pub(crate) constraints: Vec<Expr>,
+}
+
 /// What [`settle_within`] makes of all of `model` for a call: the value of every
 /// expression and what is left to be solved, `None` if a constraint is false.
 pub(crate) fn settle(
     model: &Model,
     request: Request,
-) -> Result<Option<(Vec<Value>, settle::Open)>, Unsettled> {
+) -> Result<Option<(Vec<Value>, Open)>, Unsettled> {
     check(model, request);
     let expressions: Vec<Expr> = (0..model.nodes().len())
         .map(|index| model.expression(index))
@@ -69,11 +78,18 @@ pub(crate) fn settle(
     let within = Within {
         expressions: &expressions,
         constraints: &constraints,
-        declared: &declared,
     };
     let mut values = vec![Value::Random; expressions.len()];
     let open = settle_within(model, request.values, &within, &mut values)?;
-    Ok(open.map(|open| (values, open)))
+    Ok(open.map(|_| {
+        let hard = constraints
+            .iter()
+            .filter(|&&(id, _)| model.soft(id).is_none());
+        let random = hard.map(|&(_, expr)| expr);
+        let random = random.filter(|expr| values[expr.index()] == Value::Random);
+        let constraints = random.chain(declared.iter().copied()).collect();
+        (values, Open { constraints })
+    }))
 }
 
 /// What a call has to give.
@@ -254,6 +270,47 @@ pub(crate) fn combinations(model: &Model, values: &[Value]) -> impl Iterator<Ite
 
 /// The answer to `request`.
 pub(crate) fn answer(model: &Model, request: Request) -> Answer {
+    match preferences(model, request) {
+        Ok(preferred) => Answer::Solutions(preferred.solutions),
+        Err(invalid) => Answer::Invalid(invalid),
+    }
+}
+
+/// What a call keeps of its soft constraints, and the solutions that are left.
+pub(crate) struct Preferred {
+    pub(crate) solutions: Vec<Vec<u64>>,
+    /// What became of each soft constraint in force whose guard is not FALSE, the
+    /// strongest first.
+    pub(crate) outcomes: Vec<(ConstraintId, SoftOutcome)>,
+    /// The soft distributions that are kept, each with the conditions of the
+    /// `disable soft`s under which it does not apply.
+    pub(crate) dists: Vec<(ConstraintId, Vec<Expr>)>,
+}
+
+/// A soft constraint that can be kept.
+struct Candidate {
+    id: ConstraintId,
+    guard: Option<Expr>,
+    condition: Expr,
+    /// The conditions of the `disable soft`s that cover it and depend on random
+    /// variables.
+    off: Vec<Expr>,
+}
+
+/// The numbers of the variables that `expr` reads.
+fn variables_read(model: &Model, expr: Expr, found: &mut Vec<usize>) {
+    match model.node(expr) {
+        Node::Variable(number) => found.push(*number),
+        node => {
+            (operands(node).into_iter()).for_each(|operand| variables_read(model, operand, found))
+        }
+    }
+}
+
+/// `disable soft` (18.5.13.2), errors (18.3, 18.5.12) and then, from the strongest
+/// down, each soft constraint that has a solution with those kept before it
+/// (18.5.13.1). The error is the constraint that cannot be evaluated.
+pub(crate) fn preferences(model: &Model, request: Request) -> Result<Preferred, ConstraintId> {
     let flags = request.enabled.len();
     assert_eq!(flags, model.blocks(), "wrong number of flags");
     // The constraints of a disabled block are not considered at all (18.9).
@@ -262,19 +319,142 @@ pub(crate) fn answer(model: &Model, request: Request) -> Answer {
         .filter(|&(id, _)| request.enabled[model.block(id).index()])
         .collect();
     let state = |expr: Expr| state_value(model, request.values, expr);
-    let invalid = in_force
+    let failed = |expr: Expr| matches!(state(expr), Value::Error(_));
+    let disables: Vec<_> = in_force
         .iter()
-        .find(|&&(_, expr)| matches!(state(expr), Value::Error(_)));
-    if let Some(&(id, _)) = invalid {
-        return Answer::Invalid(id);
+        .filter_map(|&(id, _)| match model.soft(id) {
+            Some(Soft {
+                priority,
+                kind: SoftKind::Disable { guard, operands },
+            }) => Some((priority, *guard, operands)),
+            _ => None,
+        })
+        .collect();
+    let mut outcomes = Vec::new();
+    let mut candidates = Vec::new();
+    let mut hard = Vec::new();
+    // Guards of soft constraints, which have to have a value.
+    let mut defined: Vec<Expr> = Vec::new();
+    for &(id, expr) in &in_force {
+        let dist = model.dist(id);
+        let Some(Soft {
+            priority,
+            kind: SoftKind::Prefer {
+                guard, condition, ..
+            },
+        }) = model.soft(id)
+        else {
+            if failed(expr) {
+                return Err(id);
+            }
+            hard.push(expr);
+            continue;
+        };
+        // What a `dist` reads after `soft`: everything but its condition.
+        let parts: Vec<Expr> = (dist.into_iter())
+            .flat_map(|dist| {
+                let own = std::iter::once(dist.expr).chain(dist.matches.iter().copied());
+                own.chain(dist.numbers())
+            })
+            .collect();
+        let mut read = Vec::new();
+        for &part in std::iter::once(condition).chain(&parts) {
+            variables_read(model, part, &mut read);
+        }
+        let covers =
+            |operand: &Expr| matches!(model.node(*operand), Node::Variable(n) if read.contains(n));
+        let covering: Vec<Option<Expr>> = (disables.iter())
+            .filter(|&&(stronger, _, operands)| stronger > priority && operands.iter().any(covers))
+            .map(|&(_, condition, _)| condition)
+            .collect();
+        // What stands in front of `soft` is not discarded (18.5.12).
+        if let Some(guard) = guard {
+            if failed(*guard) {
+                return Err(id);
+            }
+            defined.push(*guard);
+        }
+        // An error in the condition of a `disable soft` is reported there, and
+        // `Disabled` only where the constraint's own guard holds.
+        if covering
+            .iter()
+            .flatten()
+            .any(|&condition| failed(condition))
+            || guard.map(state) == Some(Value::Known(0))
+        {
+            continue;
+        }
+        let disabled = covering
+            .iter()
+            .any(|condition| condition.is_none_or(|c| state(c) == Value::Known(1)));
+        if disabled {
+            outcomes.push((id, SoftOutcome::Disabled));
+            continue;
+        }
+        let causes = std::iter::once(condition).chain(&parts);
+        let cause = causes
+            .filter_map(|&part| match state(part) {
+                Value::Error(cause) => Some(cause),
+                _ => None,
+            })
+            .max();
+        match cause {
+            Some(Cause::Missing) => outcomes.push((id, SoftOutcome::Missing)),
+            Some(Cause::Invalid) => return Err(id),
+            None => candidates.push(Candidate {
+                id,
+                guard: *guard,
+                condition: *condition,
+                off: covering
+                    .into_iter()
+                    .flatten()
+                    .filter(|&c| state(c) == Value::Random)
+                    .collect(),
+            }),
+        }
     }
     let holds = |combination: &Vec<u64>| {
         let results = evaluate_all(model, combination);
-        in_force
-            .iter()
-            .all(|&(_, expr)| results[expr.index()] == Some(1))
+        hard.iter().all(|expr| results[expr.index()] == Some(1))
+            && defined.iter().all(|expr| results[expr.index()].is_some())
     };
-    Answer::Solutions(combinations(model, request.values).filter(holds).collect())
+    let mut solutions: Vec<_> = combinations(model, request.values).filter(holds).collect();
+    let priority = |id: ConstraintId| &model.soft(id).expect("soft").priority;
+    candidates.sort_by(|a, b| priority(b.id).cmp(priority(a.id)));
+    let mut dists = Vec::new();
+    for candidate in candidates {
+        let with: Vec<_> = solutions
+            .iter()
+            .filter(|solution| {
+                let results = evaluate_all(model, solution);
+                let value = |expr: Expr| results[expr.index()];
+                if candidate.off.iter().any(|&off| value(off) == Some(1)) {
+                    return true;
+                }
+                match candidate.guard.map(value) {
+                    Some(Some(0)) => true,
+                    Some(None) => false,
+                    _ => value(candidate.condition) == Some(1),
+                }
+            })
+            .cloned()
+            .collect();
+        if with.is_empty() {
+            outcomes.push((candidate.id, SoftOutcome::Conflict));
+            continue;
+        }
+        solutions = with;
+        outcomes.push((candidate.id, SoftOutcome::Kept));
+        if model.dist(candidate.id).is_some() {
+            dists.push((candidate.id, candidate.off));
+        }
+    }
+    outcomes.sort_by(|a, b| priority(b.0).cmp(priority(a.0)));
+    Ok(Preferred {
+        solutions,
+        outcomes,
+        dists,
+    })
 }
 
 /// The probability of each solution of a call, by enumeration (18.5.3, 18.5.9). Empty
@@ -289,20 +469,24 @@ pub(crate) fn answer(model: &Model, request: Request) -> Answer {
 /// their weights, among the combinations that a solution has, and the solutions that
 /// have them are left. Those left at the end are equally likely.
 pub(crate) fn weighted(model: &Model, request: Request) -> Vec<(Vec<u64>, f64)> {
-    let Answer::Solutions(all) = answer(model, request) else {
+    let Ok(preferred) = preferences(model, request) else {
         panic!("no constraint is invalid");
     };
+    let all = preferred.solutions;
     let random = |expr: Expr| state_value(model, request.values, expr) == Value::Random;
-    let dists: Vec<&Distribution> = (model.constraints())
-        .filter(|&(id, _)| request.enabled[model.block(id).index()])
-        .filter_map(|(id, _)| model.dist(id))
-        .filter(|dist| {
+    let hard = (model.constraints())
+        .filter(|&(id, _)| request.enabled[model.block(id).index()] && model.soft(id).is_none())
+        .map(|(id, _)| (id, Vec::new()));
+    let (dists, offs): (Vec<&Distribution>, Vec<Vec<Expr>>) = hard
+        .chain(preferred.dists)
+        .filter_map(|(id, off)| Some((model.dist(id)?, off)))
+        .filter(|(dist, _)| {
             let applies = dist
                 .guard
                 .is_none_or(|g| state_value(model, request.values, g) != Value::Known(0));
             applies && random(dist.expr)
         })
-        .collect();
+        .unzip();
     // The random variables that `expr` is computed from. Of `?:` with a known
     // condition only the selected arm is read (11.4.11).
     let variables = |expr: Expr| {
@@ -327,9 +511,11 @@ pub(crate) fn weighted(model: &Model, request: Request) -> Vec<(Vec<u64>, f64)> 
         }
         found
     };
-    let reads: Vec<Vec<usize>> = dists
-        .iter()
-        .map(|dist| dist.inputs().flat_map(variables).collect())
+    let reads: Vec<Vec<usize>> = (dists.iter().zip(&offs))
+        .map(|(dist, off)| {
+            let inputs = dist.inputs().chain(off.iter().copied());
+            inputs.flat_map(variables).collect()
+        })
         .collect();
     let mut left: Vec<usize> = (0..dists.len()).collect();
     let mut stages: Vec<Vec<usize>> = Vec::new();
@@ -357,6 +543,7 @@ pub(crate) fn weighted(model: &Model, request: Request) -> Vec<(Vec<u64>, f64)> 
     let weights = Weights {
         model,
         dists,
+        offs,
         reads,
         results,
     };
@@ -373,6 +560,8 @@ pub(crate) fn weighted(model: &Model, request: Request) -> Vec<(Vec<u64>, f64)> 
 struct Weights<'a> {
     model: &'a Model,
     dists: Vec<&'a Distribution>,
+    /// The conditions under each of which the distribution does not apply.
+    offs: Vec<Vec<Expr>>,
     reads: Vec<Vec<usize>>,
     /// The value of each expression in each solution.
     results: Vec<Vec<Option<u64>>>,
@@ -399,7 +588,11 @@ impl Weights<'_> {
         for &solution in set {
             let values = stage
                 .iter()
-                .flat_map(|&d| self.dists[d].inputs().map(move |e| self.value(solution, e)))
+                .flat_map(|&d| {
+                    let inputs = self.dists[d].inputs();
+                    let inputs = inputs.chain(self.offs[d].iter().copied());
+                    inputs.map(move |e| self.value(solution, e))
+                })
                 .collect();
             inputs.entry(values).or_default().push(solution);
         }
@@ -424,9 +617,11 @@ impl Weights<'_> {
         for &d in stage {
             let dist = self.dists[d];
             let first = set[0];
-            if dist
-                .guard
-                .is_some_and(|guard| self.value(first, guard) == 0)
+            let off = self.offs[d].iter().any(|&off| self.value(first, off) == 1);
+            if off
+                || dist
+                    .guard
+                    .is_some_and(|guard| self.value(first, guard) == 0)
             {
                 continue;
             }
@@ -703,6 +898,7 @@ impl One {
             values: request.values,
             enabled: request.enabled,
             links: &[],
+            priority: &[],
         };
         self.solver.solve(&[part], random)
     }

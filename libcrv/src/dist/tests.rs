@@ -732,6 +732,7 @@ fn parts_and_bytes_keep_distributions() {
         values: &values,
         enabled: &[true],
         links,
+        priority: &[],
     };
     let apart = [part(&[]), part(&[])];
     assert!(solver.solve(&apart, &mut random).unwrap().is_some());
