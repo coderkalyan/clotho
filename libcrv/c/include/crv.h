@@ -30,7 +30,8 @@ enum crv_status
    */
   CRV_STATUS_INVALID_CONSTRAINT,
   /**
-   * No solution was found within the limit of work, and none was ruled out.
+   * No solution was found within the limit of work, and none was ruled out. The
+   * result names the constraints.
    */
   CRV_STATUS_LIMIT_REACHED,
   /**
@@ -404,6 +405,20 @@ struct crv_part {
 };
 
 /**
+ * A constraint of one part of a call.
+ */
+struct crv_constraint {
+  /**
+   * The number of the part in the call, from 0.
+   */
+  uint32_t part;
+  /**
+   * The number of the constraint in that part's model.
+   */
+  uint32_t constraint;
+};
+
+/**
  * The result of crv_solver_solve.
  */
 struct crv_result {
@@ -430,6 +445,23 @@ struct crv_result {
    * The number of elements of `values`.
    */
   size_t value_count;
+  /**
+   * If solved, false if all solutions are equally likely. True if the exact draws
+   * ran out of work for some variables, which only makes their solutions roughly
+   * as likely as each other.
+   */
+  bool approximate;
+  /**
+   * For an approximate solution, the constraints on such variables, and for
+   * CRV_STATUS_LIMIT_REACHED, those on the variables for which no solution was
+   * found: for each group of variables, those that the most tries missed first.
+   * Valid until the next call on the solver; null for no constraints.
+   */
+  const struct crv_constraint *constraints;
+  /**
+   * The number of elements of `constraints`.
+   */
+  size_t constraint_count;
 };
 
 #ifdef __cplusplus
@@ -724,7 +756,7 @@ bool crv_solver_reach(struct crv_solver *solver,
 
 /**
  * Draws values that satisfy the enabled constraints of all parts together, all
- * solutions equally likely. The parts and their arrays are read before the first call
+ * solutions equally likely unless the result says that it is approximate. The parts and their arrays are read before the first call
  * of `next_random`, which returns 64 uniform random bits. It must not unwind or use
  * the solver.
  *

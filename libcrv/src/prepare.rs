@@ -204,6 +204,52 @@ pub(crate) struct Component {
     declared: Vec<Expr>,
 }
 
+impl Component {
+    /// The enabled constraints, in the order they were made.
+    pub(crate) fn constraints(&self) -> &[(ConstraintId, Expr)] {
+        &self.constraints
+    }
+
+    /// [`Model::declared`] of the random variables.
+    pub(crate) fn declared(&self) -> &[Expr] {
+        &self.declared
+    }
+
+    fn within(&self) -> Within<'_> {
+        Within {
+            expressions: &self.within,
+            constraints: &self.constraints,
+            declared: &self.declared,
+        }
+    }
+
+    /// The narrowing with a budget of the component's own, so that the result does not
+    /// depend on the others, and the work that it took.
+    fn narrowing(
+        &self,
+        model: &Model,
+        states: &[Value],
+        constraints: &[Expr],
+    ) -> (Option<Narrowed>, u64) {
+        let mut work = Budget::new(DRAW_LIMIT);
+        let narrowed = Narrowed::within(model, states, constraints, &self.within, &mut work);
+        (narrowed, work.used())
+    }
+
+    /// The narrowed sets that preparing the component planned from, made once more:
+    /// [`Ready`] keeps only the plans, as few calls need the sets. The component has
+    /// to have been prepared as ready for this call.
+    pub(crate) fn narrow_again(&self, model: &Model, request: Request) -> Narrowed {
+        let mut states = vec![Value::Random; model.nodes().len()];
+        let open = settle_within(model, request.values, &self.within(), &mut states);
+        let Ok(Some(open)) = open else {
+            unreachable!("the component is ready");
+        };
+        let (narrowed, _) = self.narrowing(model, &states, &open.constraints);
+        narrowed.expect("the component is ready")
+    }
+}
+
 /// What a component comes to before anything is drawn.
 pub(crate) enum Prepared {
     /// Settling finds an error.
@@ -240,12 +286,12 @@ pub(crate) fn prepare(
     if scratch.states.len() < model.nodes().len() {
         scratch.states.resize(model.nodes().len(), Value::Random);
     }
-    let within = Within {
-        expressions: &component.within,
-        constraints: &component.constraints,
-        declared: &component.declared,
-    };
-    match settle_within(model, request.values, &within, &mut scratch.states) {
+    match settle_within(
+        model,
+        request.values,
+        &component.within(),
+        &mut scratch.states,
+    ) {
         Err(failed) => Prepared::Failed(failed),
         Ok(None) => Prepared::Unsatisfiable,
         Ok(Some(open)) => Ready::narrow(model, request, component, open, scratch),
@@ -253,8 +299,7 @@ pub(crate) fn prepare(
 }
 
 impl Ready {
-    /// Narrows the component, which has a budget of [`Budget`] of its own, so that the
-    /// result does not depend on the others.
+    /// Narrows the component and makes the plans of its groups.
     fn narrow(
         model: &Model,
         request: Request,
@@ -262,14 +307,12 @@ impl Ready {
         open: settle::Open,
         scratch: &mut Scratch,
     ) -> Prepared {
-        let states = &scratch.states[..];
-        let within = &component.within;
-        let constraints = &open.constraints;
-        let mut work = Budget::new(DRAW_LIMIT);
-        let Some(narrowed) = Narrowed::within(model, states, constraints, within, &mut work) else {
+        let (narrowed, work) = component.narrowing(model, &scratch.states, &open.constraints);
+        let Some(narrowed) = narrowed else {
             return Prepared::Unsatisfiable;
         };
-        let decided = within
+        let decided = component
+            .within
             .iter()
             .filter_map(|&expr| match *model.node(expr) {
                 Node::Variable(number) if request.values[number] == Value::Random => {
@@ -304,7 +347,7 @@ impl Ready {
             return Prepared::Unsatisfiable;
         };
         Prepared::Ready(Box::new(Ready {
-            work: work.used(),
+            work,
             decided,
             groups,
         }))

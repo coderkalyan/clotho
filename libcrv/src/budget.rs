@@ -13,6 +13,14 @@ pub(crate) const SPLIT_LIMIT: u64 = 75_000;
 /// limit too, and what that took counts toward it.
 pub(crate) const DRAW_LIMIT: u64 = 150_000;
 
+/// The units that the guided draws of a group may spend once its tries have run out
+/// of [`DRAW_LIMIT`]: as much again.
+pub(crate) const GUIDED_LIMIT: u64 = DRAW_LIMIT;
+
+/// The units of the final search for any solution of a group of which guided draws
+/// find none. Much larger, as a call fails if it ends without one.
+pub(crate) const FINAL_LIMIT: u64 = 5 * DRAW_LIMIT;
+
 /// The work of a call or of a part of it, and the most it may be.
 #[derive(Debug)]
 pub(crate) struct Budget {

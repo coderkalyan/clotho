@@ -12,10 +12,32 @@ use crate::prepare::{Layout, Prepared, Scratch, prepare};
 use crate::random::{RandomSource, Uniform};
 use crate::request::{ModelId, Part, Request, Value};
 use crate::settle::{Unsettled, evaluate_states};
-use crate::steps::{Drawing, Drawn};
+use crate::steps::{Drawing, Failed};
+
+/// A constraint of one part of a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartConstraint {
+    /// The number of the part in the call, from 0.
+    pub part: usize,
+    /// The constraint of that part's model.
+    pub constraint: ConstraintId,
+}
+
+/// The values that [`Solver::solve`] has drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Solution<'a> {
+    /// The values of the variables of the first part in the order they were made,
+    /// then those of the second, and so on.
+    pub values: &'a [u64],
+    /// `None` if all solutions are equally likely. Otherwise the exact draws ran out
+    /// of work for some variables, which only makes their solutions roughly as likely
+    /// as each other, and these are the constraints on them, for each group of
+    /// variables those that the most tries missed first.
+    pub approximate: Option<&'a [PartConstraint]>,
+}
 
 /// Why [`Solver::solve`] has no answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SolveError {
     /// Evaluating this constraint is an error that does not depend on the random
     /// variables (18.5.12).
@@ -26,7 +48,11 @@ pub enum SolveError {
         constraint: ConstraintId,
     },
     /// No solution was found within the limit of work, and none was ruled out.
-    LimitReached,
+    LimitReached {
+        /// The constraints on the variables for which none was found, those that the
+        /// most tries missed first.
+        constraints: Vec<PartConstraint>,
+    },
 }
 
 impl fmt::Display for SolveError {
@@ -38,7 +64,7 @@ impl fmt::Display for SolveError {
                  the random variables",
                 constraint.index()
             ),
-            SolveError::LimitReached => {
+            SolveError::LimitReached { .. } => {
                 f.write_str("no solution was found within the limit of work")
             }
         }
@@ -89,6 +115,7 @@ pub struct Solver {
     /// What [`solve`](Self::solve) returns, kept to reuse its allocation, as are the
     /// following.
     solution: Vec<u64>,
+    approximate: Vec<PartConstraint>,
     /// The values and flags of a joined model, and its solution.
     values: Vec<Value>,
     enabled: Vec<bool>,
@@ -198,8 +225,9 @@ impl Solver {
     }
 
     /// Values for every variable of the parts that satisfy the enabled constraints of
-    /// all of them, all solutions equally likely (18.5.9); `None` if there is no
-    /// solution.
+    /// all of them, all solutions equally likely (18.5.9) unless the solution says it
+    /// is [approximate](Solution::approximate); `None` if it is proved that there is
+    /// no solution.
     ///
     /// The values are those of the variables of the first part in the order they were
     /// made, then those of the second, and so on; a linked variable has the value of
@@ -210,14 +238,15 @@ impl Solver {
     /// A call of several parts solves the model that they make together.
     ///
     /// Each set of random variables that constraints connect has its own limit of
-    /// work, so a call does not reach it for having many of them.
+    /// work, so a call does not reach it for having many of them. The limits count
+    /// work, never time.
     ///
     /// Panics if a part is not as described at [`Part`].
     pub fn solve(
         &mut self,
         parts: &[Part<'_>],
         random: &mut impl RandomSource,
-    ) -> Result<Option<&[u64]>, SolveError> {
+    ) -> Result<Option<Solution<'_>>, SolveError> {
         for (number, part) in parts.iter().enumerate() {
             check_part(number, &self.models[part.model.0], part);
         }
@@ -236,11 +265,10 @@ impl Solver {
                 random,
                 &mut self.scratch,
                 &mut self.solution,
-            )?;
-            return Ok(found.then_some(self.solution.as_slice()));
+            );
+            return self.outcome(found, parts);
         }
-        let models = &self.models;
-        let joined = join(models, parts);
+        let joined = join(&self.models, parts);
         merge(&joined, parts, &mut self.values, &mut self.enabled);
         let request = Request {
             values: &self.values,
@@ -252,14 +280,52 @@ impl Solver {
             random,
             &mut self.scratch,
             &mut self.joint,
-        )
-        .map_err(|error| in_parts(error, models, parts))?;
+        );
         self.solution.clear();
-        if found {
+        if matches!(found, Ok(Some(_))) {
             let joint = joined.variables.iter().map(|&number| self.joint[number]);
             self.solution.extend(joint);
         }
-        Ok(found.then_some(self.solution.as_slice()))
+        self.outcome(found, parts)
+    }
+
+    /// What [`solve`](Self::solve) returns for what [`solve_model`] has `found` in the
+    /// model of the parts, the values being in `solution`.
+    fn outcome(
+        &mut self,
+        found: Result<Option<Approximate>, ModelError>,
+        parts: &[Part],
+    ) -> Result<Option<Solution<'_>>, SolveError> {
+        let models = &self.models;
+        match found {
+            Ok(None) => Ok(None),
+            Ok(Some(constraints)) => {
+                let approximate = constraints.is_some();
+                self.approximate.clear();
+                for constraint in constraints.into_iter().flatten() {
+                    // A constraint can be on two groups.
+                    let constraint = in_parts(constraint, models, parts);
+                    if !self.approximate.contains(&constraint) {
+                        self.approximate.push(constraint);
+                    }
+                }
+                Ok(Some(Solution {
+                    values: &self.solution,
+                    approximate: approximate.then_some(self.approximate.as_slice()),
+                }))
+            }
+            Err(ModelError::Invalid(constraint)) => {
+                let PartConstraint { part, constraint } = in_parts(constraint, models, parts);
+                Err(SolveError::InvalidConstraint { part, constraint })
+            }
+            Err(ModelError::LimitReached(constraints)) => {
+                let constraints = constraints.into_iter();
+                let constraints = constraints
+                    .map(|constraint| in_parts(constraint, models, parts))
+                    .collect();
+                Err(SolveError::LimitReached { constraints })
+            }
+        }
     }
 }
 
@@ -305,41 +371,46 @@ fn check_part(number: usize, model: &Model, part: &Part) {
     }
 }
 
-/// The error of the joined model in the numbers of the parts.
-fn in_parts(error: SolveError, models: &[Model], parts: &[Part]) -> SolveError {
-    match error {
-        SolveError::InvalidConstraint { constraint, .. } => {
-            // Each part has its constraints in the joined model after those before it.
-            let mut number = constraint.index();
-            for (part, each) in parts.iter().enumerate() {
-                let count = models[each.model.0].constraints().count();
-                if number < count {
-                    let constraint = ConstraintId(number);
-                    return SolveError::InvalidConstraint { part, constraint };
-                }
-                number -= count;
-            }
-            unreachable!("the joined model has what the parts have")
+/// A constraint of the model of the parts in the numbers of the parts.
+fn in_parts(constraint: ConstraintId, models: &[Model], parts: &[Part]) -> PartConstraint {
+    let mut number = constraint.index();
+    // Each part has its constraints in the joined model after those before it.
+    for (part, each) in parts.iter().enumerate() {
+        let count = models[each.model.0].constraints().count();
+        if number < count {
+            let constraint = ConstraintId(number);
+            return PartConstraint { part, constraint };
         }
-        SolveError::LimitReached => error,
+        number -= count;
     }
+    unreachable!("the joined model has what the parts have")
 }
 
-/// Writes into `solution` a value for every variable of `model`. `false`: there is no
-/// solution. The part that an error names is 0.
+/// The constraints of the groups that the fallback has drawn, if it has drawn any.
+type Approximate = Option<Vec<ConstraintId>>;
+
+/// [`SolveError`] in the numbers of the one model that is solved.
+enum ModelError {
+    Invalid(ConstraintId),
+    LimitReached(Vec<ConstraintId>),
+}
+
+/// Writes into `solution` a value for every variable of `model`. `None`: there is no
+/// solution.
 fn solve_model(
     model: &Model,
     request: Request,
     random: &mut impl RandomSource,
     scratch: &mut Scratch,
     solution: &mut Vec<u64>,
-) -> Result<bool, SolveError> {
+) -> Result<Option<Approximate>, ModelError> {
     let layout = Layout::new(model, request);
     let prepared: Vec<Prepared> = (layout.components.iter())
         .map(|component| prepare(model, request, component, scratch))
         .collect();
     draw(
         model,
+        &layout,
         &prepared,
         request,
         random,
@@ -348,16 +419,17 @@ fn solve_model(
     )
 }
 
-/// Writes a solution of a prepared call into `solution`. `false`: there is no
+/// Writes a solution of a prepared call into `solution`. `None`: there is no
 /// solution.
 fn draw(
     model: &Model,
+    layout: &Layout,
     prepared: &[Prepared],
     request: Request,
     random: &mut impl RandomSource,
     buffer: &mut Vec<Option<u64>>,
     solution: &mut Vec<u64>,
-) -> Result<bool, SolveError> {
+) -> Result<Option<Approximate>, ModelError> {
     // Of the errors and the proofs that there is no solution, the first in this order
     // counts, whichever component it is from: an error that settling finds, a
     // constraint that is false, narrowing or planning.
@@ -366,10 +438,10 @@ fn draw(
         _ => None,
     });
     if let Some(failed) = failed.min_by_key(Unsettled::rank) {
-        return Err(failed.error());
+        return Err(ModelError::Invalid(failed.constraint()));
     }
     if !(prepared.iter()).all(|prepared| matches!(prepared, Prepared::Ready(_))) {
-        return Ok(false);
+        return Ok(None);
     }
 
     solution.clear();
@@ -386,8 +458,9 @@ fn draw(
         work: Budget::default(),
         buffer,
         solution,
+        approximate: None,
     };
-    for prepared in prepared {
+    for (component, prepared) in layout.components.iter().zip(prepared) {
         let Prepared::Ready(open) = prepared else {
             unreachable!("every component has a problem to draw");
         };
@@ -396,12 +469,15 @@ fn draw(
         // a limit of its own.
         drawing.work = Budget::new(DRAW_LIMIT);
         drawing.work.spend(open.work);
-        match drawing.component(open) {
-            Drawn::Done => {}
-            Drawn::OutOfWork => return Err(SolveError::LimitReached),
+        match drawing.component(component, request, open) {
+            Ok(()) => {}
+            Err(Failed::NoSolution) => return Ok(None),
+            Err(Failed::LimitReached(constraints)) => {
+                return Err(ModelError::LimitReached(constraints));
+            }
         }
     }
-    Ok(true)
+    Ok(Some(drawing.approximate))
 }
 
 #[cfg(test)]

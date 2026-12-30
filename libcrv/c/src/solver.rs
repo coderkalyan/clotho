@@ -5,7 +5,7 @@
 use std::ffi::{CString, c_char, c_void};
 use std::ptr;
 
-use crv::{Link, Model, Part, SolveError, Solver, Value};
+use crv::{Link, Model, Part, PartConstraint, Solution, SolveError, Solver, Value};
 
 use crate::{Handle, array, enter, free, give};
 
@@ -70,6 +70,15 @@ pub struct CrvPart {
     pub link_count: usize,
 }
 
+/// A constraint of one part of a call.
+#[repr(C)]
+pub struct CrvConstraint {
+    /// The number of the part in the call, from 0.
+    pub part: u32,
+    /// The number of the constraint in that part's model.
+    pub constraint: u32,
+}
+
 /// How a call ended.
 #[repr(u32)]
 #[derive(Clone, Copy)]
@@ -80,7 +89,8 @@ pub enum CrvStatus {
     NoSolution,
     /// Evaluating a constraint fails whatever the random variables are.
     InvalidConstraint,
-    /// No solution was found within the limit of work, and none was ruled out.
+    /// No solution was found within the limit of work, and none was ruled out. The
+    /// result names the constraints.
     LimitReached,
     /// The arguments do not fit the model, or the library failed. The solver can then
     /// only be freed; crv_solver_error says what happened.
@@ -103,10 +113,21 @@ pub struct CrvResult {
     pub values: *const u64,
     /// The number of elements of `values`.
     pub value_count: usize,
+    /// If solved, false if all solutions are equally likely. True if the exact draws
+    /// ran out of work for some variables, which only makes their solutions roughly
+    /// as likely as each other.
+    pub approximate: bool,
+    /// For an approximate solution, the constraints on such variables, and for
+    /// CRV_STATUS_LIMIT_REACHED, those on the variables for which no solution was
+    /// found: for each group of variables, those that the most tries missed first.
+    /// Valid until the next call on the solver; null for no constraints.
+    pub constraints: *const CrvConstraint,
+    /// The number of elements of `constraints`.
+    pub constraint_count: usize,
 }
 
 impl CrvResult {
-    /// A result with neither a constraint nor values.
+    /// A result with neither constraints nor values.
     fn of(status: CrvStatus) -> CrvResult {
         CrvResult {
             status,
@@ -114,6 +135,59 @@ impl CrvResult {
             constraint: 0,
             values: ptr::null(),
             value_count: 0,
+            approximate: false,
+            constraints: ptr::null(),
+            constraint_count: 0,
+        }
+    }
+
+    /// The result of a call that ended as `solved`, which keeps the constraints that
+    /// it names in `named`.
+    fn from(
+        solved: Result<Option<Solution>, SolveError>,
+        named: &mut Vec<CrvConstraint>,
+    ) -> CrvResult {
+        let mut name = |constraints: &[PartConstraint]| {
+            named.clear();
+            named.extend(constraints.iter().map(|each| CrvConstraint {
+                // A call has fewer than 2^32 parts, and a model fewer constraints, as
+                // its bytes store them.
+                part: each.part as u32,
+                constraint: each.constraint.index() as u32,
+            }));
+            let first = match named.is_empty() {
+                true => ptr::null(),
+                false => named.as_ptr(),
+            };
+            (first, named.len())
+        };
+        match solved {
+            Ok(Some(solution)) => {
+                let (constraints, constraint_count) =
+                    name(solution.approximate.unwrap_or_default());
+                CrvResult {
+                    values: solution.values.as_ptr(),
+                    value_count: solution.values.len(),
+                    approximate: solution.approximate.is_some(),
+                    constraints,
+                    constraint_count,
+                    ..CrvResult::of(CrvStatus::Solved)
+                }
+            }
+            Ok(None) => CrvResult::of(CrvStatus::NoSolution),
+            Err(SolveError::InvalidConstraint { part, constraint }) => CrvResult {
+                part: part as u32,
+                constraint: constraint.index() as u32,
+                ..CrvResult::of(CrvStatus::InvalidConstraint)
+            },
+            Err(SolveError::LimitReached { constraints }) => {
+                let (constraints, constraint_count) = name(&constraints);
+                CrvResult {
+                    constraints,
+                    constraint_count,
+                    ..CrvResult::of(CrvStatus::LimitReached)
+                }
+            }
         }
     }
 }
@@ -128,6 +202,8 @@ pub struct CrvSolver {
     links: Vec<Link>,
     /// The model and the number of values, flags and links of each part.
     shapes: Vec<Shape>,
+    /// The constraints that the last result names.
+    constraints: Vec<CrvConstraint>,
     /// The message of a panic, after which the solver is not used.
     panic: Option<CString>,
 }
@@ -155,6 +231,7 @@ pub extern "C" fn crv_solver_new() -> *mut CrvSolver {
         enabled: Vec::new(),
         links: Vec::new(),
         shapes: Vec::new(),
+        constraints: Vec::new(),
         panic: None,
     })
 }
@@ -279,7 +356,7 @@ fn value_of(value: &CrvValue) -> Value {
 }
 
 /// Draws values that satisfy the enabled constraints of all parts together, all
-/// solutions equally likely. The parts and their arrays are read before the first call
+/// solutions equally likely unless the result says that it is approximate. The parts and their arrays are read before the first call
 /// of `next_random`, which returns 64 uniform random bits. It must not unwind or use
 /// the solver.
 ///
@@ -357,7 +434,7 @@ impl CrvSolver {
             &self.enabled,
             &self.links,
         );
-        CrvResult::from(self.solver.solve(&parts, random))
+        CrvResult::from(self.solver.solve(&parts, random), &mut self.constraints)
     }
 }
 
@@ -387,25 +464,4 @@ fn parts<'a>(
         });
     }
     parts
-}
-
-impl From<Result<Option<&[u64]>, SolveError>> for CrvResult {
-    fn from(solved: Result<Option<&[u64]>, SolveError>) -> CrvResult {
-        match solved {
-            Ok(Some(solution)) => CrvResult {
-                values: solution.as_ptr(),
-                value_count: solution.len(),
-                ..CrvResult::of(CrvStatus::Solved)
-            },
-            Ok(None) => CrvResult::of(CrvStatus::NoSolution),
-            Err(SolveError::InvalidConstraint { part, constraint }) => CrvResult {
-                // A call has fewer than 2^32 parts, and a model fewer constraints, as
-                // its bytes store them.
-                part: part as u32,
-                constraint: constraint.index() as u32,
-                ..CrvResult::of(CrvStatus::InvalidConstraint)
-            },
-            Err(SolveError::LimitReached) => CrvResult::of(CrvStatus::LimitReached),
-        }
-    }
 }
