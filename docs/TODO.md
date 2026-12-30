@@ -3,11 +3,11 @@
 This file lists the mechanisms and feature sets Clotho lacks. It does not list
 small gaps: a self-contained gap that one change closes is a GitHub issue. What
 the LRM describes and neither place lists is meant to work. Every missing
-construct is refused loudly by the compiler rather than accepted silently
-(`docs/PRINCIPLES.md`); entries marked (performance) are not refusals.
+construct is refused loudly by the compiler rather than accepted silently;
+entries marked (performance) are not refusals.
 
-The file only shrinks. Nothing is added for a gap an issue can hold, and when a
-mechanism is built its entry is deleted.
+Nothing is added to this file: what is newly found to be missing is a GitHub issue.
+When a mechanism is built, its entry is deleted.
 
 Rules; `tests/todo_test.cpp` enforces those on shape:
 
