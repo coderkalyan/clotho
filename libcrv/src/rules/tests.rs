@@ -384,6 +384,7 @@ const ROWS: &[Row] = &[
     Row("count_ones", |w| (vec![w], w.ilog2() + 1), |m, x, to| m.count_ones(x[0], to), &[|c| c.exact_if(c.single_result().is_some_and(|r| r == 0 || r == u64::from(c.operands[0].values.width().bits())))]),
     // Nothing is promised backward: a count cut to one bit is its parity.
     Row("count_ones cut to one bit", tested, |m, x, to| m.count_ones(x[0], to), &[]),
+    Row("has_value", |w| (vec![w], 1), |m, x, _| m.has_value(x[0]), &[|c| c.exact_if(true)]),
     Row("subtract", two, |m, x, _| m.subtract(x[0], x[1]), &[|c| c.exact_if(c.single(0).or(c.single(1)).is_some()), |c| hull(c, true), low_zeros]),
     Row("multiply", two, |m, x, _| m.multiply(x[0], x[1]), &[product]),
     Row("divide_unsigned", two, |m, x, _| m.divide_unsigned(x[0], x[1]), &[|c| c.exact_if(c.single(1).is_some())]),

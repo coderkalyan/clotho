@@ -20,6 +20,10 @@ pub(super) fn unary_forward(operator: UnaryOperator, width: Width, operand: &Set
         UnaryOperator::ZeroExtend => resize(operand, width),
         UnaryOperator::SignExtend => sign_extend(operand, width),
         UnaryOperator::Truncate => low_bits(operand, width),
+        UnaryOperator::HasValue => match operand.is_empty() {
+            true => Set::empty(width),
+            false => Set::single(width, 1),
+        },
         UnaryOperator::CountOnes => {
             let (least, most) = one_counts(operand);
             // The count of every member lies between these, and is cut to the width.
@@ -40,6 +44,11 @@ pub(super) fn unary_backward(operator: UnaryOperator, result: &Set, operand: &mu
             *operand = operand.intersect(&sign_extend_preimage(result, width));
         }
         UnaryOperator::Truncate => low_bits_backward(result, operand),
+        UnaryOperator::HasValue => {
+            if !result.contains(1) {
+                *operand = Set::empty(width);
+            }
+        }
         UnaryOperator::CountOnes => {
             let (least, most) = one_counts(operand);
             let mut possible =

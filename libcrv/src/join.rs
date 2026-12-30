@@ -165,10 +165,7 @@ fn check_member(models: &[Model], earlier: &[Part], part: &Part) -> Option<(usiz
             _ => Some(width),
         };
         let value = value.or(outputs.first().copied());
-        let wanted = match operation {
-            ListOperation::Element => vec![value, Some(Width::BOOLEAN)],
-            _ => vec![value],
-        };
+        let wanted = [value];
         assert!(
             outputs.iter().map(|&width| Some(width)).eq(wanted),
             "part {number} has not the outputs of a member of a list of {operation:?}"

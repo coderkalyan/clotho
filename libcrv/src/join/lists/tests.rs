@@ -96,7 +96,7 @@ impl Call {
 
     /// What every expression of every part is for one value of each variable of the
     /// call.
-    fn evaluate(&self, assignment: &[u64]) -> Vec<Vec<Option<u64>>> {
+    fn evaluate(&self, states: &[Vec<Value>], assignment: &[u64]) -> Vec<Vec<Option<u64>>> {
         let mut results = vec![Vec::new(); self.specs.len()];
         for part in (0..self.specs.len()).rev() {
             let spec = &self.specs[part];
@@ -153,7 +153,13 @@ impl Call {
                     ListOperation::Element => {
                         let position = usize::try_from(operands[1]?).unwrap();
                         let member = members.get(position)?;
-                        (member[1] == Some(1)).then_some(member[0])?
+                        // One whose value is an error of the call cannot be selected.
+                        let at = self.members(part, list).nth(position).expect("a member");
+                        let output = self.specs[at].model.outputs()[0];
+                        if matches!(states[at][output.index()], Value::Error(_)) {
+                            return None;
+                        }
+                        member[0]
                     }
                 }
             });
@@ -208,23 +214,11 @@ impl Call {
                         Value::Error(_) => error,
                         Value::Known(position) => match members.get(position as usize) {
                             None => error,
-                            Some(member) => match member[1] {
-                                Value::Known(1) => member[0],
-                                Value::Random if !is_error(&member[0]) => Value::Random,
-                                _ => error,
-                            },
+                            // Its error is the call's: the position is state.
+                            Some(member) => member[0],
                         },
-                        Value::Random => {
-                            // A member that may not be selected is not read.
-                            let fails = members.iter().any(|member| {
-                                is_error(&member[1])
-                                    || member[1] != Value::Known(0) && is_error(&member[0])
-                            });
-                            match fails {
-                                true => error,
-                                false => Value::Random,
-                            }
-                        }
+                        // A member whose value is an error cannot be selected.
+                        Value::Random => Value::Random,
                     },
                     // Fewer than two members are no constraint, and are not read.
                     ListOperation::Unique
@@ -313,7 +307,7 @@ impl Call {
                     assignment[at] = code & self.widths[at].max_value();
                     code >>= self.widths[at].bits();
                 }
-                let results = self.evaluate(&assignment);
+                let results = self.evaluate(&states, &assignment);
                 let holds = in_force
                     .iter()
                     .all(|&(part, _, expr)| results[part][expr.index()] == Some(1));
@@ -482,7 +476,7 @@ impl Generator {
             Element => Element,
             Unique if self.below(2) == 0 => Unique,
             Unique | Contains => Contains,
-            _ => [Sum, Product, And, Or, Xor][self.below(5) as usize],
+            _ => [Sum, Product, And, Or, Xor, Element][self.below(6) as usize],
         };
         let operands: Vec<Expr> = match other {
             Contains => vec![shared.variable(self, owner, width)],
@@ -537,13 +531,6 @@ impl Generator {
             value = builder.add(value, other);
         }
         builder.output(value);
-        if operation == ListOperation::Element {
-            let ok = match self.below(3) {
-                0 => shared.variable(self, &mut builder, Width::BOOLEAN),
-                _ => builder.constant(Width::BOOLEAN, 1),
-            };
-            builder.output(ok);
-        }
         self.specs[number].model = builder.finish();
         self.specs[number].values = shared.values;
         self.specs[number].links = shared.links;
@@ -853,8 +840,6 @@ fn a_position_past_the_members_is_no_solution() {
             let mut builder = ModelBuilder::new();
             let variable = builder.variable(width).expr();
             builder.output(variable);
-            let ok = builder.constant(Width::BOOLEAN, 1);
-            builder.output(ok);
             specs.push(Spec {
                 model: builder.finish(),
                 values: vec![Value::Random],
@@ -868,6 +853,47 @@ fn a_position_past_the_members_is_no_solution() {
         let expected = 8 * elements + count * elements / 4;
         assert_eq!(solutions(specs), expected, "{count} members");
     }
+}
+
+/// A member whose value is an error of the call cannot be selected, and is no error
+/// where the position is random; where state gives its position it is.
+#[test]
+fn a_member_with_an_error_cannot_be_selected() {
+    let width = Width::new(2).unwrap();
+    let specs = |position: Value| {
+        let mut builder = ModelBuilder::new();
+        let index = builder.variable(width).expr();
+        let present = builder.constant(Width::BOOLEAN, 1);
+        let chosen = builder
+            .list(ListOperation::Element, width, present, &[index])
+            .expr();
+        let one = builder.constant(width, 1);
+        let is_one = builder.equal(chosen, one);
+        let block = builder.block();
+        builder.constraint(block, is_one);
+        let owner = Spec {
+            model: builder.finish(),
+            values: vec![position],
+            enabled: vec![true],
+            links: Vec::new(),
+            member: None,
+        };
+        let mut failed = element(Member { part: 0, list: 0 }, width, None);
+        failed.values = vec![Value::Error(Cause::Invalid)];
+        vec![
+            owner,
+            element(Member { part: 0, list: 0 }, width, None),
+            failed,
+        ]
+    };
+    assert_eq!(solutions(specs(Value::Random)), 1);
+    // No member has a value: no solution, and no invalid constraint.
+    let mut none = specs(Value::Random);
+    none[1] = none[2].clone();
+    assert_eq!(solutions(none), 0);
+    let call = Call::new(specs(Value::Known(1)));
+    assert!(matches!(call.expected(), Expected::Invalid(..)));
+    call.check(1, "a state position at an error");
 }
 
 /// The conditions of `defined_where` combine strictly: a condition that random values
@@ -1036,17 +1062,6 @@ fn a_part_that_is_no_member_is_refused() {
     let mut member = element(Member { part: 0, list: 0 }, width, None);
     member.model = computed.finish();
     assert!(refused(member));
-}
-
-#[test]
-#[should_panic(expected = "over the members of")]
-fn a_list_by_position_takes_the_members_of_no_other_operation() {
-    let width = Width::new(2).unwrap();
-    let mut builder = ModelBuilder::new();
-    let present = builder.constant(Width::BOOLEAN, 1);
-    let position = builder.variable(width).expr();
-    let sum = builder.list(ListOperation::Sum, width, present, &[]);
-    builder.list_over(sum, ListOperation::Element, width, present, &[position]);
 }
 
 /// A `soft`, a `disable soft` and a `dist` act on a constraint over a list as on any
