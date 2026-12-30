@@ -870,6 +870,27 @@ fn a_position_past_the_members_is_no_solution() {
     }
 }
 
+/// The conditions of `defined_where` combine strictly: a condition that random values
+/// make, beside one that state makes 0, only excludes values.
+#[test]
+fn conditions_of_a_defined_value_combine_strictly() {
+    let mut builder = ModelBuilder::new();
+    let random = builder.variable(Width::BOOLEAN).expr();
+    let state = builder.variable(Width::BOOLEAN).expr();
+    let one = builder.constant(Width::BOOLEAN, 1);
+    let value = builder.defined_where(&[random, state], one);
+    let block = builder.block();
+    builder.constraint(block, value);
+    let spec = Spec {
+        model: builder.finish(),
+        values: vec![Value::Random, Value::Known(0)],
+        enabled: vec![true],
+        links: Vec::new(),
+        member: None,
+    };
+    assert_eq!(solutions(vec![spec]), 0);
+}
+
 /// The members of a sum that is an operand of a sum are operands of that one, beside the
 /// others: `d.sum() + x`.
 #[test]
