@@ -1965,7 +1965,7 @@ ir::Signal Lowerer::declare_static_return(const SubroutineSymbol& sub) {
     describe_declaration(info, rv, &sub);
     info.type            = lower_type(rv.getType());
     info.dir             = ir::SignalInfo::Direction::Internal;
-    const ir::Signal sig = register_declared_signal(home, std::move(info));
+    const ir::Signal sig = register_declared_signal(home, rv, std::move(info));
     sigmap_[&rv]         = sig;
 
     return sig;
@@ -2045,7 +2045,7 @@ std::optional<ir::Signal> Lowerer::declare_static_formal(const SubroutineSymbol&
     describe_declaration(info, fa, &sub);
     info.type            = lower_type(fa.getType());
     info.dir             = ir::SignalInfo::Direction::Internal;
-    const ir::Signal sig = register_declared_signal(home, std::move(info));
+    const ir::Signal sig = register_declared_signal(home, fa, std::move(info));
     // Not sigmap_[&fa]: that maps a variable to the storage the body reads and
     // writes, and a formal's is its frame Local. This signal only mirrors it.
     formal_mirror_sigs_[&fa] = sig;

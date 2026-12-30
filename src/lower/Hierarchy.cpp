@@ -256,9 +256,12 @@ std::optional<Lowerer::Home> Lowerer::home_of(const Scope* decl) {
     return Home{ .node = node, .instance_prefix = std::move(instance), .prefix = std::move(prefix) };
 }
 
-ir::Signal Lowerer::register_declared_signal(const std::optional<Home>& home, ir::SignalInfo info) {
+ir::Signal Lowerer::register_declared_signal(const std::optional<Home>& home, const Symbol& decl, ir::SignalInfo info) {
     if (home && home->node->id != cur_scope_id()) {
         return register_signal_in(*home->node, std::move(info));
+    }
+    if (scope_stack_.empty()) {
+        return register_unit_signal(decl.getParentScope(), &decl, std::move(info));
     }
     return register_signal(std::move(info));
 }

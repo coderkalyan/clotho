@@ -3484,11 +3484,8 @@ ir::Signal Lowerer::static_constraint_state(const slang::ast::ConstraintBlockSym
         constraint_off_.emplace(&block, sig);
         return sig;
     }
-    const ir::Signal sig = register_static_member(scope,
-                                                  std::string(block.name) + "$off",
-                                                  make_int_type(1, false),
-                                                  to_source_loc(block.location),
-                                                  nullptr);
+    const ir::Signal sig = register_static_member(
+      block, std::string(block.name) + "$off", make_int_type(1, false), to_source_loc(block.location));
     constraint_off_.emplace(&block, sig);
     return sig;
 }

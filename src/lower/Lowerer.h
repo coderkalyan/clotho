@@ -1515,6 +1515,8 @@ struct UnitOwners {
     // Import names already given, keyed "<owner kind>:<owner index>:<name>",
     // with how many times (own_function).
     ankerl::unordered_dense::map<std::string, uint32_t> names;
+    // The variables of packages and `$unit` that have a signal (register_unit_signal).
+    ankerl::unordered_dense::set<const slang::ast::Symbol*> unit_variables;
     // The companion signals made so far (companion_signal), keyed
     // "<signal><suffix>".
     ankerl::unordered_dense::map<std::string, ir::Signal> companions;
@@ -2287,13 +2289,12 @@ private:
     std::pair<ir::Index, const slang::ast::ClassType*> builtin_receiver(const CallExpression& call,
                                                                         hir::Builder&         b,
                                                                         ir::SourceLoc         l);
-    // The signal of a static member `leaf` of the class in `scope`, named by its class's path (LRM 8.9),
+    // The signal of the static member `decl` of a class, named `leaf` after its class's path (LRM 8.9),
     // of type `type`. Shared by every instance.
-    ir::Signal register_static_member(const slang::ast::Scope*       scope,
-                                      std::string_view               leaf,
-                                      ir::Ref                        type,
-                                      ir::SourceLoc                  loc,
-                                      const slang::ast::ValueSymbol* described);
+    ir::Signal register_static_member(const slang::ast::Symbol& decl,
+                                      std::string_view          leaf,
+                                      ir::Ref                   type,
+                                      ir::SourceLoc             loc);
     ir::Index  lower_constraint_mode_call(const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
     // The run-time error of a `super` or class-scope constraint_mode call in an object of one of `replacers`: a
     // report and a stop, taken only when the object's class is one of them or derived from one (LRM 8.15, 18.5.2).
@@ -2876,7 +2877,9 @@ private:
                                const std::string&                                                            prefix,
                                const ankerl::unordered_dense::map<const Symbol*, ir::SignalInfo::Direction>* port_dir);
 
-    ir::Signal register_signal(ir::SignalInfo info);
+    // `decl` is the variable the signal is declared as, or null for one the compiler adds.
+    ir::Signal register_signal(ir::SignalInfo info, const Symbol* decl = nullptr);
+    ir::Signal register_unit_signal(const Scope* scope, const Symbol* decl, ir::SignalInfo info);
     ir::Signal register_hidden_signal(ir::SignalInfo info);
     ir::Signal register_hidden_signal_in(ir::InstanceScope& node, ir::SignalInfo info);
     ir::Signal companion_signal(ir::Signal of, std::string_view suffix, ir::Ref type, bool is_net = false);
@@ -3084,9 +3087,11 @@ private:
     // top, and its statics stay with the caller as they always have).
     std::optional<Home> home_of(const Scope* decl);
 
-    // `register_signal` into the home's instance, or into the one being lowered
-    // without one.
-    ir::Signal register_declared_signal(const std::optional<Home>& home, ir::SignalInfo info);
+    // The signal of the static variable `decl`, whose home is `home`. It belongs to the
+    // home's instance or, for a package or `$unit`, to the unit that declares it, whichever
+    // body reaches it first. Without either (a declaration of another top) it stays with the
+    // instance being lowered.
+    ir::Signal register_declared_signal(const std::optional<Home>& home, const Symbol& decl, ir::SignalInfo info);
 
     ir::Ref def_constant_ref(uint32_t width, bool one);
 

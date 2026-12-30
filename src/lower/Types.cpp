@@ -854,7 +854,7 @@ void Lowerer::register_global_scope_signals(const Scope& scope) {
         info.dir      = ir::SignalInfo::Direction::Internal;
         describe_declaration(info, vs, &scope);
 
-        sigmap_[&vs] = register_signal(std::move(info));
+        sigmap_[&vs] = register_signal(std::move(info), &vs);
     }
 }
 
@@ -1563,22 +1563,31 @@ void Lowerer::collect_scope_signals(
 // open. Storage the compiler adds goes through register_hidden_signal
 // instead, so the scope tree lists exactly the declared signals. scope_stack_ is
 // empty only on the standalone Lowerer that registers package/$unit-scope
-// state (globals; see lower_globals) and package-scope function statics
-// reached through it (see function_id's is_global_subroutine delegation)
-// — those signals belong to no top's InstanceScope tree (no signal_scope_
-// entry either), and the backend already treats an unclaimed signal as a
-// flat root-level field (build_state_types).
-ir::Signal Lowerer::register_signal(ir::SignalInfo info) {
-    const ir::Signal sig = module_.add_signal(std::move(info));
-    if (!scope_stack_.empty()) {
-        scope_stack_.back()->signals.push_back(sig);
-        signal_scope_[static_cast<uint32_t>(sig)] = scope_stack_.back()->id;
-    } else {
-        // Package / $unit state, and the statics reached through it: the
-        // static unit of the scope being lowered (partition).
-        own_signal(sig, owner_in(scope_));
+// state (globals; see lower_globals) — those signals belong to no top's
+// InstanceScope tree (no signal_scope_ entry either), and the backend already
+// treats an unclaimed signal as a flat root-level field (build_state_types).
+ir::Signal Lowerer::register_signal(ir::SignalInfo info, const Symbol* decl) {
+    if (scope_stack_.empty()) {
+        return register_unit_signal(scope_, decl, std::move(info));
     }
+    const ir::Signal sig = module_.add_signal(std::move(info));
+    scope_stack_.back()->signals.push_back(sig);
+    signal_scope_[static_cast<uint32_t>(sig)] = scope_stack_.back()->id;
+    return sig;
+}
 
+// A signal of the package or `$unit` that `scope` is in. Other units import it by name, so its
+// name is made unique there.
+ir::Signal Lowerer::register_unit_signal(const Scope* scope, const Symbol* decl, ir::SignalInfo info) {
+    // A second signal of one variable would get a name of its own, and writes to one would be
+    // missing from the other.
+    if (decl != nullptr && !owners_->unit_variables.insert(decl).second) {
+        internal_error("internal: variable '" + info.name + "' is registered twice");
+    }
+    const ir::Owner owner = owner_in(scope);
+    info.name             = unique_import_name(owner, std::move(info.name), "signal:");
+    const ir::Signal sig  = module_.add_signal(std::move(info));
+    own_signal(sig, owner);
     return sig;
 }
 
@@ -1704,7 +1713,7 @@ ir::Signal Lowerer::declare_local(const ValueSymbol& vs) {
         info.automatic = var->lifetime == slang::ast::VariableLifetime::Automatic;
     }
 
-    const ir::Signal sig = register_signal(std::move(info));
+    const ir::Signal sig = register_signal(std::move(info), &vs);
     sigmap_[&vs]         = sig;
 
     return sig;
@@ -2018,27 +2027,34 @@ ir::Signal Lowerer::const_table_signal(const ValueSymbol& vs) {
 // declaring instance puts it, then the subroutine. A method's static is named by
 // its class first (the class's path, which tells one specialization from another),
 // since two classes of one unit can each have a method of one name, and a static of
-// one name in it, and then by the blocks of the method that enclose it (an unnamed
-// one as `unnamedblk<N>`, as dump_scope_of names it), since two blocks of one
-// method can each declare a static of one name (LRM 23.6: "Named blocks within ...
-// tasks and functions shall create new branches"). `scope` is the scope declaring
-// the static, or the subroutine itself.
+// one name in it. A static of a method, or of a subroutine of a package or `$unit`, is
+// named by the blocks that enclose it too (an unnamed one as `unnamedblk<N>`, as
+// dump_scope_of names it), since two blocks of one subroutine can each declare a static
+// of one name (LRM 23.6: "Named blocks within ... tasks and functions shall create new
+// branches"). `scope` is the scope declaring the static, or the subroutine itself.
 std::string Lowerer::subroutine_static_prefix(const std::optional<Home>& home, const Scope* scope) {
     for (const Scope* s = scope; s != nullptr; s = s->asSymbol().getParentScope()) {
         if (s->asSymbol().kind != SymbolKind::Subroutine) {
             continue;
         }
         const Scope* owner = s->asSymbol().getParentScope();
-        if (owner != nullptr && owner->asSymbol().kind == SymbolKind::ClassType) {
-            std::string blocks;
-            for (const Scope* b = scope; b != s; b = b->asSymbol().getParentScope()) {
-                if (const auto* block = b->asSymbol().as_if<slang::ast::StatementBlockSymbol>()) {
-                    blocks.insert(0,
-                                  (block->name.empty() ? "unnamedblk" + std::to_string(unnamed_block_ordinal(*block))
-                                                       : std::string(block->name)) +
-                                    ".");
-                }
+        if (owner == nullptr) {
+            break;
+        }
+        std::string blocks;
+        for (const Scope* b = scope; b != s; b = b->asSymbol().getParentScope()) {
+            if (const auto* block = b->asSymbol().as_if<slang::ast::StatementBlockSymbol>()) {
+                blocks.insert(0,
+                              (block->name.empty() ? "unnamedblk" + std::to_string(unnamed_block_ordinal(*block))
+                                                   : std::string(block->name)) +
+                                ".");
             }
+        }
+        const SymbolKind kind = owner->asSymbol().kind;
+        if (kind == SymbolKind::Package || kind == SymbolKind::CompilationUnit) {
+            return prefix_ + fn_ctx_->name_prefix + blocks;
+        }
+        if (kind == SymbolKind::ClassType) {
             return (home ? home->instance_prefix : prefix_) + unit_path(owner->asSymbol(), unit_frame(owner)) +
                    "::" + fn_ctx_->name_prefix + blocks;
         }
@@ -2066,22 +2082,22 @@ ir::Signal Lowerer::declare_static_local(const ValueSymbol& vs) {
     describe_declaration(info, vs, vs.getParentScope());
     info.type            = lower_type(vs.getType());
     info.dir             = ir::SignalInfo::Direction::Internal;
-    const ir::Signal sig = register_declared_signal(home, std::move(info));
+    const ir::Signal sig = register_declared_signal(home, vs, std::move(info));
     sigmap_[&vs]         = sig;
 
     return sig;
 }
 
-// The signal of the `static` member `leaf` declared in `scope` (LRM 8.9, 18.5.10): one for all its
+// The signal of the `static` member `decl`, named `leaf` (LRM 8.9, 18.5.10): one for all its
 // instances. Its name is the path of the class (unit_path, which carries a specialization's arguments
 // and the classes it is nested in: each specialization has its own statics, LRM 8.25), and a name is
 // all another unit imports one by. A class a module declares keeps its statics in that instance. The
 // caller declares a member of a package or `$unit` class once, through the globals Lowerer.
-ir::Signal Lowerer::register_static_member(const slang::ast::Scope*       scope,
-                                           std::string_view               leaf,
-                                           ir::Ref                        type,
-                                           ir::SourceLoc                  loc,
-                                           const slang::ast::ValueSymbol* described) {
+ir::Signal Lowerer::register_static_member(const slang::ast::Symbol& decl,
+                                           std::string_view          leaf,
+                                           ir::Ref                   type,
+                                           ir::SourceLoc             loc) {
+    const slang::ast::Scope*  scope = decl.getParentScope();
     const slang::ast::Symbol& owner = scope->asSymbol();
     const std::string         cls =
       (owner.kind == SymbolKind::ClassType ? unit_path(owner, unit_frame(scope)) : std::string(owner.name)) + "::";
@@ -2091,10 +2107,10 @@ ir::Signal Lowerer::register_static_member(const slang::ast::Scope*       scope,
     info.loc  = loc;
     info.type = type;
     info.dir  = ir::SignalInfo::Direction::Internal;
-    if (described != nullptr) {
-        describe_declaration(info, *described, scope);
+    if (const auto* variable = decl.as_if<slang::ast::ValueSymbol>()) {
+        describe_declaration(info, *variable, scope);
     }
-    return register_declared_signal(home, std::move(info));
+    return register_declared_signal(home, decl, std::move(info));
 }
 
 // A static class property (LRM 8.9): ONE slot shared across every instance of
@@ -2135,8 +2151,7 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
     if (const auto again = sigmap_.find(&prop); again != sigmap_.end()) {
         return again->second;
     }
-    const ir::Signal sig =
-      register_static_member(prop.getParentScope(), prop.name, pty, to_source_loc(prop.location), &prop);
+    const ir::Signal sig           = register_static_member(prop, prop.name, pty, to_source_loc(prop.location));
     sigmap_[&prop]       = sig;
     const std::optional<Home> home = home_of(prop.getParentScope());
 
