@@ -214,7 +214,9 @@ using ObjectConsumer =
 // holds them, is not thread-safe) and both are released: `built.modules` is left empty and
 // `build_ctx` is destroyed. Then, on `config.compile_jobs` worker threads (0 means the
 // machine's), each module is read back into a context of its own and compiled by
-// compile_object, and its object passed to `consume`. The first failure is returned, with
+// compile_object, and its object passed to `consume`. With `config.object_cache`, a module
+// whose object is in the cache is not read back or compiled, and the object of any other is
+// added. The first failure is returned, with
 // its reason, and modules not yet started are skipped. `config.stats` `parallel` reports the
 // phase's timings on stderr. `keep`, if given, receives the unoptimized bitcode, in module
 // order, for a recompile within the run.

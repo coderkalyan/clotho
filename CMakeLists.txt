@@ -223,6 +223,10 @@ if(TARGET LLVM)
 else()
   llvm_map_components_to_libnames(LLVM_LIBS core support orcjit jitlink native bitwriter bitreader
                                   linker)
+  get_target_property(clotho_llvm_type LLVMCore TYPE)
+  if(clotho_llvm_type STREQUAL "SHARED_LIBRARY")
+    set(CLOTHO_LLVM_SPLIT ON)
+  endif()
 endif()
 
 # A `clotho` that runs where the toolchain that built it is absent, as a release
@@ -949,8 +953,10 @@ add_library(clotho_ir STATIC
   src/ir/llvm/SystemTasks.cpp
   src/ir/llvm/Trace.cpp
   src/ir/llvm/Vcd.cpp
+  src/ir/BuildId.cpp
   src/ir/Codegen.cpp
   src/ir/Jit.cpp
+  src/ir/ObjectCache.cpp
   src/ir/TierUp.cpp
   src/ir/CoffArm64.cpp
 )
@@ -958,7 +964,7 @@ target_include_directories(clotho_ir PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src ${LL
 # Every src/ir/llvm/ file opens with the internal BodyEmitter.h, which pulls in most of
 # LLVM; precompiling it once spares each file parsing LLVM again.
 target_precompile_headers(clotho_ir PRIVATE src/ir/llvm/BodyEmitter.h)
-set_source_files_properties(src/ir/Jit.cpp src/ir/TierUp.cpp src/ir/CoffArm64.cpp TARGET_DIRECTORY clotho_ir PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+set_source_files_properties(src/ir/BuildId.cpp src/ir/Jit.cpp src/ir/ObjectCache.cpp src/ir/TierUp.cpp src/ir/CoffArm64.cpp TARGET_DIRECTORY clotho_ir PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 # A machine with ROCm installed has a second LLVM under /opt/rocm, and
 # find_package picks it over the system one. That copy is built without RTTI, so
 # the backend emits references to `typeinfo for llvm::CallbackVH` that nothing
@@ -977,6 +983,14 @@ endif()
 target_compile_definitions(clotho_ir PUBLIC ${LLVM_DEFINITIONS})
 target_link_libraries(clotho_ir PUBLIC clotho_ir_core clotho_runtime ${LLVM_LIBS})
 target_link_libraries(clotho_ir PRIVATE clotho_warnings)
+# The build ID that build_id() reads. On macOS every file has one.
+if(NOT APPLE)
+  target_link_options(clotho_ir INTERFACE "LINKER:--build-id")
+endif()
+# It reads LLVM's from one file, which does not identify an LLVM made of several.
+if(CLOTHO_LLVM_SPLIT)
+  set_source_files_properties(src/ir/BuildId.cpp PROPERTIES COMPILE_DEFINITIONS CLOTHO_LLVM_SPLIT)
+endif()
 
 # Front-end: the slang -> IR translation, plus source-location plumbing and
 # structured diagnostics. Needs slang and the IR core but NOT the code
@@ -1516,6 +1530,7 @@ set(CLOTHO_TEST_SOURCES
   tests/feedback_test.cpp
   tests/feedback_profile_test.cpp
   tests/tier_up_test.cpp
+  tests/object_cache_test.cpp
   tests/stability_test.cpp
   tests/ir_test.cpp
   tests/verify_test.cpp
@@ -1779,7 +1794,7 @@ function(clotho_exe_test name design)
   endforeach()
   add_custom_command(
     OUTPUT "${exe}"
-    COMMAND clotho_cli build ${dpi} -o "${exe}" "${CMAKE_CURRENT_SOURCE_DIR}/${design}"
+    COMMAND clotho_cli build --no-cache ${dpi} -o "${exe}" "${CMAKE_CURRENT_SOURCE_DIR}/${design}"
     DEPENDS clotho_cli "${design}" ${arg_DEPENDS}
     VERBATIM)
   add_custom_target(${name}_build DEPENDS "${exe}")
@@ -1898,7 +1913,7 @@ if(NOT WIN32)
                            "stress;--gc-stress;-G;N=300")
     list(POP_FRONT cadence name)
     add_test(NAME gc_dpi_${name}
-             COMMAND clotho_cli run --dpi-lib $<TARGET_OBJECTS:clotho_gc_dpi_object> ${cadence}
+             COMMAND clotho_cli run --no-cache --dpi-lib $<TARGET_OBJECTS:clotho_gc_dpi_object> ${cadence}
                      "${CMAKE_CURRENT_SOURCE_DIR}/tests/gc_dpi/gc_dpi.sv")
     set_tests_properties(gc_dpi_${name} PROPERTIES PASS_REGULAR_EXPRESSION "gc dpi: 7 8 9 10")
   endforeach()
@@ -1931,7 +1946,7 @@ endif()
 if(NOT WIN32)
   add_library(clotho_dpi_shadow SHARED tests/dpi_shadow/shadow.c)
   add_test(NAME dpi_shadows_libc
-           COMMAND clotho_cli run --dpi-lib $<TARGET_FILE:clotho_dpi_shadow>
+           COMMAND clotho_cli run --no-cache --dpi-lib $<TARGET_FILE:clotho_dpi_shadow>
                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/dpi_shadow/shadow.sv")
   set_tests_properties(dpi_shadows_libc PROPERTIES PASS_REGULAR_EXPRESSION "pid=31337")
   # The same, from a `.a`: its generator is searched before the process table.
@@ -1939,7 +1954,7 @@ if(NOT WIN32)
   set_target_properties(clotho_dpi_shadow_archive PROPERTIES POSITION_INDEPENDENT_CODE ON)
   add_dependencies(clotho_test clotho_dpi_shadow_archive)
   add_test(NAME dpi_archive_shadows_libc
-           COMMAND clotho_cli run --dpi-lib $<TARGET_FILE:clotho_dpi_shadow_archive>
+           COMMAND clotho_cli run --no-cache --dpi-lib $<TARGET_FILE:clotho_dpi_shadow_archive>
                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/dpi_shadow/shadow.sv")
   set_tests_properties(dpi_archive_shadows_libc PROPERTIES PASS_REGULAR_EXPRESSION "pid=31337")
   clotho_exe_test(exe_dpi_shadow tests/dpi_shadow/shadow.sv DPI $<TARGET_FILE:clotho_dpi_shadow>

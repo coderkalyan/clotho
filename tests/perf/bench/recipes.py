@@ -11,6 +11,8 @@ splices the list in; any other token is `str.format`ted with the context:
   inc_I     ["-I<dir>", ...] (verilator)      inc_dash_I  ["-I", "<dir>", ...] (iverilog)
   defs      ["-DBENCH_MARKS"] or []           plusargs  the +args a run step passes the design
 
+The values of a step's `env` are formatted with the same context.
+
 Step roles: "build" steps produce an artifact, so a non-zero exit is a refusal of the
 design; a "run" step's non-zero exit is a failed run; "both" (JIT `clotho run`) cannot
 tell the two apart from the exit status and is classified from its diagnostics.
@@ -49,6 +51,10 @@ class Recipe:
 VERILATOR_ENV = {"OBJCACHE": ""}
 
 
+# Compiled code is kept in the work directory, so a cold run finds none and a repeated one does.
+CLOTHO_ENV = {"CLOTHO_CACHE_DIR": "{work}/cache"}
+
+
 def _verilator(rid, extra):
     return Recipe(
         id=rid, config_key="verilator", bins=("verilator",),
@@ -69,14 +75,14 @@ RECIPES = {r.id: r for r in (
         steps=(Step("run", "both",
                     ("{clotho}", "run", "--time", "-j", "{threads}", "{args}", "{defs}",
                      "{files}", "{plusargs}"),
-                    phases=True, checked=True),)),
+                    env=CLOTHO_ENV, phases=True, checked=True),)),
     Recipe(
         id="clotho-build", config_key="clotho", bins=(),
         version_argv=("{clotho}", "--version"),
         steps=(
             Step("build", "build",
                  ("{clotho}", "build", "--time", "-j", "{threads}", "{args}", "{defs}",
-                  "-o", "{work}/sim", "{files}"), phases=True),
+                  "-o", "{work}/sim", "{files}"), env=CLOTHO_ENV, phases=True),
             Step("run", "run", ("{work}/sim", "{plusargs}"), checked=True)),
         exe="{work}/sim", artifact=("{work}/sim",)),
     _verilator("verilator", ()),
