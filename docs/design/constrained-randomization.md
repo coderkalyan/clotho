@@ -186,7 +186,8 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   empty, and a null handle or invalid index on the way to the array is an error where no
   guard removes the `foreach`.
 - A `foreach` makes the size of a solve depend on the data: a few hundred to a few thousand
-  elements can reach the solver's work limit, which stops the run with an error (#1190).
+  elements can use up the work that the solver spends on exact random values. The run then
+  stops with an error, which can take a long time to come (#1190).
 - Where a constraint uses the size method of a `rand` dynamic array or queue (18.4), the sizes
   are chosen before the elements (18.5.7.1), so an object takes several solves. Only `size()`
   makes a size random. A query (`$size`, `$high`, `$right`, `$bits`) reads the size the call
