@@ -86,7 +86,7 @@ fn absorbed(model: &Model, expr: Expr, values: &[Value]) -> Option<Value> {
     {
         let value = values[then.index()];
         let agree = matches!(value, Value::Known(_)) && value == values[otherwise.index()];
-        return (agree && values[condition.index()] != Value::Error).then_some(value);
+        return (agree && !matches!(values[condition.index()], Value::Error(_))).then_some(value);
     }
     let Node::Binary {
         operator,
@@ -103,7 +103,9 @@ fn absorbed(model: &Model, expr: Expr, values: &[Value]) -> Option<Value> {
     };
     [(left, right), (right, left)]
         .iter()
-        .any(|(one, other)| values[one.index()] == decides && values[other.index()] != Value::Error)
+        .any(|(one, other)| {
+            values[one.index()] == decides && !matches!(values[other.index()], Value::Error(_))
+        })
         .then_some(decides)
 }
 
@@ -457,7 +459,7 @@ fn solve_model(
     let given = request.values.iter().map(|&value| match value {
         Value::Known(value) => value,
         // Drawing writes the random ones.
-        Value::Random | Value::Error => 0,
+        Value::Random | Value::Error(_) => 0,
     });
     solution.extend(given);
     let mut drawing = Drawing {

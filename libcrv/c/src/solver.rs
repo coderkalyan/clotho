@@ -6,8 +6,8 @@ use std::ffi::{CString, c_char, c_void};
 use std::ptr;
 
 use crv::{
-    Call, CallPart, Link, Model, Part, PartConstraint, RandomSource, Solution, SolveError, Solver,
-    Value,
+    Call, CallPart, Cause, Link, Model, Part, PartConstraint, RandomSource, Solution, SolveError,
+    Solver, Value,
 };
 
 use crate::{Handle, array, enter, free, give};
@@ -359,7 +359,7 @@ fn value_of(value: &CrvValue) -> Value {
     match value.kind {
         RANDOM => Value::Random,
         KNOWN => Value::Known(value.value),
-        ERROR => Value::Error,
+        ERROR => Value::Error(Cause::Invalid),
         kind => panic!("{kind} is not a kind of value"),
     }
 }

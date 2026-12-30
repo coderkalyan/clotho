@@ -54,7 +54,7 @@ impl Graph {
         let mut needed = vec![false; within.len()];
         let known = |expr: Expr| match values[expr.index()] {
             Value::Known(value) => Some(value),
-            Value::Random | Value::Error => None,
+            Value::Random | Value::Error(_) => None,
         };
         let random = |expr: &&Expr| {
             matches!(model.node(**expr), Node::Variable(_)) && values[expr.index()] == Value::Random
@@ -237,7 +237,7 @@ impl Narrowed {
             let width = model.width(expr);
             let domain = match values[expr.index()] {
                 Value::Known(value) => Domain::only(width, Some(value)),
-                Value::Error => unreachable!("no relevant operand of a random one is an error"),
+                Value::Error(_) => unreachable!("no relevant operand of a random one is an error"),
                 Value::Random if graph.operands[position].is_empty() => {
                     Domain::defined(Set::full(width))
                 }

@@ -12,6 +12,7 @@ use crate::plan::split::tests::values_below;
 use crate::prepare::GroupPlan;
 use crate::random::{Choose, Uniform};
 use crate::reference::{Answer, One, Problem, SplitMix64, answer, require};
+use crate::request::Cause;
 use crate::request::{Request, Value};
 use crate::width::Width;
 
@@ -839,12 +840,12 @@ fn blocks_switch_their_constraints_together() {
             .unwrap()
             < 2
     );
-    let invalid = call(&mut solver, Value::Error, [true, true]).unwrap_err();
+    let invalid = call(&mut solver, Value::Error(Cause::Invalid), [true, true]).unwrap_err();
     assert!(
         matches!(invalid, SolveError::InvalidConstraint { part: 0, constraint } if constraint.index() == 1)
     );
     assert!(
-        call(&mut solver, Value::Error, [false, true])
+        call(&mut solver, Value::Error(Cause::Invalid), [false, true])
             .unwrap()
             .unwrap()
             > 3

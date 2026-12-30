@@ -74,7 +74,7 @@ pub(crate) fn settle_within(
     let mut dists = Vec::new();
     for &(id, expr) in within.constraints {
         match values[expr.index()] {
-            Value::Error => return Err(Unsettled::Constraint(id)),
+            Value::Error(_) => return Err(Unsettled::Constraint(id)),
             Value::Known(0) => is_false = true,
             Value::Known(_) => {}
             Value::Random => constraints.push(expr),
@@ -95,7 +95,7 @@ pub(crate) fn settle_within(
 fn weighs(dist: &Distribution, values: &[Value]) -> bool {
     let known = |expr: Expr| match values[expr.index()] {
         Value::Known(value) => Some(value),
-        Value::Random | Value::Error => None,
+        Value::Random | Value::Error(_) => None,
     };
     dist.applies(known) != Some(false) && values[dist.expr.index()] == Value::Random
 }
