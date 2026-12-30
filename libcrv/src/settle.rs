@@ -14,8 +14,9 @@
 //! [`evaluate_state`] has the rules for operators.
 
 use crate::evaluate::evaluate_state;
-use crate::model::{ConstraintId, Distribution, Expr, Model, Node};
-use crate::request::Value;
+use crate::model::{ConstraintId, Distribution, Expr, Model, Node, Soft, SoftKind};
+use crate::request::{Cause, Value};
+use crate::soft::SoftOutcome;
 
 /// Why [`settle_within`] fails: the first enabled constraint whose evaluation is an
 /// error (18.5.12), which fails the call.
@@ -40,11 +41,13 @@ impl Unsettled {
 
 /// What [`settle_within`] leaves to be solved.
 pub(crate) struct Open {
-    /// The enabled constraints that depend on random variables, in the order they were
-    /// made, then the declarations in force.
-    pub(crate) constraints: Vec<Expr>,
-    /// The distributions that weigh values of random variables.
+    /// The hard distributions that weigh values of random variables.
     pub(crate) dists: Vec<ConstraintId>,
+    /// The soft constraints that can hold or not, or that weigh, each with its
+    /// expression, in the order they were made.
+    pub(crate) softs: Vec<(ConstraintId, Expr)>,
+    /// What has become of the others.
+    pub(crate) outcomes: Vec<(ConstraintId, SoftOutcome)>,
 }
 
 /// The expressions and constraints of a part of a model.
@@ -53,8 +56,6 @@ pub(crate) struct Within<'a> {
     pub(crate) expressions: &'a [Expr],
     /// The enabled constraints among them, in the order they were made.
     pub(crate) constraints: &'a [(ConstraintId, Expr)],
-    /// [`Model::declared`] of the random variables among them.
-    pub(crate) declared: &'a [Expr],
 }
 
 /// Evaluates what the values of the variables determine in a part of a model. Writes
@@ -69,15 +70,43 @@ pub(crate) fn settle_within(
 ) -> Result<Option<Open>, Unsettled> {
     let expressions = within.expressions.iter().copied();
     evaluate_states(model, variables, expressions, values);
-    let mut constraints = Vec::new();
     let mut is_false = false;
     let mut dists = Vec::new();
+    let mut softs = Vec::new();
+    let mut outcomes = Vec::new();
     for &(id, expr) in within.constraints {
+        if let Some(Soft {
+            kind:
+                SoftKind::Prefer {
+                    guard,
+                    condition,
+                    disables,
+                    written,
+                },
+            ..
+        }) = model.soft(id)
+        {
+            let soft = Preference {
+                guard: *guard,
+                condition: *condition,
+                disables,
+                written: written.map(|(guard, _)| guard),
+                dist: model.dist(id),
+            };
+            match soft
+                .settle(values)
+                .map_err(|Invalid| Unsettled::Constraint(id))?
+            {
+                Settled::Absent => {}
+                Settled::Done(outcome) => outcomes.push((id, outcome)),
+                Settled::Open => softs.push((id, expr)),
+            }
+            continue;
+        }
         match values[expr.index()] {
             Value::Error(_) => return Err(Unsettled::Constraint(id)),
             Value::Known(0) => is_false = true,
-            Value::Known(_) => {}
-            Value::Random => constraints.push(expr),
+            Value::Known(_) | Value::Random => {}
         }
         if let Some(dist) = model.dist(id)
             && weighs(dist, values)
@@ -85,14 +114,85 @@ pub(crate) fn settle_within(
             dists.push(id);
         }
     }
-    constraints.extend_from_slice(within.declared);
-    Ok((!is_false).then_some(Open { constraints, dists }))
+    Ok((!is_false).then_some(Open {
+        dists,
+        softs,
+        outcomes,
+    }))
+}
+
+/// A constraint reads an error.
+struct Invalid;
+
+/// A soft constraint, as settling takes it.
+struct Preference<'a> {
+    guard: Option<Expr>,
+    condition: Expr,
+    disables: &'a [Option<Expr>],
+    /// The guard as written.
+    written: Option<Expr>,
+    dist: Option<&'a Distribution>,
+}
+
+enum Settled {
+    /// Its guard is false, so there is no constraint (18.5.12).
+    Absent,
+    Done(SoftOutcome),
+    /// A call decides whether to keep it.
+    Open,
+}
+
+impl Preference<'_> {
+    fn settle(&self, values: &[Value]) -> Result<Settled, Invalid> {
+        let value = |expr: Expr| values[expr.index()];
+        let failed = |expr: Expr| matches!(value(expr), Value::Error(_));
+        if self.written.is_some_and(failed) {
+            return Err(Invalid);
+        }
+        // An error in the condition of a `disable soft` is that constraint's, which
+        // fails the call: nothing is decided here.
+        if self
+            .disables
+            .iter()
+            .any(|disable| disable.is_some_and(failed))
+        {
+            return Ok(Settled::Absent);
+        }
+        let guard = self.guard.map(value);
+        if guard == Some(Value::Known(0)) {
+            let applies =
+                |disable: &Option<Expr>| disable.is_none_or(|d| value(d) == Value::Known(1));
+            // `guard` also requires that no `disable soft` applies.
+            let own = self.written.map(value) != Some(Value::Known(0));
+            return Ok(match own && self.disables.iter().any(applies) {
+                true => Settled::Done(SoftOutcome::Disabled),
+                false => Settled::Absent,
+            });
+        }
+        // The condition reads all that follows `soft`, of a `dist` also the items
+        // (docs/lrm/989.md, docs/lrm/997.md).
+        match value(self.condition) {
+            // There is nothing to prefer (18.5.13.1).
+            Value::Error(Cause::Missing) => return Ok(Settled::Done(SoftOutcome::Missing)),
+            Value::Error(Cause::Invalid) => return Err(Invalid),
+            Value::Known(_) | Value::Random => {}
+        }
+        let applies = matches!(guard, None | Some(Value::Known(_)));
+        let weighs = self.dist.is_some_and(|dist| weighs(dist, values));
+        Ok(match value(self.condition) {
+            _ if weighs => Settled::Open,
+            Value::Known(0) if applies => Settled::Done(SoftOutcome::Conflict),
+            Value::Known(0) => Settled::Open,
+            Value::Known(_) => Settled::Done(SoftOutcome::Kept),
+            _ => Settled::Open,
+        })
+    }
 }
 
 /// Whether a distribution weighs the values of random variables in this call. Without
 /// a random variable in its expression, or where its condition is 0, it is only the
 /// membership test.
-fn weighs(dist: &Distribution, values: &[Value]) -> bool {
+pub(crate) fn weighs(dist: &Distribution, values: &[Value]) -> bool {
     let known = |expr: Expr| match values[expr.index()] {
         Value::Known(value) => Some(value),
         Value::Random | Value::Error(_) => None,

@@ -4,7 +4,6 @@
 //! problems, and its precision on small cases.
 
 use crate::reference::settle;
-use crate::settle::Open;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -12,8 +11,8 @@ use super::*;
 use crate::model::{Expr, Model, ModelBuilder, Node};
 use crate::plan::split::tests::many_ranges;
 use crate::reference::{
-    Answer, Problem, SplitMix64, answer, combinations, evaluate_all, for_seeds, group_solutions,
-    operands, require, variable_number,
+    Answer, Open, Problem, SplitMix64, answer, combinations, evaluate_all, for_seeds,
+    group_solutions, operands, require, variable_number,
 };
 use crate::request::{Request, Value};
 use crate::width::Width;

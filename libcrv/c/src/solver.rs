@@ -6,7 +6,8 @@ use std::ffi::{CString, c_char, c_void};
 use std::ptr;
 
 use crv::{
-    Call, CallPart, Cause, Link, Model, Part, PartConstraint, Solution, SolveError, Solver, Value,
+    Call, CallPart, Cause, Link, Model, Part, PartConstraint, SoftOutcome, Solution, SolveError,
+    Solver, Value,
 };
 
 use crate::{Handle, array, enter, free, give};
@@ -19,8 +20,12 @@ pub enum CrvValueKind {
     Random,
     /// It has the given value, which has to fit the width of the variable.
     Known,
-    /// Evaluating it failed.
+    /// Evaluating it failed: an x or z bit, a division by zero.
     Error,
+    /// There is no value: a missing array element, a null handle. As an error,
+    /// except that a soft constraint that reads it after `soft`, and no error of
+    /// the other kind, is discarded.
+    Missing,
 }
 
 /// One variable's part of a call.
@@ -70,6 +75,11 @@ pub struct CrvPart {
     pub links: *const CrvLink,
     /// The number of elements of `links`.
     pub link_count: usize,
+    /// What comes before the priority of each soft constraint and disable soft of
+    /// the part: its place among the parts.
+    pub priority: *const u32,
+    /// The number of elements of `priority`.
+    pub priority_count: usize,
     /// For crv_call_solve, a number that stands for this part in every solve of the
     /// call, as for one object's class or one iteration of one of its loops. Two parts
     /// of one solve differ in it, also parts of different objects; a repeated one is
@@ -106,6 +116,34 @@ pub enum CrvStatus {
     InternalError,
 }
 
+/// What became of a soft constraint in a call.
+#[repr(u32)]
+#[derive(Clone, Copy)]
+pub enum CrvSoftOutcome {
+    /// It is required: it holds wherever its guard is true and no `disable soft`
+    /// applies.
+    Kept,
+    /// Discarded: it contradicts the constraints and the stronger soft ones.
+    Conflict,
+    /// Discarded: there is no value for something it reads.
+    Missing,
+    /// Discarded by a disable soft.
+    Disabled,
+    /// Discarded without proof: within the limits there was no solution with it.
+    Undecided,
+}
+
+/// A soft constraint of a call and what became of it.
+#[repr(C)]
+pub struct CrvSoft {
+    /// The number of the part in the call, from 0.
+    pub part: u32,
+    /// The number of the constraint in that part's model.
+    pub constraint: u32,
+    /// Whether it holds, and if not, why.
+    pub outcome: CrvSoftOutcome,
+}
+
 /// The result of crv_solver_solve.
 #[repr(C)]
 pub struct CrvResult {
@@ -135,6 +173,11 @@ pub struct CrvResult {
     pub constraints: *const CrvConstraint,
     /// The number of elements of `constraints`.
     pub constraint_count: usize,
+    /// If solved, each soft constraint in force whose guard is not false, the
+    /// strongest first. Valid until the next call on the solver; null for none.
+    pub soft: *const CrvSoft,
+    /// The number of elements of `soft`.
+    pub soft_count: usize,
 }
 
 impl CrvResult {
@@ -149,6 +192,8 @@ impl CrvResult {
             approximate: false,
             constraints: ptr::null(),
             constraint_count: 0,
+            soft: ptr::null(),
+            soft_count: 0,
         }
     }
 
@@ -157,6 +202,7 @@ impl CrvResult {
     fn from(
         solved: Result<Option<Solution>, SolveError>,
         named: &mut Vec<CrvConstraint>,
+        soft: &mut Vec<CrvSoft>,
     ) -> CrvResult {
         let mut name = |constraints: &[PartConstraint]| {
             named.clear();
@@ -174,6 +220,23 @@ impl CrvResult {
         };
         match solved {
             Ok(Some(solution)) => {
+                soft.clear();
+                soft.extend(solution.soft.iter().map(|each| CrvSoft {
+                    part: each.constraint.part as u32,
+                    constraint: each.constraint.constraint.index() as u32,
+                    outcome: match each.outcome {
+                        SoftOutcome::Kept => CrvSoftOutcome::Kept,
+                        SoftOutcome::Conflict => CrvSoftOutcome::Conflict,
+                        SoftOutcome::Missing => CrvSoftOutcome::Missing,
+                        SoftOutcome::Disabled => CrvSoftOutcome::Disabled,
+                        SoftOutcome::Undecided => CrvSoftOutcome::Undecided,
+                    },
+                }));
+                let first_soft = match soft.is_empty() {
+                    true => ptr::null(),
+                    false => soft.as_ptr(),
+                };
+                let soft_count = soft.len();
                 let (constraints, constraint_count) =
                     name(solution.approximate.unwrap_or_default());
                 CrvResult {
@@ -182,6 +245,8 @@ impl CrvResult {
                     approximate: solution.approximate.is_some(),
                     constraints,
                     constraint_count,
+                    soft: first_soft,
+                    soft_count,
                     ..CrvResult::of(CrvStatus::Solved)
                 }
             }
@@ -209,6 +274,9 @@ pub struct CrvSolver {
     shapes: Vec<Shape>,
     /// The constraints that the last result names.
     constraints: Vec<CrvConstraint>,
+    soft: Vec<CrvSoft>,
+    /// The priorities of all parts, one after the other.
+    priorities: Vec<u32>,
     /// The message of a panic, after which the solver is not used.
     panic: Option<CString>,
 }
@@ -221,6 +289,7 @@ struct Shape {
     links: usize,
     key: u64,
     sizes: usize,
+    priority: usize,
 }
 
 impl Handle for CrvSolver {
@@ -240,6 +309,8 @@ pub extern "C" fn crv_solver_new() -> *mut CrvSolver {
         sizes: Vec::new(),
         shapes: Vec::new(),
         constraints: Vec::new(),
+        soft: Vec::new(),
+        priorities: Vec::new(),
         panic: None,
     })
 }
@@ -355,10 +426,12 @@ fn value_of(value: &CrvValue) -> Value {
     const RANDOM: u32 = CrvValueKind::Random as u32;
     const KNOWN: u32 = CrvValueKind::Known as u32;
     const ERROR: u32 = CrvValueKind::Error as u32;
+    const MISSING: u32 = CrvValueKind::Missing as u32;
     match value.kind {
         RANDOM => Value::Random,
         KNOWN => Value::Known(value.value),
         ERROR => Value::Error(Cause::Invalid),
+        MISSING => Value::Error(Cause::Missing),
         kind => panic!("{kind} is not a kind of value"),
     }
 }
@@ -407,17 +480,20 @@ impl CrvSolver {
         self.enabled.clear();
         self.links.clear();
         self.sizes.clear();
+        self.priorities.clear();
         self.shapes.clear();
         for part in parts {
             // SAFETY: the caller's guarantee.
-            let (values, enabled, links, sizes) = unsafe {
+            let (values, enabled, links, sizes, priority) = unsafe {
                 (
                     array(part.values, part.value_count),
                     array(part.enabled, part.enabled_count),
                     array(part.links, part.link_count),
                     array(part.sizes, part.size_count),
+                    array(part.priority, part.priority_count),
                 )
             };
+            self.priorities.extend_from_slice(priority);
             self.sizes.extend(sizes.iter().map(|&size| size as usize));
             self.values.extend(values.iter().map(value_of));
             self.enabled.extend(enabled.iter().map(|&flag| flag != 0));
@@ -433,6 +509,7 @@ impl CrvSolver {
                 links: links.len(),
                 key: part.key,
                 sizes: sizes.len(),
+                priority: priority.len(),
             });
         }
     }
@@ -446,8 +523,13 @@ impl CrvSolver {
             &self.values,
             &self.enabled,
             &self.links,
+            &self.priorities,
         );
-        CrvResult::from(self.solver.solve(&parts, random), &mut self.constraints)
+        CrvResult::from(
+            self.solver.solve(&parts, random),
+            &mut self.constraints,
+            &mut self.soft,
+        )
     }
 
     /// The same for a solve of `call`.
@@ -458,6 +540,7 @@ impl CrvSolver {
             &self.values,
             &self.enabled,
             &self.links,
+            &self.priorities,
         );
         let mut sizes = &self.sizes[..];
         let parts: Vec<CallPart> = (parts.iter().zip(&self.shapes))
@@ -472,7 +555,7 @@ impl CrvSolver {
             })
             .collect();
         let solved = call.solve(&mut self.solver, &parts, random);
-        CrvResult::from(solved, &mut self.constraints)
+        CrvResult::from(solved, &mut self.constraints, &mut self.soft)
     }
 }
 
@@ -546,6 +629,7 @@ fn parts<'a>(
     mut values: &'a [Value],
     mut enabled: &'a [bool],
     mut links: &'a [Link],
+    mut priorities: &'a [u32],
 ) -> Vec<Part<'a>> {
     let mut parts = Vec::with_capacity(shapes.len());
     for shape in shapes {
@@ -556,11 +640,14 @@ fn parts<'a>(
         enabled = rest;
         let (own_links, rest) = links.split_at(shape.links);
         links = rest;
+        let (own_priority, rest) = priorities.split_at(shape.priority);
+        priorities = rest;
         parts.push(Part {
             model: model.unwrap_or_else(|| panic!("no model has the number {}", shape.model)),
             values: own_values,
             enabled: own_enabled,
             links: own_links,
+            priority: own_priority,
         });
     }
     parts

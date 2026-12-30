@@ -7,10 +7,10 @@ use std::borrow::Cow;
 
 use smallvec::SmallVec;
 
-use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
+use crate::budget::{Budget, DRAW_LIMIT, SEARCH_LIMIT, SPLIT_LIMIT};
 use crate::dist::{self, Cluster, Stage};
 use crate::evaluate::evaluate;
-use crate::fallback::{Fallback, Sets, Shared, Stuck};
+use crate::fallback::{Budgets, Fallback, Sets, Shared, Stuck};
 use crate::model::{ConstraintId, Expr, Model, Node};
 use crate::narrow::Narrowed;
 use crate::plan::Plan;
@@ -21,10 +21,18 @@ use crate::prepare::{Component, GroupPlan, Ready, Scratch};
 use crate::random::Choose;
 use crate::request::{Request, Value};
 use crate::rules::Domain;
+use crate::soft::SoftOutcome;
 use crate::width::Width;
 
-/// Proved: there is no solution. With [`Drawing::capped`], only that none was found.
-pub(crate) struct NoSolution;
+/// Why a component has no values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stop {
+    /// Proved: there is no solution.
+    NoSolution,
+    /// Neither a solution nor a proof was found within the limits, which a
+    /// [capped](Drawing::capped) draw can end with.
+    Undecided,
+}
 
 /// What a solve has fixed for a distribution, which a later solve of the call
 /// requires.
@@ -58,6 +66,8 @@ pub(crate) struct Choices {
     pub(crate) dropped: Vec<ConstraintId>,
     /// The variables that the call keeps the values of.
     pub(crate) sizes: Vec<usize>,
+    /// What has become of the soft constraints.
+    pub(crate) outcomes: Vec<(ConstraintId, SoftOutcome)>,
 }
 
 impl Choices {
@@ -134,15 +144,37 @@ pub(crate) struct Drawing<'a, C> {
     pub(crate) waiting: u64,
     pub(crate) choices: &'a mut Choices,
     /// Set while the component drawn may have no solution without narrowing showing
-    /// it, as with carried values: the searches are then capped, and a failure is no
-    /// proof.
+    /// it, as with carried values or soft constraints: the searches are then capped,
+    /// and can end without a proof.
     pub(crate) capped: bool,
+    pub(crate) trials: Trials,
+}
+
+/// What the tries that choose the soft constraints of one component share.
+pub(crate) struct Trials {
+    work: Budget,
+    shared: Option<Box<Shared>>,
+    /// What the tries for an earlier component worked in, which has an element for
+    /// every expression of the model: the next to need one takes it, with new limits.
+    spare: Option<Box<Shared>>,
+}
+
+impl Default for Trials {
+    fn default() -> Trials {
+        Trials {
+            work: Budget::new(DRAW_LIMIT),
+            shared: None,
+            spare: None,
+        }
+    }
 }
 
 /// How far a [`Drawing`] has come, to [go back](Drawing::back) to.
+#[derive(Clone, Copy)]
 pub(crate) struct Mark {
     approximate: Option<usize>,
     chosen: usize,
+    outcomes: usize,
     waiting: u64,
 }
 
@@ -154,14 +186,17 @@ impl<C: Choose> Drawing<'_, C> {
         component: &Component,
         request: Request,
         open: &Ready,
-    ) -> Result<(), NoSolution> {
-        let narrowed = |scratch: &mut Vec<Value>| match &open.required {
+    ) -> Result<(), Stop> {
+        let model = self.model;
+        let component = open.component.as_deref().unwrap_or(component);
+        let narrowed = |scratch: &mut Vec<Value>| match &open.narrowed {
             Some(narrowed) => (**narrowed).clone(),
-            None => component.narrow_again(self.model, request, scratch),
+            None => component.narrow_again(model, request, scratch),
         };
         match self.groups(component, open, narrowed, self.capped) {
             Attempt::Drawn => {}
-            Attempt::Refuted | Attempt::Undecided => return Err(NoSolution),
+            Attempt::Refuted => return Err(Stop::NoSolution),
+            Attempt::Undecided => return Err(Stop::Undecided),
         }
         self.choosing = Budget::new(DRAW_LIMIT);
         // What splitting the groups of items that are tried takes.
@@ -172,10 +207,25 @@ impl<C: Choose> Drawing<'_, C> {
         Ok(())
     }
 
+    /// Gives the component to be drawn next limits of its own on capped searches and
+    /// tries: whether these find a solution decides what it keeps, which the other
+    /// components must not.
+    pub(crate) fn renew_capped(&mut self) {
+        let used = self.trials.shared.take();
+        self.trials = Trials {
+            spare: used.or_else(|| self.trials.spare.take()),
+            ..Trials::default()
+        };
+        if let Some(shared) = &mut self.shared {
+            shared.budgets.search = Budget::new(SEARCH_LIMIT);
+        }
+    }
+
     pub(crate) fn mark(&self) -> Mark {
         Mark {
             approximate: self.approximate.as_ref().map(Vec::len),
             chosen: self.choices.chosen.len(),
+            outcomes: self.choices.outcomes.len(),
             waiting: self.waiting,
         }
     }
@@ -190,7 +240,64 @@ impl<C: Choose> Drawing<'_, C> {
             None => self.approximate = None,
         }
         self.choices.chosen.truncate(mark.chosen);
+        self.choices.outcomes.truncate(mark.outcomes);
         self.waiting = mark.waiting;
+    }
+
+    /// [`component`](Self::component) for one with soft constraints, which counts
+    /// the narrowing of `open` and its groups, `capped` also where nothing is carried.
+    pub(crate) fn draw_soft(
+        &mut self,
+        component: &Component,
+        request: Request,
+        open: &Ready,
+        capped: bool,
+    ) -> Result<(), Stop> {
+        self.work.spend(open.work);
+        let can_miss = open.of_groups.iter().filter(|&&(_, miss)| miss).count();
+        self.waiting += can_miss as u64;
+        let was = self.capped;
+        self.capped = was || capped;
+        let drawn = self.component(component, request, open);
+        self.capped = was;
+        drawn
+    }
+
+    /// Drawing that writes into `solution` and chooses with `choose`, to try what
+    /// can be kept. [`into_trials`](Self::into_trials) gives back what it shares
+    /// with later tries.
+    pub(crate) fn trial<'b, D: Choose>(
+        &'b mut self,
+        choose: D,
+        solution: &'b mut [u64],
+        choices: &'b mut Choices,
+    ) -> Drawing<'b, D> {
+        let trials = std::mem::take(&mut self.trials);
+        Drawing {
+            model: self.model,
+            choose,
+            work: trials.work,
+            scratch: self.scratch,
+            solution,
+            approximate: None,
+            shared: trials.shared,
+            choosing: Budget::default(),
+            waiting: 0,
+            choices,
+            capped: true,
+            trials: Trials {
+                spare: trials.spare,
+                ..Trials::default()
+            },
+        }
+    }
+
+    pub(crate) fn into_trials(self) -> Trials {
+        Trials {
+            work: self.work,
+            shared: self.shared,
+            spare: self.trials.spare,
+        }
     }
 
     /// Draws the planned groups of a component, `narrowed` giving the sets that they
@@ -233,9 +340,14 @@ impl<C: Choose> Drawing<'_, C> {
                 continue;
             }
             let model = self.model;
-            let shared = self
-                .shared
-                .get_or_insert_with(|| Box::new(Shared::new(model)));
+            let spare = &mut self.trials.spare;
+            let shared = self.shared.get_or_insert_with(|| match spare.take() {
+                Some(mut shared) => {
+                    shared.budgets = Budgets::new();
+                    shared
+                }
+                None => Box::new(Shared::new(model)),
+            });
             let sets = sets.get_or_insert_with(|| {
                 let narrowed = narrowed.take().expect("the sets are made once");
                 let state = narrowed(&mut shared.scratch.states);
@@ -297,7 +409,7 @@ impl<C: Choose> Drawing<'_, C> {
         component: &Component,
         cluster: &Cluster,
         splitting: &mut Budget,
-    ) -> Result<(), NoSolution> {
+    ) -> Result<(), Stop> {
         let start = &cluster.narrowed;
         let mut narrowed = Cow::Borrowed(start);
         // The values of the variables in the last solution found, which satisfies
@@ -316,7 +428,8 @@ impl<C: Choose> Drawing<'_, C> {
                 // Nothing is chosen yet, so a proof is one about the component.
                 match self.attempt(component, cluster, &narrowed, splitting, self.capped) {
                     Attempt::Drawn => known = Some(self.values(cluster)),
-                    Attempt::Refuted | Attempt::Undecided => return Err(NoSolution),
+                    Attempt::Refuted => return Err(Stop::NoSolution),
+                    Attempt::Undecided => return Err(Stop::Undecided),
                 }
             }
             let chosen = self.choices.chosen.len();
@@ -339,7 +452,7 @@ impl<C: Choose> Drawing<'_, C> {
                     self.record_items(applying, &picked);
                 }
                 // Without an earlier choice, that no item is left is a proof.
-                Items::Refuted if known.is_none() => return Err(NoSolution),
+                Items::Refuted if known.is_none() => return Err(Stop::NoSolution),
                 Items::Refuted | Items::Undecided => {
                     // Nothing of this stage is chosen.
                     self.choices.chosen.truncate(chosen);
@@ -367,7 +480,7 @@ impl<C: Choose> Drawing<'_, C> {
         cluster: &Cluster,
         known: Option<Values>,
         splitting: &mut Budget,
-    ) -> Result<(), NoSolution> {
+    ) -> Result<(), Stop> {
         let constraints = cluster.stages.iter().flat_map(|stage| &stage.dists);
         let constraints = constraints.copied();
         self.approximate.get_or_insert_default().extend(constraints);
@@ -379,7 +492,8 @@ impl<C: Choose> Drawing<'_, C> {
         self.require_items(cluster, &mut narrowed)?;
         match self.attempt(component, cluster, &narrowed, splitting, self.capped) {
             Attempt::Drawn => Ok(()),
-            Attempt::Refuted | Attempt::Undecided => Err(NoSolution),
+            Attempt::Refuted => Err(Stop::NoSolution),
+            Attempt::Undecided => Err(Stop::Undecided),
         }
     }
 
@@ -429,18 +543,14 @@ impl<C: Choose> Drawing<'_, C> {
 
     /// Narrows the expression of each distribution of the cluster to what some item
     /// allows, for a draw with the distributions as membership only.
-    fn require_items(
-        &mut self,
-        cluster: &Cluster,
-        narrowed: &mut Narrowed,
-    ) -> Result<(), NoSolution> {
+    fn require_items(&mut self, cluster: &Cluster, narrowed: &mut Narrowed) -> Result<(), Stop> {
         let dists = cluster.stages.iter().flat_map(|stage| &stage.dists);
         let states = &self.scratch.states;
         let mut work = Budget::default();
         let found =
             dist::require_some_item(self.model, dists.copied(), states, narrowed, &mut work);
         self.charge(&work);
-        found.ok_or(NoSolution)
+        found.ok_or(Stop::NoSolution)
     }
 
     /// Counts what narrowing for items and inputs took toward the component's work.

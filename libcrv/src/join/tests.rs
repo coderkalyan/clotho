@@ -147,6 +147,7 @@ fn parts<'a>(sides: &'a [Side; 2], ids: [ModelId; 2], enabled: &'a [bool]) -> [P
         values: &sides[side].values,
         enabled,
         links: &sides[side].links,
+        priority: &[],
     })
 }
 
@@ -313,6 +314,7 @@ fn several_parts_share_variables() {
         values: &values[..count],
         enabled: &[true],
         links,
+        priority: &[],
     };
     let call_parts = [
         part(class, 2, &[][..]),
@@ -371,6 +373,7 @@ fn variables_of_one_part_can_be_the_same() {
         values: &values[..count],
         enabled: &[true],
         links,
+        priority: &[],
     };
     for seed in 0..100 {
         let values = call(&mut solver, &[part(container, 3, &alone)], seed);
@@ -448,6 +451,7 @@ fn a_link_to_a_later_variable_of_the_same_part_panics() {
             part: 0,
             other: 1,
         }],
+        priority: &[],
     };
     let called = catch_unwind(AssertUnwindSafe(|| {
         call(&mut solver, &[part], 0).unwrap();
@@ -475,6 +479,7 @@ fn a_value_that_does_not_fit_is_named_by_its_part() {
         values: &random,
         enabled: &[],
         links: &[],
+        priority: &[],
     };
     let ignored = [Value::Known(300), Value::Random];
     let linked = Part {
@@ -512,6 +517,7 @@ fn wrong_parts_panic() {
         values: &two,
         enabled: &[true],
         links: &[],
+        priority: &[],
     };
     let wrong: [(&str, &[Link]); 6] = [
         ("its own part", &[link(0, 1, 0)]),

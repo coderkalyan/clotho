@@ -44,7 +44,13 @@ struct Graph {
 impl Graph {
     /// The graph of the part of `model` in `within`: expressions in ascending order
     /// that include the `constraints` and every operand of one of them.
-    fn new(model: &Model, values: &[Value], constraints: &[Expr], within: &[Expr]) -> Graph {
+    fn new(
+        model: &Model,
+        values: &[Value],
+        constraints: &[Expr],
+        others: &[Expr],
+        within: &[Expr],
+    ) -> Graph {
         // Indexed by position in `within`, so that the work does not grow with the rest
         // of the model, which may have many components.
         let at = |expr: Expr| {
@@ -59,7 +65,8 @@ impl Graph {
         let random = |expr: &&Expr| {
             matches!(model.node(**expr), Node::Variable(_)) && values[expr.index()] == Value::Random
         };
-        for expr in constraints.iter().chain(within.iter().filter(random)) {
+        let roots = constraints.iter().chain(others);
+        for expr in roots.chain(within.iter().filter(random)) {
             needed[at(*expr)] = true;
         }
         // Users come after their operands, so one pass downward reaches everything.
@@ -215,17 +222,20 @@ impl Narrowed {
     /// it in `values`, and every one of `constraints` has to be 1. `None`: there is no
     /// solution.
     ///
+    /// The `others` have domains too, without being required.
+    ///
     /// Only the expressions of `within` are looked at: they are in ascending order and
-    /// include the `constraints` and every operand of one of them. `values` has an
+    /// include the `constraints`, the `others` and every operand of one of them. `values` has an
     /// element for every expression of the model, of which those of `within` count.
     pub(crate) fn within(
         model: &Model,
         values: &[Value],
         constraints: &[Expr],
+        others: &[Expr],
         within: &[Expr],
         work: &mut Budget,
     ) -> Option<Narrowed> {
-        let graph = Rc::new(Graph::new(model, values, constraints, within));
+        let graph = Rc::new(Graph::new(model, values, constraints, others, within));
         let used = work.used();
         let mut narrowed = Narrowed {
             domains: Vec::with_capacity(graph.expressions.len()),
@@ -269,7 +279,7 @@ impl Narrowed {
         let all: Vec<Expr> = (0..model.nodes().len())
             .map(|index| model.expression(index))
             .collect();
-        Narrowed::within(model, values, constraints, &all, work)
+        Narrowed::within(model, values, constraints, &[], &all, work)
     }
 
     /// Requires `expr`, one that [`domain`](Self::domain) accepts, to have a

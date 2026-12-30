@@ -6,8 +6,10 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::ops::RangeInclusive;
 
-use crate::evaluate::evaluate;
+use crate::join::join as join_parts;
+use crate::request::{ModelId, Part, Value};
 use crate::set::Range;
+use crate::settle::{Within, settle_within};
 use crate::width::Width;
 
 /// An expression of the [`ModelBuilder`] that returned it, and of the [`Model`] that
@@ -391,7 +393,7 @@ impl DistItem {
     }
 
     /// The weight and what the item compares with.
-    fn numbers(&self) -> impl Iterator<Item = Expr> + use<> {
+    pub(crate) fn numbers(&self) -> impl Iterator<Item = Expr> + use<> {
         let bounds = match *self {
             DistItem::Value { value, .. } => [Some(value), None],
             DistItem::Range { low, high, .. } => [Some(low), Some(high)],
@@ -439,6 +441,41 @@ struct Constraint {
     expr: Expr,
     block: BlockId,
     dist: Option<Box<Distribution>>,
+    soft: Option<Box<Soft>>,
+}
+
+/// What a model keeps of a soft constraint or a `disable soft`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Soft {
+    /// Where it ranks among the soft constraints: compared element by element, and
+    /// the greater one is the stronger (18.5.13.1).
+    pub(crate) priority: Box<[u32]>,
+    pub(crate) kind: SoftKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SoftKind {
+    /// A constraint that is discarded where it contradicts stronger ones.
+    Prefer {
+        /// The condition outside `soft`.
+        guard: Option<Expr>,
+        /// What follows `soft`; for a `dist`, that an item matches.
+        condition: Expr,
+        /// The conditions of the `disable soft`s that cover it, `None` for one without:
+        /// set where models are joined, and `guard` then has them.
+        disables: Box<[Option<Expr>]>,
+        /// The guard without what `disable soft`s add to it, and the Boolean that holds
+        /// where it is defined. An error in it is one of the call, also where the
+        /// constraint is discarded, as only what follows `soft` is (18.5.12).
+        written: Option<(Expr, Expr)>,
+    },
+    /// `disable soft` (18.5.13.2): discards the weaker soft constraints that read a
+    /// bit of one of the operands.
+    Disable {
+        guard: Option<Expr>,
+        /// Variables.
+        operands: Box<[Expr]>,
+    },
 }
 
 /// The variables and constraints of a problem. It does not change and says nothing
@@ -513,17 +550,48 @@ impl Model {
         self.constraints[constraint.0].dist.as_deref()
     }
 
+    /// What makes a constraint soft, or a `disable soft`.
+    pub(crate) fn soft(&self, constraint: ConstraintId) -> Option<&Soft> {
+        self.constraints[constraint.0].soft.as_deref()
+    }
+
+    /// Whether the model has a `disable soft`.
+    pub(crate) fn disables(&self) -> bool {
+        self.constraints.iter().any(|constraint| {
+            matches!(
+                constraint.soft.as_deref(),
+                Some(Soft {
+                    kind: SoftKind::Disable { .. },
+                    ..
+                })
+            )
+        })
+    }
+
+    /// Calls `visit` with each variable that `expr` reads, once.
+    pub(crate) fn variables_read(&self, expr: Expr, mut visit: impl FnMut(Expr)) {
+        let mut pending = vec![expr];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(expr) = pending.pop() {
+            if seen.insert(expr) {
+                match self.node(expr) {
+                    Node::Variable(_) => visit(expr),
+                    node => pending.extend(node.operands()),
+                }
+            }
+        }
+    }
+
     /// The number of blocks.
     pub(crate) fn blocks(&self) -> usize {
         self.blocks
     }
 
-    /// Whether every constraint holds, that is, is defined and 1, for these values of
-    /// the variables, given in the order they were made.
-    ///
-    /// This is the answer of a call in which no variable is random, such as
-    /// `randomize(null)` (18.11.1), so the values declared with
-    /// [`variable_in`](ModelBuilder::variable_in) do not matter.
+    /// Whether a call in which no variable is random, such as `randomize(null)`
+    /// (18.11.1), succeeds with these values of the variables, given in the order they
+    /// were made: every hard constraint holds, `disable soft` applied, and no
+    /// constraint reads an error. A soft constraint does not have to hold. The values
+    /// declared with [`variable_in`](ModelBuilder::variable_in) do not matter.
     ///
     /// Panics if there is not one value per variable or a value does not fit its
     /// width.
@@ -533,15 +601,29 @@ impl Model {
             let fits = value <= self.width(expr).max_value();
             assert!(fits, "value {value} of variable {number} does not fit");
         }
-        let mut results: Vec<Option<u64>> = Vec::with_capacity(self.nodes.len());
-        for (node, width) in &self.nodes {
-            let operand = |expr: Expr| (self.width(expr), results[expr.index()]);
-            let result = evaluate(node, *width, values, operand);
-            results.push(result);
-        }
-        self.constraints
-            .iter()
-            .all(|constraint| results[constraint.expr.index()] == Some(1))
+        // The steps of a call, which leave nothing to draw.
+        let values: Vec<Value> = values.iter().map(|&value| Value::Known(value)).collect();
+        let enabled = vec![true; self.blocks];
+        let part = Part {
+            model: ModelId(0),
+            values: &values,
+            enabled: &enabled,
+            links: &[],
+            priority: &[],
+        };
+        let joined = join_parts(std::slice::from_ref(self), &[part]).model;
+        let count = joined.nodes().len();
+        let expressions: Vec<Expr> = (0..count).map(|index| joined.expression(index)).collect();
+        let constraints: Vec<(ConstraintId, Expr)> = joined.constraints().collect();
+        let within = Within {
+            expressions: &expressions,
+            constraints: &constraints,
+        };
+        let mut results = vec![Value::Known(0); expressions.len()];
+        matches!(
+            settle_within(&joined, &values, &within, &mut results),
+            Ok(Some(_))
+        )
     }
 }
 
@@ -725,6 +807,7 @@ impl ModelBuilder {
             expr,
             block,
             dist: None,
+            soft: None,
         });
         ConstraintId(self.model.constraints.len() - 1)
     }
@@ -861,6 +944,188 @@ impl ModelBuilder {
             matches: matched,
         }));
         constraint
+    }
+
+    /// Requires `condition`, a Boolean, while `block` is enabled and each of the
+    /// `guards`, which count as in [`dist`](Self::dist), is 1, unless that
+    /// contradicts stronger constraints: a soft constraint (18.5.13). Of two, the one with the greater `priority`, compared
+    /// element by element, is the stronger; a part's [priority](crate::Part::priority)
+    /// comes before it. Two soft constraints of a call must not have the same.
+    ///
+    /// Each from the strongest down is kept if it has a solution together with the
+    /// constraints and the soft ones kept before it. One whose `condition` cannot be
+    /// evaluated only for want of a value ([`Cause::Missing`](crate::Cause::Missing))
+    /// is discarded; any other error in it is one of the call, as is every error in
+    /// a guard that is read.
+    ///
+    /// Panics as [`constraint`](Self::constraint) does.
+    #[track_caller]
+    pub fn soft(
+        &mut self,
+        block: BlockId,
+        guards: &[Expr],
+        condition: Expr,
+        priority: &[u32],
+    ) -> ConstraintId {
+        let guard = self.nested("soft", guards);
+        self.require("soft", 0, condition, Width::BOOLEAN);
+        let holds = match guard {
+            Some(guard) => self.implies(guard, condition),
+            None => condition,
+        };
+        let constraint = self.constraint(block, holds);
+        self.prefer(constraint, guard, condition, priority);
+        constraint
+    }
+
+    /// A [`dist`](Self::dist) that is a [soft](Self::soft) constraint: it is
+    /// discarded for the values that it allows, never for its weights.
+    ///
+    /// Panics as `dist` does.
+    #[track_caller]
+    pub fn soft_dist(
+        &mut self,
+        block: BlockId,
+        guards: &[Expr],
+        expr: Expr,
+        items: &[DistItem],
+        priority: &[u32],
+    ) -> ConstraintId {
+        // Without its guards, what the items require is the constraint's expression.
+        let constraint = self.dist(block, &[], expr, items);
+        let condition = self.model.constraints[constraint.0].expr;
+        let guard = self.nested("soft_dist", guards);
+        if let Some(guard) = guard {
+            let holds = self.implies(guard, condition);
+            let made = &mut self.model.constraints[constraint.0];
+            made.expr = holds;
+            made.dist.as_mut().expect("a distribution").guard = Some(guard);
+        }
+        self.prefer(constraint, guard, condition, priority);
+        constraint
+    }
+
+    /// Adds to the guard of the soft constraint `id` that the conditions of the
+    /// `disable soft`s that cover it are false.
+    pub(crate) fn cover(&mut self, id: ConstraintId, disables: Vec<Option<Expr>>) {
+        let Some(Soft {
+            kind:
+                SoftKind::Prefer {
+                    guard,
+                    condition,
+                    written,
+                    ..
+                },
+            ..
+        }) = self.model.soft(id)
+        else {
+            unreachable!("a soft constraint");
+        };
+        let (mut guard, condition, written) = (*guard, *condition, *written);
+        for &disable in &disables {
+            let off = match disable {
+                Some(condition) => self.logical_not(condition),
+                None => self.constant(Width::BOOLEAN, 0),
+            };
+            guard = Some(match guard {
+                Some(guard) => self.logical_and(guard, off),
+                None => off,
+            });
+        }
+        let guard = guard.expect("something covers it");
+        let holds = self.implies(guard, condition);
+        let constraint = &mut self.model.constraints[id.0];
+        constraint.expr = holds;
+        if let Some(dist) = &mut constraint.dist {
+            dist.guard = Some(guard);
+        }
+        let soft = constraint.soft.as_mut().expect("a soft constraint");
+        soft.kind = SoftKind::Prefer {
+            guard: Some(guard),
+            condition,
+            disables: disables.into(),
+            written,
+        };
+    }
+
+    fn prefer(
+        &mut self,
+        constraint: ConstraintId,
+        guard: Option<Expr>,
+        condition: Expr,
+        priority: &[u32],
+    ) {
+        let written = guard.map(|guard| (guard, self.equal(guard, guard)));
+        self.model.constraints[constraint.0].soft = Some(Box::new(Soft {
+            priority: priority.into(),
+            kind: SoftKind::Prefer {
+                guard,
+                condition,
+                disables: [].into(),
+                written,
+            },
+        }));
+    }
+
+    /// `disable soft` (18.5.13.2): while `block` is enabled and each of the
+    /// `guards`, which count as in [`dist`](Self::dist), is 1, discards every soft constraint weaker than `priority` that reads one
+    /// of the `operands`, or a part of it, after its `soft`, the items of a `dist`
+    /// included.
+    ///
+    /// Panics if the builder does not have the block or an operand.
+    #[track_caller]
+    pub fn disable_soft(
+        &mut self,
+        block: BlockId,
+        guards: &[Expr],
+        operands: &[Variable],
+        priority: &[u32],
+    ) -> ConstraintId {
+        let guard = self.nested("disable_soft", guards);
+        let operands = operands.iter().enumerate().map(|(position, operand)| {
+            let own = self.model.variables.get(operand.index());
+            assert!(
+                own == Some(&operand.expr()),
+                "`disable_soft`, operand {position}: a variable of another builder"
+            );
+            operand.expr()
+        });
+        let operands: Vec<Expr> = operands.collect();
+        self.disable(block, guard, &operands, priority)
+    }
+
+    /// [`disable_soft`](Self::disable_soft) with the variables as expressions.
+    pub(crate) fn disable(
+        &mut self,
+        block: BlockId,
+        guard: Option<Expr>,
+        operands: &[Expr],
+        priority: &[u32],
+    ) -> ConstraintId {
+        // The condition has to be defined, as that of any constraint.
+        let defined = match guard {
+            Some(guard) => {
+                self.require("disable_soft", 0, guard, Width::BOOLEAN);
+                self.equal(guard, guard)
+            }
+            None => self.constant(Width::BOOLEAN, 1),
+        };
+        let constraint = self.constraint(block, defined);
+        self.model.constraints[constraint.0].soft = Some(Box::new(Soft {
+            priority: priority.into(),
+            kind: SoftKind::Disable {
+                guard,
+                operands: operands.into(),
+            },
+        }));
+        constraint
+    }
+
+    /// The variable with this [`Variable::index`], or `None` if the builder has none.
+    pub fn variable_at(&self, number: u32) -> Option<Variable> {
+        let number = number as usize;
+        let expr = *self.model.variables.get(number)?;
+        Some(Variable { number, expr })
     }
 
     /// The one condition that nested `if`s with the conditions `guards`, the
