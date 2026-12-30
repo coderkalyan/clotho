@@ -4667,6 +4667,8 @@ private:
     // division: the product is then exact also as a real.
     static bool divides_in_integers(const slang::ast::Type& a, const slang::ast::Type& b);
 
+    InsideBounds tolerance_bounds(const ValueRangeExpression& vr, ir::Index a_int, hir::Builder& b);
+
     InsideBounds inside_range_bounds(
       const ValueRangeExpression& vr, const Expression& a, ir::Ref ty, bool is_signed, hir::Builder& b);
 
