@@ -130,20 +130,25 @@ impl Call {
                         Some(u64::from(all()?.contains(&value)))
                     }
                     ListOperation::Unique => {
-                        let (_, _, fixed) = spec.model.list(list);
-                        let mut entries: Vec<(Option<usize>, u64)> = Vec::new();
-                        for (&expr, &value) in fixed.iter().zip(&operands[1..]) {
-                            entries.push((self.identity(part, expr), value?));
-                        }
-                        for (member, outputs) in self.members(part, list).zip(&members) {
-                            let output = self.specs[member].model.outputs()[0];
-                            entries.push((self.identity(member, output), outputs[0]?));
+                        let mut entries: Vec<(Option<usize>, Option<u64>)> = Vec::new();
+                        let identities = self.group(part, list);
+                        for (&identity, value) in identities
+                            .iter()
+                            .zip((operands[1..].iter().copied()).chain(firsts()))
+                        {
+                            entries.push((identity, value));
                         }
                         // A variable reached twice counts once.
                         let mut seen = BTreeSet::new();
                         entries.retain(|&(id, _)| id.is_none_or(|id| seen.insert(id)));
-                        let distinct: BTreeSet<u64> = entries.iter().map(|e| e.1).collect();
-                        Some(u64::from(distinct.len() == entries.len()))
+                        // Fewer than two members are no constraint, and are not read.
+                        if entries.len() < 2 {
+                            return Some(1);
+                        }
+                        let values: Vec<u64> =
+                            entries.iter().map(|e| e.1).collect::<Option<_>>()?;
+                        let distinct: BTreeSet<u64> = values.iter().copied().collect();
+                        Some(u64::from(distinct.len() == values.len()))
                     }
                     ListOperation::Element => {
                         let position = usize::try_from(operands[1]?).unwrap();
@@ -154,6 +159,17 @@ impl Call {
             });
         }
         results
+    }
+
+    /// The variable that each operand and then each member of the list is, if it is one.
+    fn group(&self, part: usize, list: usize) -> Vec<Option<usize>> {
+        let (_, _, fixed) = self.specs[part].model.list(list);
+        let operands = fixed.iter().map(|&expr| self.identity(part, expr));
+        let members = self.members(part, list).map(|member| {
+            let output = self.specs[member].model.outputs()[0];
+            self.identity(member, output)
+        });
+        operands.chain(members).collect()
     }
 
     /// What every expression of every part is before the random variables have values.
@@ -210,6 +226,19 @@ impl Call {
                             }
                         }
                     },
+                    // Fewer than two members are no constraint, and are not read.
+                    ListOperation::Unique
+                        if {
+                            let group = self.group(part, list);
+                            let mut seen = BTreeSet::new();
+                            let repeated = (group.iter().flatten())
+                                .filter(|&&id| !seen.insert(id))
+                                .count();
+                            group.len() - repeated < 2
+                        } =>
+                    {
+                        Value::Known(1)
+                    }
                     _ => {
                         let read = [&operands[1..], &firsts].concat();
                         strict(&read).unwrap_or_else(|| {

@@ -24,19 +24,8 @@ impl ModelBuilder {
             ListOperation::And => self.fold(values, Self::and, width, width.max_value()),
             ListOperation::Or => self.fold(values, Self::or, width, 0),
             ListOperation::Xor => self.fold(values, Self::xor, width, 0),
-            ListOperation::Unique => {
-                let all = [operands, &values].concat();
-                let mut unique = self.unique(&all);
-                // Fewer than two members are no constraint (18.5.4), and are read
-                // all the same.
-                if let Node::Constant(_) = self.model.node(unique) {
-                    for member in all {
-                        let read = self.equal(member, member);
-                        unique = self.and(unique, read);
-                    }
-                }
-                unique
-            }
+            // Fewer than two members are no constraint, whatever they are (18.5.4).
+            ListOperation::Unique => self.unique(&[operands, &values].concat()),
             ListOperation::Contains => {
                 let value = operands[0];
                 let equal: Vec<Expr> = (values.into_iter())
