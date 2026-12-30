@@ -141,7 +141,7 @@ def counters(clotho, path, reps):
     """Minimum-of-reps retired counters for one `clotho run`."""
     best = None
     for _ in range(reps):
-        proc = subprocess.run(["perf", "stat", "-x,", "-e", EVENTS, clotho, "run", path],
+        proc = subprocess.run(["perf", "stat", "-x,", "-e", EVENTS, clotho, "run", "--no-cache", path],
                               capture_output=True, text=True)
         got = {}
         for line in proc.stderr.strip().splitlines():

@@ -147,7 +147,7 @@ def build_empty(clotho, threads, mem_cap):
     work.mkdir(parents=True)
     exe = work / "sim"
     res = run_scoped([str(clotho), "build", "-j", str(threads), "-o", str(exe), str(EMPTY_SV)],
-                     HERE, Limits(mem_cap, threads, 300))
+                     HERE, Limits(mem_cap, threads, 300), {**os.environ, "CLOTHO_CACHE_DIR": str(work / "cache")})
     if res.rc != 0:
         fail(f"cannot build the empty design: {diagnostic(res.stderr)}")
     return text_bytes(exe)

@@ -226,6 +226,8 @@ def marker_check(job, base, cold_reps):
             break
         walls = []
         for _ in range(CHECK_REPS):
+            # The marker times are from cold runs, so clotho must not find its code either.
+            shutil.rmtree(base / "cache", ignore_errors=True)
             r = job.run(ctx, rerun_steps(job.recipe), case.dir, [f"+BENCH_STOP={k}"], check=False)
             if r["status"] != "ok":
                 problem = r

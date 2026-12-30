@@ -39,8 +39,10 @@
 #ifdef CLOTHO_DAP
 #include "dap/Dap.h"
 #endif
+#include "ir/BuildId.h"
 #include "ir/Codegen.h"
 #include "ir/Jit.h"
+#include "ir/ObjectCache.h"
 #include "ir/Printer.h"
 #include "link/Link.h"
 #include "runtime/Runtime.h"
@@ -354,6 +356,7 @@ struct Options {
     std::optional<std::string> cpu;
     std::optional<bool>        time;
     std::optional<bool>        o3;
+    std::optional<bool>        no_cache;
     std::vector<std::string>   stats;
     std::vector<std::string>   sanitizers;
     std::optional<std::string> coverage;
@@ -441,6 +444,12 @@ void register_options(Registry& r, Options& o) {
           slang::CommandLineFlags::FilePath);
     r.add(kSource, "--time", o.time, "Print how long each stage took: reading the source, compiling, simulating");
     r.add(kBuildRun, "-O", o.o3, "Compile the design more thoroughly: slower to start up, faster to simulate");
+    r.add(kBuildRun,
+          "--no-cache",
+          o.no_cache,
+          "Compile all of the design, and do not keep the compiled code. By default clotho keeps it in "
+          "your cache directory, or in the one the environment variable CLOTHO_CACHE_DIR names, and "
+          "does not compile again what has not changed. The directory is cut to 5 GB once a day");
     r.add_developer(kBuildRun,
                     "--stat",
                     o.stats,
@@ -756,6 +765,48 @@ std::optional<llvm::orc::JITTargetMachineBuilder> build_target(const std::option
     host->setCPU(name);
     host->getFeatures() = llvm::SubtargetFeatures();
     return std::move(*host);
+}
+
+// Where compiled code is kept: the directory that the environment variable CLOTHO_CACHE_DIR
+// names, else `clotho` in the user's cache directory. Null if it cannot be used, which is
+// reported unless the default does not exist and cannot be created: a machine may have no
+// home directory.
+std::shared_ptr<const clotho::ir::ObjectCache> open_object_cache() {
+    std::string       dir;
+    const char* const variable = std::getenv("CLOTHO_CACHE_DIR");
+    const bool        given    = variable != nullptr && variable[0] != '\0';
+    if (given) {
+        dir = variable;
+    } else {
+        llvm::SmallString<256> user;
+        const bool             found = llvm::sys::path::cache_directory(user);
+        if (found && !llvm::sys::path::is_absolute(user)) {
+            // XDG_CACHE_HOME is empty or relative, which its specification says to ignore.
+            user.clear();
+            if (llvm::sys::path::home_directory(user)) {
+                llvm::sys::path::append(user, ".cache");
+            }
+        }
+        if (!found || user.empty()) {
+            return nullptr;
+        }
+        llvm::sys::path::append(user, "clotho");
+        dir = std::string(user);
+    }
+    if (clotho::ir::build_id().empty()) {
+        std::println(stderr,
+                     "clotho: warning: compiled code is not kept: this build of clotho or its LLVM has no build ID");
+        return nullptr;
+    }
+    auto cache = clotho::ir::ObjectCache::open(dir);
+    if (!cache) {
+        const std::string why = llvm::toString(cache.takeError());
+        if (given || llvm::sys::fs::exists(dir)) {
+            std::println(stderr, "clotho: warning: compiled code is not kept: {}", why);
+        }
+        return nullptr;
+    }
+    return std::make_shared<const clotho::ir::ObjectCache>(std::move(*cache));
 }
 
 // A command-specific option used under another command is an error, not a
@@ -1391,6 +1442,9 @@ int main(int argc, char** argv) {
     config.lower_coro   = emit != Emit::LlvmRaw;
     config.perf_jitdump = options.perf_jitdump == true;
     config.dpi_libs     = options.dpi_libs;
+    if (options.no_cache != true && (command == Command::Run || (command == Command::Build && emit == Emit::Exe))) {
+        config.object_cache = open_object_cache();
+    }
     // slang's -j/--threads sizes its parser; the same count sizes the LLVM
     // compile pool, so the tool has one thread knob rather than two.
     config.compile_jobs = driver->options.numThreads.value_or(0);

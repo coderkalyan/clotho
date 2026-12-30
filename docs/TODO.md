@@ -448,7 +448,7 @@ milestones its shapes fall in:
   - [ ] **Per-unit code generation** — the modules are built in one serial pass in one LLVM
     context before the compile pool starts; unit code depends on whole-design type and class
     numbers.
-  - [ ] **Compilation caching across runs** — syntax trees, lowered units and objects are
+  - [ ] **Compilation caching across runs** — syntax trees and lowered units are
     rebuilt each run; needs content-addressed caches.
   - [ ] **Process fusion across instances** — groups fuse only within one instance, and
     comb-fused groups never share a subscription across instances, so a comb chain through

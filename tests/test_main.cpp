@@ -250,6 +250,23 @@ int main(int argc, char** argv) {
         return run_variant(argc, argv);
     }
 
+    // A `clotho` that a test starts leaves the user's cache alone, and finds nothing that an
+    // earlier run of the suite compiled.
+    const struct CacheDir {
+        std::filesystem::path path = std::filesystem::temp_directory_path() / clotho::test::detail::unique_stem();
+        CacheDir() {
+#if defined(_WIN32)
+            _putenv_s("CLOTHO_CACHE_DIR", path.string().c_str());
+#else
+            setenv("CLOTHO_CACHE_DIR", path.c_str(), 1);
+#endif
+        }
+        ~CacheDir() {
+            std::error_code failed;
+            std::filesystem::remove_all(path, failed);
+        }
+    } cache_dir;
+
     std::error_code ec;
     const auto      self = std::filesystem::absolute(argv[0], ec);
     clotho::test::self_exe = ec ? argv[0] : self.string();

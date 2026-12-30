@@ -283,6 +283,106 @@ TEST_CASE("cli: --help lists the commands and the options most designs need") {
     CHECK(contains(r.out, "clotho --help-all"));
 }
 
+TEST_CASE("cli: CLOTHO_CACHE_DIR says where compiled code is kept") {
+    struct Variable {
+        std::string                name;
+        std::optional<std::string> old;
+        Variable(const char* variable, const char* value)
+          : name(variable) {
+            if (const char* const v = std::getenv(variable); v != nullptr) {
+                old = v;
+            }
+            value != nullptr ? setenv(variable, value, 1) : unsetenv(variable);
+        }
+        ~Variable() {
+            old ? setenv(name.c_str(), old->c_str(), 1) : unsetenv(name.c_str());
+        }
+    };
+    const Scratch     s;
+    // What a second process must find has to hold nothing of the first one, such as an address.
+    const std::string design = s.write("d.sv", R"(
+package p;
+  class c;
+    int n = 4;
+    function int twice(); return 2 * n; endfunction
+  endclass
+  function automatic int one(); return 1; endfunction
+endpackage
+module d;
+  logic clk = 0; logic [1:0] v = 1;
+  covergroup g @(posedge clk); coverpoint v; endgroup
+  g cov = new;
+  p::c o = new;
+  assert property (@(posedge clk) v != 0) else $error("v");
+  initial begin #1 clk = 1; #1 if (o.twice() == 8 && p::one() == 1) $display("hi"); end
+endmodule
+)")
+                                 .string();
+    // "N of N modules found", for one or more.
+    const auto all_found = [](const std::string& err) {
+        std::smatch m;
+        return std::regex_search(err, m, std::regex("cache: ([1-9][0-9]*) of ([0-9]+) modules")) && m[1] == m[2];
+    };
+    const auto run = [&](std::string_view options) {
+        const Result r = s.run_in(std::format("run --stat parallel {} \"{}\"", options, design));
+        CHECK(r.code == 0);
+        CHECK(r.out == "hi\n");
+        return r.err;
+    };
+    const auto build = [&](std::string_view options) {
+        const Result r =
+          s.run(std::format("build --stat parallel {} -o \"{}\" \"{}\"", options, s.path("exe").string(), design));
+        CHECK(r.code == 0);
+        CHECK(std::system(s.path("exe").c_str()) == 0);
+        return r.err;
+    };
+    const auto nothing = "cache: 0 of ";
+
+    SUBCASE("a directory, for run and build") {
+        const Variable v("CLOTHO_CACHE_DIR", s.path("a").c_str());
+        CHECK(contains(run(""), nothing));
+        CHECK(all_found(run("")));
+        // An executable is compiled for another processor and linker.
+        CHECK(contains(build(""), nothing));
+        CHECK(all_found(build("")));
+        CHECK(contains(build("--cpu native"), nothing));
+        CHECK(fs::is_directory(s.path("a")));
+    }
+    SUBCASE("--no-cache neither uses it nor adds to it") {
+        const Variable v("CLOTHO_CACHE_DIR", s.path("a").c_str());
+        CHECK_FALSE(contains(run("--no-cache"), "cache: "));
+        CHECK_FALSE(contains(build("--no-cache"), "cache: "));
+        CHECK_FALSE(fs::exists(s.path("a")));
+    }
+#if !defined(__APPLE__)
+    SUBCASE("the user's cache directory if it is empty or not set") {
+        const Variable x("XDG_CACHE_HOME", s.path("user").c_str());
+        const Variable v("CLOTHO_CACHE_DIR", nullptr);
+        CHECK(contains(run(""), nothing));
+        CHECK(fs::is_directory(s.path("user") / "clotho"));
+        const Variable e("CLOTHO_CACHE_DIR", "");
+        CHECK(all_found(run("")));
+    }
+    SUBCASE("one in the home directory if XDG_CACHE_HOME is empty or relative") {
+        const Variable v("CLOTHO_CACHE_DIR", nullptr);
+        const Variable h("HOME", s.path("home").c_str());
+        const Variable x("XDG_CACHE_HOME", "");
+        CHECK(contains(run(""), nothing));
+        const Variable y("XDG_CACHE_HOME", "relative");
+        CHECK(all_found(run("")));
+        CHECK(fs::is_directory(s.path("home") / ".cache" / "clotho"));
+        CHECK_FALSE(fs::exists(s.path("clotho")));
+        CHECK_FALSE(fs::exists(s.path("relative")));
+    }
+#endif
+    SUBCASE("one that cannot be used is reported, and the design runs") {
+        const std::string file = s.write("file", "x").string();
+        const Variable    v("CLOTHO_CACHE_DIR", file.c_str());
+        CHECK(contains(run(""), "warning: compiled code is not kept: '" + file + "'"));
+        CHECK(contains(build(""), "warning: compiled code is not kept: '" + file + "'"));
+    }
+}
+
 TEST_CASE("cli: <command> --help lists only the options that command takes") {
     const Scratch s;
     struct Case {
@@ -298,6 +398,7 @@ TEST_CASE("cli: <command> --help lists only the options that command takes") {
             "--cpu",
             "-o",
             "-O",
+            "--no-cache",
             "--sanitize",
             "--coverage",
             "--gc-stats",
@@ -319,6 +420,7 @@ TEST_CASE("cli: <command> --help lists only the options that command takes") {
         { "run",
           "Usage: clotho run [options] <files>... [+plusarg...]\n",
           { "-O",
+            "--no-cache",
             "--sanitize",
             "--coverage",
             "--gc-stats",

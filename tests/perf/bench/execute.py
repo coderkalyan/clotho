@@ -54,7 +54,7 @@ def exec_steps(case, cfg, ctx, threads, env, steps, cwd, plusargs=(), check=True
            "marks": {}, "run_marks": {}}
     offset = 0.0
     for step in steps:
-        step_env = {**(env or os.environ), **step.env} if step.env else env
+        step_env = {**(env or os.environ), **{k: v.format(**ctx) for k, v in step.env.items()}} if step.env else env
         res = run_scoped(expand(step.argv, ctx), cwd, limits, step_env)
         rep["steps"].append(step_record(step, res))
         for k, t in res.marks:

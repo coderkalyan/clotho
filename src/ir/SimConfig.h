@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -10,6 +11,8 @@
 // entry points. Grows as new optimizations and simulation modes land.
 
 namespace clotho::ir {
+
+class ObjectCache;
 
 // Access tier for the $system shell-exec task (LRM §20.17.1). $system runs an
 // arbitrary shell command, so it is refused by default and gated behind an
@@ -264,6 +267,9 @@ struct SimulationConfig {
     // this pool; `-j 1` compiles the modules one at a time. Not used by
     // build_modules, which optimizes sequentially.
     unsigned compile_jobs = 0;
+    // Where `run` and `build` keep the code they compile, and look for it before compiling;
+    // null keeps none. Only the `clotho` command opens one, so a test compiles what it tests.
+    std::shared_ptr<const ObjectCache> object_cache;
     // Shared libraries (`--dpi-lib <path>`, repeatable) searched to resolve
     // `import "DPI-C"` symbols at JIT link time. Each is added to the JIT
     // dylib as a DynamicLibrarySearchGenerator (see run_jit).

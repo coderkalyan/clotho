@@ -21,6 +21,7 @@
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/PassManager.h>
+#include <llvm/Support/BLAKE3.h>
 #include <llvm/Support/CommandLine.h>
 #include <llvm/Support/ErrorHandling.h>
 #include <llvm/Support/FileSystem.h>
@@ -30,8 +31,10 @@
 #include <llvm/Support/Threading.h>
 
 #include "ir/BackendCheck.h"
+#include "ir/BuildId.h"
 #include "ir/Feedback.h"
 #include "ir/NeverZ.h"
+#include "ir/ObjectCache.h"
 #include "ir/Verify.h"
 #include "ir/llvm/RuntimeBitcode.h"
 
@@ -470,6 +473,31 @@ static llvm::Expected<llvm::SmallVector<char, 0>> compile_bitcode(const ModuleBi
     return compile_object(**parsed, spec);
 }
 
+// The key of the object that compile_bitcode makes of `unit` for `spec`: a digest of
+// everything that decides it. `build` is build_id(), which covers the rest of the code that
+// runs and the runtime bitcode it links in.
+static ObjectCache::Key object_key(const ModuleBitcode& unit, const CodegenSpec& spec, llvm::StringRef build) {
+    // Names every field, so that one added to CodegenSpec does not compile until it is here.
+    const auto& [triple, cpu, features, link, o3, profiled] = spec;
+
+    llvm::BLAKE3 hash;
+    const auto   add = [&](llvm::StringRef part) {
+        // The length keeps two lists of parts apart that are the same when joined.
+        const uint64_t size = part.size();
+        hash.update(llvm::ArrayRef<uint8_t>(reinterpret_cast<const uint8_t*>(&size), sizeof(size)));
+        hash.update(part);
+    };
+    add(build);
+    add(triple);
+    add(cpu);
+    add(features);
+    const char options[] = { static_cast<char>(link), static_cast<char>(o3), static_cast<char>(profiled) };
+    add(llvm::StringRef(options, sizeof(options)));
+    add(unit.name);
+    add(llvm::StringRef(unit.bytes.data(), unit.bytes.size()));
+    return hash.final<32>();
+}
+
 llvm::Error compile_modules(BuiltDesign&                       built,
                             std::unique_ptr<llvm::LLVMContext> build_ctx,
                             const SimulationConfig&            config,
@@ -487,6 +515,11 @@ llvm::Error compile_modules(BuiltDesign&                       built,
     if (stat) {
         fprintf(stderr, "PARALLEL_STAT serialize: %.1f ms\n", ms_since(t_serialize));
     }
+
+    const ObjectCache* const cache = config.object_cache.get();
+    const std::string        build = cache != nullptr ? build_id() : "";
+    assert((cache == nullptr || !build.empty()) && "a cache needs a build ID to tell other builds' objects apart");
+    std::atomic<size_t> found = 0;
 
     const auto          t_parallel = std::chrono::steady_clock::now();
     std::vector<double> stat_ms(stat ? bitcode.size() : 0);
@@ -509,10 +542,19 @@ llvm::Error compile_modules(BuiltDesign&                       built,
                     return;
                 }
                 const auto t0     = std::chrono::steady_clock::now();
-                auto       object = compile_bitcode(bitcode[i], spec);
+                const auto key    = cache != nullptr ? object_key(bitcode[i], spec, build) : ObjectCache::Key{};
+                auto       cached = cache != nullptr ? cache->find(key) : std::nullopt;
+                if (cached) {
+                    ++found;
+                }
+                auto object = cached ? llvm::Expected<llvm::SmallVector<char, 0>>(std::move(*cached))
+                                     : compile_bitcode(bitcode[i], spec);
                 if (!object) {
                     fail("module '" + bitcode[i].name + "': " + llvm::toString(object.takeError()));
                     return;
+                }
+                if (cache != nullptr && !cached) {
+                    cache->store(key, *object);
                 }
                 if (auto err = consume(i, bitcode[i].name, std::move(*object))) {
                     fail(llvm::toString(std::move(err)));
@@ -525,8 +567,14 @@ llvm::Error compile_modules(BuiltDesign&                       built,
         }
         pool.wait();
     }
+    if (cache != nullptr && found != bitcode.size()) {
+        cache->prune();
+    }
 
     if (stat) {
+        if (cache != nullptr) {
+            fprintf(stderr, "PARALLEL_STAT cache: %zu of %zu modules found\n", found.load(), bitcode.size());
+        }
         fprintf(stderr, "PARALLEL_STAT parallel section wall: %.1f ms\n", ms_since(t_parallel));
         double sum = 0.0, max_ms = 0.0;
         size_t max_i = 0;
