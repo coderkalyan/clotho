@@ -5,7 +5,7 @@
 use std::ffi::{CString, c_char, c_void};
 use std::ptr;
 
-use crv::{Link, Model, Part, PartConstraint, Solution, SolveError, Solver, Value};
+use crv::{Call, CallPart, Link, Model, Part, PartConstraint, Solution, SolveError, Solver, Value};
 
 use crate::{Handle, array, enter, free, give};
 
@@ -68,6 +68,16 @@ pub struct CrvPart {
     pub links: *const CrvLink,
     /// The number of elements of `links`.
     pub link_count: usize,
+    /// For crv_call_solve, a number that stands for this part in every solve of the
+    /// call, as for one object's class or one iteration of one of its loops. Two parts
+    /// of one solve differ in it, also parts of different objects; a repeated one is
+    /// a mistake of the caller.
+    pub key: u64,
+    /// For crv_call_solve, the variables whose values this solve chooses for good,
+    /// the sizes of arrays. A solve with none is the last one of its call.
+    pub sizes: *const u32,
+    /// The number of elements of `sizes`.
+    pub size_count: usize,
 }
 
 /// A constraint of one part of a call.
@@ -191,6 +201,8 @@ pub struct CrvSolver {
     values: Vec<Value>,
     enabled: Vec<bool>,
     links: Vec<Link>,
+    /// The sizes of all parts, one after the other.
+    sizes: Vec<usize>,
     /// The model and the number of values, flags and links of each part.
     shapes: Vec<Shape>,
     /// The constraints that the last result names.
@@ -205,6 +217,8 @@ struct Shape {
     values: usize,
     enabled: usize,
     links: usize,
+    key: u64,
+    sizes: usize,
 }
 
 impl Handle for CrvSolver {
@@ -221,6 +235,7 @@ pub extern "C" fn crv_solver_new() -> *mut CrvSolver {
         values: Vec::new(),
         enabled: Vec::new(),
         links: Vec::new(),
+        sizes: Vec::new(),
         shapes: Vec::new(),
         constraints: Vec::new(),
         panic: None,
@@ -389,16 +404,19 @@ impl CrvSolver {
         self.values.clear();
         self.enabled.clear();
         self.links.clear();
+        self.sizes.clear();
         self.shapes.clear();
         for part in parts {
             // SAFETY: the caller's guarantee.
-            let (values, enabled, links) = unsafe {
+            let (values, enabled, links, sizes) = unsafe {
                 (
                     array(part.values, part.value_count),
                     array(part.enabled, part.enabled_count),
                     array(part.links, part.link_count),
+                    array(part.sizes, part.size_count),
                 )
             };
+            self.sizes.extend(sizes.iter().map(|&size| size as usize));
             self.values.extend(values.iter().map(value_of));
             self.enabled.extend(enabled.iter().map(|&flag| flag != 0));
             self.links.extend(links.iter().map(|link| Link {
@@ -411,6 +429,8 @@ impl CrvSolver {
                 values: values.len(),
                 enabled: enabled.len(),
                 links: links.len(),
+                key: part.key,
+                sizes: sizes.len(),
             });
         }
     }
@@ -427,6 +447,93 @@ impl CrvSolver {
         );
         CrvResult::from(self.solver.solve(&parts, random), &mut self.constraints)
     }
+
+    /// The same for a solve of `call`.
+    fn solve_call(&mut self, call: &mut Call, random: &mut impl FnMut() -> u64) -> CrvResult {
+        let parts = parts(
+            &self.solver,
+            &self.shapes,
+            &self.values,
+            &self.enabled,
+            &self.links,
+        );
+        let mut sizes = &self.sizes[..];
+        let parts: Vec<CallPart> = (parts.iter().zip(&self.shapes))
+            .map(|(&part, shape)| {
+                let (own, rest) = sizes.split_at(shape.sizes);
+                sizes = rest;
+                CallPart {
+                    part,
+                    key: shape.key,
+                    sizes: own,
+                }
+            })
+            .collect();
+        let solved = call.solve(&mut self.solver, &parts, random);
+        CrvResult::from(solved, &mut self.constraints)
+    }
+}
+
+/// What the solves of one group of parts share, those of a randomize() call that are
+/// solved together and have random array sizes. One thread at a time may use it.
+pub struct CrvCall {
+    call: Call,
+}
+
+/// A call that has not solved anything, or null if the library failed. Parts without
+/// random array sizes need none: crv_solver_solve solves them.
+#[unsafe(no_mangle)]
+pub extern "C" fn crv_call_new() -> *mut CrvCall {
+    give(|| CrvCall { call: Call::new() })
+}
+
+/// Frees a call. Null is allowed.
+///
+/// # Safety
+///
+/// `call` is null or from crv_call_new, not yet freed and not in use.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_call_free(call: *mut CrvCall) {
+    // SAFETY: the caller's guarantee.
+    unsafe { free(call) }
+}
+
+/// One solve of a call, with one solver for all of its solves: as crv_solver_solve,
+/// and each part also says its `key` and `sizes`. A solve with sizes leaves out what
+/// the sizes are not chosen by, and the next one gives them as known values. The
+/// call keeps what it needs of the parts.
+///
+/// The items of the distributions that constraints connect with a size are chosen
+/// with it; the later solves take them, and the values that the conditions, weights
+/// and bounds had then. The result is approximate also where a solve has had to give
+/// these up. A call whose result is not solved is over.
+///
+/// # Safety
+///
+/// `call` is null or from crv_call_new, not yet freed and not in use, and the rest is
+/// as for crv_solver_solve.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_call_solve(
+    call: *mut CrvCall,
+    solver: *mut CrvSolver,
+    parts: *const CrvPart,
+    part_count: usize,
+    next_random: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
+    random_state: *mut c_void,
+    result: *mut CrvResult,
+) {
+    // SAFETY: the caller's guarantee about the handles, the arrays and the callback.
+    let outcome = unsafe {
+        enter(solver, |handle| {
+            let call = call.as_mut().expect("there is no call");
+            handle.load(array(parts, part_count));
+            let next_random = next_random.expect("no source of random bits");
+            handle.solve_call(&mut call.call, &mut move || next_random(random_state))
+        })
+    };
+    let outcome = outcome.unwrap_or(CrvResult::of(CrvStatus::InternalError));
+    // SAFETY: the caller gives memory for the result, which may be uninitialized.
+    unsafe { result.write(outcome) };
 }
 
 /// The parts that the loaded arguments are. Panics for a model that the solver does

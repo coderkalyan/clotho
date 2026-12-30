@@ -9,11 +9,11 @@ use std::fmt;
 use crate::budget::{Budget, DRAW_LIMIT};
 use crate::join::{Joined, join};
 use crate::model::{BinaryOperator, ConstraintId, Expr, Model, Node};
-use crate::prepare::{Layout, Prepared, Scratch, prepare};
+use crate::prepare::{Component, Layout, Prepared, Scratch, prepare};
 use crate::random::{RandomSource, Uniform};
 use crate::request::{ModelId, Part, Request, Value};
 use crate::settle::{Unsettled, evaluate_states};
-use crate::steps::Drawing;
+use crate::steps::{Choices, Drawing};
 
 /// A constraint of one part of a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,6 +251,18 @@ impl Solver {
         parts: &[Part<'_>],
         random: &mut impl RandomSource,
     ) -> Result<Option<Solution<'_>>, SolveError> {
+        let found = self.run(parts, random, &mut Choices::default())?;
+        Ok(found.map(|approximate| self.solution(approximate)))
+    }
+
+    /// [`solve`](Self::solve) with what `choices` carries, leaving the values here:
+    /// whether they are approximate, or `None` if there are none.
+    pub(crate) fn run(
+        &mut self,
+        parts: &[Part<'_>],
+        random: &mut impl RandomSource,
+        choices: &mut Choices,
+    ) -> Result<Option<bool>, SolveError> {
         for (number, part) in parts.iter().enumerate() {
             check_part(number, &self.models[part.model.0], part);
         }
@@ -267,6 +279,7 @@ impl Solver {
                 model,
                 request,
                 random,
+                choices,
                 &mut self.scratch,
                 &mut self.solution,
             );
@@ -278,10 +291,16 @@ impl Solver {
             values: &self.values,
             enabled: &self.enabled,
         };
+        // The sizes, given by their positions among the values of the parts, are
+        // variables of the joined model.
+        for size in &mut choices.sizes {
+            *size = joined.variables[*size];
+        }
         let found = solve_model(
             &joined.model,
             request,
             random,
+            choices,
             &mut self.scratch,
             &mut self.joint,
         );
@@ -293,13 +312,26 @@ impl Solver {
         self.outcome(found, parts)
     }
 
-    /// What [`solve`](Self::solve) returns for what [`solve_model`] has `found` in the
-    /// model of the parts, the values being in `solution`.
+    /// The values that [`run`](Self::run) left.
+    pub(crate) fn solution(&self, approximate: bool) -> Solution<'_> {
+        Solution {
+            values: &self.solution,
+            approximate: approximate.then_some(self.approximate.as_slice()),
+        }
+    }
+
+    /// [`in_parts`] with the models of this solver.
+    pub(crate) fn part_of(&self, constraint: ConstraintId, parts: &[Part]) -> PartConstraint {
+        in_parts(constraint, &self.models, parts)
+    }
+
+    /// What [`run`](Self::run) returns for what [`solve_model`] has `found` in the
+    /// model of the parts.
     fn outcome(
         &mut self,
         found: Result<Option<Approximate>, ConstraintId>,
         parts: &[Part],
-    ) -> Result<Option<Solution<'_>>, SolveError> {
+    ) -> Result<Option<bool>, SolveError> {
         let models = &self.models;
         match found {
             Ok(None) => Ok(None),
@@ -313,10 +345,7 @@ impl Solver {
                     each.filter(|constraint| named.insert(constraint.index()))
                         .map(|constraint| in_parts(constraint, models, parts)),
                 );
-                Ok(Some(Solution {
-                    values: &self.solution,
-                    approximate: approximate.then_some(self.approximate.as_slice()),
-                }))
+                Ok(Some(approximate))
             }
             Err(constraint) => {
                 let PartConstraint { part, constraint } = in_parts(constraint, models, parts);
@@ -386,19 +415,30 @@ fn in_parts(constraint: ConstraintId, models: &[Model], parts: &[Part]) -> PartC
 /// The constraints of the groups that the fallback has drawn, if it has drawn any.
 type Approximate = Option<Vec<ConstraintId>>;
 
-/// Writes into `solution` a value for every variable of `model`. `None`: there is no
-/// solution. The error is the constraint of `model` whose evaluation fails.
+/// Writes into `solution` a value for every variable of `model`, requiring what
+/// `choices` carries and adding what it chooses. What is carried for a component that
+/// has no solution with it is given up. `None`: there is no solution. The error is the
+/// constraint of `model` whose evaluation fails.
 fn solve_model(
     model: &Model,
     request: Request,
     random: &mut impl RandomSource,
+    choices: &mut Choices,
     scratch: &mut Scratch,
     solution: &mut Vec<u64>,
 ) -> Result<Option<Approximate>, ConstraintId> {
     let layout = Layout::new(model, request);
     let prepared: Vec<Prepared> = (layout.components.iter())
-        .map(|component| prepare(model, request, component, scratch))
+        .map(|component| {
+            let prepared = prepare(model, request, component, choices, scratch);
+            if !matches!(prepared, Prepared::Unsatisfiable) || !component.carries(choices) {
+                return prepared;
+            }
+            give_up(component, choices);
+            prepare(model, request, component, choices, scratch)
+        })
         .collect();
+
     // Of the errors and the proofs that there is no solution, the first in this order
     // counts, whichever component it is from: an error that settling finds, a
     // constraint that is false, narrowing or planning.
@@ -431,6 +471,8 @@ fn solve_model(
         shared: None,
         // Each component sets its own.
         choosing: Budget::default(),
+        choices,
+        capped: false,
         waiting: (prepared.iter())
             .filter_map(|prepared| match prepared {
                 Prepared::Ready(open) => {
@@ -449,11 +491,59 @@ fn solve_model(
         // a limit of its own.
         drawing.work = Budget::new(DRAW_LIMIT);
         drawing.work.spend(open.work);
-        if drawing.component(component, request, &open).is_err() {
+        let chosen = drawing.choices.chosen.len();
+        if component.carries(drawing.choices) {
+            // With what is carried there may be no solution that narrowing does not
+            // show, so the searches are capped, and a failure is no proof.
+            let mark = drawing.mark();
+            drawing.capped = true;
+            let drawn = drawing.component(component, request, &open);
+            drawing.capped = false;
+            if drawn.is_err() {
+                drawing.back(mark);
+                give_up(component, drawing.choices);
+                let again = prepare(model, request, component, drawing.choices, drawing.scratch);
+                let Prepared::Ready(open) = again else {
+                    return Ok(None);
+                };
+                drawing.work.spend(open.work);
+                if drawing.component(component, request, &open).is_err() {
+                    return Ok(None);
+                }
+            }
+        } else if drawing.component(component, request, &open).is_err() {
             return Ok(None);
         }
+        // A later solve has to require only what is chosen together with a size.
+        let sized = |&size: &usize| component.has(model.variables()[size]);
+        if drawing.choices.chosen.len() > chosen && !drawing.choices.sizes.iter().any(sized) {
+            drawing.choices.chosen.truncate(chosen);
+        }
     }
-    Ok(Some(drawing.approximate))
+    let mut approximate = drawing.approximate;
+    let dropped = std::mem::take(&mut drawing.choices.dropped);
+    if !dropped.is_empty() {
+        approximate
+            .get_or_insert_default()
+            .extend(dropped.iter().copied());
+    }
+    drawing.choices.dropped = dropped;
+    Ok(Some(approximate))
+}
+
+/// Gives up what `choices` carries for the constraints of a component.
+fn give_up(component: &Component, choices: &mut Choices) {
+    let constraints = component.constraints();
+    let Choices {
+        carried, dropped, ..
+    } = choices;
+    carried.retain(|&(id, _)| {
+        let found = constraints.binary_search_by_key(&id.index(), |(each, _)| each.index());
+        if found.is_ok() {
+            dropped.push(id);
+        }
+        found.is_err()
+    });
 }
 
 #[cfg(test)]

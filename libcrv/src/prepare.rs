@@ -15,7 +15,9 @@ use crate::narrow::{DisjointSets, Group, Narrowed};
 use crate::plan::Plan;
 use crate::plan::split::{Outcome, Split};
 use crate::request::{Request, Value};
+use crate::rules::Domain;
 use crate::settle::{self, Unsettled, Within, settle_within};
+use crate::steps::{Carried, Choices};
 
 /// What preparing and drawing work in, kept to reuse the allocations.
 #[derive(Clone, Debug, Default)]
@@ -213,10 +215,74 @@ impl Component {
         &self.constraints
     }
 
+    /// Whether `expr` is one of the component's.
+    pub(crate) fn has(&self, expr: Expr) -> bool {
+        let at = self
+            .within
+            .binary_search_by_key(&expr.index(), |e| e.index());
+        at.is_ok()
+    }
+
     /// The expressions of the constraints and variables, ascending, the operands of
     /// each among them.
     pub(crate) fn expressions(&self) -> &[Expr] {
         &self.within
+    }
+
+    /// Whether `choices` carries something for a constraint of the component.
+    pub(crate) fn carries(&self, choices: &Choices) -> bool {
+        !choices.carried.is_empty()
+            && (self.constraints.iter()).any(|&(id, _)| choices.carried(id).is_some())
+    }
+
+    /// What `choices` carries for the distributions of the component, as
+    /// expressions with their values: the random condition, weights and bounds, and
+    /// that the expression matches the item. Nothing of a distribution whose condition
+    /// is known to be 0. `None`: something that is state by now has another value.
+    fn required(
+        &self,
+        model: &Model,
+        choices: &Choices,
+        states: &[Value],
+    ) -> Option<Vec<(Expr, Domain)>> {
+        let known = |expr: Expr| match states[expr.index()] {
+            Value::Known(value) => Some(value),
+            Value::Random | Value::Error => None,
+        };
+        let mut wanted = Vec::new();
+        for &(id, _) in &self.constraints {
+            let (Some(carried), Some(dist)) = (choices.carried(id), model.dist(id)) else {
+                continue;
+            };
+            if dist.applies(known) == Some(false) {
+                continue;
+            }
+            match carried {
+                Carried::Off => wanted.extend(dist.guard.map(|guard| (guard, 0))),
+                Carried::Item {
+                    item,
+                    guard,
+                    numbers,
+                } => {
+                    wanted.extend(dist.guard.zip(*guard));
+                    let mut all = dist.numbers().enumerate();
+                    for &(position, value) in numbers {
+                        let found = all.find(|&(at, _)| at == position);
+                        wanted.push((found.expect("a number of the distribution").1, value));
+                    }
+                    wanted.push((dist.matches[*item], 1));
+                }
+            }
+        }
+        let mut required = Vec::with_capacity(wanted.len());
+        for (expr, value) in wanted {
+            match known(expr) {
+                Some(known) if known != value => return None,
+                Some(_) => {}
+                None => required.push((expr, Domain::only(model.width(expr), Some(value)))),
+            }
+        }
+        Some(required)
     }
 
     fn within(&self) -> Within<'_> {
@@ -283,6 +349,9 @@ pub(crate) struct Ready {
     /// The distributions of the component with their variables, which the values and
     /// groups leave out.
     pub(crate) clusters: Vec<Cluster>,
+    /// The component narrowed with what the call carries for it, which the fallback
+    /// starts from. `None` without anything carried.
+    pub(crate) required: Option<Box<Narrowed>>,
 }
 
 /// How a group is drawn.
@@ -292,11 +361,13 @@ pub(crate) enum GroupPlan {
     Split(Box<Split>),
 }
 
-/// Prepares a component for a call with these values.
+/// Prepares a component for a call with these values, requiring what `choices`
+/// carries for its distributions.
 pub(crate) fn prepare(
     model: &Model,
     request: Request,
     component: &Component,
+    choices: &Choices,
     scratch: &mut Scratch,
 ) -> Prepared {
     if scratch.states.len() < model.nodes().len() {
@@ -310,7 +381,7 @@ pub(crate) fn prepare(
     ) {
         Err(failed) => Prepared::Failed(failed),
         Ok(None) => Prepared::Unsatisfiable,
-        Ok(Some(open)) => Ready::narrow(model, request, component, open, scratch),
+        Ok(Some(open)) => Ready::narrow(model, request, component, open, choices, scratch),
     }
 }
 
@@ -320,13 +391,31 @@ impl Ready {
         model: &Model,
         request: Request,
         component: &Component,
-        open: settle::Open,
+        mut open: settle::Open,
+        choices: &Choices,
         scratch: &mut Scratch,
     ) -> Prepared {
-        let (narrowed, work) = component.narrowing(model, &scratch.states, &open.constraints);
-        let Some(narrowed) = narrowed else {
+        let (narrowed, mut work) = component.narrowing(model, &scratch.states, &open.constraints);
+        let Some(mut narrowed) = narrowed else {
             return Prepared::Unsatisfiable;
         };
+        // What is carried for a distribution stands in place of choosing for it.
+        let carries = component.carries(choices);
+        let mut carried = Vec::new();
+        if carries {
+            let Some(required) = component.required(model, choices, &scratch.states) else {
+                return Prepared::Unsatisfiable;
+            };
+            let required = required.iter().map(|(expr, only)| (*expr, only));
+            let mut more = Budget::default();
+            if narrowed.require_each(model, required, &mut more).is_none() {
+                return Prepared::Unsatisfiable;
+            }
+            work += more.used();
+            carried = open.dists.clone();
+            carried.retain(|&id| matches!(choices.carried(id), Some(Carried::Item { .. })));
+            open.dists.retain(|&id| choices.carried(id).is_none());
+        }
         let variables: Vec<Expr> = component
             .within
             .iter()
@@ -341,6 +430,7 @@ impl Ready {
             model,
             &component.constraints,
             &open.dists,
+            &carried,
             &narrowed,
             states,
             variables,
@@ -350,6 +440,7 @@ impl Ready {
             Some(mut ready) => {
                 ready.work = work;
                 ready.clusters = clusters;
+                ready.required = carries.then(|| Box::new(narrowed));
                 Prepared::Ready(Box::new(ready))
             }
             None => Prepared::Unsatisfiable,
@@ -396,6 +487,7 @@ impl Ready {
             groups: plans.collect::<Option<_>>()?,
             of_groups,
             clusters: Vec::new(),
+            required: None,
         })
     }
 }
