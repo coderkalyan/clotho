@@ -1,0 +1,8 @@
+k=0 failed: 0
+k=0 b can equal a[0]: 0
+k=0 b can equal a[2]: 1
+k=0 d can equal a[1]: 0
+k=2 failed: 0
+k=2 b can equal a[2]: 0
+k=2 b can equal a[0]: 1
+k=2 d can equal a[1]: 0

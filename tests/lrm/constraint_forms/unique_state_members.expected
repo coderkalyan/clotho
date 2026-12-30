@@ -1,0 +1,5 @@
+failed: 0
+a: 0 3
+check, all different: 1
+check, a equal to s[1]: 0
+s[0] equal to s[1]: 0

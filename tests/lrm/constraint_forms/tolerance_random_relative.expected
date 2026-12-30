@@ -1,0 +1,5 @@
+failed: 0
+-10 within 25 percent: -12 -11 -10 -9 -8
+-10 within 50 percent: -15 -14 -13 -12 -11 -10 -9 -8 -7 -6 -5
+7 within 25 percent: 6 7 8
+7 within 50 percent: 4 5 6 7 8 9 10
