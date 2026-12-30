@@ -355,6 +355,39 @@ fn a_computed_equality_does_not_lead_the_list() {
     assert_eq!(constraints, Some(vec![0, 1]));
 }
 
+/// `((a ^ b) & 7) == 5`, which fails 7 tries of 8 and is checked before `b - a < 8`,
+/// which fails nearly all: the second is named first. With a flag the group is split,
+/// and a box can decide the flag.
+#[test]
+fn a_try_counts_against_every_constraint_it_fails() {
+    for flag in [false, true] {
+        let mut m = ModelBuilder::new();
+        let [a, b] = [(); 2].map(|()| m.variable(width(32)).expr());
+        let differ = m.xor(a, b);
+        let seven = m.constant(width(32), 7);
+        let low = m.and(differ, seven);
+        let five = m.constant(width(32), 5);
+        let equal = m.equal(low, five);
+        require(&mut m, equal);
+        let apart = m.subtract(b, a);
+        let eight = m.constant(width(32), 8);
+        let near = m.less(apart, eight);
+        require(&mut m, near);
+        let mut expected = vec![1, 0];
+        if flag {
+            let set = m.variable(width(1)).expr();
+            let thousand = m.constant(width(32), 1000);
+            let under = m.less(a, thousand);
+            let implied = m.implies(set, under);
+            require(&mut m, implied);
+            expected.push(2);
+        }
+        let mut solver = One::new(m.finish());
+        let (_, constraints) = drawn(&mut solver, &mut seeded(1));
+        assert_eq!(constraints, Some(expected), "with a flag: {flag}");
+    }
+}
+
 /// `z == x + x` with `z < 16`: the tries compute `z`, mostly outside what `z < 16`
 /// leaves of it, and miss at the equality that computes it.
 #[test]

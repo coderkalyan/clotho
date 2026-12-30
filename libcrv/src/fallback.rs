@@ -150,10 +150,10 @@ impl<'a> Stuck<'a> {
         }
     }
 
-    /// The constraints of the step, those first that have the expression where the
-    /// most of some tries of its plan miss. A try misses in one place, the first that
-    /// its plan comes to, so a constraint checked late is counted only for the tries
-    /// that pass the checks before it.
+    /// The constraints of the step, those that the most of some tries of its plan miss
+    /// first. A try that misses with a value for every variable counts against each
+    /// constraint with a false check in it. One that misses before that counts only
+    /// where it does, so a constraint checked late is not counted for it.
     fn by_misses(
         &mut self,
         plan: &GroupPlan,
@@ -161,26 +161,41 @@ impl<'a> Stuck<'a> {
         choose: &mut impl Choose,
         solution: &mut [u64],
     ) -> Vec<ConstraintId> {
-        let model = self.model;
-        let mut missed: Vec<Expr> = Vec::new();
+        let (model, group) = (self.model, self.group);
+        let mut misses = vec![0; self.constraints.len()];
         for _ in 0..MISS_TRIES {
-            missed.extend(match plan {
+            for &variable in &group.variables {
+                buffer[variable.index()] = None;
+                solution[self.number(variable)] = u64::MAX;
+            }
+            let missed = match plan {
                 GroupPlan::Plain(plan) => plan.attempt(model, buffer, choose).err(),
                 GroupPlan::Split(split) => {
                     let work = &mut Budget::default();
                     let result = split.attempt(model, buffer, choose, solution, work);
                     result.err().map(|(_, expr)| expr)
                 }
-            });
-        }
-        missed.sort_unstable_by_key(|expr| expr.index());
-        let mut misses = vec![0; self.constraints.len()];
-        for same in missed.chunk_by(|a, b| a == b) {
-            self.mark(std::iter::once(same[0]));
+            };
+            let Some(missed) = missed else {
+                continue;
+            };
+            let mut all = true;
+            for &variable in &group.variables {
+                // What a box of a split has decided is only in `solution`. A value of
+                // 64 ones there is taken for none, which only counts less.
+                let decided = solution[self.number(variable)];
+                let value = buffer[variable.index()].or((decided != u64::MAX).then_some(decided));
+                self.values[variable.index()] = value;
+                all &= value.is_some();
+            }
+            if all {
+                let failed = self.failed_checks();
+                self.mark(failed.into_iter());
+            } else {
+                self.mark(std::iter::once(missed));
+            }
             for (count, constraint) in misses.iter_mut().zip(&self.constraints) {
-                if self.marked[constraint.expr.index()] {
-                    *count += same.len();
-                }
+                *count += u32::from(self.marked[constraint.expr.index()]);
             }
         }
         let mut order: Vec<_> = misses.into_iter().zip(&self.constraints).collect();
@@ -192,22 +207,29 @@ impl<'a> Stuck<'a> {
             .collect()
     }
 
-    /// Writes the values that `state` has decided into `solution`, and tells whether
-    /// the checks of the group hold for them.
-    fn solved(&mut self, state: &Narrowed, solution: &mut [u64]) -> bool {
+    /// Evaluates the checks of the group for the values of its variables in
+    /// [`values`](Self::values), and gives those that do not hold.
+    fn failed_checks(&mut self) -> SmallVec<[Expr; 8]> {
         let model = self.model;
-        for &variable in &self.group.variables {
-            let value = state.decided(variable).flatten();
-            solution[self.number(variable)] = value.expect("every variable is decided");
-            self.values[variable.index()] = value;
-        }
         for &expr in &self.group.evaluated {
             let operand = |operand: Expr| (model.width(operand), self.values[operand.index()]);
             let value = evaluate(model.node(expr), model.width(expr), &[], operand);
             self.values[expr.index()] = value;
         }
-        let holds = |&expr: &Expr| self.state.domain(expr).contains(self.values[expr.index()]);
-        self.group.unsettled.iter().all(holds)
+        let checks = self.group.unsettled.iter().copied();
+        let failed = checks.filter(|&e| !self.state.domain(e).contains(self.values[e.index()]));
+        failed.collect()
+    }
+
+    /// Writes the values that `state` has decided into `solution`, and tells whether
+    /// the checks of the group hold for them.
+    fn solved(&mut self, state: &Narrowed, solution: &mut [u64]) -> bool {
+        for &variable in &self.group.variables {
+            let value = state.decided(variable).flatten();
+            solution[self.number(variable)] = value.expect("every variable is decided");
+            self.values[variable.index()] = value;
+        }
+        self.failed_checks().is_empty()
     }
 
     fn number(&self, variable: Expr) -> usize {
