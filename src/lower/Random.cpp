@@ -2278,6 +2278,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     // constraints ends, with nothing stored and no post_randomize (LRM 18.6.3).
     // Whether a constraint names each variable, so that its value may come from a solve.
     std::vector<bool> named(rd.props.size());
+    std::vector<bool> sized(rd.props.size()); // whether a solve may choose the size of each
     std::vector<bool> certain(rd.props.size()); // and those the solve always gives a value
     if (design_solves()) {
         if (!rd.blocks.empty()) {
@@ -2293,6 +2294,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                   clt, rd, *block, class_ref, session(), [&](const RandProp& p) { return active(p, random); }, b);
                 swap_call_rng();
                 named   = std::move(solve.named);
+                sized   = std::move(solve.sized);
                 certain = std::move(solve.certain);
                 when(b.binary(hir::Inst::Tag::Eq, solve.ok, word(0), l),
                      [&] { b.ret(b.constant(module_.pool.put_int(i32, 0), l), l); });
@@ -2307,7 +2309,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     const auto assign_named = [&](const RandProp& p) {
         const RandDraw draw = [&] { return b.obj_random(rng(), l); };
         const auto     one  = [&](ir::Place element, ir::Index number, const slang::ast::Type& type) {
-            const std::array<ir::Operand, 4> args{ session(), self, key(p), number };
+            const std::array<ir::Operand, 5> args{ session(), self, key(p), number, word(0) };
             const ir::Index                  found = b.rand_query(ir::RandOp::CrvResult, args, u64, l);
             const auto                       take  = [&] {
                 const std::array<ir::Operand, 1> had{ found };
@@ -2329,6 +2331,19 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         for_each_rand_element(rand_places(p, rd, *block, class_ref, b, l).value, p.sym->getType(), one, b, l);
     };
 
+    // A dynamic array or queue whose size the solve chose takes it before its elements take
+    // their values (LRM 18.4).
+    const auto resize_to_solved = [&](const RandProp& p) {
+        const std::array<ir::Operand, 5> args{ session(), self, key(p), word(0), word(1) };
+        const ir::Index                  found = b.rand_query(ir::RandOp::CrvResult, args, u64, l);
+        when(is_nonzero(found), [&] {
+            const std::array<ir::Operand, 1> had{ found };
+            const ir::Index                  size = b.rand_query(ir::RandOp::CrvValue, had, u64, l);
+            emit_rand_resize(
+              rand_places(p, rd, *block, class_ref, b, l).value, p.sym->getType(), size, b, l);
+        });
+    };
+
     // Assign: the values of the active variables, from the solve or drawn.
     const auto assign_step = [&] {
         const Random                                       random = random_variables(is_value);
@@ -2343,6 +2358,9 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         for (const auto& [p, on] : chosen) {
             const bool solvable = named[static_cast<size_t>(p - rd.props.data())];
             when(is_nonzero(on), [&, p = p] {
+                if (sized[static_cast<size_t>(p - rd.props.data())]) {
+                    resize_to_solved(*p);
+                }
                 if (solvable) {
                     assign_named(*p);
                     return;
@@ -2408,6 +2426,43 @@ void Lowerer::emit_rand_assign(const RandProp&  p,
     emit_rand_value(lv, ty, draw, b, l);
 }
 
+// Makes the dynamic array or queue `lv`, of type `ty`, hold `size` elements. Those in front are
+// kept, and a new one has a value of its type that the call then overwrites (LRM 18.4, 7.5.1).
+void Lowerer::emit_rand_resize(ir::Place               lv,
+                               const slang::ast::Type& ty,
+                               ir::Index               size,
+                               hir::Builder&           b,
+                               ir::SourceLoc           l) {
+    const ir::Ref type = lower_type(ty);
+    const ir::Ref u64  = make_int_type(64, false);
+    const auto    held = [&] { return b.convert(b.container_size(lv, l), u64, false, l); };
+    if (ty.getCanonicalType().kind != slang::ast::SymbolKind::QueueType) {
+        b.open_region();
+        b.dyn_array_new(lv, b.convert(size, make_int_type(32, true), false, l), lv, type, l);
+        const ir::ExtraSlice other = b.close_region();
+        const ir::Index      same  = b.binary(hir::Inst::Tag::Eq, held(), size, l);
+        b.open_region();
+        const ir::ExtraSlice none = b.close_region();
+        b.cond(same, none, other, l);
+        return;
+    }
+    const auto each = [&](hir::Inst::Tag more, auto&& step) {
+        b.open_region();
+        const ir::Index      pred = b.binary(more, held(), size, l);
+        const ir::ExtraSlice cond = b.close_region();
+        b.open_region();
+        step();
+        const ir::ExtraSlice body = b.close_region();
+        b.open_region();
+        const ir::ExtraSlice after = b.close_region();
+        b.loop(cond, pred, body, after, /*bottom_test*/ false, l);
+    };
+    each(hir::Inst::Tag::UGt, [&] { (void)b.queue_pop(lv, /*front=*/false, type, l); });
+    const ir::Ref element = std::get<ir::Type>(module_.pool.get(type)).element;
+    each(hir::Inst::Tag::ULt,
+         [&] { (void)b.queue_push(lv, b.constant(module_.pool.put_int(element, 0), l), /*front=*/false, type, l); });
+}
+
 // The shape of a random variable of type `ty`: its dimensions, outermost first, and
 // the type of its elements.
 Lowerer::RandShape Lowerer::rand_shape(const slang::ast::Type& ty) {
@@ -2461,24 +2516,62 @@ ir::Place Lowerer::rand_element(ir::Place lv, const RandShape& shape, ir::Index 
 Lowerer::RandElement Lowerer::rand_element_at(ir::Place                  lv,
                                               const RandShape&           shape,
                                               std::span<const ir::Index> indexes,
+                                              std::optional<ir::Index>   count,
                                               hir::Builder&              b,
                                               ir::SourceLoc              l) {
     assert(indexes.size() == shape.dims.size() && "an index for each dimension");
+    assert(count.has_value() == shape.dynamic() && "the elements of a dynamic array or queue");
     const ir::Ref u64    = make_int_type(64, false);
+    const ir::Ref i1     = make_int_type(1, false);
     const auto    word   = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
     ir::Index     number = word(0);
+    ir::Index     valid  = b.constant(module_.pool.put_int(i1, 1), l);
     for (size_t k = 0; k < indexes.size(); ++k) {
         // A dynamic array or queue is the only dimension, and counts from index 0.
         const std::optional<slang::ConstantRange>& range = shape.dims[k].range;
         const int64_t                              lower = range ? range->lower() : 0;
-        lv = b.elem_select(lv, indexes[k], lower_type(*shape.dims[k].array), l);
-        // In range here or the element is not read, so 64 bits hold the index.
-        const ir::Index offset =
-          b.binary(hir::Inst::Tag::Sub, b.convert(indexes[k], u64, true, l), word(static_cast<uint64_t>(lower)), l);
-        number = b.binary(
-          hir::Inst::Tag::Add, b.binary(hir::Inst::Tag::Mul, number, word(range ? range->width() : 0), l), offset, l);
+        ir::Index                                  index = indexes[k];
+        const ir::ValueType                        t     = b.type_of(index);
+        if (t.four_state) {
+            const ir::Index known = b.unary(hir::Inst::Tag::Lnot, b.unary(hir::Inst::Tag::IsUnknown, index, l), l);
+            valid                 = b.binary(hir::Inst::Tag::Band, valid, known, l);
+            index                 = b.to_two(index, make_int_type(t.width, false), l);
+        }
+        // Compared as wide as the index is (it is a signed number), so that no bit of it is
+        // lost, and an index below the range reads as one far above it.
+        const ir::Ref   wide   = make_int_type(std::max(64u, t.width), false);
+        const ir::Index offset = b.binary(hir::Inst::Tag::Sub,
+                                          b.convert(index, wide, true, l),
+                                          b.convert(word(static_cast<uint64_t>(lower)), wide, true, l),
+                                          l);
+        const ir::Index size   = range ? word(range->width()) : *count;
+        valid                  = b.binary(
+          hir::Inst::Tag::Band, valid, b.binary(hir::Inst::Tag::ULt, offset, b.convert(size, wide, false, l), l), l);
+        number = b.binary(hir::Inst::Tag::Add,
+                          b.binary(hir::Inst::Tag::Mul, number, word(range ? range->width() : 0), l),
+                          b.convert(offset, u64, false, l),
+                          l);
     }
-    return { lv, number };
+    const ir::Ref  type = lower_type(*shape.leaf);
+    const TempCell held = make_temp_cell(type, "rand_held");
+    b.assign(held.lv(b, l), b.constant(module_.pool.put_int(type, 0), l), l);
+    ir::Index has = valid;
+    if (count) {
+        has = b.binary(hir::Inst::Tag::Band,
+                       has,
+                       b.binary(hir::Inst::Tag::ULt, number, b.convert(b.container_size(lv, l), u64, false, l), l),
+                       l);
+    }
+    b.open_region();
+    for (size_t k = 0; k < indexes.size(); ++k) {
+        lv = b.elem_select(lv, indexes[k], lower_type(*shape.dims[k].array), l);
+    }
+    b.assign(held.lv(b, l), b.load(lv, l), l);
+    const ir::ExtraSlice then = b.close_region();
+    b.open_region();
+    const ir::ExtraSlice other = b.close_region();
+    b.cond(has, then, other, l);
+    return { number, valid, b.load(held.lv(b, l), l) };
 }
 
 void Lowerer::emit_rand_element_if(ir::Place        lv,

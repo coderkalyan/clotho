@@ -161,11 +161,12 @@ module top;
     $display("%0d", ok);
     $display("%0d %0d %0d %0d", a.b0, a.b63, a.b64, a.b69);
     $display("%0d %0d %0d %0d", a.b1, a.b62, a.b65, a.b68);
+    $display("%0d %0d %0d %0d", a.b5, a.b31, a.c5.constraint_mode(), a.c31.constraint_mode());
     $display("%0d %0d %0d %0d", a.c0.constraint_mode(), a.c63.constraint_mode(), a.c64.constraint_mode(), a.c69.constraint_mode());
     a.c64.constraint_mode(1);
     ok = a.randomize();
     $display("%0d", ok);
-    $display("%0d", a.c1.constraint_mode());
+    $display("%0d %0d", a.c1.constraint_mode(), a.c0.constraint_mode());
     $finish;
   end
 endmodule

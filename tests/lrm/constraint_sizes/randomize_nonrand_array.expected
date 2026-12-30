@@ -1,0 +1,5 @@
+randomize(d): fails=0 size=3 x changes=0
+  d[0]=1110
+  d[1]=1101
+  d[2]=1011
+randomize(): fails=0 size=3 d changes=0 x=1111

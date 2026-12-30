@@ -1309,19 +1309,25 @@ enum class RandOp : uint32_t {
     // The constraint solve of one object (runtime/Constraints.cpp). The calls from
     // CrvBegin to CrvSolve describe it, one part after another; a variable that none
     // of those of its part names has no value (LRM 18.5.12). RandCtl.
-    CrvBegin, // ()
-    CrvRef,   // (variable, object, key, element, active, value): a random variable
+    CrvBegin, // (first): a solve; the first of a call forgets the sizes chosen before
+    CrvRef,   // (variable, object, key, element, size, active, value): a random variable
     CrvPut,   // (variable, value): it has this value in the call
     CrvPart,  // (iteration): the values since the last part are one of the model at RandInfo::model
     // RandQuery.
     CrvHolds,  // () -> 1 if the values since the last part solve the model at RandInfo::model
     CrvSolve,  // (session, generator's lvalue) -> 1 if the parts are solved
-    CrvResult, // (session, object, key, element) -> 1 if the solve had the random variable
+    CrvResult, // (session, object, key, element, size) -> 1 if the solve had the random variable
     CrvValue,  // (found) -> the value of the CrvResult that returned found, which is 1
     CrvBlock,  // (word, bits): the enable flags of 64 blocks of the part being described
+    CrvSize,   // (key, current, loop) -> the size the array has in this solve
+    CrvDep,    // (variable, key, CrvDepKind): what the variable has to do with the array's size
 };
 
-// Where a constraint of a model is: the words of its SourceSpan, and its block's name.
+// What a variable of a part has to do with the number of elements of an array, as
+// rt_crv_dep_kind (runtime/Runtime.h).
+enum class CrvDepKind : uint32_t { Read, Use, May, Loop };
+
+// Where a constraint of a model is: the words of its SourceSpan and its block's name.
 struct CrvConstraintInfo {
     ExtraIndex block      = {};
     uint32_t   block_size = 0;
@@ -1344,11 +1350,21 @@ struct CrvModelInfo {
     uint32_t                    variables  = 0;
     uint32_t                    blocks     = 1;
     ExtraRun<CrvConstraintInfo> constraints;
+    ExtraIndex                  names      = {}; // by key, each ended by a NUL
+    uint32_t                    names_size    = 0;
+    uint32_t                    chooses_sizes = 0;
 
     static constexpr auto fields =
-      std::tuple{ &CrvModelInfo::model,      &CrvModelInfo::model_size, &CrvModelInfo::class_name,
-                  &CrvModelInfo::class_size, &CrvModelInfo::variables,  &CrvModelInfo::blocks,
-                  &CrvModelInfo::constraints };
+      std::tuple{ &CrvModelInfo::model,        &CrvModelInfo::model_size, &CrvModelInfo::class_name,
+                  &CrvModelInfo::class_size,   &CrvModelInfo::variables,  &CrvModelInfo::blocks,
+                  &CrvModelInfo::constraints,  &CrvModelInfo::names,      &CrvModelInfo::names_size,
+                  &CrvModelInfo::chooses_sizes };
+};
+
+// A constraint of a CrvModel.
+struct CrvConstraint {
+    SourceSpan       span;
+    std::string_view block;
 };
 
 // What lowering gives Builder::rand_model to make a CrvModelInfo of.
@@ -1358,7 +1374,11 @@ struct CrvModel {
     uint32_t                                             variables = 0;
     // Each constraint is in one of these blocks; a part enables them with RandOp::CrvBlock.
     uint32_t                                             blocks = 1;
-    std::vector<std::pair<SourceSpan, std::string_view>> constraints;
+    std::vector<CrvConstraint>                           constraints;
+    // The names of the properties by key, in the model of a class that uses sizes.
+    std::vector<std::string_view> names{};
+    // The model of a class whose solves choose sizes.
+    bool chooses_sizes = false;
 };
 
 // Extra payload for the two randomization session tags.

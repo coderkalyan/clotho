@@ -135,8 +135,9 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   the blocks of its whole chain; a later declaration of a name replaces an
   earlier one (18.5.2). Expressions are translated from the HIR that ordinary
   lowering gives them, so widths and signs are decided in one place.
-- A model's variables are the scalar `rand` variables and the elements of fixed-size `rand`
-  arrays that its constraints read, named directly or as `this.x` (the object's own). Every largest
+- A model's variables are the scalar `rand` variables, the elements of `rand` arrays that its
+  constraints read, and the sizes of `rand` dynamic arrays and queues that they use, named
+  directly or as `this.x` (the object's own). Every largest
   subexpression without a random variable or a connective is an
   input, computed by the generated code of each solve in an `attempt` region: a
   fault or an x or z bit there leaves it without a value, which the solver treats
@@ -186,6 +187,33 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   guard removes the `foreach`.
 - A `foreach` makes the size of a solve depend on the data: a few hundred to a few thousand
   elements can reach the solver's work limit, which stops the run with an error (#1190).
+- Where a constraint uses the size method of a `rand` dynamic array or queue (18.4), the sizes
+  are chosen before the elements (18.5.7.1), so an object takes several solves. Only `size()`
+  makes a size random. A query (`$size`, `$high`, `$right`, `$bits`) reads the size the call
+  has, so a constraint with one waits for that size as a constraint that reads an element does,
+  and `$` in the index of a queue is its last element (7.10.4). Before it translates any
+  constraint, lowering finds which arrays each one reads and which sizes it uses, to know which
+  sizes can wait for which. Each constraint of the model is then a block of its own. Each member
+  under an `->` or `if` is an implication of its own (18.5.6); where members wait for different
+  sizes that some constraint chooses, the constraint is translated once for each set of such
+  arrays, with the other members left true. A constraint whose members are alike stays whole,
+  since the solver handles the arms of one long `if`-`else` chain far better than a constraint
+  for each. The generated code says what each variable has to do with the arrays (`rt_crv_dep`):
+  it is a size, an element, a value that reads a count, or the marker of a loop. A solve walks
+  each constraint in force from its root through what the values of the call leave random
+  (`Solver::reach`, 18.5.12), twice. What a constraint reads is what a solve would evaluate,
+  errors and all. The sizes it uses are those that can change it, so the second walk also takes
+  what is the same whatever the random values are as decided: a size behind a false guard, a
+  false term, an arm that is not taken or in a constraint that is true keeps its value. The walk
+  takes the sizes to be chosen as random, and is repeated while one it took for that turns out
+  unused.
+  The solve leaves out every block that reads an array whose size it still has to choose, and
+  keeps a size only when all blocks that use it take part and it shares none with a size that
+  waits. A loop over an array whose size is still to be chosen does not run, since all it reads
+  waits. The generated code then describes the parts again, iterating and indexing the arrays at
+  their chosen sizes (`rt_crv_size`), until a solve takes every block. Only the sizes are kept
+  from one solve to the next, and the arrays are resized in the assign step, so a call that
+  fails changes nothing. Sizes that wait for each other are not supported (E0419).
 - A variable that is not active in a call (rand_mode, or `randomize(x)` leaves it
   out) is a state value in the solve (18.8, 18.11).
 - A constraint form that is not supported is a compile error at its construct
@@ -228,9 +256,9 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   (`pre_`/`post_randomize` are functions and lower as atomic calls).
 - `RandQuery` and `RandCtl` are the steps of a session and of a solve
   (`RandOp`). `CrvPart` carries a `CrvModelInfo` record: the libcrv bytes of a
-  model, the class name, the number of variables, and the source extent and block
-  name of each constraint. The function that begins a session ends it in its
-  epilogue, whichever way it is left.
+  model, the class name, the number of variables, the source extent and block
+  name of each constraint, and, where its solves choose sizes, the names of the properties. The function that begins a session
+  ends it in its epilogue, whichever way it is left.
 
 ## `std::randomize`
 
@@ -248,8 +276,7 @@ A constraint form that the solver does not support is refused at its construct b
 `unsupported`: `unique`, `dist`, `soft`, `disable soft`,
 `solve … before`, `**`, tolerance ranges, `inside` over an array, a queue or a string, a real value in a constraint such as
 `if (r)` with a real `r`, array reductions, random indexes, a `rand` array or sub-array read
-as a whole, a `rand` dynamic array or queue named outside a query (its size or elements,
-E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
+as a whole, the size of a `rand` dynamic array or queue of class handles (E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
 through a handle that is not the object's own, and inline
 `with` constraints. A function call is refused too, except a cast (LRM 6.24.1)
 and `$countones`, `$onehot` and `$onehot0` (LRM 20.9), which are translated also

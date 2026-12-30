@@ -1,0 +1,2 @@
+off: ok=1 size=1
+on: ok=1 size=3 a[0]=5
