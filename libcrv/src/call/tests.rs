@@ -9,7 +9,7 @@ use super::{Call, CallPart};
 use crate::model::{BlockId, DistItem, Expr, Model, ModelBuilder};
 use crate::reference::SplitMix64;
 use crate::request::{ModelId, Part, Value};
-use crate::solver::Solver;
+use crate::solver::{SolveError, Solver};
 use crate::width::Width;
 
 fn width(bits: u32) -> Width {
@@ -446,4 +446,90 @@ fn parts_of_a_solve_have_keys_of_their_own() {
     };
     let mut source = SplitMix64(1);
     let _ = Call::new().solve(&mut solver, &[part, part], &mut move || source.next());
+}
+
+/// The calls of `a[0] == n; a[0] < 3; soft n == size;` with `n` from 1 to 4.
+fn one_soft_size(size: u64) {
+    let mut solver = Solver::new();
+    let id = solver.add(model(|m, [n, a], sizes, elements| {
+        let range = m.inside(n, std::slice::from_ref(&(1..=4)));
+        m.constraint(sizes, range);
+        let wanted = is(m, n, size);
+        m.soft(sizes, None, wanted, &[0]);
+        let same = m.equal(a, n);
+        m.constraint(elements, same);
+        let three = number(m, 3);
+        let below = m.less(a, three);
+        m.constraint(elements, below);
+    }));
+    let solves = Solves {
+        model: id,
+        variables: 2,
+        rounds: &[(SIZES, &[0])],
+    };
+    let counts = frequencies(&mut solver, &solves, 10);
+    assert_near(share(&counts, |v| v == Some(&[size, size])), 1.0);
+}
+
+#[test]
+fn a_soft_size_that_every_solve_keeps_holds() {
+    one_soft_size(2);
+}
+
+#[test]
+#[should_panic(expected = "does not do yet")]
+fn a_soft_size_that_the_elements_exclude_stops_the_call() {
+    one_soft_size(4);
+}
+
+#[test]
+#[should_panic(expected = "does not do yet")]
+fn a_soft_size_that_the_size_solve_discards_stops_the_call() {
+    one_soft_size(5);
+}
+
+/// A size that a `disable soft` frees, and a hard constraint that fails in a later
+/// solve beside a soft size that is kept: neither takes what the call cannot do yet.
+#[test]
+fn a_soft_size_that_a_disable_removes_sizes_nothing() {
+    let mut solver = Solver::new();
+    let id = solver.add(model(|m, [n, gone, state], sizes, elements| {
+        let three = is(m, n, 3);
+        m.soft(sizes, None, three, &[0]);
+        let operand = m.variable_at(0).expect("the size");
+        m.disable_soft(sizes, None, &[operand], &[1]);
+        let two = is(m, gone, 2);
+        m.soft(sizes, None, two, &[2]);
+        let ten = number(m, 10);
+        let quotient = m.divide_unsigned(ten, state);
+        let holds = m.less(quotient, ten);
+        m.constraint(elements, holds);
+    }));
+    let part =
+        |values: &'static [Value], enabled: &'static [bool], sizes: &'static [usize]| CallPart {
+            part: Part {
+                model: id,
+                values,
+                enabled,
+                links: &[],
+                priority: &[],
+            },
+            key: 1,
+            sizes,
+        };
+    let mut source = SplitMix64(1);
+    let mut random = move || source.next();
+    let mut call = Call::new();
+    let first = [Value::Random, Value::Random, Value::Known(0)].as_slice();
+    let solution = call.solve(
+        &mut solver,
+        &[part(first.to_vec().leak(), SIZES, &[0, 1])],
+        &mut random,
+    );
+    assert!(solution.expect("no error").is_some());
+    let last = [Value::Known(1), Value::Known(2), Value::Known(0)]
+        .to_vec()
+        .leak();
+    let failed = call.solve(&mut solver, &[part(last, &[true, true], &[])], &mut random);
+    assert!(matches!(failed, Err(SolveError::InvalidConstraint { .. })));
 }
