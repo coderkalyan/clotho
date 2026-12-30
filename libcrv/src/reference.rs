@@ -18,7 +18,7 @@ use crate::model::{
 };
 use crate::narrow::{Group, Narrowed};
 use crate::random::RandomSource;
-use crate::request::{ModelId, Part, Request, Value};
+use crate::request::{Cause, ModelId, Part, Request, Value};
 use crate::settle::{self, Unsettled, Within, settle_within};
 use crate::solver::{Solution, SolveError, Solver};
 use crate::width::Width;
@@ -87,11 +87,20 @@ pub(crate) enum Answer {
     Solutions(Vec<Vec<u64>>),
 }
 
+/// The ERROR that `values` make, with the greatest of their causes.
+fn error(values: &[Value]) -> Option<Value> {
+    let causes = values.iter().filter_map(|value| match value {
+        Value::Error(cause) => Some(*cause),
+        _ => None,
+    });
+    causes.max().map(Value::Error)
+}
+
 /// What 18.5.12 makes of `expr` before the random variables have values: `Known` is
 /// FALSE, TRUE or, beyond Booleans, any other value, and `Random` and `Error` are
 /// RANDOM and ERROR.
 pub(crate) fn state_value(model: &Model, values: &[Value], expr: Expr) -> Value {
-    use Value::{Error, Known, Random};
+    use Value::{Known, Random};
     let value_of = |expr: Expr| state_value(model, values, expr);
     let (node, width) = &model.nodes()[expr.index()];
     match node {
@@ -103,9 +112,10 @@ pub(crate) fn state_value(model: &Model, values: &[Value], expr: Expr) -> Value 
             right,
         } => match (value_of(*left), value_of(*right)) {
             (Known(0), _) | (_, Known(0)) => Known(0),
-            (Error, _) | (_, Error) => Error,
-            (Random, _) | (_, Random) => Random,
-            _ => Known(1),
+            (left, right) => error(&[left, right]).unwrap_or(match (left, right) {
+                (Random, _) | (_, Random) => Random,
+                _ => Known(1),
+            }),
         },
         // Figure 18-3, Disjunction.
         Node::Binary {
@@ -114,9 +124,10 @@ pub(crate) fn state_value(model: &Model, values: &[Value], expr: Expr) -> Value 
             right,
         } => match (value_of(*left), value_of(*right)) {
             (Known(1), _) | (_, Known(1)) => Known(1),
-            (Error, _) | (_, Error) => Error,
-            (Random, _) | (_, Random) => Random,
-            _ => Known(0),
+            (left, right) => error(&[left, right]).unwrap_or(match (left, right) {
+                (Random, _) | (_, Random) => Random,
+                _ => Known(0),
+            }),
         },
         // Only the selected operand counts (11.4.11). A random condition may select
         // either, so an error in one of them does not depend on random variables
@@ -128,9 +139,8 @@ pub(crate) fn state_value(model: &Model, values: &[Value], expr: Expr) -> Value 
         } => match value_of(*condition) {
             Known(1) => value_of(*then),
             Known(_) => value_of(*otherwise),
-            Error => Error,
-            Random if value_of(*then) == Error || value_of(*otherwise) == Error => Error,
-            Random => Random,
+            Value::Error(cause) => Value::Error(cause),
+            Random => error(&[value_of(*then), value_of(*otherwise)]).unwrap_or(Random),
         },
         node => {
             // A divisor of 0 that does not depend on random variables is an error
@@ -147,8 +157,10 @@ pub(crate) fn state_value(model: &Model, values: &[Value], expr: Expr) -> Value 
                 } if value_of(*right) == Known(0)
             );
             let operands: Vec<Value> = operands(node).into_iter().map(value_of).collect();
-            if divides_by_zero || operands.contains(&Error) {
-                Error
+            if let Some(error) = error(&operands) {
+                error
+            } else if divides_by_zero {
+                Value::Error(Cause::Invalid)
             } else if operands.contains(&Random) {
                 Random
             } else {
@@ -157,7 +169,7 @@ pub(crate) fn state_value(model: &Model, values: &[Value], expr: Expr) -> Value 
                     Known(value) => (model.width(expr), Some(value)),
                     _ => unreachable!("the operands are known"),
                 };
-                evaluate(node, *width, &[], operand).map_or(Error, Known)
+                evaluate(node, *width, &[], operand).map_or(Value::Error(Cause::Invalid), Known)
             }
         }
     }
@@ -212,7 +224,7 @@ pub(crate) fn combinations(model: &Model, values: &[Value]) -> impl Iterator<Ite
         match value {
             Value::Random => random.push((number, model.width(variable))),
             Value::Known(known) => fixed[number] = known,
-            Value::Error => {}
+            Value::Error(_) => {}
         }
     }
     let bits: u32 = random.iter().map(|(_, width)| width.bits()).sum();
@@ -252,7 +264,7 @@ pub(crate) fn answer(model: &Model, request: Request) -> Answer {
     let state = |expr: Expr| state_value(model, request.values, expr);
     let invalid = in_force
         .iter()
-        .find(|&&(_, expr)| state(expr) == Value::Error);
+        .find(|&&(_, expr)| matches!(state(expr), Value::Error(_)));
     if let Some(&(id, _)) = invalid {
         return Answer::Invalid(id);
     }
@@ -619,7 +631,7 @@ impl Problem {
         let values: Vec<Value> = variables
             .iter()
             .map(|&variable| match random.below(20) {
-                0 => Value::Error,
+                0 => Value::Error(Cause::Invalid),
                 1..=5 => Value::Known(random.below(model.width(variable).max_value() + 1)),
                 _ => Value::Random,
             })

@@ -69,7 +69,7 @@ fn random_below(model: &Model, roots: impl Iterator<Item = Expr>, states: &[Valu
     let random = |expr: &Expr| random(model, states, *expr);
     let known = |expr: Expr| match states[expr.index()] {
         Value::Known(value) => Some(value),
-        Value::Random | Value::Error => None,
+        Value::Random | Value::Error(_) => None,
     };
     let mut pending: Vec<Expr> = roots.filter(random).collect();
     let mut below = BTreeSet::new();

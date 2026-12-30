@@ -3,7 +3,7 @@
 //! What the operators of a model mean.
 
 use crate::model::{BinaryOperator, Expr, Node, UnaryOperator};
-use crate::request::Value;
+use crate::request::{Cause, Value};
 use crate::width::Width;
 
 /// [`evaluate`] when operands can depend on random variables: the [`Value`] of an
@@ -27,39 +27,44 @@ pub(crate) fn evaluate_state(
 ) -> Value {
     let known = |expr: Expr| match operand(expr) {
         (width, Value::Known(value)) => (width, Some(value)),
-        (width, Value::Random | Value::Error) => (width, None),
+        (width, Value::Random | Value::Error(_)) => (width, None),
     };
     // `evaluate` has a result without all operands only where the known ones decide
     // it. The caller gives the values of variables, so it needs none here.
     if let Some(value) = evaluate(node, width, &[], known) {
         return Value::Known(value);
     }
-    if let Node::Binary {
-        operator, right, ..
-    } = node
-        && matches!(
-            operator,
-            BinaryOperator::DivideUnsigned
-                | BinaryOperator::RemainderUnsigned
-                | BinaryOperator::DivideSigned
-                | BinaryOperator::RemainderSigned
-        )
-        && known(*right).1 == Some(0)
-    {
-        return Value::Error;
-    }
-    let mut result = None;
+    let mut cause = None;
+    let mut random = false;
     for expr in node.relevant_operands(|expr| known(expr).1) {
         match operand(expr).1 {
-            // An error wins over a random operand (Figure 18-3).
-            Value::Error => return Value::Error,
-            Value::Random => result = Some(Value::Random),
+            Value::Error(of) => cause = cause.max(Some(of)),
+            Value::Random => random = true,
             Value::Known(_) => {}
         }
     }
+    // An error wins over a random operand (Figure 18-3).
+    if let Some(cause) = cause {
+        return Value::Error(cause);
+    }
+    let by_zero = matches!(
+        node,
+        Node::Binary {
+            operator: BinaryOperator::DivideUnsigned
+                | BinaryOperator::RemainderUnsigned
+                | BinaryOperator::DivideSigned
+                | BinaryOperator::RemainderSigned,
+            right,
+            ..
+        } if known(*right).1 == Some(0)
+    );
     // If all operands that count are known, the operator is undefined for them, which
     // is an error too (11.4.3, 18.5.12).
-    result.unwrap_or(Value::Error)
+    if random && !by_zero {
+        Value::Random
+    } else {
+        Value::Error(Cause::Invalid)
+    }
 }
 
 /// The value of an expression of width `width` that is `node`, or `None` if it is

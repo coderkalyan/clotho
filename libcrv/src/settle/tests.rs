@@ -9,11 +9,12 @@ use crate::reference::settle;
 use crate::reference::{
     Answer, Problem, answer, combinations, evaluate_all, for_seeds, operands, require, state_value,
 };
+use crate::request::Cause;
 use crate::request::{Request, Value};
 use crate::width::Width;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-const E: Value = Value::Error;
+const E: Value = Value::Error(Cause::Invalid);
 const R: Value = Value::Random;
 
 /// The known value `value`.
