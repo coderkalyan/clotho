@@ -246,8 +246,9 @@ where they name the same object, property and element.
   Which names are random variables of the call is decided by the code alone, in
   `lower/RandNames.cpp`: a name found in the object, or one that begins with the receiver of
   the call, is what it would be in a constraint block of the class. Every other name is a state
-  variable, also where it happens to refer to a variable of the object when the call runs, as
-  another handle or a `ref` formal can. No address is compared when the design runs.
+  variable. Where such a name refers to a random variable of the object when the call runs, as
+  through another handle or a `ref` formal, the behavior is undefined. No address is compared
+  when the design runs.
 - **Who runs the call.** The call site. It begins a session, has `$rand.gather` run every
   `pre_randomize`, and then, for each solve: describes the block's part, has the object's
   `$randomize` describe the class's parts, describes the block's `foreach` parts, and has

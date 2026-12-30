@@ -30,9 +30,6 @@ enum class NameReach {
     Own,    // a property of the object of the block
     Handle, // one reached through handles of the object's
     Other,  // one of the caller's, which the block reads as state
-    // One that begins as the receiver does and goes on in a way that cannot be followed:
-    // whose it is cannot be told, and the block is refused.
-    Unknown,
 };
 
 struct PropertyName {
@@ -55,6 +52,11 @@ ConstraintCall constraint_call(const slang::ast::CallExpression& call);
 // The receiver of the call where `symbol` stands for the object in an inline block, null
 // where the receiver is `this`; nothing where `symbol` is any other variable.
 std::optional<const slang::ast::Expression*> block_object(const slang::ast::Symbol& symbol);
+
+// Whether the code shows that two indexes select one element: constants of one value and
+// variables that are one, however spelled, under the same operations, or else expressions
+// that are written alike.
+bool same_index(const slang::ast::Expression& a, const slang::ast::Expression& b, const slang::ast::Symbol& scope);
 
 // The class property that `symbol`, written bare, names in a block of `scope`.
 PropertyName property_name(const slang::ast::ClassPropertySymbol& symbol, const RandScope& scope);

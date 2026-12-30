@@ -1046,9 +1046,9 @@ TEST_CASE("a remainder by a random zero is not a solution and does not fail the 
 
 // Each construct that the solver does not support is a compile error at its own line,
 // whether or not the class is randomized, so that no constraint is dropped silently.
-// Whose variable a name is cannot be told where it begins as the receiver does and has an
-// index with a call that can give another value.
-TEST_CASE("a call that can give another value is refused in an index of the receiver") {
+// An index with such a call is not shown to be the receiver's, so the name is state, which a
+// constraint reads without calling a function.
+TEST_CASE("a name with a function call in an index is state, where the call is refused") {
     for (const char* item : { "x == local::a[f()].y", "local::a[f()].q.size() == 2",
                               "foreach (local::a[f()].q[i]) local::a[f()].q[i] == 1" }) {
         const std::string design = std::string(R"(
@@ -1058,8 +1058,26 @@ TEST_CASE("a call that can give another value is refused in an index of the rece
                 function int f(); return 0; endfunction
                 initial void'(a[f()].randomize() with { )") +
                                    item + "; }); endmodule";
-        CHECK(reject(design.c_str()).find("cannot be told") != std::string::npos);
+        CHECK(reject(design.c_str()).find("a function call in a constraint is not supported") != std::string::npos);
     }
+}
+
+// Legal code whatever the two names refer to; what it does where they are one object is not
+// defined, so only that it compiles is checked.
+TEST_CASE("an index that is not shown to be the receiver's is accepted") {
+    CHECK(lower_text(R"(
+        class C; rand bit [7:0] x; endclass
+        class H;
+            int k;
+            C a[2];
+            function void run();
+                void'(a[this.k].randomize() with { local::a[k + 0].x == 5; });
+            endfunction
+        endclass
+        module m;
+            initial begin automatic H h = new; h.run(); end
+        endmodule)")
+            .ok);
 }
 
 TEST_CASE("unsupported constraint forms are compile errors at their line") {

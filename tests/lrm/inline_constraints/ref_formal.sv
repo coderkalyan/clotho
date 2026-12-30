@@ -1,5 +1,5 @@
-// A `ref` formal in the block is a state variable, also where it refers to a random
-// variable of the object, which the call gives a new value (13.5.2, 18.3, 18.7).
+// A `ref` formal in the block is a state variable: the block reads the value of the variable that
+// was passed (13.5.2, 18.3, 18.7).
 module t;
   class C;
     rand bit [7:0] x, y;
@@ -19,15 +19,13 @@ module t;
   initial begin
     C o;
     bit [7:0] v;
+    bit [7:0] w[2];
     o = new;
-    o.x = 7;
-    f(o, o.x);
-    $display("own: %0d %0d %0d", ret, o.y, o.x > 100);
     v = 9;
     f(o, v);
-    $display("caller's: %0d %0d %0d", ret, o.y, v);
-    o.a = '{3, 4};
-    each(o, o.a);
+    $display("scalar: %0d %0d %0d %0d", ret, o.y, v, o.x > 100);
+    w = '{3, 4};
+    each(o, w);
     $display("array: %0d %0d %0d %0d", ret, o.a[0], o.a[1], o.x);
   end
 endmodule

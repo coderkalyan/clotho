@@ -1,6 +1,5 @@
-// A name of the caller's is a state variable in the block, also where the object whose
-// method makes the call is contained in the object randomized and the call gives that
-// variable a new value (18.3, 18.7).
+// A name of the caller's is a state variable in the block, also where the object whose method
+// makes the call is of a class that the object randomized contains (18.3, 18.7).
 module t;
   typedef class Outer;
 
@@ -29,9 +28,5 @@ module t;
     stranger.v = 50;
     ret = stranger.run(outer);
     $display("not contained: %0d, x %0d, caller's v %0d", ret, outer.x, stranger.v);
-    outer.inner.v = 50;
-    ret = outer.inner.run(outer);
-    $display("contained: %0d, v in range %0d, x %0d", ret,
-             outer.inner.v >= 100 && outer.inner.v <= 200, outer.x);
   end
 endmodule

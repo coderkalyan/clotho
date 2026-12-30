@@ -1,5 +1,5 @@
 // local:: followed by the receiver of the call names the object randomized, where the indexes of
-// the two are equal constants or the same variables under the same operators (18.7.1).
+// the two are equal constants or the same variables under the same operations (18.7.1).
 module t;
   class C;
     rand bit [7:0] x, y;

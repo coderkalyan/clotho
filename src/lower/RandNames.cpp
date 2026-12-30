@@ -37,7 +37,6 @@ using Step = std::variant<const Symbol*, const Expression*>;
 struct Path {
     const Symbol*     root = nullptr;
     std::vector<Step> steps;
-    bool              cut = false; // the expression goes on past `steps`
 };
 
 bool is_shared(const ClassPropertySymbol& prop) {
@@ -53,10 +52,10 @@ bool is_this_variable(const Symbol& symbol) {
     return sub != nullptr && sub->thisVar == &symbol;
 }
 
-// The path of `e` as far as it can be followed, or nullopt where `e` begins with no
-// variable. It is cut before an index that may select something else each time it is
-// evaluated: one with a call that is refused, or with an assignment.
-std::optional<Path> spelled(const Expression& e) {
+// The path of `e`, or nullopt where it is no variable: a call, or an index that may select
+// something else each time it is evaluated, as one with a call that a constraint does not
+// take or with an assignment.
+std::optional<Path> path_of(const Expression& e) {
     switch (e.kind) {
         case ExpressionKind::NamedValue:
         case ExpressionKind::HierarchicalValue: {
@@ -75,15 +74,15 @@ std::optional<Path> spelled(const Expression& e) {
             if (const auto* prop = access.member.as_if<ClassPropertySymbol>(); prop != nullptr && is_shared(*prop)) {
                 return Path{ prop, {} };
             }
-            std::optional<Path> path = spelled(access.value());
-            if (path && !path->cut) {
+            std::optional<Path> path = path_of(access.value());
+            if (path) {
                 path->steps.emplace_back(&access.member);
             }
             return path;
         }
         case ExpressionKind::ElementSelect: {
             const auto&         select = e.as<slang::ast::ElementSelectExpression>();
-            std::optional<Path> path   = spelled(select.value());
+            std::optional<Path> path   = path_of(select.value());
             bool                calls  = false;
             auto                scan   = slang::ast::makeVisitor(
               [&](auto& v, const slang::ast::CallExpression& n) {
@@ -96,68 +95,24 @@ std::optional<Path> spelled(const Expression& e) {
                   v.visitDefault(n);
               });
             select.selector().visit(scan);
-            if (!path || path->cut) {
-                return path;
-            }
-            if (calls) {
-                path->cut = true;
-                return path;
+            if (!path || calls) {
+                return std::nullopt;
             }
             path->steps.emplace_back(&select.selector());
             return path;
         }
         case ExpressionKind::Conversion: {
             const auto& conversion = e.as<slang::ast::ConversionExpression>();
-            return conversion.isImplicit() ? spelled(conversion.operand()) : std::nullopt;
+            return conversion.isImplicit() ? path_of(conversion.operand()) : std::nullopt;
         }
         default:
             return std::nullopt;
     }
 }
 
-// The path of `e`, or nullopt where it cannot be followed to its end.
-std::optional<Path> path_of(const Expression& e) {
-    std::optional<Path> path = spelled(e);
-    return path && !path->cut ? path : std::nullopt;
-}
-
-bool starts_with(const Path& path, const Path& prefix, const Symbol& scope);
-
-// Whether two indexes select one element: constants of one value, one variable, or one
-// operator on such operands; anything else where the two are written alike.
-bool same_index(const Expression& a, const Expression& b, const Symbol& scope) {
-    slang::ast::EvalContext    context(scope);
-    const slang::ConstantValue x = a.eval(context);
-    const slang::ConstantValue y = b.eval(context);
-    if (x || y) {
-        // Constants of one value, whatever their type: integers of any width among them.
-        return x && y && (x.isInteger() && y.isInteger() ? bool(x.integer() == y.integer()) : x == y);
-    }
-    // A variable is one however it is spelled, as `k` and `this.k` are.
-    if (const std::optional<Path> p = path_of(a), q = path_of(b); p && q) {
-        return p->steps.size() == q->steps.size() && starts_with(*p, *q, scope);
-    }
-    if (a.kind != b.kind) {
-        return false;
-    }
-    switch (a.kind) {
-        case ExpressionKind::Conversion:
-            return a.type->isMatching(*b.type) && same_index(a.as<slang::ast::ConversionExpression>().operand(),
-                                                             b.as<slang::ast::ConversionExpression>().operand(),
-                                                             scope);
-        case ExpressionKind::UnaryOp: {
-            const auto& u = a.as<slang::ast::UnaryExpression>();
-            const auto& v = b.as<slang::ast::UnaryExpression>();
-            return u.op == v.op && !slang::ast::OpInfo::isLValue(u.op) && same_index(u.operand(), v.operand(), scope);
-        }
-        case ExpressionKind::BinaryOp: {
-            const auto& u = a.as<slang::ast::BinaryExpression>();
-            const auto& v = b.as<slang::ast::BinaryExpression>();
-            return u.op == v.op && same_index(u.left(), v.left(), scope) && same_index(u.right(), v.right(), scope);
-        }
-        default:
-            return a.isEquivalentTo(b);
-    }
+bool all_same(std::span<const Expression* const> a, std::span<const Expression* const> b, const Symbol& scope) {
+    return std::ranges::equal(
+      a, b, [&](const Expression* x, const Expression* y) { return same_index(*x, *y, scope); });
 }
 
 bool starts_with(const Path& path, const Path& prefix, const Symbol& scope) {
@@ -181,27 +136,16 @@ std::optional<Path> receiver_path(const RandScope& scope) {
     return scope.receiver == nullptr ? std::optional(Path{}) : path_of(*scope.receiver);
 }
 
-enum class Under { No, Itself, Below, Unknown };
+enum class Under { No, Itself, Below };
 
 // Where `e` is with respect to the object of an inline block.
 Under under_object(const Expression& e, const RandScope& scope) {
-    const std::optional<Path> path = spelled(e);
+    const std::optional<Path> path = path_of(e);
     if (!path) {
         return Under::No;
     }
     if (path->root == scope.object) {
         return path->steps.empty() ? Under::Itself : Under::Below;
-    }
-    if (path->cut) {
-        // It may be the receiver where it agrees with it as far as both can be followed.
-        std::optional<Path> object = scope.receiver == nullptr ? std::optional(Path{}) : spelled(*scope.receiver);
-        if (!object) {
-            return Under::No;
-        }
-        Path known = *path;
-        known.steps.resize(std::min(known.steps.size(), object->steps.size()));
-        object->steps.resize(known.steps.size());
-        return starts_with(known, *object, *scope.object) ? Under::Unknown : Under::No;
     }
     const std::optional<Path> object = receiver_path(scope);
     if (!object || !starts_with(*path, *object, *scope.object)) {
@@ -211,6 +155,95 @@ Under under_object(const Expression& e, const RandScope& scope) {
 }
 
 } // namespace
+
+bool same_index(const Expression& a, const Expression& b, const Symbol& scope) {
+    slang::ast::EvalContext    context(scope);
+    const slang::ConstantValue x = a.eval(context);
+    const slang::ConstantValue y = b.eval(context);
+    if (x || y) {
+        // Constants of one value, whatever their type: integers of any width among them.
+        return x && y && (x.isInteger() && y.isInteger() ? bool(x.integer() == y.integer()) : x == y);
+    }
+    // A variable is one however it is spelled, as `k` and `this.k` are.
+    if (const std::optional<Path> p = path_of(a), q = path_of(b); p && q) {
+        return p->steps.size() == q->steps.size() && starts_with(*p, *q, scope);
+    }
+    if (a.kind != b.kind) {
+        return false;
+    }
+    const auto same = [&](const Expression& u, const Expression& v) { return same_index(u, v, scope); };
+    switch (a.kind) {
+        case ExpressionKind::Conversion:
+            return a.type->isMatching(*b.type) && same(a.as<slang::ast::ConversionExpression>().operand(),
+                                                       b.as<slang::ast::ConversionExpression>().operand());
+        case ExpressionKind::UnaryOp: {
+            const auto& u = a.as<slang::ast::UnaryExpression>();
+            const auto& v = b.as<slang::ast::UnaryExpression>();
+            if (slang::ast::OpInfo::isLValue(u.op)) {
+                break;
+            }
+            return u.op == v.op && same(u.operand(), v.operand());
+        }
+        case ExpressionKind::BinaryOp: {
+            const auto& u = a.as<slang::ast::BinaryExpression>();
+            const auto& v = b.as<slang::ast::BinaryExpression>();
+            return u.op == v.op && same(u.left(), v.left()) && same(u.right(), v.right());
+        }
+        case ExpressionKind::Call: {
+            const auto& u = a.as<slang::ast::CallExpression>();
+            const auto& v = b.as<slang::ast::CallExpression>();
+            // An iterator or a `with` clause is not taken apart.
+            const auto plain = [](const slang::ast::CallExpression& call) {
+                return call.isSystemCall() &&
+                       std::holds_alternative<std::monostate>(std::get<1>(call.subroutine).extraInfo);
+            };
+            if (!plain(u) || !plain(v)) {
+                break;
+            }
+            // Only a call that a constraint takes is one value for the same operands.
+            return constraint_call(u) != ConstraintCall::Refused && u.getSubroutineName() == v.getSubroutineName() &&
+                   all_same(u.arguments(), v.arguments(), scope);
+        }
+        case ExpressionKind::Concatenation:
+            return all_same(a.as<slang::ast::ConcatenationExpression>().operands(),
+                            b.as<slang::ast::ConcatenationExpression>().operands(),
+                            scope);
+        case ExpressionKind::Replication: {
+            const auto& u = a.as<slang::ast::ReplicationExpression>();
+            const auto& v = b.as<slang::ast::ReplicationExpression>();
+            return same(u.count(), v.count()) && same(u.concat(), v.concat());
+        }
+        case ExpressionKind::ElementSelect: {
+            const auto& u = a.as<slang::ast::ElementSelectExpression>();
+            const auto& v = b.as<slang::ast::ElementSelectExpression>();
+            return same(u.value(), v.value()) && same(u.selector(), v.selector());
+        }
+        case ExpressionKind::RangeSelect: {
+            const auto& u = a.as<slang::ast::RangeSelectExpression>();
+            const auto& v = b.as<slang::ast::RangeSelectExpression>();
+            return u.getSelectionKind() == v.getSelectionKind() && same(u.value(), v.value()) &&
+                   same(u.left(), v.left()) && same(u.right(), v.right());
+        }
+        case ExpressionKind::MemberAccess: {
+            const auto& u = a.as<slang::ast::MemberAccessExpression>();
+            const auto& v = b.as<slang::ast::MemberAccessExpression>();
+            return &u.member == &v.member && same(u.value(), v.value());
+        }
+        case ExpressionKind::ConditionalOp: {
+            const auto& u = a.as<slang::ast::ConditionalExpression>();
+            const auto& v = b.as<slang::ast::ConditionalExpression>();
+            if (u.conditions.size() != 1 || v.conditions.size() != 1 || u.conditions[0].pattern != nullptr ||
+                v.conditions[0].pattern != nullptr) {
+                break;
+            }
+            return same(*u.conditions[0].expr, *v.conditions[0].expr) && same(u.left(), v.left()) &&
+                   same(u.right(), v.right());
+        }
+        default:
+            break;
+    }
+    return a.isEquivalentTo(b);
+}
 
 ConstraintCall constraint_call(const slang::ast::CallExpression& call) {
     if (!call.isSystemCall()) {
@@ -274,8 +307,6 @@ std::optional<PropertyName> property_name(const Expression& e, const RandScope& 
             return PropertyName{ prop, NameReach::Own };
         case Under::Below:
             return PropertyName{ prop, NameReach::Handle };
-        case Under::Unknown:
-            return PropertyName{ prop, NameReach::Unknown };
         case Under::No:
             break;
     }

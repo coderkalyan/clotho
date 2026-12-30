@@ -1352,20 +1352,6 @@ private:
 
     // Refuse what a constraint may not or cannot yet hold. slang rejects assignments and `++`.
     void check(const Expression& e) {
-        // Before anything else, since not every part of an expression is walked below.
-        if (names_.inlined) {
-            auto untold = slang::ast::makeVisitor([&](auto& v, const slang::ast::MemberAccessExpression& n) {
-                const std::optional<PropertyName> name = property_name(n, names_);
-                if (name && name->reach == NameReach::Unknown) {
-                    refuse(E(415),
-                           n,
-                           "whether this names a variable of the object randomized cannot be told: it begins as the "
-                           "receiver of the call does, with an index that cannot be compared");
-                }
-                v.visitDefault(n);
-            });
-            e.visit(untold);
-        }
         auto scan = slang::ast::makeVisitor(
           [&](auto&, const slang::ast::IntegerLiteral& n) {
               if (n.getValue().hasUnknown()) {
@@ -1868,11 +1854,11 @@ private:
         return model_.variable_in(width, values);
     }
 
-    // Whether `a` and `b` are one random variable in every call: indexes that are equivalent
-    // expressions select one element.
-    static bool same(const RandRef& a, const RandRef& b) {
-        return a.own == b.own && std::ranges::equal(a.selects, b.selects, [](const auto* x, const auto* y) {
-                   return x->selector().isEquivalentTo(y->selector());
+    // Whether `a` and `b` are one random variable in every call: indexes that the code shows
+    // to be the same select one element. The runtime merges the others that select one.
+    bool same(const RandRef& a, const RandRef& b) const {
+        return a.own == b.own && std::ranges::equal(a.selects, b.selects, [&](const auto* x, const auto* y) {
+                   return same_index(x->selector(), y->selector(), *props_[a.own].sym);
                });
     }
 

@@ -1,6 +1,6 @@
 // An active random variable of the object gets a new value, so an x or z in its old value is
-// not read. Where the name is a state variable, as one through another handle to the object
-// is, an x in it fails the call (18.3, 18.5.12, 18.6.1, 18.7.1).
+// not read. Where the name is a state variable, as one of an inactive variable is, an x in it
+// fails the call (18.3, 18.5.12, 18.6.1, 18.7.1).
 module t;
   typedef enum logic [1:0] { A, B, C } e_t;
 
@@ -36,8 +36,6 @@ module t;
     // State: the old value is read.
     c = new;
     d = c;
-    ret = c.randomize() with { d.x == 5; };
-    $display("other handle: %0d", ret);
     c.x.rand_mode(0);
     ret = c.randomize() with { d.x == 5; };
     $display("inactive: %0d %b", ret, c.x);
