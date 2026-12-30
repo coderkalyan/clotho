@@ -5003,12 +5003,13 @@ Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`, `src/runtime/Constra
   Against it, Annex A does not let `ps_or_hierarchical_array_identifier` begin with it.
 - `obj.randomize(null) with` calls both hooks around the check, and no hook of a member object,
   which takes no part (18.6.2, 18.6.3, 18.11.1). Against it, a checker computes no new values.
-- A property that a name of the caller's reaches, as `local::x`, is a random variable of the call
-  only where its object is one that the call randomizes, and else a state variable (18.5.8,
-  18.7.1).
-- A `ref` formal in the block is such a variable where what it refers to is one, its elements
-  included, and else state: random is a property of the variable, not of its name (13.5.2,
-  18.5.8, 18.7). Against it, 18.7 presents the arguments of the calling subroutine as local state.
+- A name is a random variable of the call only where the code shows that it is one of the object
+  randomized: a name found in the object, or the receiver of the call followed by such a name, as
+  `local::obj.x` or, in a method of the object, `local::x`. Every other name of the caller's is a
+  state variable, also where it happens to refer to a variable of the object when the call runs,
+  as another handle to it or a `ref` formal can; such a constraint may be false of the values the
+  call leaves (13.5.2, 18.3, 18.7.1). Against it, 18.3 makes being random a property of the
+  variable, not of its name.
 - `super.randomize() with` is legal (A.8.2). Against it, 18.7 also writes the call as
   `class_variable_identifier . randomize`, and `super` is no object.
 - `super.randomize()` randomizes the whole object, with the derived class's variables and

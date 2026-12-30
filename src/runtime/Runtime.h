@@ -1368,8 +1368,7 @@ void rt_crv_forget(uint64_t session);
 // whether the call returned 1: only then are the warnings of its solves printed.
 // A call with inline constraints (LRM 18.7) begins its session at the call site, with
 // rt_rand_begin_scope and rt_rand_root, and then gives it the called object's generator
-// with rt_rand_use_rng. rt_rand_member: 0 if `object` is not among the objects the call
-// takes, as the last walk found them, 1 if it is the one called, else 2.
+// with rt_rand_use_rng.
 
 // What is constant about one call of randomize() in the design. `names` is what its
 // arguments name (LRM 18.11), or null when it has none: the number of words for object
@@ -1380,7 +1379,6 @@ struct rt_rand_call {
     const uint64_t*      names;
 };
 void     rt_rand_use_rng(uint64_t session, uint64_t* rng);
-uint64_t rt_rand_member(uint64_t session, uint64_t object);
 uint64_t rt_rand_begin(const struct rt_rand_call* call, uint64_t object, uint64_t* rng);
 uint64_t rt_rand_begin_scope(const struct rt_rand_call* call, uint64_t seed);
 void     rt_rand_root(uint64_t session, uint64_t object);
@@ -1398,23 +1396,6 @@ uint64_t rt_rand_names(uint64_t session, uint32_t shared, uint32_t index);
 void     rt_rand_leave_out(uint64_t session, const void* variable);
 uint64_t rt_rand_left_out(uint64_t session, const void* variable);
 uint64_t rt_rand_take(uint64_t session, const void* variable);
-uint64_t rt_rand_alias_ask(uint64_t session, const void* address);
-void     rt_rand_alias_offer(uint64_t    session,
-                             const void* variable,
-                             int64_t     step,
-                             uint64_t    count,
-                             uint64_t    first,
-                             uint64_t    object,
-                             uint64_t    key,
-                             uint64_t    state);
-void     rt_rand_alias_offer_container(uint64_t    session,
-                                       const void* handle,
-                                       uint32_t    queue,
-                                       uint64_t    stride,
-                                       uint64_t    object,
-                                       uint64_t    key,
-                                       uint64_t    state);
-uint64_t rt_rand_alias(uint64_t session, uint64_t which);
 void     rt_rand_swap(uint64_t session, uint64_t* rng);
 void     rt_rand_end(uint64_t session, uint64_t succeeded);
 

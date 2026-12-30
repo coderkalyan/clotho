@@ -1,6 +1,6 @@
-// The object whose method makes the call can be contained in the object that is randomized.
-// Its rand members are then random variables of the call. Those of an object that the call
-// does not reach are state variables (18.5.8, 18.7).
+// A name of the caller's is a state variable in the block, also where the object whose
+// method makes the call is contained in the object randomized and the call gives that
+// variable a new value (18.3, 18.7).
 module t;
   typedef class Outer;
 
@@ -31,7 +31,7 @@ module t;
     $display("not contained: %0d, x %0d, caller's v %0d", ret, outer.x, stranger.v);
     outer.inner.v = 50;
     ret = outer.inner.run(outer);
-    $display("contained: %0d, v in range %0d, x == v + 1 %0d", ret,
-             outer.inner.v >= 100 && outer.inner.v <= 200, outer.x == outer.inner.v + 1);
+    $display("contained: %0d, v in range %0d, x %0d", ret,
+             outer.inner.v >= 100 && outer.inner.v <= 200, outer.x);
   end
 endmodule

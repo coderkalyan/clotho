@@ -2218,121 +2218,11 @@ TEST_CASE("rand_mode() query rejects non-singular variables (LRM 18.8)") {
 
 // A name of the caller's that reaches a rand variable of the call is linked to it or, where
 // it cannot be, stops the run: it is never read as a value the call is changing.
-TEST_CASE("a name of the caller's that reaches a variable of the call stops the run where it cannot be linked") {
-    const auto stops = [](std::string_view members, std::string_view call, std::string_view message) {
-        const test::DesignRun run = test::run_design_captured(fmt::format(R"(
-            module m;
-                class Inner; rand int v; endclass
-                class C;
-                    {}
-                    function int go(C c);
-                        return {};
-                    endfunction
-                endclass
-                initial begin
-                    automatic C c = new;
-                    $display("returned %0d", c.go(c));
-                end
-            endmodule
-        )", members, call));
-        CHECK_MESSAGE(run.out.empty(), run.out);
-        CHECK_MESSAGE(run.err.find(message) != std::string::npos, run.err);
-        CHECK(test::design_exit_code(run) == 1);
-    };
-    // A contained object takes part in the call.
-    stops("rand int x; rand Inner e = new;",
-          "c.randomize() with { x == c.e.v; }",
-          "'v' is a rand variable of another object that this call randomizes");
-    // The size and the elements of a dynamic array of the object, by a name of the caller's.
-    stops("rand int q[$]; rand int x;",
-          "randomize() with (x) { x == q.size(); }",
-          "'q' is a rand variable of the object randomized");
-    stops("rand int q[$]; rand int x; function new; q = '{1, 2}; endfunction",
-          "randomize() with (x) { foreach (q[i]) x != q[i]; }",
-          "'q' is a rand variable of the object randomized");
-    stops("rand int q[$]; rand int x; function new; q = '{1, 2}; endfunction",
-          "randomize() with (x) { x == q[0]; }",
-          "'q' is a rand array of the object randomized");
-    stops("randc bit [1:0] n; rand bit [1:0] x;",
-          "randomize() with (x) { x == n; }",
-          "'n' is a randc variable of the object randomized");
-    // The size of an array of handles is random, though nothing chooses it.
-    stops("rand Inner q[$]; rand int x;",
-          "randomize() with (x) { x == q.size(); }",
-          "'q' is a rand variable of the object randomized");
-    // In an index only a state value can stand.
-    stops("rand int i; rand int x; int a[2];",
-          "randomize() with (x) { x == a[i]; }",
-          "'i' is a rand variable of the object randomized");
-    // A `ref` formal (13.5.2) reaches whatever variable it refers to.
-    const auto through_ref = [&](std::string_view members,
-                                 std::string_view formal,
-                                 std::string_view actual,
-                                 std::string_view block,
-                                 std::string_view message) {
-        stops(fmt::format(
-                "{} function int f(ref {}); return randomize() with {{ {} }}; endfunction", members, formal, block),
-              fmt::format("f({})", actual),
-              message);
-    };
-    through_ref("rand int x; rand Inner e = new;",
-                "int r",
-                "c.e.v",
-                "x == r;",
-                "'r' is a rand variable of another object that this call randomizes");
-    through_ref("rand int q[$]; rand int x; function new; q = '{1, 2}; endfunction",
-                "int r",
-                "q[1]",
-                "x == r;",
-                "'r' refers to an element of a rand dynamic array");
-    through_ref(
-      "rand int q[$]; rand int x;", "int r[$]", "q", "x == r.size();", "'r' is a rand variable of the object");
-    through_ref("rand int q[$]; rand int x; function new; q = '{1, 2}; endfunction",
-                "int r[$]",
-                "q",
-                "foreach (r[i]) x != r[i];",
-                "'r' is a rand variable of the object randomized");
-    through_ref(
-      "static rand int s; rand int x;", "int r", "s", "x == r;", "static rand variable of the object randomized");
-    through_ref("randc bit [1:0] n; rand bit [1:0] x;",
-                "bit [1:0] r",
-                "n",
-                "x == r;",
-                "'r' is a randc variable of the object randomized");
-    through_ref("rand int i; rand int x; int a[2];",
-                "int r",
-                "i",
-                "x == a[r];",
-                "'r' is a rand variable of the object randomized");
-    // An element of a queue that wraps in its buffer, and one of an object among many.
-    through_ref("rand int q[$]; rand int x; function new; q = '{1, 2, 3, 4}; void'(q.pop_front()); "
-                "q.push_back(5); endfunction",
-                "int r",
-                "q[3]",
-                "x == r;",
-                "'r' refers to an element of a rand dynamic array");
-    through_ref("rand int x; rand Inner e[4]; function new; foreach (e[i]) e[i] = new; endfunction",
-                "int r",
-                "c.e[2].v",
-                "x == r;",
-                "'r' is a rand variable of another object that this call randomizes");
-    // An array read whole.
-    through_ref("rand int x; rand bit [3:0] a[2];",
-                "bit [3:0] r[2]",
-                "a",
-                "x == $countones(r);",
-                "'r' is a rand variable of the object randomized");
-}
-
-// The same names are the object's random variables where the object is the one randomized
-// (LRM 18.7.1), and state where the call does not randomize it.
 TEST_CASE("a name of the caller's that reaches a random variable of the object randomized is that variable") {
     CHECK(run_capture(R"(
         module m;
-            class Inner; rand int v; endclass
             class C;
                 rand int x, y, a[3];
-                rand Inner e = new;
                 function int linked();
                     return randomize() with (x) { x == y; y == 7; x == 7; };
                 endfunction
@@ -2346,19 +2236,14 @@ TEST_CASE("a name of the caller's that reaches a random variable of the object r
                 $display("%0d %0d %0d", ok, c.x, c.y);
                 ok = c.element(1);
                 $display("%0d %0d %0d", ok, c.x, c.a[1]);
-                // A variable that is not random in the call keeps its value, and so does a
-                // contained object that the call leaves out.
+                // A variable that is not random in the call keeps its value.
                 c.x.rand_mode(0);
                 c.x = 3;
                 ok = c.randomize() with { y == local::c.x + 1; };
                 $display("%0d %0d %0d", ok, c.x, c.y);
-                c.e.v = 5;
-                c.x.rand_mode(1);
-                ok = c.randomize(x) with { x == local::c.e.v; };
-                $display("%0d %0d %0d", ok, c.x, c.e.v);
             end
         endmodule
-    )") == "1 7 7\n1 9 9\n1 3 4\n1 5 5\n");
+    )") == "1 7 7\n1 9 9\n1 3 4\n");
 }
 
 // A call on an object whose class has no constraint block has no solve of its own: what an

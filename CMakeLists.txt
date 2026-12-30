@@ -992,6 +992,7 @@ add_library(clotho STATIC
   src/lower/Lower.cpp
   src/lower/Lowerer.cpp
   src/lower/Nets.cpp
+  src/lower/RandNames.cpp
   src/lower/Random.cpp
   src/lower/Scans.cpp
   src/lower/Sort.cpp

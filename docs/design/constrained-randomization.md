@@ -242,6 +242,11 @@ where they name the same object, property and element.
 
 - **Names.** A slang patch makes each name that the block finds in the object a member access
   on a variable that stands for the object, so it differs from the same name of the caller's.
+  Which names are random variables of the call is decided by the code alone, in
+  `lower/RandNames.cpp`: a name found in the object, or one that begins with the receiver of
+  the call, is what it would be in a constraint block of the class. Every other name is a state
+  variable, also where it happens to refer to a variable of the object when the call runs, as
+  another handle or a `ref` formal can. No address is compared when the design runs.
 - **Who runs the call.** The call site. It begins a session, has `$rand.gather` run every
   `pre_randomize`, and then, for each solve: describes the block's part, has the object's
   `$randomize` describe the class's parts, describes the block's `foreach` parts, and has
@@ -268,6 +273,16 @@ where they name the same object, property and element.
   of a type that a `rand` variable has compiles this step.
 - A call without a block has no session of its own unless it needs one, and compiles as if
   no block were in the design, save in the classes a block can reach.
+
+### The two orders of a call
+
+The steps of a call are emitted in two places. `emit_rand_call` emits them for a call with a
+block, a call that follows rand handles and `std::randomize` with handle arguments. The
+`$randomize` of a class without rand handles runs them in its own body for a call without a
+block, which spares the commonest call the calls between functions. Both must agree on the
+order of the hooks, the solve and the assignments, on a call that cannot satisfy its
+constraints storing nothing and running no `post_randomize`, and on ending the session on
+every way out.
 
 ## Random stability (18.14.2)
 

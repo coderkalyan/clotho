@@ -1321,17 +1321,9 @@ enum class RandOp : uint32_t {
     CrvBlock,  // (word, bits): the enable flags of 64 blocks of the part being described
     CrvSize,   // (key, current, loop) -> the size the array has in this solve
     CrvDep,    // (variable, key, CrvDepKind): what the variable has to do with the array's size
-    // A call with inline constraints (LRM 18.7). RandCtl, but Member a RandQuery.
+    // A call with inline constraints (LRM 18.7). RandCtl.
     UseRng,    // (session, generator's lvalue): the called object's, which the call draws from
     CrvForget, // (session): the object in turn has no solve, so no results
-    Member,    // (session, object) -> 0 not one the call randomizes, 1 the one called, 2 another
-    // Which variable of a call is at an address (rt_rand_alias_ask). RandQuery, but
-    // AliasOffer a RandCtl.
-    AliasAsk, // (session, lvalue) -> 1 if the objects have yet to offer their variables
-    // (session, lvalue, object, key, first, state): a variable of an object, or an innermost
-    // row of one, whose first element is number `first`
-    AliasOffer,
-    Alias, // (session, which) -> word `which` of the answer
 };
 
 // The `iteration` of a CrvPart that is not one of a foreach.

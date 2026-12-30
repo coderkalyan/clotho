@@ -2,6 +2,7 @@
 
 #include "lower/ForEachTarget.h"
 #include "lower/Lowerer.h"
+#include "lower/RandNames.h"
 
 #include <slang/syntax/SyntaxVisitor.h>
 #include <slang/text/CharInfo.h>
@@ -513,7 +514,6 @@ void ClassPropReadScan::handle(const VariableDeclStatement& d) {
 }
 
 static bool names_automatic_variable(const Expression& e);
-static const Expression* inline_call_receiver(const CallExpression& call);
 
 void ClassPropReadScan::take(const Expression& e) {
     if (const auto* p = instance_class_prop(e);
@@ -1069,11 +1069,6 @@ void WaitPropScan::handle(const slang::ast::TimedStatement& t) {
 // packages itself (lower_globals), so that a package's classes are initialized once
 // on the globals Lowerer rather than once per top that imports it.
 void RngReceiverScan::handle(const ClassType& cls) {
-    for (const auto& prop : cls.membersOfType<slang::ast::ClassPropertySymbol>()) {
-        if (prop.randMode != slang::ast::RandMode::None) {
-            out->rand_types.push_back(&prop.getType());
-        }
-    }
     in_class.push_back(&cls);
     visitDefault(cls);
     in_class.pop_back();
@@ -1084,31 +1079,35 @@ void RngReceiverScan::handle(const slang::ast::ConstraintBlockSymbol& block) {
     const slang::ast::Constraint& body = block.getConstraints();
     if (!body.bad()) {
         ankerl::unordered_dense::set<const slang::ast::Symbol*> named; // a class's own need no record
-        collect_constraint_props(body, named, out->sized);
+        collect_constraint_props(body, RandScope{}, named, out->sized);
     }
 }
 
 void collect_constraint_props(const slang::ast::Constraint&                            c,
+                              const RandScope&                                         scope,
                               ankerl::unordered_dense::set<const slang::ast::Symbol*>& named,
                               ankerl::unordered_dense::set<const slang::ast::Symbol*>& sized) {
-    const auto rand = [](const slang::ast::Symbol& symbol) {
-        const auto* prop = symbol.as_if<slang::ast::ClassPropertySymbol>();
-        return prop != nullptr && prop->randMode != slang::ast::RandMode::None;
+    // The rand property that `e` names, if it can be a variable of the block: of an inline
+    // block, only one of the object's own.
+    const auto rand = [&](const Expression& e) -> const slang::ast::Symbol* {
+        const std::optional<PropertyName> name = property_name(e, scope);
+        const bool                        can  = name && name->prop->randMode != slang::ast::RandMode::None &&
+                                                 (!scope.inlined || name->reach == NameReach::Own);
+        return can ? name->prop : nullptr;
     };
-    const auto take = [&](const slang::ast::Symbol& symbol) {
-        if (rand(symbol)) {
-            named.insert(&symbol);
+    const auto take = [&](const Expression& e) {
+        if (const slang::ast::Symbol* prop = rand(e)) {
+            named.insert(prop);
         }
     };
-    auto scan = slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& n) { take(n.symbol); },
+    auto scan = slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& n) { take(n); },
                                         [&](auto& v, const slang::ast::MemberAccessExpression& n) {
-                                            take(n.member);
+                                            take(n);
                                             v.visitDefault(n);
                                         },
                                         [&](auto& v, const slang::ast::CallExpression& n) {
                                             if (const auto read = Lowerer::element_count_of(n); read && read->method) {
-                                                const slang::ast::Symbol* array = read->array->getSymbolReference();
-                                                if (array != nullptr && rand(*array)) {
+                                                if (const slang::ast::Symbol* array = rand(*read->array)) {
                                                     sized.insert(array);
                                                 }
                                             }
@@ -1117,49 +1116,10 @@ void collect_constraint_props(const slang::ast::Constraint&                     
     c.visit(scan);
 }
 
-// A name of the caller's in an inline block can reach a rand variable of an object that the
-// call randomizes, which is then asked whether the variable is random in it (LRM 18.7.1):
-// marks the classes of those objects.
-static void mark_held_receivers(const slang::ast::CallExpression::RandomizeCallInfo& info,
-                                ankerl::unordered_dense::set<const ClassType*>&      receivers) {
-    const auto rand = [](const slang::ast::Symbol& symbol) {
-        const auto* prop = symbol.as_if<slang::ast::ClassPropertySymbol>();
-        return prop != nullptr && prop->randMode != slang::ast::RandMode::None &&
-               prop->lifetime != slang::ast::VariableLifetime::Static;
-    };
-    auto scan = slang::ast::makeVisitor(
-      [&](auto&, const slang::ast::NamedValueExpression& n) {
-          // A property of the caller's own.
-          if (rand(n.symbol)) {
-              receivers.insert(&n.symbol.getParentScope()->asSymbol().as<ClassType>());
-          }
-      },
-      [&](auto& v, const slang::ast::MemberAccessExpression& n) {
-          const auto* named = n.value().as_if<slang::ast::NamedValueExpression>();
-          const bool  own   = named != nullptr && &named->symbol == info.objectVar;
-          if (const ClassType* cls = n.value().type->getCanonicalType().as_if<ClassType>();
-              cls != nullptr && !own && rand(n.member)) {
-              receivers.insert(cls);
-          }
-          v.visitDefault(n);
-      });
-    info.inlineConstraints->visit(scan);
-}
-
-// The types of the `ref` formals that `block` reads.
-static void collect_ref_types(const slang::ast::Constraint& block, std::vector<const slang::ast::Type*>& types) {
-    auto scan = slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& n) {
-        if (const auto* formal = n.symbol.as_if<slang::ast::FormalArgumentSymbol>();
-            formal != nullptr && formal->direction == slang::ast::ArgumentDirection::Ref) {
-            types.push_back(&formal->getType());
-        }
-    });
-    block.visit(scan);
-}
-
 void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
     bool scope_randomize = false;
-    bool inlined         = false;
+    // Of a randomize call with an inline block.
+    const slang::ast::CallExpression::RandomizeCallInfo* inlined = nullptr;
     if (call.getSubroutineName() == "constraint_mode") {
         out->constraint_modes = true;
         visitDefault(call);
@@ -1182,14 +1142,9 @@ void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
         const auto* info =
           std::get_if<slang::ast::CallExpression::RandomizeCallInfo>(&std::get<1>(call.subroutine).extraInfo);
         if (!scope_randomize && info != nullptr && info->inlineConstraints != nullptr) {
-            inlined          = true;
+            inlined          = info;
             out->constraints = true;
             out->inline_objects.emplace(info->objectVar, inline_call_receiver(call));
-            if (!info->inlineConstraints->bad()) {
-                collect_constraint_props(*info->inlineConstraints, out->inline_named, out->sized);
-                mark_held_receivers(*info, out->inline_receivers);
-                collect_ref_types(*info->inlineConstraints, out->block_ref_types);
-            }
         }
     }
     if (!scope_randomize) {
@@ -1204,8 +1159,15 @@ void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
         }
         if (cls != nullptr) {
             out->marked.insert(cls);
-            if (inlined) {
+            if (inlined != nullptr) {
                 out->inline_receivers.insert(cls);
+                if (!inlined->inlineConstraints->bad()) {
+                    const RandScope scope{ .object   = inlined->objectVar,
+                                           .inlined  = true,
+                                           .cls      = cls,
+                                           .receiver = inline_call_receiver(call) };
+                    collect_constraint_props(*inlined->inlineConstraints, scope, out->inline_named, out->sized);
+                }
             }
         }
     }
@@ -1974,12 +1936,6 @@ void SensitivityCollector::note_call_writes(const CallExpression& c) {
             note(*c.arguments()[i]);
         }
     }
-}
-
-// The receiver of a randomize call with an inline block, null for `this` (LRM 18.7).
-static const Expression* inline_call_receiver(const CallExpression& call) {
-    const auto args = call.arguments();
-    return !args.empty() && args[0]->type->isClass() ? args[0] : nullptr;
 }
 
 static bool names_iterator(const Expression& e) {
