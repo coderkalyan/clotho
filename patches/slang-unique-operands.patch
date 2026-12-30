@@ -1,0 +1,70 @@
+--- a/source/ast/Constraints.cpp
++++ b/source/ast/Constraints.cpp
+@@ -462,6 +462,13 @@
+     const Type* commonType = nullptr;
+     SmallVector<const Expression*> items;
+     for (auto item : syntax.ranges->valueRanges) {
++        // A value range names no variable, and binding one here would assert.
++        if (item->kind == SyntaxKind::ValueRangeExpression) {
++            context.addDiag(diag::InvalidUniquenessExpr, item->sourceRange());
++            bad = true;
++            continue;
++        }
++
+         auto& expr = Expression::bind(*item, context);
+         items.push_back(&expr);
+ 
+@@ -469,27 +476,27 @@
+             bad = true;
+         }
+         else {
+-            auto sym = expr.getSymbolReference();
+-            if (!sym || !isAllowedForUniqueness(sym->getDeclaredType()->getType(), lv)) {
+-                if (!sym) {
+-                    context.addDiag(diag::InvalidUniquenessExpr, expr.sourceRange);
+-                }
+-                else {
+-                    context.addDiag(diag::BadUniquenessType, expr.sourceRange)
+-                        << sym->getDeclaredType()->getType();
+-                }
++            // A select of a packed value is a part of one variable (IEEE 1800-2023 18.5.4).
++            auto sym = expr.getSymbolReference(/* allowPacked */ false);
++            if (!sym || !VariableSymbol::isKind(sym->kind)) {
++                auto whole = expr.getSymbolReference();
++                context.addDiag(whole && VariableSymbol::isKind(whole->kind)
++                                    ? diag::PackedPartInUniqueness
++                                    : diag::InvalidUniquenessExpr,
++                                expr.sourceRange);
+                 bad = true;
+             }
++            else if (!isAllowedForUniqueness(*expr.type, lv)) {
++                context.addDiag(diag::BadUniquenessType, expr.sourceRange) << *expr.type;
++                bad = true;
++            }
+             else {
+-                const Type* symType = &sym->getDeclaredType()->getType();
++                const Type* symType = expr.type;
+                 while (symType->isUnpackedArray())
+                     symType = symType->getArrayElementType();
+ 
+-                RandMode mode = context.getRandMode(*sym);
+-                if (mode == RandMode::RandC)
++                if (context.getRandMode(*sym) == RandMode::RandC)
+                     context.addDiag(diag::RandCInUnique, expr.sourceRange);
+-                else if (mode == RandMode::None)
+-                    context.addDiag(diag::InvalidUniquenessExpr, expr.sourceRange);
+                 else if (!commonType)
+                     commonType = symType;
+                 else if (!commonType->isEquivalent(*symType)) {
+--- a/scripts/diagnostics.txt
++++ b/scripts/diagnostics.txt
+@@ -853,7 +853,8 @@
+ error RandCInSoft "'randc' variables cannot be used in 'soft' constraints"
+ error RandNeededInDist "'dist' expression must reference at least one 'rand' variable"
+ error BadUniquenessType "{} is not a valid type for a uniqueness constraint"
+-error InvalidUniquenessExpr "uniqueness constraints can only contain references to random variables"
++error InvalidUniquenessExpr "uniqueness constraints can only contain variables and slices of unpacked arrays"
++error PackedPartInUniqueness "a part of a packed value is not a variable that a uniqueness constraint can list; write the comparisons with '!=', or use an unpacked array"
+ error InequivalentUniquenessTypes "type of '{}' is {} which is not equivalent to the type of other variables in the constraint (previously saw {})"
+ error TaskInConstraint "cannot invoke tasks in constraints"
+ error OutRefFuncConstraint "cannot call a function with ref or output arguments in constraints"

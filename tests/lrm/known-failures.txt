@@ -1054,8 +1054,6 @@ refused "constraint_blocks/foreach_state_guard" TODO: Random variables in constr
 refused "constraint_blocks/foreach_state_of_handles" TODO: Random variables in constraints
 refused "constraint_blocks/inside_array" TODO: Constraint blocks
 refused "constraint_blocks/inside_array_two_state" TODO: Constraint blocks
-refused "constraint_blocks/inside_absolute_tolerance" TODO: Constraint blocks
-refused "constraint_blocks/inside_relative_tolerance" TODO: Constraint blocks
 refused "constraint_blocks/inside_random_set" TODO: Random variables in constraints
 refused "constraint_blocks/inside_array_four_state" TODO: Constraint blocks
 refused "constraint_blocks/real_guard" TODO: Constraint blocks
@@ -1849,102 +1847,31 @@ bug "array_locator_methods/unknown_compared" #1332 an unknown first element is r
 bug "query_functions/bits_unpacked_union" #1335 legal code is refused
 bug "randcase_and_randsequence/rs_repeat_negative" #1351 no run-time error
 bug "randcase_and_randsequence/rs_repeat_unknown" #1351 no run-time error
-bug "constraint_forms/illegal_unique_range" TODO: Constraint blocks slang asserts on a value range
-refused "constraint_forms/legal_tolerance_array" TODO: Constraint blocks
-refused "constraint_forms/legal_tolerance_dollar" TODO: Constraint blocks
-refused "constraint_forms/legal_unique_array_types" TODO: Constraint blocks
-refused "constraint_forms/legal_unique_bit_select" TODO: Constraint blocks
-refused "constraint_forms/legal_unique_enum" TODO: Constraint blocks
-refused "constraint_forms/legal_unique_packed_element" TODO: Constraint blocks
-bug "constraint_forms/legal_unique_packed_member" TODO: Constraint blocks legal code rejected
-bug "constraint_forms/legal_unique_parameter" TODO: Constraint blocks legal code rejected
-refused "constraint_forms/legal_unique_part_select" TODO: Constraint blocks
-refused "constraint_forms/legal_unique_randc_array" TODO: Constraint blocks
-refused "constraint_forms/legal_unique_randc_outside" TODO: Constraint blocks
-refused "constraint_forms/legal_unique_range" TODO: Constraint blocks
-refused "constraint_forms/legal_unique_states" TODO: Constraint blocks
-bug "constraint_forms/legal_unique_string" TODO: Constraint blocks legal code rejected
-bug "constraint_forms/legal_unique_struct" TODO: Constraint blocks legal code rejected
-refused "constraint_forms/power_64_bits" TODO: Constraint blocks
-refused "constraint_forms/power_activity" TODO: Constraint blocks
-refused "constraint_forms/power_activity_argument" TODO: Constraint blocks, and TODO: randomize(x) naming a non-rand property
-refused "constraint_forms/power_block_off" TODO: Constraint blocks
-refused "constraint_forms/power_context_sign" TODO: Constraint blocks
-refused "constraint_forms/power_context_width" TODO: Constraint blocks
-refused "constraint_forms/power_exponent_expression" TODO: Constraint blocks
-refused "constraint_forms/power_exponent_value" TODO: Constraint blocks
-refused "constraint_forms/power_exponent_width" TODO: Constraint blocks
-refused "constraint_forms/power_foreach" TODO: Constraint blocks
-refused "constraint_forms/power_in_sum" TODO: Constraint blocks
-refused "constraint_forms/power_large_exponent" TODO: Constraint blocks
-refused "constraint_forms/power_random_guard" TODO: Constraint blocks
-refused "constraint_forms/power_signed_exponent" TODO: Constraint blocks
-refused "constraint_forms/power_state_x_result" TODO: Constraint blocks
-refused "constraint_forms/power_table" TODO: Constraint blocks
-refused "constraint_forms/power_uniform" TODO: Constraint blocks
-refused "constraint_forms/power_unsigned_exponent" TODO: Constraint blocks
-refused "constraint_forms/power_x_guarded" TODO: Constraint blocks
-refused "constraint_forms/power_x_negated" TODO: Constraint blocks
-refused "constraint_forms/power_x_operand" TODO: Constraint blocks
-refused "constraint_forms/tolerance_64_bits" TODO: Constraint blocks
-refused "constraint_forms/tolerance_activity" TODO: Constraint blocks
-refused "constraint_forms/tolerance_activity_argument" TODO: Constraint blocks, and TODO: randomize(x) naming a non-rand property
-refused "constraint_forms/tolerance_block_off" TODO: Constraint blocks
-refused "constraint_forms/tolerance_cast" TODO: Constraint blocks
-refused "constraint_forms/tolerance_foreach" TODO: Constraint blocks
-refused "constraint_forms/tolerance_narrow_value" TODO: Constraint blocks
-refused "constraint_forms/tolerance_negative" TODO: Constraint blocks
-refused "constraint_forms/tolerance_random_absolute" TODO: Constraint blocks
-refused "constraint_forms/tolerance_random_guard" TODO: Constraint blocks
-refused "constraint_forms/tolerance_random_relative" TODO: Constraint blocks
-refused "constraint_forms/tolerance_relative_exact" TODO: Constraint blocks
-refused "constraint_forms/tolerance_relative_width" TODO: Constraint blocks
-refused "constraint_forms/tolerance_result" TODO: Constraint blocks
-refused "constraint_forms/tolerance_uniform_operand" TODO: Constraint blocks
-refused "constraint_forms/tolerance_uniform_overlap" TODO: Constraint blocks
-refused "constraint_forms/tolerance_wrap" TODO: Constraint blocks
-refused "constraint_forms/tolerance_x_amount" TODO: Constraint blocks
-refused "constraint_forms/tolerance_x_guarded" TODO: Constraint blocks
-refused "constraint_forms/tolerance_x_negated" TODO: Constraint blocks
-refused "constraint_forms/tolerance_x_operand" TODO: Constraint blocks
-refused "constraint_forms/unique_64_bits" TODO: Constraint blocks
-bug "constraint_forms/unique_activity" TODO: Constraint blocks legal code rejected
-bug "constraint_forms/unique_activity_argument" TODO: Constraint blocks, and TODO: randomize(x) naming a non-rand property legal code rejected
-bug "constraint_forms/unique_all_state" TODO: Constraint blocks legal code rejected
-refused "constraint_forms/unique_block_off" TODO: Constraint blocks
-refused "constraint_forms/unique_conditional" TODO: Constraint blocks
-refused "constraint_forms/unique_element_index" TODO: Constraint blocks
-refused "constraint_forms/unique_equivalent_types" TODO: Constraint blocks
-refused "constraint_forms/unique_foreach_neighbors" TODO: Constraint blocks
-refused "constraint_forms/unique_foreach_rows" TODO: Constraint blocks
-refused "constraint_forms/unique_group" TODO: Constraint blocks
-refused "constraint_forms/unique_guard_uniform" TODO: Constraint blocks
-refused "constraint_forms/unique_inactive" TODO: Constraint blocks
-refused "constraint_forms/unique_inactive_element" TODO: Constraint blocks, and TODO: `rand_mode()` on a subelement
-refused "constraint_forms/unique_index_guarded" TODO: Constraint blocks
-refused "constraint_forms/unique_index_outside" TODO: Constraint blocks
-bug "constraint_forms/unique_index_two_state" TODO: Constraint blocks legal code rejected
-refused "constraint_forms/unique_index_x" TODO: Constraint blocks
-refused "constraint_forms/unique_infeasible" TODO: Constraint blocks
-refused "constraint_forms/unique_leaves" TODO: Constraint blocks
-refused "constraint_forms/unique_overlapping_slices" TODO: Constraint blocks
-refused "constraint_forms/unique_random_size" TODO: Constraint blocks
-refused "constraint_forms/unique_repeated" TODO: Constraint blocks
-refused "constraint_forms/unique_repeated_element" TODO: Constraint blocks
-refused "constraint_forms/unique_repeated_foreach" TODO: Constraint blocks
-refused "constraint_forms/unique_repeated_index" TODO: Constraint blocks
-bug "constraint_forms/unique_repeated_state" TODO: Constraint blocks legal code rejected
-refused "constraint_forms/unique_shared_member" TODO: Constraint blocks
-refused "constraint_forms/unique_single" TODO: Constraint blocks
-refused "constraint_forms/unique_slice_down" TODO: Constraint blocks
-refused "constraint_forms/unique_slice_outside" TODO: Constraint blocks
-refused "constraint_forms/unique_slice_position" TODO: Constraint blocks
-refused "constraint_forms/unique_sorted" TODO: Constraint blocks
-refused "constraint_forms/unique_state_guard" TODO: Constraint blocks
-bug "constraint_forms/unique_state_members" TODO: Constraint blocks legal code rejected
-bug "constraint_forms/unique_state_slice_outside" TODO: Constraint blocks legal code rejected
-bug "constraint_forms/unique_state_slice_position" TODO: Constraint blocks legal code rejected
-refused "constraint_forms/unique_uniform" TODO: Constraint blocks
-bug "constraint_forms/unique_x_guarded" TODO: Constraint blocks legal code rejected
-bug "constraint_forms/unique_x_member" TODO: Constraint blocks legal code rejected
-bug "constraint_forms/unique_x_outside_slice" TODO: Constraint blocks legal code rejected
+refused "constraint_forms/power_activity_argument" TODO: randomize(x) naming a non-rand property
+refused "constraint_forms/tolerance_activity_argument" TODO: randomize(x) naming a non-rand property
+refused "constraint_forms/unique_activity_argument" TODO: randomize(x) naming a non-rand property
+refused "constraint_forms/unique_inactive_element" TODO: `rand_mode()` on a subelement
+refused "constraint_forms/tolerance_real_amount_random_center" #1366 a real tolerance with a random operand
+refused "constraint_forms/legal_unique_array_types" #1377 unique over an array or a slice
+refused "constraint_forms/legal_unique_part_select" #1377 unique over an array or a slice
+refused "constraint_forms/legal_unique_randc_array" #1377 unique over an array or a slice
+refused "constraint_forms/legal_unique_range" #1377 unique over an array or a slice
+refused "constraint_forms/unique_all_state" #1377 unique over an array or a slice
+refused "constraint_forms/unique_foreach_rows" #1377 unique over an array or a slice
+refused "constraint_forms/unique_foreach_state_rows" #1377 unique over an array or a slice
+refused "constraint_forms/unique_group" #1377 unique over an array or a slice
+refused "constraint_forms/unique_infeasible" #1377 unique over an array or a slice
+refused "constraint_forms/unique_leaves" #1377 unique over an array or a slice
+refused "constraint_forms/unique_outside_the_array" #1377 unique over an array or a slice
+refused "constraint_forms/unique_overlapping_slices" #1377 unique over an array or a slice
+refused "constraint_forms/unique_repeated_element" #1377 unique over an array or a slice
+refused "constraint_forms/unique_repeated_state" #1377 unique over an array or a slice
+refused "constraint_forms/unique_single" #1377 unique over an array or a slice
+refused "constraint_forms/unique_slice_down" #1377 unique over an array or a slice
+refused "constraint_forms/unique_slice_outside" #1377 unique over an array or a slice
+refused "constraint_forms/unique_slice_position" #1377 unique over an array or a slice
+refused "constraint_forms/unique_sorted" #1377 unique over an array or a slice
+refused "constraint_forms/unique_state_members" #1377 unique over an array or a slice
+refused "constraint_forms/unique_state_slice_outside" #1377 unique over an array or a slice
+refused "constraint_forms/unique_state_slice_position" #1377 unique over an array or a slice
+refused "constraint_forms/unique_x_outside_slice" #1377 unique over an array or a slice

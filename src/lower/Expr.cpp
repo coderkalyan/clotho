@@ -1181,6 +1181,11 @@ ir::Index Lowerer::type_extreme(ir::Ref ty, bool is_signed, bool high, hir::Buil
     return b.constant(svint_to_ref(v, ty), l);
 }
 
+// Both operands, and so their product, have at most the 53 bits of the significand of a real.
+bool Lowerer::divides_in_integers(const slang::ast::Type& a, const slang::ast::Type& b) {
+    return std::max(a.getBitWidth(), b.getBitWidth()) <= 53;
+}
+
 // The low and high operands of one `inside` range over an integral selector, at
 // the common type `ty` (see InsideBounds).
 //
@@ -1188,9 +1193,7 @@ ir::Index Lowerer::type_extreme(ir::Ref ty, bool is_signed, bool high, hir::Buil
 // [A - type(A)'(A*B/100.0) : A + type(A)'(A*B/100.0)] (LRM 11.4.13); "the bounds
 // are always considered as [low_bound:high_bound], swapping the two resulting
 // values as necessary", and "for real to integral conversions of the tolerance,
-// truncation occurs instead of rounding". A and the sum run at `ty`, the type
-// slang propagates into A, and the difference may wrap there like any other
-// operation at that width. B is self-determined, so its own type decides how it
+// truncation occurs instead of rounding". B is self-determined, so its own type decides how it
 // becomes the tolerance. A*B is the product of its operand types (an integer one
 // when both are integral, at the wider of the two) and only then a real, which
 // is the order the expression is written in.
@@ -1224,7 +1227,7 @@ ir::Index Lowerer::inside_integral_tol(const ValueRangeExpression& vr, ir::Index
         // A product of up to 53 bits is exact as a real, and its quotient by 100.0 is a whole
         // number or at least 1/100 from one, further than a real below 2^47 is rounded. So its
         // truncation is the integer division, which also a constraint over a random A can do.
-        if (w <= 53) {
+        if (divides_in_integers(at, *bx.type)) {
             // At least 8 bits, so that 100 is a number of the type.
             const uint32_t  dw  = std::max(w, 8U);
             const ir::Ref   two = make_int_type(dw, false);
