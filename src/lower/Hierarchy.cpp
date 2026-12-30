@@ -1345,7 +1345,7 @@ void Lowerer::lower_members(const Scope&       scope,
             default:
                 // Anything else (gate primitives, specify blocks, checkers,
                 // nettype aliases, ...) may carry behavior; refusing loudly
-                // beats silently dropping it (see PRINCIPLES.md).
+                // beats silently dropping it.
                 unsupported(E(181), "unsupported module member kind=" + std::string(toString(m.kind)));
         }
     }

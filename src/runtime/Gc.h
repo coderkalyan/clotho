@@ -514,8 +514,8 @@ void rt_gc_safepoint(void);
 // Stop-the-world mark and sweep. Marks from the precise global tables, the
 // conservative frame registry and the conservative runtime ranges; then sweeps,
 // which runs the finalizer of each unreachable object and frees its granules.
-// The mark phase is an explicit bounded worklist -- never recursion (TigerStyle)
-// -- because a testbench object graph is arbitrarily deep.
+// The mark phase is an explicit bounded worklist, never recursion,
+// because a testbench object graph is arbitrarily deep.
 void rt_gc_collect(uint32_t reason);
 
 // Bracket the span in which generated code runs under the scheduler: rt_sim_run

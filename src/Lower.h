@@ -6,8 +6,7 @@
 // top-level modules flatten into the one Module, each prefixed by its name.
 //
 // Unsupported constructs are reported through `diagnostics` rather than
-// crashing; see PRINCIPLES.md on never silently accepting a construct Clotho does
-// not implement.
+// crashing, and never silently accepted.
 
 #include <cstdint>
 #include <functional>
