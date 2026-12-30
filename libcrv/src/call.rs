@@ -88,7 +88,7 @@ impl Call {
             return Ok(None);
         };
         let key = |constraint| {
-            let at = solver.part_of(constraint, &plain);
+            let at = solver.part_of(constraint);
             (parts[at.part].key, at.constraint.index())
         };
         for constraint in choices.dropped {

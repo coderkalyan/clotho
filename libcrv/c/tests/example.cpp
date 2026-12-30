@@ -64,7 +64,7 @@ struct One {
   template <class Random>
   crv::SolveResult solve(std::span<const crv::Value> values,
                          std::span<const std::uint8_t> enabled, Random &&random) {
-    const crv::Part part = crv::part(model, values, enabled);
+    const crv::Part part = crv::part(model, values, enabled, {}, {});
     return solver.solve({&part, 1}, random);
   }
   const char *error() const { return solver.error(); }
@@ -325,8 +325,8 @@ void parts() {
   // The second variable of the site is the first of the object.
   const std::array<crv::Link, 1> links{crv::Link{1, 0, 0}};
   const std::array<crv::Part, 2> call{
-      crv::part(*first, object_values, enabled),
-      crv::part(*second, site_values, enabled, links)};
+      crv::part(*first, object_values, enabled, {}, {}),
+      crv::part(*second, site_values, enabled, links, {})};
   Random random;
   for (int i = 0; i < 100; ++i) {
     const crv::SolveResult result = solver.solve(call, random);
@@ -340,7 +340,7 @@ void parts() {
   CHECK(invalid.part == 1 && invalid.constraint.index == 1);
 
   // A number that the solver did not give.
-  const crv::Part unknown = crv::part(crv::ModelId{2}, object_values, enabled);
+  const crv::Part unknown = crv::part(crv::ModelId{2}, object_values, enabled, {}, {});
   CHECK(solver.solve({&unknown, 1}, random).status == Status::InternalError);
   CHECK(std::strcmp(solver.error(), "no model has the number 2") == 0);
   CHECK(!solver.add(object));
@@ -492,15 +492,56 @@ static void sizes() {
         const std::array<std::uint8_t, 2>  first{ 1, 0 };
         const std::array<std::uint8_t, 2>  all{ 1, 1 };
         const std::array<std::uint32_t, 1> sized{ 1 };
-        const std::array<crv::Part, 1>     round{ crv::call_part(solver.model, values, first, 0, sized) };
+        const std::array<crv::Part, 1>     round{ crv::call_part(solver.model, values, first, 0, sized, {}, {}) };
         const crv::SolveResult             chose = call.solve(solver.solver, round, random);
         CHECK(chose.status == Status::Solved);
         const std::uint64_t taken = chose.values[0];
         values[1]                 = crv::known(chose.values[1]);
-        const std::array<crv::Part, 1> last{ crv::call_part(solver.model, values, all, 0) };
+        const std::array<crv::Part, 1> last{ crv::call_part(solver.model, values, all, 0, {}, {}, {}) };
         const crv::SolveResult         done = call.solve(solver.solver, last, random);
         CHECK(done.status == Status::Solved && done.values[0] == taken);
     }
+}
+
+// `soft x == 1; soft x == 2;` keeps the stronger one; a soft constraint that reads a
+// missing value is discarded.
+static void soft_constraints() {
+    Builder                            m;
+    const Expr                         x       = m.variable(4).expr;
+    const Expr                         element = m.variable(4).expr;
+    const crv::BlockId                 block   = m.block();
+    const std::array<std::uint32_t, 1> low{ 0 };
+    const std::array<std::uint32_t, 1> high{ 1 };
+    const std::array<std::uint32_t, 1> highest{ 2 };
+    m.soft(block, {}, m.equal(x, m.constant(4, 1)), high);
+    m.soft(block, {}, m.equal(x, m.constant(4, 2)), low);
+    m.soft(block, {}, m.equal(x, element), highest);
+    CHECK(m.error() == nullptr);
+    One                              solver = solver_for(m);
+    Random                           random;
+    const std::array<crv::Value, 2>  values{ crv::random_value, crv::missing_value };
+    const std::array<std::uint8_t, 1> enabled{ 1 };
+    const crv::SolveResult           result = solver.solve(values, enabled, random);
+    CHECK(result.status == Status::Solved && result.values[0] == 1);
+    CHECK(result.soft.size() == 3 && result.soft[0].constraint == 2);
+    CHECK(result.soft[0].outcome == CRV_SOFT_OUTCOME_MISSING);
+    CHECK(result.soft[1].outcome == CRV_SOFT_OUTCOME_KEPT);
+    CHECK(result.soft[2].outcome == CRV_SOFT_OUTCOME_CONFLICT);
+
+    // `disable soft x` above all of them discards what reads `x`.
+    Builder                  d;
+    const crv::Variable      v = d.variable(4);
+    const Expr               y = v.expr;
+    const crv::BlockId       b = d.block();
+    const std::array<crv::Variable, 1> operands{ v };
+    d.soft(b, {}, d.equal(y, d.constant(4, 1)), low);
+    d.disable_soft(b, {}, operands, high);
+    CHECK(d.error() == nullptr);
+    One                              disabled = solver_for(d);
+    const std::array<crv::Value, 1>  only{ crv::random_value };
+    const crv::SolveResult           free = disabled.solve(only, enabled, random);
+    CHECK(free.status == Status::Solved);
+    CHECK(free.soft.size() == 1 && free.soft[0].outcome == CRV_SOFT_OUTCOME_DISABLED);
 }
 
 int main() {
@@ -514,4 +555,5 @@ int main() {
   errors();
   distributions();
   sizes();
+  soft_constraints();
 }

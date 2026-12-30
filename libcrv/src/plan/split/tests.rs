@@ -4,8 +4,7 @@
 //! come out with the probability `1 / W` and nothing else may come out (18.5.9).
 
 use crate::plan::number;
-use crate::reference::settle;
-use crate::settle::Open;
+use crate::reference::{Open, settle};
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::sync::Mutex;

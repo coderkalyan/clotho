@@ -74,20 +74,27 @@ pub(crate) struct Shared {
 pub(crate) struct Budgets {
     pub(crate) exact: Budget,
     guided: Budget,
-    /// Of the capped searches, those of a step with items that may leave it without a
+    /// Of the capped searches of a component, those of its steps that may have no
     /// solution.
-    search: Budget,
+    pub(crate) search: Budget,
 }
 
 impl Shared {
     pub(crate) fn new(model: &Model) -> Shared {
         Shared {
-            budgets: Budgets {
-                exact: Budget::new(DRAW_LIMIT),
-                guided: Budget::new(GUIDED_LIMIT),
-                search: Budget::new(SEARCH_LIMIT),
-            },
+            budgets: Budgets::new(),
             scratch: Scratch::new(model),
+        }
+    }
+}
+
+impl Budgets {
+    /// The whole limits.
+    pub(crate) fn new() -> Budgets {
+        Budgets {
+            exact: Budget::new(DRAW_LIMIT),
+            guided: Budget::new(GUIDED_LIMIT),
+            search: Budget::new(SEARCH_LIMIT),
         }
     }
 }

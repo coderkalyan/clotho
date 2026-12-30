@@ -61,18 +61,21 @@ pub(crate) trait Choose {
 }
 
 /// Decisions made with the bits of a [`RandomSource`], exactly uniform.
-pub(crate) struct Uniform<'a, R: RandomSource> {
+///
+/// A call draws with `Uniform<dyn RandomSource>`, whatever its caller's source is and
+/// also with a generator of the library's own, so that drawing is compiled once.
+pub(crate) struct Uniform<'a, R: RandomSource + ?Sized> {
     source: &'a mut R,
 }
 
-impl<'a, R: RandomSource> Uniform<'a, R> {
+impl<'a, R: RandomSource + ?Sized> Uniform<'a, R> {
     /// Decisions from the bits of `source`.
     pub(crate) fn new(source: &'a mut R) -> Self {
         Uniform { source }
     }
 }
 
-impl<R: RandomSource> Choose for Uniform<'_, R> {
+impl<R: RandomSource + ?Sized> Choose for Uniform<'_, R> {
     fn below(&mut self, count: u128) -> u64 {
         debug_assert!((1..=1 << 64).contains(&count), "no such choice: {count}");
         if count == 1 {

@@ -2,7 +2,13 @@
 
 //! The models of the parts of a call as one model.
 
-use crate::model::{BlockId, DistItem, Expr, Model, ModelBuilder, Node};
+use std::collections::{BTreeSet, HashMap};
+
+use smallvec::SmallVec;
+
+use crate::model::{
+    BlockId, ConstraintId, DistItem, Distribution, Expr, Model, ModelBuilder, Node, SoftKind,
+};
 use crate::request::{Link, Part};
 
 /// What joining the parts of a call gives. It depends only on the models and the links
@@ -25,7 +31,7 @@ pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
     for part in parts {
         let model = &models[part.model.0];
         check(models, &parts[..starts.len()], model, part.links);
-        let appended = builder.append(model, |variable, own| {
+        let appended = builder.append(model, part.priority, |variable, own| {
             let at = part
                 .links
                 .binary_search_by_key(&variable, |link| link.variable);
@@ -41,6 +47,12 @@ pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
     // Once, after all parts: a variable that several declare is declared by each. The sort is
     // stable, so the order of one variable's declarations is that of the parts.
     builder.model.declared.sort_by_key(|&(number, _)| number);
+    let enabled: Vec<bool> = parts
+        .iter()
+        .flat_map(|part| part.enabled)
+        .copied()
+        .collect();
+    builder.apply_disables(&enabled);
     Joined {
         model: builder.finish(),
         variables,
@@ -89,12 +101,14 @@ fn check(models: &[Model], earlier: &[Part], model: &Model, links: &[Link]) {
 impl ModelBuilder {
     /// Adds the blocks, constraints and declared values of `model` after those here, the
     /// declared values out of order.
+    /// The priorities of its soft constraints and `disable soft`s follow `priority`.
     /// Variable `n` of it becomes variable `same(n, earlier)` here, which has to have
     /// its width, or else a new one; `earlier` is what the variables before `n` became.
     /// Returns the variable that each became.
     fn append(
         &mut self,
         model: &Model,
+        priority: &[u32],
         mut same: impl FnMut(usize, &[usize]) -> Option<usize>,
     ) -> Vec<usize> {
         let first_block = self.model.blocks();
@@ -123,17 +137,87 @@ impl ModelBuilder {
         let there = |expr: Expr| exprs[expr.index()];
         for (id, expr) in model.constraints() {
             let block = BlockId(first_block + model.block(id).index());
-            match model.dist(id) {
-                Some(dist) => {
-                    let items: Vec<DistItem> =
-                        dist.items.iter().map(|item| item.map(there)).collect();
-                    let guard = dist.guard.map(there);
-                    self.dist(block, guard.as_slice(), there(dist.expr), &items)
+            let items = |dist: &Distribution| -> Vec<DistItem> {
+                dist.items.iter().map(|item| item.map(there)).collect()
+            };
+            let Some(soft) = model.soft(id) else {
+                match model.dist(id) {
+                    Some(dist) => {
+                        let guard = dist.guard.map(there);
+                        self.dist(block, guard.as_slice(), there(dist.expr), &items(dist))
+                    }
+                    None => self.constraint(block, there(expr)),
+                };
+                continue;
+            };
+            let priority = [priority, &soft.priority].concat();
+            match &soft.kind {
+                SoftKind::Prefer {
+                    guard, condition, ..
+                } => {
+                    let guard = guard.map(there);
+                    let guards = guard.as_slice();
+                    match model.dist(id) {
+                        Some(dist) => {
+                            self.soft_dist(block, guards, there(dist.expr), &items(dist), &priority)
+                        }
+                        None => self.soft(block, guards, there(*condition), &priority),
+                    }
                 }
-                None => self.constraint(block, there(expr)),
+                SoftKind::Disable { guard, operands } => {
+                    let operands: Vec<Expr> = operands.iter().map(|&each| there(each)).collect();
+                    self.disable(block, guard.map(there), &operands, &priority)
+                }
             };
         }
         variables
+    }
+}
+
+impl ModelBuilder {
+    /// Applies each `disable soft` of an enabled block to the soft constraints that
+    /// it covers (18.5.13.2, docs/lrm/998.md): their guard also says that its
+    /// condition is false, so that all that follows about guards holds for it too.
+    fn apply_disables(&mut self, enabled: &[bool]) {
+        let model = &self.model;
+        let enabled = |id: ConstraintId| enabled[model.block(id).index()];
+        let in_force = || {
+            let ids = model.constraints().map(|(id, _)| id);
+            ids.filter(|&id| enabled(id))
+                .filter_map(|id| Some((id, model.soft(id)?)))
+        };
+        let mut disables: Vec<(&[u32], Option<Expr>)> = Vec::new();
+        // For each variable, the positions in `disables` of those that name it.
+        let mut naming: HashMap<Expr, SmallVec<[usize; 2]>> = HashMap::new();
+        for (_, soft) in in_force() {
+            if let SoftKind::Disable { guard, operands } = &soft.kind {
+                for &operand in operands {
+                    naming.entry(operand).or_default().push(disables.len());
+                }
+                disables.push((&soft.priority, *guard));
+            }
+        }
+        if disables.is_empty() {
+            return;
+        }
+        let covered: Vec<(ConstraintId, Vec<Option<Expr>>)> = in_force()
+            .filter_map(|(id, soft)| {
+                let SoftKind::Prefer { condition, .. } = soft.kind else {
+                    return None;
+                };
+                let mut covering: BTreeSet<usize> = BTreeSet::new();
+                model.variables_read(condition, |variable| {
+                    let named = naming.get(&variable).into_iter().flatten();
+                    covering.extend(named.filter(|&&at| *disables[at].0 > *soft.priority));
+                });
+                let covering: Vec<Option<Expr>> =
+                    covering.iter().map(|&at| disables[at].1).collect();
+                (!covering.is_empty()).then_some((id, covering))
+            })
+            .collect();
+        for (id, disables) in covered {
+            self.cover(id, disables);
+        }
     }
 }
 

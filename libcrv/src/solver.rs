@@ -10,10 +10,11 @@ use crate::budget::{Budget, DRAW_LIMIT};
 use crate::join::{Joined, join};
 use crate::model::{BinaryOperator, ConstraintId, Expr, Model, Node};
 use crate::prepare::{Component, Layout, Prepared, Scratch, prepare};
-use crate::random::{RandomSource, Uniform};
+use crate::random::{Choose, RandomSource, Uniform};
 use crate::request::{ModelId, Part, Request, Value};
 use crate::settle::{Unsettled, evaluate_states};
-use crate::steps::{Choices, Drawing};
+use crate::soft::{self, SoftOutcome, sort_by_strength};
+use crate::steps::{Choices, Drawing, Stop, Trials};
 
 /// A constraint of one part of a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +45,18 @@ pub struct Solution<'a> {
     /// - No items with a solution were found within the limits, so that the weights
     ///   of the distributions named are not followed.
     pub approximate: Option<&'a [PartConstraint]>,
+    /// What became of each soft constraint in force whose guard is not false, the
+    /// strongest first.
+    pub soft: &'a [SoftResult],
+}
+
+/// What became of a soft constraint in a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SoftResult {
+    /// The constraint.
+    pub constraint: PartConstraint,
+    /// Whether it holds, and if not, why.
+    pub outcome: SoftOutcome,
 }
 
 /// Why [`Solver::solve`] has no answer.
@@ -112,6 +125,8 @@ fn absorbed(model: &Model, expr: Expr, values: &[Value]) -> Option<Value> {
 /// Draws values that satisfy the constraints of models.
 #[derive(Clone, Debug, Default)]
 pub struct Solver {
+    /// The number of the first constraint of each part of the last call.
+    starts: Vec<usize>,
     /// Each at its [`ModelId::index`].
     models: Vec<Model>,
     scratch: Scratch,
@@ -119,6 +134,7 @@ pub struct Solver {
     /// following.
     solution: Vec<u64>,
     approximate: Vec<PartConstraint>,
+    soft: Vec<SoftResult>,
     /// The values and flags of a joined model, and its solution.
     values: Vec<Value>,
     enabled: Vec<bool>,
@@ -268,9 +284,17 @@ impl Solver {
         for (number, part) in parts.iter().enumerate() {
             check_part(number, &self.models[part.model.0], part);
         }
-        // One part without links is its model as it is.
+        self.starts.clear();
+        let mut start = 0;
+        for part in parts {
+            self.starts.push(start);
+            start += self.models[part.model.0].constraint_count();
+        }
+        // One part without links is its model as it is, unless a `disable soft` has
+        // to be applied to it.
         if let [part] = parts
             && part.links.is_empty()
+            && !self.models[part.model.0].disables()
         {
             let model = &self.models[part.model.0];
             let request = Request {
@@ -285,7 +309,8 @@ impl Solver {
                 &mut self.scratch,
                 &mut self.solution,
             );
-            return self.outcome(found, parts);
+            sort_by_strength(model, &mut choices.outcomes, |&(id, _)| id);
+            return self.outcome(found, &choices.outcomes);
         }
         let joined = join(&self.models, parts);
         merge(&joined, parts, &mut self.values, &mut self.enabled);
@@ -311,7 +336,8 @@ impl Solver {
             let joint = joined.variables.iter().map(|&number| self.joint[number]);
             self.solution.extend(joint);
         }
-        self.outcome(found, parts)
+        sort_by_strength(&joined.model, &mut choices.outcomes, |&(id, _)| id);
+        self.outcome(found, &choices.outcomes)
     }
 
     /// The values that [`run`](Self::run) left.
@@ -319,12 +345,13 @@ impl Solver {
         Solution {
             values: &self.solution,
             approximate: approximate.then_some(self.approximate.as_slice()),
+            soft: &self.soft,
         }
     }
 
-    /// [`in_parts`] with the models of this solver.
-    pub(crate) fn part_of(&self, constraint: ConstraintId, parts: &[Part]) -> PartConstraint {
-        in_parts(constraint, &self.models, parts)
+    /// [`in_parts`] for the parts of the last [`run`](Self::run).
+    pub(crate) fn part_of(&self, constraint: ConstraintId) -> PartConstraint {
+        in_parts(constraint, &self.starts)
     }
 
     /// What [`run`](Self::run) returns for what [`solve_model`] has `found` in the
@@ -332,9 +359,15 @@ impl Solver {
     fn outcome(
         &mut self,
         found: Result<Option<Approximate>, ConstraintId>,
-        parts: &[Part],
+        outcomes: &[(ConstraintId, SoftOutcome)],
     ) -> Result<Option<bool>, SolveError> {
-        let models = &self.models;
+        let starts = &self.starts;
+        self.soft.clear();
+        self.soft
+            .extend(outcomes.iter().map(|&(constraint, outcome)| SoftResult {
+                constraint: in_parts(constraint, starts),
+                outcome,
+            }));
         match found {
             Ok(None) => Ok(None),
             Ok(Some(constraints)) => {
@@ -345,12 +378,12 @@ impl Solver {
                 self.approximate.clear();
                 self.approximate.extend(
                     each.filter(|constraint| named.insert(constraint.index()))
-                        .map(|constraint| in_parts(constraint, models, parts)),
+                        .map(|constraint| in_parts(constraint, starts)),
                 );
                 Ok(Some(approximate))
             }
             Err(constraint) => {
-                let PartConstraint { part, constraint } = in_parts(constraint, models, parts);
+                let PartConstraint { part, constraint } = in_parts(constraint, starts);
                 Err(SolveError::InvalidConstraint { part, constraint })
             }
         }
@@ -399,19 +432,14 @@ fn check_part(number: usize, model: &Model, part: &Part) {
     }
 }
 
-/// A constraint of the model of the parts in the numbers of the parts.
-fn in_parts(constraint: ConstraintId, models: &[Model], parts: &[Part]) -> PartConstraint {
-    let mut number = constraint.index();
-    // Each part has its constraints in the joined model after those before it.
-    for (part, each) in parts.iter().enumerate() {
-        let count = models[each.model.0].constraint_count();
-        if number < count {
-            let constraint = ConstraintId(number);
-            return PartConstraint { part, constraint };
-        }
-        number -= count;
-    }
-    unreachable!("the joined model has what the parts have")
+/// A constraint of the model of the parts in the numbers of the parts, `starts`
+/// having the number of the first constraint of each part.
+fn in_parts(constraint: ConstraintId, starts: &[usize]) -> PartConstraint {
+    let number = constraint.index();
+    // Of parts without constraints, which start where the next does, the last.
+    let part = starts.partition_point(|&start| start <= number) - 1;
+    let constraint = ConstraintId(number - starts[part]);
+    PartConstraint { part, constraint }
 }
 
 /// The constraints of the groups that the fallback has drawn, if it has drawn any.
@@ -451,7 +479,8 @@ fn solve_model(
     if let Some(failed) = failed.min_by_key(Unsettled::rank) {
         return Err(failed.constraint());
     }
-    if !(prepared.iter()).all(|prepared| matches!(prepared, Prepared::Ready(_))) {
+    let drawable = |prepared: &Prepared| matches!(prepared, Prepared::Ready(_) | Prepared::Soft(_));
+    if !(prepared.iter()).all(drawable) {
         return Ok(None);
     }
 
@@ -462,9 +491,14 @@ fn solve_model(
         Value::Random | Value::Error(_) => 0,
     });
     solution.extend(given);
+    let soft = |prepared: &Prepared| matches!(prepared, Prepared::Soft(_));
+    if prepared.iter().any(soft) {
+        scratch.tried.clone_from(solution);
+        scratch.known.clone_from(solution);
+    }
     let mut drawing = Drawing {
         model,
-        choose: Uniform::new(random),
+        choose: Uniform::new(random as &mut dyn RandomSource),
         // Each component sets its own.
         work: Budget::default(),
         scratch,
@@ -475,6 +509,7 @@ fn solve_model(
         choosing: Budget::default(),
         choices,
         capped: false,
+        trials: Trials::default(),
         waiting: (prepared.iter())
             .filter_map(|prepared| match prepared {
                 Prepared::Ready(open) => {
@@ -485,35 +520,30 @@ fn solve_model(
             .sum::<usize>() as u64,
     };
     for (component, prepared) in layout.components.iter().zip(prepared) {
-        let Prepared::Ready(open) = prepared else {
-            unreachable!("every component has a problem to draw");
-        };
         // Each component has the whole limit, so that a call does not run out of work
         // for having many of them. What narrowing it took is part of it; splitting has
         // a limit of its own.
         drawing.work = Budget::new(DRAW_LIMIT);
-        drawing.work.spend(open.work);
+        drawing.renew_capped();
         let chosen = drawing.choices.chosen.len();
         if component.carries(drawing.choices) {
             // With what is carried there may be no solution that narrowing does not
             // show, so the searches are capped, and a failure is no proof.
             let mark = drawing.mark();
             drawing.capped = true;
-            let drawn = drawing.component(component, request, &open);
+            let drawn = draw(&mut drawing, component, request, prepared);
             drawing.capped = false;
             if drawn.is_err() {
                 drawing.back(mark);
                 give_up(component, drawing.choices);
                 let again = prepare(model, request, component, drawing.choices, drawing.scratch);
-                let Prepared::Ready(open) = again else {
-                    return Ok(None);
-                };
-                drawing.work.spend(open.work);
-                if drawing.component(component, request, &open).is_err() {
+                if !matches!(again, Prepared::Ready(_) | Prepared::Soft(_))
+                    || draw(&mut drawing, component, request, again).is_err()
+                {
                     return Ok(None);
                 }
             }
-        } else if drawing.component(component, request, &open).is_err() {
+        } else if draw(&mut drawing, component, request, prepared).is_err() {
             return Ok(None);
         }
         // A later solve has to require only what is chosen together with a size.
@@ -531,6 +561,24 @@ fn solve_model(
     }
     drawing.choices.dropped = dropped;
     Ok(Some(approximate))
+}
+
+/// Draws a component that [`prepare`] has found to have a problem to draw.
+fn draw<C: Choose>(
+    drawing: &mut Drawing<'_, C>,
+    component: &Component,
+    request: Request,
+    prepared: Prepared,
+) -> Result<(), Stop> {
+    match prepared {
+        Prepared::Ready(open) => {
+            drawing.work.spend(open.work);
+            drawing.choices.outcomes.extend_from_slice(&open.outcomes);
+            drawing.component(component, request, &open)
+        }
+        Prepared::Soft(open) => soft::draw(drawing, component, request, &open),
+        _ => unreachable!("every component has a problem to draw"),
+    }
 }
 
 /// Gives up what `choices` carries for the constraints of a component.
