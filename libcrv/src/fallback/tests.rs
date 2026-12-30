@@ -503,7 +503,13 @@ fn the_work_of_a_call_with_many_hard_groups_is_bounded() {
         };
         let preparing = units_spent(|| {
             for component in &Layout::new(&model, request).components {
-                prepare(&model, request, component, &mut Default::default());
+                prepare(
+                    &model,
+                    request,
+                    component,
+                    &Default::default(),
+                    &mut Default::default(),
+                );
             }
         });
         let mut solver = One::new(model);

@@ -23,8 +23,51 @@ use crate::request::{Request, Value};
 use crate::rules::Domain;
 use crate::width::Width;
 
-/// Proved: there is no solution.
+/// Proved: there is no solution. With [`Drawing::capped`], only that none was found.
 pub(crate) struct NoSolution;
+
+/// What a solve has fixed for a distribution, which a later solve of the call
+/// requires.
+#[derive(Clone, Debug)]
+pub(crate) enum Carried {
+    /// Its condition was random, and came to 0.
+    Off,
+    /// An item was chosen, with the values that these had where they were random.
+    Item {
+        item: usize,
+        /// The condition.
+        guard: Option<u64>,
+        /// The weights and bounds, each by its position among those of the items.
+        numbers: Numbers,
+    },
+}
+
+/// The random weights and bounds of a distribution, each with its position among
+/// [`Distribution::numbers`](crate::model::Distribution::numbers), and its value.
+pub(crate) type Numbers = SmallVec<[(usize, u64); 2]>;
+
+/// What a solve has to require for distributions and what it chooses for them.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Choices {
+    /// Each constraint with something carried, in the order of the constraints.
+    pub(crate) carried: Vec<(ConstraintId, Carried)>,
+    /// What this solve fixes for distributions that constraints connect with a size.
+    pub(crate) chosen: Vec<(ConstraintId, Carried)>,
+    /// The constraints whose carried values have no solution with the rest, so that
+    /// the solve has not required them.
+    pub(crate) dropped: Vec<ConstraintId>,
+    /// The variables that the call keeps the values of.
+    pub(crate) sizes: Vec<usize>,
+}
+
+impl Choices {
+    pub(crate) fn carried(&self, constraint: ConstraintId) -> Option<&Carried> {
+        let at = self
+            .carried
+            .binary_search_by_key(&constraint.index(), |(id, _)| id.index());
+        at.ok().map(|at| &self.carried[at].1)
+    }
+}
 
 /// The tries with items chosen independently after which the distributions of a stage
 /// have them chosen one after another. Until then the items are as likely as the
@@ -53,8 +96,8 @@ enum Picked {
 
 /// How choosing items ended.
 enum Items {
-    /// The cluster is drawn, with the items required in this narrowing.
-    Drawn(Narrowed),
+    /// The cluster is drawn, with these items required in this narrowing.
+    Drawn(Narrowed, Picks),
     /// Proved: no items have a solution.
     Refuted,
     /// None with a solution was found within the limits.
@@ -89,6 +132,18 @@ pub(crate) struct Drawing<'a, C> {
     pub(crate) shared: Option<Box<Shared>>,
     /// The groups of the call that can miss and are still to be drawn.
     pub(crate) waiting: u64,
+    pub(crate) choices: &'a mut Choices,
+    /// Set while the component drawn may have no solution without narrowing showing
+    /// it, as with carried values: the searches are then capped, and a failure is no
+    /// proof.
+    pub(crate) capped: bool,
+}
+
+/// How far a [`Drawing`] has come, to [go back](Drawing::back) to.
+pub(crate) struct Mark {
+    approximate: Option<usize>,
+    chosen: usize,
+    waiting: u64,
 }
 
 impl<C: Choose> Drawing<'_, C> {
@@ -100,12 +155,13 @@ impl<C: Choose> Drawing<'_, C> {
         request: Request,
         open: &Ready,
     ) -> Result<(), NoSolution> {
-        let narrowed =
-            |scratch: &mut Vec<Value>| component.narrow_again(self.model, request, scratch);
-        match self.groups(component, open, narrowed, false) {
+        let narrowed = |scratch: &mut Vec<Value>| match &open.required {
+            Some(narrowed) => (**narrowed).clone(),
+            None => component.narrow_again(self.model, request, scratch),
+        };
+        match self.groups(component, open, narrowed, self.capped) {
             Attempt::Drawn => {}
-            Attempt::Refuted => return Err(NoSolution),
-            Attempt::Undecided => unreachable!("only a search for items is capped"),
+            Attempt::Refuted | Attempt::Undecided => return Err(NoSolution),
         }
         self.choosing = Budget::new(DRAW_LIMIT);
         // What splitting the groups of items that are tried takes.
@@ -114,6 +170,27 @@ impl<C: Choose> Drawing<'_, C> {
             self.cluster(component, cluster, &mut splitting)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn mark(&self) -> Mark {
+        Mark {
+            approximate: self.approximate.as_ref().map(Vec::len),
+            chosen: self.choices.chosen.len(),
+            waiting: self.waiting,
+        }
+    }
+
+    /// Forgets what a component that could not be drawn has added since `mark`.
+    pub(crate) fn back(&mut self, mark: Mark) {
+        match mark.approximate {
+            Some(length) => self
+                .approximate
+                .iter_mut()
+                .for_each(|each| each.truncate(length)),
+            None => self.approximate = None,
+        }
+        self.choices.chosen.truncate(mark.chosen);
+        self.waiting = mark.waiting;
     }
 
     /// Draws the planned groups of a component, `narrowed` giving the sets that they
@@ -237,31 +314,35 @@ impl<C: Choose> Drawing<'_, C> {
             if known.is_none() && !stage.cone.is_empty() {
                 self.require_items(cluster, narrowed.to_mut())?;
                 // Nothing is chosen yet, so a proof is one about the component.
-                match self.attempt(component, cluster, &narrowed, splitting, false) {
+                match self.attempt(component, cluster, &narrowed, splitting, self.capped) {
                     Attempt::Drawn => known = Some(self.values(cluster)),
-                    Attempt::Refuted => return Err(NoSolution),
-                    Attempt::Undecided => unreachable!("only a search for items is capped"),
+                    Attempt::Refuted | Attempt::Undecided => return Err(NoSolution),
                 }
             }
+            let chosen = self.choices.chosen.len();
             if let Some(values) = &known {
                 self.restore(cluster, values);
                 if !self.fix_inputs(stage, narrowed.to_mut()) {
                     return self.last(component, cluster, known, splitting);
                 }
             }
+            let applying = self.record(stage);
             let dists = self.weighs(&stage.dists);
             if dists.is_empty() {
                 continue;
             }
             let ids: SmallVec<[ConstraintId; 4]> = dists.iter().map(|&(id, _)| id).collect();
             match self.items(component, cluster, &narrowed, dists, splitting) {
-                Items::Drawn(next) => {
+                Items::Drawn(next, picked) => {
                     narrowed = Cow::Owned(next);
                     known = Some(self.values(cluster));
+                    self.record_items(applying, &picked);
                 }
                 // Without an earlier choice, that no item is left is a proof.
                 Items::Refuted if known.is_none() => return Err(NoSolution),
                 Items::Refuted | Items::Undecided => {
+                    // Nothing of this stage is chosen.
+                    self.choices.chosen.truncate(chosen);
                     return self.last(component, cluster, known, splitting);
                 }
             }
@@ -296,10 +377,53 @@ impl<C: Choose> Drawing<'_, C> {
         }
         let mut narrowed = cluster.narrowed.clone();
         self.require_items(cluster, &mut narrowed)?;
-        match self.attempt(component, cluster, &narrowed, splitting, false) {
+        match self.attempt(component, cluster, &narrowed, splitting, self.capped) {
             Attempt::Drawn => Ok(()),
-            Attempt::Refuted => Err(NoSolution),
-            Attempt::Undecided => unreachable!("only a search for items is capped"),
+            Attempt::Refuted | Attempt::Undecided => Err(NoSolution),
+        }
+    }
+
+    /// Adds to what is chosen the distributions of a stage whose random condition
+    /// has come to 0, and returns the others with the values of their random inputs,
+    /// as [`fix_inputs`](Self::fix_inputs) has evaluated them.
+    /// [`record_items`](Self::record_items) adds those with their items.
+    fn record(&mut self, stage: &Stage) -> Vec<(ConstraintId, Option<u64>, Numbers)> {
+        let mut applying = Vec::new();
+        for &id in &stage.dists {
+            let dist = self.model.dist(id).expect("a distribution");
+            let states = &self.scratch.states;
+            let random = |expr: Expr| dist::random(self.model, states, expr);
+            let known = |expr: Expr| self.value(expr).expect("a solution defines it");
+            let guard = dist.guard.filter(|&guard| random(guard)).map(known);
+            if dist.applies(|guard| self.value(guard)) == Some(false) {
+                if guard.is_some() {
+                    self.choices.chosen.push((id, Carried::Off));
+                }
+                continue;
+            }
+            let numbers = (dist.numbers().enumerate())
+                .filter(|&(_, number)| random(number))
+                .map(|(at, number)| (at, known(number)))
+                .collect();
+            applying.push((id, guard, numbers));
+        }
+        applying
+    }
+
+    /// Adds what is carried for each distribution that applies in a stage, `picked`
+    /// having the items in the same order.
+    fn record_items(
+        &mut self,
+        applying: Vec<(ConstraintId, Option<u64>, Numbers)>,
+        picked: &Picks,
+    ) {
+        for ((id, guard, numbers), &item) in applying.into_iter().zip(picked) {
+            let carried = Carried::Item {
+                item,
+                guard,
+                numbers,
+            };
+            self.choices.chosen.push((id, carried));
         }
     }
 
@@ -475,7 +599,7 @@ impl<C: Choose> Drawing<'_, C> {
                         let ids = dists.iter().map(|&(id, _)| id);
                         self.approximate.get_or_insert_default().extend(ids);
                     }
-                    return Items::Drawn(next);
+                    return Items::Drawn(next, picked);
                 }
                 Attempt::Refuted => {
                     // With one distribution the proof is about its item.

@@ -923,7 +923,13 @@ fn a_split_that_costs_more_than_the_plan_is_not_kept() {
         enabled: &enabled,
     };
     let component = &Layout::new(&model, request).components[0];
-    let prepared = prepare(&model, request, component, &mut Scratch::default());
+    let prepared = prepare(
+        &model,
+        request,
+        component,
+        &Default::default(),
+        &mut Scratch::default(),
+    );
     let Prepared::Ready(ready) = prepared else {
         panic!("there are solutions");
     };
