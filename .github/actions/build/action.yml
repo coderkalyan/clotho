@@ -23,9 +23,8 @@ runs:
         # The checkout belongs to another user, so git, and with it `clotho --version`,
         # would refuse to read it.
         git config --global --add safe.directory "$GITHUB_WORKSPACE"
-        # actions/cache finds only entries compressed with what is installed now. The other
-        # package repositories of this image fail often.
-        dnf install -y --repo=appstream --setopt=minrate=100k --setopt=timeout=10 zstd
+        # actions/cache finds only entries compressed with what is installed now.
+        .github/scripts/install-zstd.sh
 
     - name: Configure the caches
       shell: bash
