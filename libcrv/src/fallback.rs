@@ -12,6 +12,10 @@
 //!    further, until it ends with a solution or with the proof that there is none. So
 //!    no call fails for its limits.
 //!
+//! A step with the items of a distribution chosen can have no solution without
+//! narrowing showing it, so that the search could run without end. There it is
+//! capped, and can end [undecided](Fallback::Undecided).
+//!
 //! What is redrawn is one *step*: here the variables of one group. Guided draws and
 //! the final search start from the narrowed sets of the group alone, so that their
 //! work grows with the group and not with what is beside it. All use the random words
@@ -36,7 +40,7 @@ use std::cmp::Reverse;
 
 use smallvec::SmallVec;
 
-use crate::budget::{Budget, DRAW_LIMIT, GUIDED_LIMIT};
+use crate::budget::{Budget, DRAW_LIMIT, GUIDED_LIMIT, SEARCH_LIMIT};
 use crate::evaluate::evaluate;
 use crate::model::{ConstraintId, Expr, Model};
 use crate::narrow::{Group, Narrowed};
@@ -56,6 +60,8 @@ pub(crate) enum Fallback {
     Solved(Vec<ConstraintId>),
     /// Proved: there is no solution.
     NoSolution,
+    /// The capped search has found neither a solution nor a proof.
+    Undecided,
 }
 
 /// What the groups of a call share once one of them has run out of work.
@@ -68,6 +74,9 @@ pub(crate) struct Shared {
 pub(crate) struct Budgets {
     pub(crate) exact: Budget,
     guided: Budget,
+    /// Of the capped searches, those of a step with items that may leave it without a
+    /// solution.
+    search: Budget,
 }
 
 impl Shared {
@@ -76,6 +85,7 @@ impl Shared {
             budgets: Budgets {
                 exact: Budget::new(DRAW_LIMIT),
                 guided: Budget::new(GUIDED_LIMIT),
+                search: Budget::new(SEARCH_LIMIT),
             },
             scratch: Scratch::new(model),
         }
@@ -191,16 +201,24 @@ pub(crate) struct Stuck<'a> {
     /// The constraints on the variables of the group.
     constraints: &'a [(ConstraintId, Expr)],
     scratch: &'a mut Scratch,
+    /// Whether the final search is capped: items chosen for the step may leave it
+    /// without a solution.
+    capped: bool,
 }
 
 impl<'a> Stuck<'a> {
-    /// The step of the variables of group `number` of the component.
+    /// The step of the variables of the group of the component that has `first` as
+    /// its first variable.
     pub(crate) fn new(
         model: &'a Model,
         sets: &'a Sets,
-        number: usize,
+        first: Expr,
         scratch: &'a mut Scratch,
+        capped: bool,
     ) -> Stuck<'a> {
+        let number = (sets.groups)
+            .binary_search_by_key(&first.index(), |group| group.variables[0].index())
+            .expect("a group of the sets");
         let group = &sets.groups[number];
         let state = sets.state.part(model, group);
         // What the checks read and nothing draws or evaluates has one value.
@@ -219,6 +237,7 @@ impl<'a> Stuck<'a> {
             cone: &sets.cones[number],
             constraints: &sets.constraints[number],
             scratch,
+            capped,
         }
     }
 
@@ -263,9 +282,11 @@ impl<'a> Stuck<'a> {
         if found {
             return Fallback::Solved(constraints);
         }
-        match search::search(self, choose, solution) {
-            true => Fallback::Solved(constraints),
-            false => Fallback::NoSolution,
+        let cap = self.capped.then_some(&mut budgets.search);
+        match search::search(self, cap, choose, solution) {
+            Some(true) => Fallback::Solved(constraints),
+            Some(false) => Fallback::NoSolution,
+            None => Fallback::Undecided,
         }
     }
 

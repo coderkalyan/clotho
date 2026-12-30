@@ -14,7 +14,7 @@
 //! [`evaluate_state`] has the rules for operators.
 
 use crate::evaluate::evaluate_state;
-use crate::model::{ConstraintId, Expr, Model, Node};
+use crate::model::{ConstraintId, Distribution, Expr, Model, Node};
 use crate::request::Value;
 
 /// Why [`settle_within`] fails: the first enabled constraint whose evaluation is an
@@ -43,6 +43,8 @@ pub(crate) struct Open {
     /// The enabled constraints that depend on random variables, in the order they were
     /// made, then the declarations in force.
     pub(crate) constraints: Vec<Expr>,
+    /// The distributions that weigh values of random variables.
+    pub(crate) dists: Vec<ConstraintId>,
 }
 
 /// The expressions and constraints of a part of a model.
@@ -69,6 +71,7 @@ pub(crate) fn settle_within(
     evaluate_states(model, variables, expressions, values);
     let mut constraints = Vec::new();
     let mut is_false = false;
+    let mut dists = Vec::new();
     for &(id, expr) in within.constraints {
         match values[expr.index()] {
             Value::Error => return Err(Unsettled::Constraint(id)),
@@ -76,9 +79,25 @@ pub(crate) fn settle_within(
             Value::Known(_) => {}
             Value::Random => constraints.push(expr),
         }
+        if let Some(dist) = model.dist(id)
+            && weighs(dist, values)
+        {
+            dists.push(id);
+        }
     }
     constraints.extend_from_slice(within.declared);
-    Ok((!is_false).then_some(Open { constraints }))
+    Ok((!is_false).then_some(Open { constraints, dists }))
+}
+
+/// Whether a distribution weighs the values of random variables in this call. Without
+/// a random variable in its expression, or where its condition is 0, it is only the
+/// membership test.
+fn weighs(dist: &Distribution, values: &[Value]) -> bool {
+    let known = |expr: Expr| match values[expr.index()] {
+        Value::Known(value) => Some(value),
+        Value::Random | Value::Error => None,
+    };
+    dist.applies(known) != Some(false) && values[dist.expr.index()] == Value::Random
 }
 
 /// Writes into `values` the value of each of `expressions`, which are ascending with

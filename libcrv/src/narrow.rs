@@ -9,7 +9,7 @@
 //! particular at the work limit. The domains are then only wider, and nothing below
 //! relies on them being a fixpoint.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -253,7 +253,8 @@ impl Narrowed {
         let stop = work.stop(narrowed.size);
         let holds = Domain::only(Width::BOOLEAN, Some(1));
         let every_rule = 0..graph.expressions.len();
-        narrowed.require_all(model, constraints, &holds, every_rule, work, stop)?;
+        let required = constraints.iter().map(|&expr| (expr, &holds));
+        narrowed.require_all(model, required, every_rule, work, stop)?;
         Some(narrowed)
     }
 
@@ -281,6 +282,17 @@ impl Narrowed {
         allowed: &Domain,
         work: &mut Budget,
     ) -> Option<()> {
+        self.require_each(model, [(expr, allowed)], work)
+    }
+
+    /// [`require`](Self::require) for several expressions, each with its own domain,
+    /// narrowing once for all of them.
+    pub(crate) fn require_each<'a>(
+        &mut self,
+        model: &Model,
+        required: impl IntoIterator<Item = (Expr, &'a Domain)>,
+        work: &mut Budget,
+    ) -> Option<()> {
         // What the narrowing before left without an answer gets one from the domains
         // as they are, so that it is kept if the answer is that it is settled.
         for position in 0..self.graph.expressions.len() {
@@ -289,26 +301,25 @@ impl Narrowed {
             }
         }
         let stop = work.stop(self.size);
-        self.require_all(model, &[expr], allowed, 0..0, work, stop)
+        self.require_all(model, required, 0..0, work, stop)
     }
 
-    /// [`require`](Self::require) for several expressions, which also applies the
-    /// rules at the positions of `further` and stops at `stop` units of `work`. The
+    /// [`require_each`](Self::require_each), which also applies the rules at the
+    /// positions of `further` and stops at `stop` units of `work`. The
     /// rules that the requirements lead to come first: they narrow the most.
     ///
     /// `None` also if the comparisons that are then decided contradict each other,
     /// which the rules alone can take far too long to find.
-    fn require_all(
+    fn require_all<'a>(
         &mut self,
         model: &Model,
-        exprs: &[Expr],
-        allowed: &Domain,
+        required: impl IntoIterator<Item = (Expr, &'a Domain)>,
         further: Range<usize>,
         work: &mut Budget,
         stop: u64,
     ) -> Option<()> {
         let mut queue = Queue::new(self.graph.expressions.len());
-        for &expr in exprs {
+        for (expr, allowed) in required {
             let position = self.graph.position(expr);
             let position = position.expect("an expression that no constraint needs");
             self.restrict(position, allowed, false, &mut queue)?;
@@ -348,13 +359,42 @@ impl Narrowed {
         kept.extend(&evaluated);
         kept.sort_unstable();
         kept.dedup();
+        // An operand that is not evaluated has no rule.
+        self.restricted_to(model, &kept, &evaluated)
+    }
+
+    /// `roots`, which [`domain`](Self::domain) accepts, and what they are computed
+    /// from, with their domains, in time in proportion to these. Nothing is kept of
+    /// what an expression with one possibility and settled is computed from. What is
+    /// required of the result narrows what is kept, so it is at most as narrow as
+    /// requiring it here.
+    pub(crate) fn cut(&self, model: &Model, roots: impl IntoIterator<Item = Expr>) -> Narrowed {
+        let position = |expr: Expr| self.graph.position(expr).expect("an expression needed");
+        let mut pending: Vec<usize> = roots.into_iter().map(position).collect();
+        let mut kept = HashSet::new();
+        let mut ruled = Vec::new();
+        while let Some(at) = pending.pop() {
+            let settled = self.unsettled[at] == Some(false) && self.domains[at].as_only().is_some();
+            if kept.insert(at) && !settled {
+                ruled.push(at);
+                pending.extend(&self.graph.operands[at]);
+            }
+        }
+        let mut kept: Vec<usize> = kept.into_iter().collect();
+        kept.sort_unstable();
+        ruled.sort_unstable();
+        self.restricted_to(model, &kept, &ruled)
+    }
+
+    /// The expressions at the positions `kept`, ascending, with the rules of those at
+    /// `ruled`, whose operands are all among them.
+    fn restricted_to(&self, model: &Model, kept: &[usize], ruled: &[usize]) -> Narrowed {
         let mut graph = Graph {
             expressions: kept.iter().map(|&at| self.graph.expressions[at]).collect(),
             operands: vec![SmallVec::new(); kept.len()],
             users: vec![Vec::new(); kept.len()],
         };
-        // An operand that is not evaluated has no rule.
-        for &old in &evaluated {
+        for &old in ruled {
             let new = |at: &usize| kept.binary_search(at).expect("kept");
             let at = new(&old);
             for operand in self.graph.operands[old].iter().map(new) {

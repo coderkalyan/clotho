@@ -10,7 +10,7 @@ usize_is_size_t = true
 
 # Passed as integers, so no signature mentions them.
 [export]
-include = ["CrvUnary", "CrvBinary", "CrvResize", "CrvValueKind"]
+include = ["CrvUnary", "CrvBinary", "CrvResize", "CrvDistKind", "CrvValueKind"]
 
 # The Rust names stay; the C names follow the Linux kernel style: struct tags, no typedefs.
 [export.rename]
@@ -23,6 +23,8 @@ CrvSignedRange = "crv_signed_range"
 CrvUnary = "crv_unary"
 CrvBinary = "crv_binary"
 CrvResize = "crv_resize"
+CrvDistKind = "crv_dist_kind"
+CrvDistItem = "crv_dist_item"
 CrvValueKind = "crv_value_kind"
 CrvValue = "crv_value"
 CrvLink = "crv_link"

@@ -9,6 +9,7 @@
 use smallvec::SmallVec;
 
 use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
+use crate::dist::{self, Cluster};
 use crate::model::{ConstraintId, Expr, Model, Node};
 use crate::narrow::{DisjointSets, Group, Narrowed};
 use crate::plan::Plan;
@@ -22,7 +23,7 @@ pub(crate) struct Scratch {
     /// What the plans work in. A try reads only what it has written.
     pub(crate) buffer: Vec<Option<u64>>,
     /// What settling gives each expression.
-    states: Vec<Value>,
+    pub(crate) states: Vec<Value>,
     /// What the tries of splitting draw, at the variables' numbers.
     drawn: Vec<u64>,
 }
@@ -235,7 +236,8 @@ impl Component {
         constraints: &[Expr],
     ) -> (Option<Narrowed>, u64) {
         let mut work = Budget::new(DRAW_LIMIT);
-        let narrowed = Narrowed::within(model, states, constraints, &self.within, &mut work);
+        let within = &self.within;
+        let narrowed = Narrowed::within(model, states, constraints, within, &mut work);
         (narrowed, work.used())
     }
 
@@ -276,8 +278,11 @@ pub(crate) struct Ready {
     /// The number and value of each random variable with one possible value.
     pub(crate) decided: Vec<(usize, u64)>,
     pub(crate) groups: Vec<GroupPlan>,
-    /// For each group, whether a try of it can miss.
-    pub(crate) can_miss: SmallVec<[bool; 8]>,
+    /// For each group, its first variable and whether a try of it can miss.
+    pub(crate) of_groups: SmallVec<[(Expr, bool); 8]>,
+    /// The distributions of the component with their variables, which the values and
+    /// groups leave out.
+    pub(crate) clusters: Vec<Cluster>,
 }
 
 /// How a group is drawn.
@@ -322,24 +327,54 @@ impl Ready {
         let Some(narrowed) = narrowed else {
             return Prepared::Unsatisfiable;
         };
-        let decided = component
+        let variables: Vec<Expr> = component
             .within
             .iter()
-            .filter_map(|&expr| match *model.node(expr) {
-                Node::Variable(number) if request.values[number] == Value::Random => {
-                    let value = narrowed.decided(expr)??;
-                    Some((number, value))
-                }
-                _ => None,
+            .copied()
+            .filter(|&expr| {
+                matches!(*model.node(expr), Node::Variable(number)
+                    if request.values[number] == Value::Random)
             })
             .collect();
-        let groups = narrowed.groups(model);
-        let can_miss = groups.iter().map(|g| !g.unsettled.is_empty()).collect();
-        // Each group that may be split has an equal share of the work of splitting
-        // that is left when its turn comes. Among many groups, a share can be too
-        // small to split one as far as its draws need.
-        let mut waiting = groups.iter().filter(|g| !g.unsettled.is_empty()).count() as u64;
+        let states = &scratch.states;
+        let (clusters, rest) = dist::clusters(
+            model,
+            &component.constraints,
+            &open.dists,
+            &narrowed,
+            states,
+            variables,
+        );
         let mut splitting = Budget::new(SPLIT_LIMIT);
+        match Ready::of(model, &narrowed, &rest, &mut splitting, scratch) {
+            Some(mut ready) => {
+                ready.work = work;
+                ready.clusters = clusters;
+                Prepared::Ready(Box::new(ready))
+            }
+            None => Prepared::Unsatisfiable,
+        }
+    }
+
+    /// The values and plans of what is left to draw of `variables` in `narrowed`, as
+    /// [`Narrowed::remaining`] has it, splitting on `splitting`. `None`: there is no
+    /// solution, which planning and splitting can prove where narrowing does not.
+    pub(crate) fn of(
+        model: &Model,
+        narrowed: &Narrowed,
+        variables: &[Expr],
+        splitting: &mut Budget,
+        scratch: &mut Scratch,
+    ) -> Option<Ready> {
+        let (decided, groups) = narrowed.remaining(model, variables);
+        let of_groups = groups
+            .iter()
+            .map(|group| (group.variables[0], !group.unsettled.is_empty()))
+            .collect();
+        // Each group that may be split has an equal share of the work of splitting that
+        // is left when its turn comes. Among many groups, a share can be too small to
+        // split one as far as its draws need.
+        let mut waiting = groups.iter().filter(|g| !g.unsettled.is_empty()).count() as u64;
         if scratch.buffer.len() < model.nodes().len() {
             scratch.buffer.resize(model.nodes().len(), None);
         }
@@ -351,19 +386,17 @@ impl Ready {
             let shares = waiting.max(1);
             waiting -= u64::from(!group.unsettled.is_empty());
             splitting.share(shares, |work| {
-                plan_group(model, &narrowed, group, work, buffers)
+                plan_group(model, narrowed, group, work, buffers)
             })
         });
         // Planning and splitting can prove what narrowing does not.
-        let Some(groups) = plans.collect() else {
-            return Prepared::Unsatisfiable;
-        };
-        Prepared::Ready(Box::new(Ready {
-            work,
+        Some(Ready {
+            work: 0,
             decided,
-            groups,
-            can_miss,
-        }))
+            groups: plans.collect::<Option<_>>()?,
+            of_groups,
+            clusters: Vec::new(),
+        })
     }
 }
 
