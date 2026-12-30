@@ -4653,7 +4653,9 @@ private:
     // A range bound of `inside` / `case ... inside` as comparison operands in the
     // common type `ty` (LRM 11.4.13): a plain bound converted, `$` the lowest or
     // highest value of `ty`, and a tolerance range `[a +/- b]` / `[a +%- b]`
-    // expanded to its low and high bounds, swapped if need be.
+    // expanded to its low and high bounds, swapped if need be. `a` is the low bound or A as
+    // bound for this comparison: vr.left(), or in a constraint the operand of the comparison
+    // that the value and A make (InsideExpression::memberComparisons).
     struct InsideBounds {
         ir::Index lo;
         ir::Index hi;
@@ -4661,7 +4663,8 @@ private:
 
     ir::Index inside_integral_tol(const ValueRangeExpression& vr, ir::Index a_int, hir::Builder& b);
 
-    InsideBounds inside_range_bounds(const ValueRangeExpression& vr, ir::Ref ty, bool is_signed, hir::Builder& b);
+    InsideBounds inside_range_bounds(
+      const ValueRangeExpression& vr, const Expression& a, ir::Ref ty, bool is_signed, hir::Builder& b);
 
     // The same range over a real selector: `sel >= lo && sel <= hi` at `real`.
     ir::Index inside_real_range_pred(const ValueRangeExpression& vr, ir::Index sel, ir::Ref rty, hir::Builder& b);
