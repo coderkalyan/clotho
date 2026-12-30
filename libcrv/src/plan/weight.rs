@@ -27,6 +27,23 @@ impl Weight {
         round(value, self.exponent + other.exponent)
     }
 
+    /// This weight in units of `2^top`, rounded up; `top` is at least its exponent.
+    /// So weights in units of the largest one's exponent keep their proportions, and
+    /// none becomes 0.
+    pub(crate) fn units(self, top: u32) -> u64 {
+        let shift = top - self.exponent;
+        if shift < 64 {
+            (self.mantissa >> shift) + u64::from(self.mantissa & ((1 << shift) - 1) != 0)
+        } else {
+            u64::from(self.mantissa != 0)
+        }
+    }
+
+    /// The exponent of the unit, for [`units`](Self::units).
+    pub(crate) fn exponent(self) -> u32 {
+        self.exponent
+    }
+
     /// The quotient by `divisor`, which is above 0 and at most this number. Below
     /// 2^64 it is the nearest integer: a quotient that is a whole number comes out
     /// exactly while the errors of rounding add up to less than one half.

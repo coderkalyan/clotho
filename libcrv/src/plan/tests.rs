@@ -971,7 +971,7 @@ fn every_cut_of_a_sum_is_equally_likely() {
                     });
                     let mut buffer = vec![None; model.nodes().len()];
                     let tree = walk(|decisions| {
-                        cuts.attempt(&mut buffer, decisions).then(|| {
+                        cuts.attempt::<false>(&mut buffer, decisions).then(|| {
                             x.iter()
                                 .map(|e| buffer[e.index()].expect("written"))
                                 .collect()
