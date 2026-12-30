@@ -10,6 +10,11 @@
 #include <stdint.h>
 
 /**
+ * The most times that a call answers CRV_STATUS_RESTART.
+ */
+#define CRV_CALL_MAX_RESTARTS 256
+
+/**
  * How a call ended.
  */
 enum crv_status
@@ -34,6 +39,12 @@ enum crv_status
    * only be freed; crv_solver_error says what happened.
    */
   CRV_STATUS_INTERNAL_ERROR,
+  /**
+   * Of crv_call_solve only: the call starts over. Forget the sizes, and solve as
+   * from the first solve, asking crv_call_reach what the constraints use, which
+   * the soft constraints that are left out no longer do.
+   */
+  CRV_STATUS_RESTART,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -1020,6 +1031,28 @@ void crv_solver_solve(struct crv_solver *solver,
                       struct crv_result *result);
 
 /**
+ * As crv_solver_reach, for the part with this `key` in the solves of `call`: without
+ * the soft constraints that the call leaves out. To be asked for each part again
+ * after CRV_STATUS_RESTART.
+ *
+ * # Safety
+ *
+ * `call` is null or from crv_call_new, not yet freed and not in use, and the rest is
+ * as for crv_solver_reach.
+ */
+bool crv_call_reach(const struct crv_call *call,
+                    struct crv_solver *solver,
+                    uint32_t model,
+                    uint64_t key,
+                    const struct crv_value *values,
+                    size_t value_count,
+                    const uint8_t *enabled,
+                    size_t block_count,
+                    bool absorb,
+                    void (*visit)(void*, uint32_t, uint32_t),
+                    void *context);
+
+/**
  * A call that has not solved anything, or null if the library failed. Parts without
  * random array sizes need none: crv_solver_solve solves them.
  */
@@ -1043,11 +1076,10 @@ void crv_call_free(struct crv_call *call);
  * The items of the distributions that constraints connect with a size are chosen
  * with it; the later solves take them, and the values that the conditions, weights
  * and bounds had then. The result is approximate also where a solve has had to give
- * these up. A call whose result is not solved is over.
- *
- * The status is CRV_STATUS_INTERNAL_ERROR for a soft constraint over an array size
- * that a solve with sizes discards, or that a later solve cannot keep: what holds at
- * some size is not probed yet.
+ * these up. A soft constraint that a size solve cannot keep, or that holds at no
+ * size, sizes nothing: the call then answers CRV_STATUS_RESTART, at most
+ * CRV_CALL_MAX_RESTARTS times. A call whose result is neither solved nor that is
+ * over.
  *
  * # Safety
  *

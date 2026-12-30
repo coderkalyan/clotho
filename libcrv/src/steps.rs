@@ -68,6 +68,10 @@ pub(crate) struct Choices {
     pub(crate) sizes: Vec<usize>,
     /// What has become of the soft constraints.
     pub(crate) outcomes: Vec<(ConstraintId, SoftOutcome)>,
+    /// The soft constraints that the solve leaves out, each with why.
+    pub(crate) gone: Vec<(ConstraintId, SoftOutcome)>,
+    /// Values that the sizes, in their order, must not have together.
+    pub(crate) forbidden: Vec<Vec<u64>>,
 }
 
 impl Choices {

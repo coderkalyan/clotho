@@ -50,6 +50,18 @@ pub(crate) struct Open {
     pub(crate) outcomes: Vec<(ConstraintId, SoftOutcome)>,
 }
 
+impl Open {
+    /// Takes the soft constraints `out`, each with why, from those to choose among.
+    pub(crate) fn leave_out(&mut self, out: &[(ConstraintId, SoftOutcome)]) {
+        for &(id, why) in out {
+            if let Some(at) = self.softs.iter().position(|&(soft, _)| soft == id) {
+                self.softs.remove(at);
+                self.outcomes.push((id, why));
+            }
+        }
+    }
+}
+
 /// The expressions and constraints of a part of a model.
 pub(crate) struct Within<'a> {
     /// In ascending order, every operand of one of them among them.

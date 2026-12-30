@@ -70,6 +70,7 @@ enum class Status : std::uint32_t {
   NoSolution = CRV_STATUS_NO_SOLUTION,
   InvalidConstraint = CRV_STATUS_INVALID_CONSTRAINT,
   InternalError = CRV_STATUS_INTERNAL_ERROR,
+  Restart = CRV_STATUS_RESTART,
 };
 
 // A model that a Solver has been given.
@@ -164,6 +165,8 @@ inline Status status(crv_status status) {
     return Status::NoSolution;
   case CRV_STATUS_INVALID_CONSTRAINT:
     return Status::InvalidConstraint;
+  case CRV_STATUS_RESTART:
+    return Status::Restart;
   case CRV_STATUS_INTERNAL_ERROR:
     break;
   }
@@ -414,6 +417,20 @@ public:
     crv_call_solve(handle_.get(), solver.handle_.get(), parts.data(), parts.size(),
                    detail::next<Random>, detail::state(random), &result);
     return detail::solve_result(result);
+  }
+
+  // As Solver::reach for the part with this `key`, without the soft constraints that
+  // the call leaves out (crv_call_reach).
+  template <class Visit>
+  bool reach(Solver &solver, ModelId model, std::uint64_t key, std::span<const Value> values,
+             std::span<const std::uint8_t> enabled, bool absorb, Visit visit) {
+    return crv_call_reach(
+        handle_.get(), solver.handle_.get(), model.index, key, values.data(), values.size(),
+        enabled.data(), enabled.size(), absorb,
+        [](void *context, std::uint32_t block, std::uint32_t variable) noexcept {
+          (*static_cast<Visit *>(context))(block, variable);
+        },
+        &visit);
   }
 
 private:

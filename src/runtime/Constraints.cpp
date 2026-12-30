@@ -415,6 +415,15 @@ crv::SolveResult solve_parts(std::span<const uint8_t> flags, uint64_t* rng) {
     return result;
 }
 
+// Why a solve has failed whose status is neither an answer nor, here, a possible one.
+const char* solver_failure(crv::Status status) {
+    // Only a solve through crv::Call starts over.
+    if (status == crv::Status::Restart) {
+        return "unexpected status Restart";
+    }
+    return g_solver->error() != nullptr ? g_solver->error() : "";
+}
+
 // Returns for a solve that did not succeed: 0, after its report, or a fatal one.
 uint64_t failed(const crv::SolveResult& result) {
     const rt_crv_model* const model = g_parts.front().model;
@@ -432,13 +441,14 @@ uint64_t failed(const crv::SolveResult& result) {
             report_invalid(result.part, result.constraint.index);
             return 0;
         case crv::Status::Solved:
+        case crv::Status::Restart:
         case crv::Status::InternalError:
             break;
     }
     fatal_report({ .kind     = ReportKind::Internal,
                    .headline = fmt::format("randomize() of class {}: the constraint solver failed: {}",
                                            model->class_name,
-                                           g_solver->error() != nullptr ? g_solver->error() : "") });
+                                           solver_failure(result.status)) });
 }
 
 bool has(const std::vector<uint32_t>& keys, uint32_t key) {
@@ -847,13 +857,14 @@ extern "C" uint64_t rt_crv_holds(const rt_crv_model* model) {
         case crv::Status::NoSolution:
         case crv::Status::InvalidConstraint:
             return 0;
+        case crv::Status::Restart:
         case crv::Status::InternalError:
             break;
     }
     fatal_report({ .kind     = ReportKind::Internal,
                    .headline = fmt::format("the constraint solver failed on a guard of class {}: {}",
                                            model->class_name,
-                                           g_solver->error() != nullptr ? g_solver->error() : "") });
+                                           solver_failure(result.status)) });
 }
 
 extern "C" uint64_t rt_crv_size(uint32_t key, uint64_t current, uint32_t loop) {

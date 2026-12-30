@@ -19,6 +19,7 @@ impl<F: FnMut() -> u64> RandomSource for F {
 
 /// The splitmix64 generator from a fixed seed, for draws whose outcome has to be a
 /// property of the problem.
+#[derive(Debug)]
 pub(crate) struct SplitMix64(pub(crate) u64);
 
 impl SplitMix64 {

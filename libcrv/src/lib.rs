@@ -112,7 +112,7 @@ mod solver;
 mod steps;
 mod width;
 
-pub use call::{Call, CallPart};
+pub use call::{Call, CallPart, MAX_RESTARTS, Step};
 pub use model::{BlockId, ConstraintId, DistItem, Expr, Model, ModelBuilder, Variable};
 pub use random::RandomSource;
 pub use request::{Cause, Link, ModelId, Part, Value};
