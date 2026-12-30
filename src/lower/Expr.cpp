@@ -1221,6 +1221,20 @@ ir::Index Lowerer::inside_integral_tol(const ValueRangeExpression& vr, ir::Index
         const ir::Ref   common   = make_int_type(w, at.isFourState() || bx.type->isFourState());
         const ir::Index prod =
           b.binary(T::Mul, b.convert(a_int, common, c_signed, l), b.convert(bv, common, c_signed, loc(bx)), l);
+        // A product of up to 53 bits is exact as a real, and its quotient by 100.0 is a whole
+        // number or at least 1/100 from one, further than a real below 2^47 is rounded. So its
+        // truncation is the integer division, which also a constraint over a random A can do.
+        if (w <= 53) {
+            // At least 8 bits, so that 100 is a number of the type.
+            const uint32_t  dw  = std::max(w, 8U);
+            const ir::Ref   two = make_int_type(dw, false);
+            ir::Index       p   = b.convert(prod, make_int_type(dw, b.type_of(prod).four_state), c_signed, l);
+            if (b.type_of(p).four_state) {
+                p = b.to_two(p, two, l); // an x or z bit is 0 in a real (LRM 6.12.2)
+            }
+            const ir::Index hundred = b.constant(module_.pool.put_int(two, 100), l);
+            return b.convert(b.binary(c_signed ? T::SDiv : T::UDiv, p, hundred, l), a_ty, c_signed, l);
+        }
         scaled = b.float_cvt(c_signed ? T::SItoF : T::UItoF, prod, real_ty, l);
     }
     const ir::Index hundred = b.constant(module_.pool.put_real(real_ty, 100.0), l);
@@ -1228,12 +1242,12 @@ ir::Index Lowerer::inside_integral_tol(const ValueRangeExpression& vr, ir::Index
 }
 
 Lowerer::InsideBounds Lowerer::inside_range_bounds(const ValueRangeExpression& vr,
+                                                   const Expression&           a,
                                                    ir::Ref                     ty,
                                                    bool                        is_signed,
                                                    hir::Builder&               b) {
     using T               = hir::Inst::Tag;
     const ir::SourceLoc l = loc(vr);
-    const Expression&   a = vr.left();
     if (vr.rangeKind == ValueRangeKind::Simple) {
         const auto bound = [&](const Expression& e, bool high) {
             return is_unbounded_bound(e) ? type_extreme(ty, is_signed, high, b, loc(e))
@@ -1410,7 +1424,7 @@ ir::Index Lowerer::lower_inside(const InsideExpression& e, hir::Builder& b) {
                 fold(inside_real_range_pred(vr, sel, ty, b));
                 continue;
             }
-            const InsideBounds bounds = inside_range_bounds(vr, ty, e.left().type->isSigned(), b);
+            const InsideBounds bounds = inside_range_bounds(vr, vr.left(), ty, e.left().type->isSigned(), b);
             ranges.push_back(bounds.lo);
             ranges.push_back(bounds.hi);
             continue;
