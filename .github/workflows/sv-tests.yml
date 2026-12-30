@@ -1,0 +1,127 @@
+name: sv-tests
+
+# Runs https://github.com/chipsalliance/sv-tests with the clotho that the linux-x64 job of
+# ci.yml built. The nightly run also publishes the report on the website.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  # A fork, until its clotho runner is upstream.
+  SV_TESTS_REPO: "https://github.com/coderkalyan/sv-tests.git"
+  SV_TESTS_REF: "65c83b256c591a2f054f5fe0c0fa9ed24c679718"
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: clotho-linux-x64
+          path: clotho-bin
+
+      - name: Install the Perl modules of the VeeR generator
+        run: |
+          set -eux
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libbit-vector-perl libjson-perl
+          chmod +x clotho-bin/clotho
+          clotho-bin/clotho --version
+
+      - uses: actions/setup-python@v5
+        with:
+          # The version that sv-tests' own CI uses.
+          python-version: "3.10"
+
+      - name: Check out sv-tests
+        run: |
+          set -eux
+          git clone "$SV_TESTS_REPO" sv-tests
+          cd sv-tests
+          git checkout "$SV_TESTS_REF"
+          # The tests, and the two tools whose own tests are imported.
+          git submodule update --init --recursive --depth 1 \
+            third_party/tests third_party/cores third_party/tools/yosys
+          git submodule update --init --depth 1 third_party/tools/icarus
+          pip install -r conf/requirements.txt
+          # The UVM DPI library needs the VPI and PLI headers, which clotho does not ship.
+          mkdir -p "$RUNNER_TEMP/vltstd"
+          for h in vpi_user.h sv_vpi_user.h veriuser.h; do
+            curl -fsSL -o "$RUNNER_TEMP/vltstd/$h" \
+              "https://raw.githubusercontent.com/verilator/verilator/v5.050/include/vltstd/$h"
+          done
+
+      - name: Run sv-tests
+        working-directory: sv-tests
+        env:
+          CLOTHO_BIN: ${{ github.workspace }}/clotho-bin/clotho
+        run: |
+          set -eux
+          make clotho-uvm-dpi CLOTHO_SVDPI_DIR="$GITHUB_WORKSPACE/src/runtime" \
+            VPI_INC_DIR="$RUNNER_TEMP/vltstd"
+          make generate-tests -j "$(nproc)"
+          make -j "$(nproc)" RUNNERS_FILTER=clotho tests versions urls
+          # The report has a page for every log, and some logs are hundreds of MB.
+          cp -al out/logs out/logs-full
+          python3 "$GITHUB_WORKSPACE/.github/scripts/sv-tests-trim-logs.py" out/logs 1048576
+          make RUNNERS_FILTER=clotho report
+
+      - name: Summarize
+        run: |
+          set -o pipefail
+          python3 .github/scripts/sv-tests-summary.py sv-tests/out/report/report.csv sv-tests/out/logs-full \
+            --json sv-tests/out/report/strict.json | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sv-tests-report
+          path: |
+            sv-tests/out/report/report.csv
+            sv-tests/out/logs-full/clotho/
+
+      - name: Package the published report
+        run: tar -czf sv-tests-report.tar.gz -C sv-tests/out/report .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sv-tests-published
+          path: sv-tests-report.tar.gz
+
+  # A job of its own, so that the token that can write releases is not in the job that runs
+  # the tests.
+  publish:
+    needs: run
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: sv-tests-published
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NETLIFY_BUILD_HOOK: ${{ secrets.NETLIFY_BUILD_HOOK }}
+        run: |
+          set -eux
+          repo="$GITHUB_REPOSITORY"
+          if ! gh release view sv-tests-nightly -R "$repo" > /dev/null 2>&1; then
+            gh release create sv-tests-nightly -R "$repo" --target "$GITHUB_SHA" --prerelease \
+              --title "sv-tests nightly report" \
+              --notes "The report of the latest green sv-tests nightly on main, which the website publishes at /sv-tests/. Every green nightly replaces the archive."
+          fi
+          gh release upload sv-tests-nightly sv-tests-report.tar.gz -R "$repo" --clobber
+          test -n "$NETLIFY_BUILD_HOOK"
+          curl -fsS -X POST -d '{}' "$NETLIFY_BUILD_HOOK"
