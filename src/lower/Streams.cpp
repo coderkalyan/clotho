@@ -194,6 +194,7 @@ Lowerer::StreamRange Lowerer::place_stream_range(StreamBounds& bounds, const Str
     const bool              down  = is_descending(array);
     ir::Index               at    = stream_left_bound(bounds, b);
     if (const auto* rs = bounds.range.as_if<RangeSelectExpression>()) {
+        assert(bounds.right != ir::kNoIndex && "lower_stream_count comes first");
         const auto [from, to] = select_ends(*rs, at, bounds.right, b);
         // A descending array is streamed from the high index down.
         at = rs->getSelectionKind() != RangeSelectionKind::Simple && down ? to : from;
