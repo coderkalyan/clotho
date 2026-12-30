@@ -2188,7 +2188,7 @@ private:
 
     static const slang::ast::ClassPropertySymbol* whole_static_rand(const Expression& target);
 
-    const char* static_rand_unsupported(const slang::ast::ClassPropertySymbol& prop);
+    void require_randomizable(const slang::ast::ClassPropertySymbol& prop);
 
     // The bit of the object's words for `ordinal`, a number known only when the call runs.
     ModeBit object_mode(const ModeWords& words,
