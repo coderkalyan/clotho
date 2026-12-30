@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reserve a number for a note in docs/LRM_NOTES.md and print it.
+"""Reserve a number for an LRM note and print it.
 
     reserve-lrm-note.py         the next free number
     reserve-lrm-note.py 275     that number, for a branch that already uses it
@@ -14,7 +14,15 @@ import subprocess
 import sys
 from pathlib import Path
 
-from lrm_notes import NOTES, REF_PREFIX, headings, reserved
+from lrm_notes import (
+    ENTRIES,
+    NOTES,
+    REF_PREFIX,
+    entry_numbers,
+    headings,
+    numbers_at_fork,
+    reserved,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 # Not taken from the checkout, so that a clone of a fork cannot reserve in the fork.
@@ -54,15 +62,22 @@ def main():
     sha = gh_output(f"{REFS}/ref/heads/main", "--jq", ".object.sha").strip()
     raw = "Accept: application/vnd.github.raw+json"
     on_main = headings(gh_output(f"{REPO}/contents/{NOTES}", "-H", raw))
+    on_main += entry_numbers(
+        gh_output(f"{REPO}/contents/{ENTRIES}", "--jq", ".[].name").split()
+    )
+
+    local = headings((ROOT / NOTES).read_text(encoding="utf-8"))
+    local += entry_numbers(path.name for path in (ROOT / ENTRIES).glob("*.md"))
 
     if number is not None:
-        if number in on_main:
+        # A number this branch removed is still on main and needs its ref. One that
+        # main gained after this branch left it is missing here too, and is taken.
+        if number in on_main and (number in local or number not in numbers_at_fork(ROOT)):
             sys.exit(f"note {number} is already on main")
         if not reserve(number, sha):
             sys.exit(f"note {number} is already reserved")
     else:
         listed = gh_output(f"{REFS}/matching-refs/lrm/", "--paginate", "--jq", ".[].ref")
-        local = headings((ROOT / NOTES).read_text(encoding="utf-8"))
         number = max([*reserved(listed.split()), *on_main, *local]) + 1
         while not reserve(number, sha):
             number += 1
