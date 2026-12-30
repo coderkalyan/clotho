@@ -48,6 +48,11 @@ repository. To change it:
 2. Push a `toolchain-llvm-<version>-<revision>` tag, which publishes the archives.
 3. Put the new name and hashes in `.github/scripts/setup-toolchain.sh`.
 
+The archives leave out what `toolchain/pack.sh` says is not needed. If a build needs
+another file of LLVM 23.1.8, there is no need to build LLVM again: unpack the archives of
+`toolchain-llvm-23.1.8-3`, which have everything, pack them again with the script, and
+publish them as a new revision. Cancel the build that the new tag starts.
+
 ## Making a release
 
 Push a `v*` tag that names the version `CMakeLists.txt` declares, such as

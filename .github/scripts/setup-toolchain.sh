@@ -15,7 +15,7 @@
 # ziglang.org has taken a quarter of an hour to serve it.
 set -euo pipefail
 
-toolchain=toolchain-llvm-23.1.8-3
+toolchain=toolchain-llvm-23.1.8-5
 toolchain_url="https://github.com/clotho-sim/clotho/releases/download/$toolchain"
 zig_version=0.16.0
 rustup_version=1.29.1
@@ -24,24 +24,24 @@ ccache_version=4.14.4
 platform=$1
 case $platform in
 linux-x64)
-    toolchain_sha256=6568b2828b6c0fad348face1785e63e0e6fdd43f1d7e9362befe5fb89f913059
+    toolchain_sha256=cd3c6996ba50aae59ed616785a3539417db292e928a58e4c922184ba58be6aae
     zig=x86_64-linux zig_sha256=70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00
     rustup=x86_64-unknown-linux-gnu rustup_sha256=dda7234360b7f578ca8b0ddcb80145646fa61a67c1720a5abc7051b35c9fcb71
     ccache=linux-x86_64-musl-static.tar.xz
     ccache_sha256=fd8e69ccb112308b60e4d2af96dab4f862f92118d115a10510bd6bfd8f52285b ;;
 linux-arm64)
-    toolchain_sha256=7600aee1d01fc0b1785a5206511394158cb2eabb012141b2d0e3db89c18b7992
+    toolchain_sha256=edb3d9bfe67cd0f529db0eedc424c137841cf06b638f6221202e8a2d02fec6f5
     zig=aarch64-linux zig_sha256=ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17
     rustup=aarch64-unknown-linux-gnu rustup_sha256=15f6e4ce9f583b929c996c91562bad6d4454f3281de858b02cdfdef615fac433
     ccache=linux-aarch64-musl-static.tar.xz
     ccache_sha256=d8b20d0a43eba8c22b83c6a22ab5f752493f9daf510fc5c1439231ec622b36fb ;;
 macos-arm64)
-    toolchain_sha256=8e47bf1873648acf2c6a4251b4892c2cf964d400ab268a8faffe72f0b11d677e
+    toolchain_sha256=6248787fe4bc3f8cbd12f13257cf10a0ceb4d289f90582d80b4538584d95d388
     zig=aarch64-macos zig_sha256=b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489
     ccache=darwin.tar.gz
     ccache_sha256=de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72 ;;
 windows-x64)
-    toolchain_sha256=5164d7e8cf396497673264d7207ee7ed815069e3a628891c9781a3462f2bf4f1
+    toolchain_sha256=40e191fd51fd35d504538f31c18b011897b92cee540420fdada464521ec4d4f5
     zig=x86_64-windows zig_sha256=68659eb5f1e4eb1437a722f1dd889c5a322c9954607f5edcf337bc3684a75a7e
     ccache=windows-x86_64.zip
     ccache_sha256=e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e ;;
