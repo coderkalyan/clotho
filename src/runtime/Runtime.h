@@ -1330,19 +1330,12 @@ struct rt_crv_model {
 // number of elements the array has in this solve. rt_crv_begin's `first` is 1 in the first solve
 // of an object in a call.
 //
-// `session` is that of the randomize() call, or 0; in one, the values are kept for each of
-// its objects. rt_crv_solve returns 1 if solved; 2 if it has only chosen sizes, and the
-// parts are to be described again; 0 leaves no values and reports an invalid constraint.
-// rt_crv_result: 1 if the solve had the random variable, or the size, whose value
-// rt_crv_value then returns, else 0. The value is returned and not stored through a pointer:
-// an address of a frame variable that is given to a call keeps LLVM from splitting up the
-// whole frame.
+// `session` is that of the randomize() call; the values are kept for each of its objects. rt_crv_solve returns 1 if
+// solved; 2 if it has only chosen sizes, and the parts are to be described again; 0 leaves no values and reports an
+// invalid constraint. rt_crv_result: 1 if the solve had the random variable, or the size, whose value rt_crv_value then
+// returns, else 0. The value is returned and not stored through a pointer: an address of a frame variable that is given
+// to a call keeps LLVM from splitting up the whole frame.
 void     rt_crv_begin(uint32_t first);
-// Around a randomize() call, in a design with constraints: what is solved from
-// rt_crv_enter to rt_crv_leave is of the call at `call`. Leave takes what enter returned
-// and whether the call returned 1: only then are the warnings of its solves printed.
-uint64_t rt_crv_enter(const rt_loc* call);
-void     rt_crv_leave(uint64_t token, uint64_t succeeded);
 void     rt_crv_put(uint32_t variable, uint64_t value);
 void     rt_crv_block(uint32_t word, uint64_t bits);
 void     rt_crv_ref(uint32_t variable,
@@ -1362,12 +1355,22 @@ uint64_t rt_crv_size(uint32_t key, uint64_t current, uint32_t loop);
 
 // -- randomize() sessions (LRM 18.5.8, Randomize.cpp) --
 //
-// One per call of randomize() that reaches objects through handles or has arguments, and
-// per std::randomize of class handles; the token is its depth among the calls in
-// progress. `key` identifies a random variable of an object: twice its ordinal, plus 1
-// for a static one. The code that begins a session ends it.
-uint64_t rt_rand_begin(const uint64_t* names, uint64_t object, uint64_t* rng);
-uint64_t rt_rand_begin_scope(uint64_t seed);
+// One per call of randomize() that needs one (SessionNeed, lower/Random.cpp), and per
+// std::randomize of class handles; the token is its depth among the calls in progress. `key` identifies a random
+// variable of an object: twice its ordinal, plus 1 for a static one. The code that begins a session ends it, saying
+// whether the call returned 1: only then are the warnings of its solves printed.
+
+// What is constant about one call of randomize() in the design. `names` is what its
+// arguments name (LRM 18.11), or null when it has none: the number of words for object
+// variables, the number for static ones, then those words, with bit `ordinal % 64` of word
+// `ordinal / 64` set for a variable they name. In a design without constraints `at` is null,
+// and a call without arguments has no record: rt_rand_begin takes null.
+struct rt_rand_call {
+    const struct rt_loc* at;
+    const uint64_t*      names;
+};
+uint64_t rt_rand_begin(const struct rt_rand_call* call, uint64_t object, uint64_t* rng);
+uint64_t rt_rand_begin_scope(const struct rt_rand_call* call, uint64_t seed);
 void     rt_rand_root(uint64_t session, uint64_t object);
 uint64_t rt_rand_next(uint64_t session);
 uint64_t rt_rand_ask(uint64_t session);
@@ -1384,7 +1387,7 @@ void     rt_rand_leave_out(uint64_t session, const void* variable);
 uint64_t rt_rand_left_out(uint64_t session, const void* variable);
 uint64_t rt_rand_take(uint64_t session, const void* variable);
 void     rt_rand_swap(uint64_t session, uint64_t* rng);
-void     rt_rand_end(uint64_t session);
+void     rt_rand_end(uint64_t session, uint64_t succeeded);
 
 // -- Plusargs (LRM §21.6) --
 //

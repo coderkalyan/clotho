@@ -7704,16 +7704,13 @@ private:
                                     hir::Builder&                b,
                                     ir::SourceLoc                l);
 
-    ir::Index emit_randomize_dispatch(const slang::ast::ClassType& clt,
-                                      ir::Index                    self,
-                                      ir::Index                    names,
-                                      uint64_t                     step,
-                                      hir::Builder&                b,
-                                      ir::SourceLoc                l);
-    // Around a randomize() call, in a design with constraints: the runtime is told that
-    // what is solved in it is of this call, and at the end whether it returned 1.
-    std::optional<ir::Index> enter_randomize(hir::Builder& b, ir::SourceLoc l);
-    void leave_randomize(std::optional<ir::Index> token, ir::Index result, hir::Builder& b, ir::SourceLoc l);
+    ir::Index                emit_randomize_dispatch(const slang::ast::ClassType& clt,
+                                                     ir::Index                    self,
+                                                     ir::Index                    record,
+                                                     uint64_t                     step,
+                                                     hir::Builder&                b,
+                                                     ir::SourceLoc                l);
+    ir::Index                emit_call_record(std::vector<ir::Operand> names, hir::Builder& b, ir::SourceLoc l);
 
     std::optional<ir::Index> lower_builtin_class_method(const CallExpression&   call,
                                                         const SubroutineSymbol& sub,
