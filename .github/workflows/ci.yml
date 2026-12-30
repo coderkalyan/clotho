@@ -60,6 +60,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          # check-docs.py compares the LRM note numbers with those on main,
+          # which needs the history but only one old file.
+          fetch-depth: 0
+          filter: blob:none
       # Clotho does not use run-time type information; LLVM's dyn_cast does not
       # need it. -fno-rtti cannot enforce this: slang's headers change the layout
       # of slang::Bag with it. Text after `//` is not matched.
