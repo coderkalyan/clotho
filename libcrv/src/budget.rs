@@ -20,6 +20,10 @@ pub(crate) const DRAW_LIMIT: u64 = 150_000;
 /// attempt that has started runs to its end.
 pub(crate) const GUIDED_LIMIT: u64 = DRAW_LIMIT;
 
+/// The units of the first run of a [final search](crate::fallback), which starts over
+/// with twice as many each time a run has spent them.
+pub(crate) const SEARCH_RUN: u64 = DRAW_LIMIT;
+
 /// The work of a call or of a part of it, and the most it may be.
 #[derive(Debug)]
 pub(crate) struct Budget {
@@ -95,6 +99,12 @@ impl Budget {
         let result = part(self);
         self.limit = limit;
         result
+    }
+
+    /// Starts the budget over with twice the limit, and at least one unit.
+    pub(crate) fn start_over_doubled(&mut self) {
+        self.used = 0;
+        self.limit = self.limit.saturating_mul(2).max(1);
     }
 
     /// The units spent so far.

@@ -8,8 +8,9 @@
 //! 1. A fixed number of further tries of the group's plan. One that hits is as exact
 //!    as any. Otherwise where they miss tells which constraints to name.
 //! 2. [Guided draws](guided).
-//! 3. A [final search](search) if they find none, which ends with a solution or with
-//!    the proof that there is none. So no call fails for its limits.
+//! 3. A [final search](search) if they find none, which starts over with more work
+//!    until it ends with a solution or with the proof that there is none. So no call
+//!    fails for its limits.
 //!
 //! What is redrawn is one *step*: here the variables of one group. Guided draws and
 //! the final search start from the narrowed sets of the group alone, so that their

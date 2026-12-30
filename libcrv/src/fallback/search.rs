@@ -1,17 +1,23 @@
 // SPDX-License-Identifier: MIT
 
 //! The final search for any solution of a step: depth first, halving the set of [the
-//! most constrained variable](Stuck::most_constrained), either half first. It backs
-//! up from dead ends and has no limit, so it ends with a solution or, having gone
-//! through everything, with the proof that there is none.
+//! most constrained variable](Stuck::most_constrained), either half first, and backing
+//! up from dead ends.
 //!
-//! It ends because every level halves the set of one variable, whatever narrowing
+//! A first choice that leaves no solution, which narrowing does not see, can take
+//! longer to back out of than any caller waits. So the search runs within a budget and
+//! starts over from the top, with other random choices and twice the budget, until a
+//! run ends: with a solution, or having gone through everything, which proves that
+//! there is none. Only such a run proves it. Some budget exceeds what going through
+//! everything takes, so the search ends.
+//!
+//! A run ends because every level halves the set of one variable, whatever narrowing
 //! does beyond that, and no two ways through the levels lead to the same values. It
 //! keeps one narrowing and, for each level, what the level changed, so its memory
 //! grows with the depth and not with the time.
 
 use super::Stuck;
-use crate::budget::Budget;
+use crate::budget::{Budget, SEARCH_RUN};
 use crate::model::Expr;
 use crate::narrow::{Changes, Narrowed};
 use crate::random::Choose;
@@ -30,13 +36,26 @@ struct Level {
 /// Writes into `solution` a solution of the step, random though with no particular
 /// distribution. `false`: proved, there is none.
 pub(super) fn search(stuck: &mut Stuck, choose: &mut impl Choose, solution: &mut [u64]) -> bool {
-    // Nothing limits it. Each narrowing has its own bound, after which it just knows
-    // less.
-    let mut work = Budget::default();
+    let mut work = Budget::new(SEARCH_RUN);
+    loop {
+        if let Some(found) = run(stuck, &mut work, choose, solution) {
+            return found;
+        }
+        work.start_over_doubled();
+    }
+}
+
+/// One search from the top. `None`: `work` was spent before it ended.
+fn run(
+    stuck: &mut Stuck,
+    work: &mut Budget,
+    choose: &mut impl Choose,
+    solution: &mut [u64],
+) -> Option<bool> {
     let mut state = stuck.state.clone();
     let mut levels: Vec<Level> = Vec::new();
-    loop {
-        if let Some(variable) = stuck.most_constrained(&state, &mut work) {
+    while !work.is_spent() {
+        if let Some(variable) = stuck.most_constrained(&state, work) {
             let set = &state.domain(variable).values;
             let width = stuck.model.width(variable);
             let half = set.count() / 2;
@@ -54,31 +73,32 @@ pub(super) fn search(stuck: &mut Stuck, choose: &mut impl Choose, solution: &mut
                 variable,
                 &first,
                 Some(second.clone()),
-                &mut work,
+                work,
             )
-            .or_else(|| enter(stuck, &mut state, variable, &second, None, &mut work));
+            .or_else(|| enter(stuck, &mut state, variable, &second, None, work));
             if let Some(level) = entered {
                 levels.push(level);
                 continue;
             }
         } else if stuck.solved(&state, solution) {
-            return true;
+            return Some(true);
         }
         // A dead end: back to the latest level with a half still to be taken.
         loop {
             let Some(level) = levels.pop() else {
-                return false;
+                return Some(false);
             };
             state.revert(level.changes);
             let next = level
                 .other
-                .and_then(|half| enter(stuck, &mut state, level.variable, &half, None, &mut work));
+                .and_then(|half| enter(stuck, &mut state, level.variable, &half, None, work));
             if let Some(next) = next {
                 levels.push(next);
                 break;
             }
         }
     }
+    None
 }
 
 /// Narrows `state` to the `half` of the set of `variable`, unless that leaves no
