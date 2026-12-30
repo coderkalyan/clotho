@@ -349,36 +349,47 @@ bool Lowerer::is_four_state_stream(const StreamingConcatenationExpression& sc) {
     });
 }
 
+// Whether a value of type `t`, of a fixed size, has a member that cannot be x or z.
+static bool holds_two_state(const slang::ast::Type& t) {
+    const slang::ast::Type& ct = t.getCanonicalType();
+    if (ct.isUnpackedArray()) {
+        return holds_two_state(*ct.getArrayElementType());
+    }
+    if (ct.isUnpackedStruct()) {
+        return std::ranges::any_of(ct.as<slang::ast::UnpackedStructType>().fields,
+                                   [](const FieldSymbol* f) { return holds_two_state(f->getType()); });
+    }
+    return !ct.isFourState();
+}
+
 // One operand that is no stream itself, evaluated.
 Lowerer::StreamOperand Lowerer::stream_operand(const Expression& e, hir::Builder& b) {
-    const Expression* u = &e;
-    stream_shape(*e.type); // refuses a type that is not streamed yet
-    while (u->kind == ExpressionKind::Conversion && !u->type->isIntegral() && !is_string_expr(*u)) {
-        const Expression& from = u->as<ConversionExpression>().operand();
-        if (from.kind == ExpressionKind::Streaming) {
-            const ir::SourceLoc l    = loc(*u);
-            const ir::Ref       ty   = lower_type(*u->type);
-            const ir::Place     cast = storage_class(ty) == StorageClass::Aggregate ? make_canonical_agg_temp(ty, b, l)
-                                                                                    : make_arg_temp(ty, b, l);
-            store_stream(cast, ty, *u->type, from.as<StreamingConcatenationExpression>(), b, l);
-            return { .bits = cast, .type = u->type };
+    const StreamShape shape = stream_shape(*e.type); // refuses a type that is not streamed yet
+    if (e.type->isIntegral() || is_string_expr(e)) {
+        // A packed variable is read where it is stored.
+        if (e.kind == ExpressionKind::NamedValue && e.type->isIntegral() &&
+            e.as<slang::ast::NamedValueExpression>().symbol.kind == SymbolKind::Variable) {
+            return { .bits = lower_lvalue(e, b, Access::Read), .type = e.type };
         }
-        u = &from;
+        return { .bits = lower_expr(e, b), .type = e.type };
     }
-    if (!is_string_expr(*u) && (is_queue(*u) || is_dyn_array(*u) || is_assoc(*u) || is_agg_bitstream_operand(*u))) {
-        return { .bits = lower_array_operand(*u, b), .type = u->type };
+    const Expression& u = unwrap_conversion(e);
+    if (const auto* cast = u.as_if<ConversionExpression>()) {
+        const Expression& from = cast->operand();
+        // Between types of fixed size, a cast keeps the bits as they are unless it drops x and z.
+        if (from.kind != ExpressionKind::Streaming && shape.fixed() && stream_shape(*from.type).fixed() &&
+            (!from.type->isFourState() || !holds_two_state(*u.type))) {
+            return stream_operand(from, b);
+        }
+        const Checked<ir::Place> built = regrouped_place(*cast, b);
+        return { .bits = built.value, .type = u.type, .fits = built.fits };
     }
-    // A packed variable is read where it is stored.
-    if (u->kind == ExpressionKind::NamedValue && u->type->isIntegral() &&
-        u->as<slang::ast::NamedValueExpression>().symbol.kind == SymbolKind::Variable) {
-        return { .bits = lower_lvalue(*u, b, Access::Read), .type = u->type };
-    }
-    const ir::Index value = lower_expr(*u, b);
-    if (const slang::ast::Type& ct = u->type->getCanonicalType(); ct.isUnpackedUnion()) {
+    if (const slang::ast::Type& ct = u.type->getCanonicalType(); ct.isUnpackedUnion()) {
         const slang::ast::Type& member = first_union_member(ct);
-        return { .bits = b.convert(value, lower_type(member), false, loc(*u)), .type = &member };
+        return { .bits = b.convert(lower_expr(u, b), lower_type(member), false, loc(u)), .type = &member };
     }
-    return { .bits = value, .type = u->type };
+    const Checked<ir::Place> place = lower_agg_eq_operand(u, b);
+    return { .bits = place.value, .type = u.type, .fits = place.fits };
 }
 
 // The bits of an operand whose type has a fixed size.
@@ -389,33 +400,102 @@ ir::Index Lowerer::stream_operand_bits(const StreamOperand& operand, hir::Builde
     return serialize_place(operand.place(), *operand.type, b, l);
 }
 
-// Puts what the place, of IR type `ty`, holds into the stream (LRM 11.4.14.1): the elements of an
-// array from its left bound, or in index order, and the members of a struct in declaration order.
-void Lowerer::put_stream_place(ir::Place lv, ir::Ref ty, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l) {
+// Calls `leaf` with the place and IR type of each integral or string value that what the place `lv`, of IR
+// type `ty`, holds gives a stream, in stream order (LRM 11.4.14.1): the elements of an array from
+// its left bound, or in index order, and the members of a struct in declaration order. `array`
+// can take a fixed array, queue or dynamic array of integral elements whole, by returning true.
+template<typename Leaf, typename Array>
+void Lowerer::walk_stream_place(ir::Place               lv,
+                                ir::Ref                 ty,
+                                const slang::ast::Type& t,
+                                hir::Builder&           b,
+                                ir::SourceLoc           l,
+                                const Leaf&             leaf,
+                                const Array&            array) {
     const slang::ast::Type& ct = t.getCanonicalType();
     const ir::Type          it = std::get<ir::Type>(module_.pool.get(ty));
     if (ct.isUnpackedUnion()) {
-        b.stream_put(b.load(union_stream_bits(lv, ct, b, l), l), l);
+        leaf(union_stream_bits(lv, ct, b, l), ty);
     } else if (ct.isUnpackedArray()) {
-        const slang::ast::Type& et  = *ct.getArrayElementType();
-        const auto              put = [&](ir::Place elem) { put_stream_place(elem, it.element, et, b, l); };
+        const slang::ast::Type& et = *ct.getArrayElementType();
+        const auto each = [&](ir::Place elem) { walk_stream_place(elem, it.element, et, b, l, leaf, array); };
         if (it.kind == ir::Type::Kind::Assoc) {
-            emit_entry_loop(lv, ty, b, l, put);
-        } else if (et.isIntegral()) {
-            b.stream_put_place(lv, l);
-        } else {
-            emit_elem_loop(lv, ty, b, l, put);
+            emit_entry_loop(lv, ty, b, l, each);
+        } else if (!et.isIntegral() || !array(lv)) {
+            emit_elem_loop(lv, ty, b, l, each);
         }
     } else if (ct.isUnpackedStruct()) {
         const auto fields = module_.pool.struct_fields(it.fields_id);
         for (const FieldSymbol* f : ct.as<slang::ast::UnpackedStructType>().fields) {
-            put_stream_place(b.member_select(lv, f->fieldIndex, ty, l), fields[f->fieldIndex].type, f->getType(), b, l);
+            walk_stream_place(
+              b.member_select(lv, f->fieldIndex, ty, l), fields[f->fieldIndex].type, f->getType(), b, l, leaf, array);
         }
-    } else if (ct.isIntegral()) {
-        b.stream_put_place(lv, l);
     } else {
-        b.stream_put(b.load(lv, l), l); // a string
+        leaf(lv, ty);
     }
+}
+
+// Puts what the place, of IR type `ty`, holds into the stream.
+void Lowerer::put_stream_place(ir::Place lv, ir::Ref ty, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l) {
+    walk_stream_place(
+      lv,
+      ty,
+      t,
+      b,
+      l,
+      [&](ir::Place leaf, ir::Ref type) {
+          if (is_string_ref(type)) {
+              b.stream_put(b.load(leaf, l), l);
+          } else {
+              b.stream_put_place(leaf, l);
+          }
+      },
+      [&](ir::Place whole) {
+          b.stream_put_place(whole, l);
+          return true;
+      });
+}
+
+// Adds to `acc` the bits of `value`, a packed value or if `string` a string, that `mask` counts.
+void Lowerer::add_value_bit_count(ir::Index       value,
+                                  bool            string,
+                                  uint32_t        mask,
+                                  const TempCell& acc,
+                                  hir::Builder&   b,
+                                  ir::SourceLoc   l) {
+    const auto add = [&](ir::Index bits) {
+        const ir::Index term = b.count_bits(bits, mask, l);
+        b.assign(acc.lv(b, l), b.binary(hir::Inst::Tag::Add, b.load(acc.lv(b, l), l), term, l), l);
+    };
+    if (string) {
+        emit_stream_byte_loop(value, b, l, add);
+    } else {
+        add(value);
+    }
+}
+
+// Adds to `acc` the bits that `mask` counts in what `operand` puts in a
+// stream (LRM 20.9). `string` says that the operand is a string.
+void Lowerer::add_bit_count(const StreamOperand& operand,
+                            bool                 string,
+                            uint32_t             mask,
+                            const TempCell&      acc,
+                            hir::Builder&        b,
+                            ir::SourceLoc        l) {
+    if (const auto* value = std::get_if<ir::Index>(&operand.bits)) {
+        add_value_bit_count(*value, string, mask, acc, b, l);
+        return;
+    }
+    walk_stream_place(
+      operand.place(),
+      lower_type(*operand.type),
+      *operand.type,
+      b,
+      l,
+      [&](ir::Place leaf, ir::Ref leaf_ty) {
+          add_value_bit_count(b.load(leaf, l), storage_class(leaf_ty) == StorageClass::String, mask, acc, b, l);
+      },
+      [](ir::Place) { return false; });
 }
 
 void Lowerer::put_stream_operand(const StreamOperand& operand, hir::Builder& b, ir::SourceLoc l) {
@@ -526,14 +606,6 @@ ir::Index Lowerer::stream_to_fixed(const StreamingConcatenationExpression& sc,
     const ir::Index v  = b.stream_get(at, make_int_type(tw, four && is_four_state_stream(sc)), l);
     b.stream_end(l);
     return b.convert(v, target_ty, false, l);
-}
-
-// Build the stream into a string value (LRM 11.4.14): the stream is widened with zeros to
-// whole bytes, and a zero byte is not part of the string (LRM 6.16).
-ir::Index Lowerer::stream_to_string(const StreamingConcatenationExpression& sc, hir::Builder& b, ir::SourceLoc l) {
-    const TempCell out = make_temp_cell(module_.pool.string_type, "stream_str");
-    store_stream(out.lv(b, l), module_.pool.string_type, scope_->getCompilation().getStringType(), sc, b, l);
-    return b.load(out.lv(b, l), l);
 }
 
 } // namespace clotho::lower

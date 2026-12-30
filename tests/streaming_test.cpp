@@ -586,6 +586,43 @@ TEST_CASE("casts in a stream and as the source of one (LRM 11.4.14, 6.24.3)") {
     CHECK(c.out == "00 00 00 12 01 02 | ff ff ab cd | cd ab 01 | abcd\n");
 }
 
+// The sizes of a bit-stream cast have to match, unlike those of a stream (LRM 6.24.3).
+TEST_CASE("a bit-stream cast between types of any shape") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            typedef byte bytes_t [];
+            typedef shortint words_t [$];
+            typedef logic [23:0] vector_t;
+            typedef struct { byte a; byte rest [$]; } packet_t;
+            function automatic bytes_t make();
+                make = '{8'h01, 8'h02, 8'h03};
+            endfunction
+            bytes_t  b;
+            words_t  w;
+            packet_t p;
+            string   s;
+            byte     lit [$];
+            initial begin
+                b = make();
+                $display("%h %h", vector_t'(b), vector_t'(make()));
+                p = packet_t'(make());
+                $display("%h %0d %h %h", p.a, p.rest.size(), p.rest[0], p.rest[1]);
+                b = '{8'h41, 8'h42, 8'h43, 8'h44};
+                w = words_t'(b);
+                s = string'(b);
+                $display("%0d %h %h %s %0d", w.size(), w[0], w[1], s, words_t'(b) == w);
+                lit = "Hi";
+                $display("%0d %s%s", lit.size(), lit[0], lit[1]);
+                b = make();
+                w = words_t'(b);
+                $display("unreachable");
+            end
+        endmodule
+    )");
+    CHECK(c.out == "010203 010203\n01 2 02 03\n2 4142 4344 ABCD 1\n2 Hi\n");
+    CHECK(c.err.find("has a number of bits that its type cannot hold (LRM 6.24.3)") != std::string::npos);
+}
+
 // The same through another handle to the object, whose member is not named in the range.
 TEST_CASE("a `with` range reads a member that the statement writes through another handle (LRM 11.4.14.4)") {
     const Captured c = run_capture_err(R"(
@@ -609,6 +646,96 @@ TEST_CASE("a `with` range reads a member that the statement writes through anoth
         endmodule
     )");
     CHECK(c.out == "same 2: 2\nother 2 1: 11\n");
+}
+
+// Each member of a cast is assigned as a variable of its type is, so a 2-state one drops x and z even
+// where nothing stores the cast (LRM 6.24.3).
+TEST_CASE("a bit-stream cast to a structure with 2-state and 4-state members (LRM 6.24.3)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            typedef struct { bit [7:0] len; logic [7:0] data; } S;
+            typedef logic [15:0] W;
+            typedef logic [7:0] L2 [2];
+            logic [15:0] bus = 16'hxx05, w;
+            L2 l;
+            initial begin
+                w = W'(S'(bus));
+                $write("%h ", w);
+                w = {>>{S'(bus)}};
+                $write("%h ", w);
+                l = L2'(S'(bus));
+                $write("%h%h ", l[0], l[1]);
+                $display("%b %0d", $isunknown(S'(bus)), $countbits(S'(16'hxxxx), 'x));
+            end
+        endmodule
+    )");
+    CHECK(c.out == "0005 0005 0005 0 8\n");
+}
+
+// The elements are the same, so only the number of them can be wrong.
+TEST_CASE("a cast of a queue to a fixed-size array checks its size (LRM 6.24.3)") {
+    const auto run = [](std::string_view values, std::string_view statement) {
+        return run_capture_err("module t; typedef byte B3 [3]; typedef struct { byte a, b, c; } S; "
+                               "byte q [$] = " + std::string(values) + ", r [$]; bit [23:0] w; S s; "
+                               "initial begin " + std::string(statement) +
+                               " #1 $write(\"%h\", w); foreach (r[i]) $write(\" %h\", r[i]); $display; end endmodule");
+    };
+    const std::pair<std::string_view, std::string_view> cases[] = {
+        { "w = {>>{B3'(q)}};", "010203\n" },
+        { "w = {<<8{B3'(q)}};", "030201\n" },
+        { "r = {B3'(q)};", "000000 01 02 03\n" },
+        { "r <= B3'(q);", "000000 01 02 03\n" },
+        { "w = $countones(B3'(q));", "000004\n" },
+        { "s = S'(q); w = {>>{s}};", "010203\n" },
+    };
+    for (const auto& [statement, out] : cases) {
+        CAPTURE(statement);
+        CHECK(run("'{1, 2, 3}", statement).out == out);
+        for (const std::string_view wrong : { "'{1, 2}", "'{1, 2, 3, 4, 5}" }) {
+            CAPTURE(wrong);
+            const Captured c = run(wrong, statement);
+            CHECK(c.out.empty());
+            CHECK(c.err.find("(LRM 6.24.3)") != std::string::npos);
+        }
+    }
+}
+
+// Elements that hold a string are copied, so it is their number that is compared.
+TEST_CASE("a cast of a queue of strings to a fixed-size array checks its element count (LRM 7.6)") {
+    const auto run = [](std::string_view values) {
+        return run_capture_err("module t; typedef string S2 [2]; string q [$] = " + std::string(values) +
+                               "; S2 s; initial begin s = S2'(q); $display(\"%p\", s); end endmodule");
+    };
+    CHECK(run("'{\"ab\", \"cde\"}").out == "'{\"ab\", \"cde\"}\n");
+    for (const std::string_view wrong : { "'{\"abcde\"}", "'{\"a\", \"b\", \"c\"}" }) {
+        CAPTURE(wrong);
+        const Captured c = run(wrong);
+        CHECK(c.out.empty());
+        CHECK(c.err.find("does not have as many elements as its type (LRM 7.6)") != std::string::npos);
+    }
+}
+
+// The stream is held during the wait: words of it, and the bits past them.
+TEST_CASE("an unpack that waits keeps a stream of any length (LRM 9.4.5, 11.4.14.3)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            bit         src [$], dst [$];
+            logic [6:0] head;
+            int         wrong = 0;
+            initial begin
+                foreach_length: for (int n = 7; n < 200; n += 19) begin
+                    src = {};
+                    for (int i = 0; i < n; i++) src.push_back(i % 3 == 0);
+                    {>>{head, dst}} = #1 {>>{src}};
+                    if (dst.size() != n - 7) wrong++;
+                    foreach (dst[i]) if (dst[i] != ((i + 7) % 3 == 0)) wrong++;
+                    if (head != 7'b1001001) wrong++;
+                end
+                $display("%0d wrong", wrong);
+            end
+        endmodule
+    )");
+    CHECK(c.out == "0 wrong\n");
 }
 
 TEST_CASE("stream reversal code shapes: bitreverse, bswap, and terms for other slice sizes") {

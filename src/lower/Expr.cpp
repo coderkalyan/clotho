@@ -34,27 +34,14 @@ ir::Index Lowerer::convert_lowered(ir::Index               v,
         if (operand.kind == ExpressionKind::StringLiteral) {
             return b.constant(string_value_ref(operand.as<StringLiteral>().getValue()), l);
         }
-        if (!operand.type->isIntegral()) {
-            unsupported(E(153), "unsupported conversion to string");
-        }
+        assert(operand.type->isIntegral() && "a cast from another type regroups_bits");
         return b.unary(hir::Inst::Tag::StrFromPacked, v, l);
     }
     if (from_str) {
         // string -> packed integral: characters pack MSB-first,
         // right-justified to the target width (LRM 6.16).
-        if (!to.isIntegral()) {
-            unsupported(E(153), "unsupported conversion from string");
-        }
+        assert(to.isIntegral() && "a cast to another type regroups_bits");
         return b.str_to_packed(v, lower_type(to), l);
-    }
-    if (is_handle_expr(operand) && !to.getCanonicalType().isUnpackedArray()) {
-        // TODO: bit-stream cast from a dynamic array / queue to a
-        // packed type (LRM 6.24.2) -- needs an element-wise pack of
-        // the runtime handle's heap contents, not a plain integer
-        // coerce/resize (which silently produced the wrong value
-        // for a variable operand, and crashed for a call operand's
-        // temporary return handle).
-        unsupported(E(154), "bit-stream cast from a dynamic array or queue to a packed type is not supported");
     }
     return coerce(v, *operand.type, lower_type(to), b, l, sign_extend);
 }
@@ -367,16 +354,8 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
         }
         case ExpressionKind::Conversion: {
             const ConversionExpression& cv = expr.as<ConversionExpression>();
-            // Tested first: slang wraps a streaming concatenation in a
-            // Conversion to the assignment target, and a Streaming operand has
-            // void type, so the string tests below would see "not integral" and
-            // reject `s = {>>{...}}` before ever reaching the stream path.
-            if (cv.operand().kind == ExpressionKind::Streaming) {
-                const auto& sc = cv.operand().as<StreamingConcatenationExpression>();
-                if (is_string_expr(expr)) {
-                    return stream_to_string(sc, b, l);
-                }
-                return lower_streaming_concat(sc, lower_type(*expr.type), b, l);
+            if (regroups_bits(cv)) {
+                return lower_regrouped(cv, b, l);
             }
             // A Propagated conversion is slang's record of LRM 11.8.2 step 3
             // pushing an operator's result type down onto a context-determined
@@ -1490,7 +1469,7 @@ ir::Place Lowerer::lower_range_select(const RangeSelectExpression& rs,
         // A queue slice `q[a:b]` (LRM 7.10.4) yields a new queue: materialize
         // the source range into a fresh temp handle (usable in any rvalue
         // position — assignment RHS, method receiver, argument).
-        return materialize_queue_rvalue(rs, b);
+        return materialize_queue_rvalue(rs, b).value;
     }
     if (is_dyn_array(rs.value())) {
         // A dynamic-array slice (LRM 7.4.5/7.5.1 -- `da[a:b]`, `da[i +: n]`,
@@ -1771,11 +1750,51 @@ ir::Place Lowerer::materialize_indexed_slice(const RangeSelectExpression& rs, hi
 // slice (a fixed array's indexed part-select, or any slice of a dynamic
 // array) is materialized into a temp first. Read contexts only — a write
 // target must go through emit_indexed_slice_copy, or it would land in the temp.
-ir::Place Lowerer::lower_array_operand(const Expression& e, hir::Builder& b) {
+Lowerer::Checked<ir::Place> Lowerer::lower_array_operand(const Expression& e, hir::Builder& b) {
     if (is_positional_array_slice(e)) {
-        return materialize_indexed_slice(e.as<RangeSelectExpression>(), b, loc(e));
+        return { materialize_indexed_slice(e.as<RangeSelectExpression>(), b, loc(e)), {} };
     }
-    return lower_lvalue(e, b, Access::Read);
+    if (e.kind == ExpressionKind::ConditionalOp && is_agg_abi_type(*e.type)) {
+        const ir::SourceLoc l    = loc(e);
+        const ir::Ref       ty   = lower_type(*e.type);
+        const ir::Place     temp = make_canonical_agg_temp(ty, b, l);
+        const Fits          fits = emit_checked_store(Dest::New, temp, ty, e, b, l);
+        return { temp, fits };
+    }
+    if (e.kind == ExpressionKind::Conversion) {
+        return lower_conversion_place(e, b);
+    }
+    return { lower_lvalue(e, b, Access::Read), {} };
+}
+
+// The place of an unpacked value read through a conversion.
+Lowerer::Checked<ir::Place> Lowerer::lower_conversion_place(const Expression& expr, hir::Builder& b) {
+    const ir::SourceLoc l       = loc(expr);
+    const Expression&   e       = unwrap_conversion(expr);
+    const ir::Ref       ty      = lower_type(*expr.type);
+    const auto          kind_of = [&](ir::Ref t) { return std::get<ir::Type>(module_.pool.get(t)).kind; };
+    if (const auto* cast = e.as_if<ConversionExpression>()) {
+        const Checked<ir::Place> built   = regrouped_place(*cast, b);
+        const ir::Ref            cast_ty = lower_type(*cast->type);
+        if (is_agg_abi_ref(ty) || kind_of(ty) == kind_of(cast_ty)) {
+            return built;
+        }
+        // The cast gives another kind of array, whose elements are assigned to the kind
+        // asked for (LRM 7.5.1, 7.10.2).
+        const ir::Place temp = make_arg_temp(ty, b, l);
+        if (is_handle_ref(cast_ty)) {
+            b.container_copy(temp, built.value, l);
+        } else {
+            emit_fixed_place_into_container(temp, ty, built.value, cast_ty, b, l);
+        }
+        return { temp, built.fits };
+    }
+    if (is_agg_abi_ref(ty) || kind_of(ty) == kind_of(lower_type(*e.type))) {
+        return lower_agg_eq_operand(e, b);
+    }
+    const ir::Place temp = make_arg_temp(ty, b, l);
+    const Fits      fits = emit_container_store(Dest::New, temp, ty, expr, b, l);
+    return { temp, fits };
 }
 
 // Whether `e` selects a class property, which two different handles can both reach.
@@ -2365,6 +2384,24 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
                 return lower_call_place(expr.as<CallExpression>(), b);
             }
             unsupported(E(173), "unsupported assignment target kind=Call");
+        case ExpressionKind::Conversion: {
+            // An unpacked value read through a conversion. No conversion is a write target.
+            if (access != Access::Read || !(is_handle_expr(expr) || is_agg_abi_type(*expr.type))) {
+                unsupported(E(173), "unsupported assignment target kind=Conversion");
+            }
+            return lower_conversion_place(expr, b).value;
+        }
+        case ExpressionKind::Concatenation: {
+            // An unpacked array concatenation read as a whole queue or dynamic array, as an
+            // actual is (LRM 10.10): built in a temporary of its type.
+            if (access != Access::Read || !(is_dyn_array(expr) || is_queue(expr))) {
+                unsupported(E(173), "unsupported assignment target kind=Concatenation");
+            }
+            const ir::Ref   cty  = without_bound(lower_type(*expr.type));
+            const ir::Place temp = make_arg_temp(cty, b, l);
+            static_cast<void>(emit_container_store(Dest::New, temp, cty, expr, b, l));
+            return temp;
+        }
         case ExpressionKind::ConditionalOp: {
             // An aggregate `?:` in a position that structurally requires an
             // lvalue (LRM 11.4.11), for the same reason the aggregate call above
@@ -2390,10 +2427,7 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
                 // not assignable"), so none arrives.
                 internal_error("internal: a conditional operator as a write target");
             }
-            const ir::Ref   cty  = lower_type(*expr.type);
-            const ir::Place temp = make_canonical_agg_temp(cty, b, l);
-            emit_agg_store(temp, cty, expr, b, l);
-            return temp;
+            return lower_array_operand(expr, b).value;
         }
         default:
             unsupported(E(173), "unsupported assignment target kind=" + std::string(slang::ast::toString(expr.kind)));
@@ -2679,7 +2713,8 @@ ir::Place Lowerer::agg_return_operand(const Expression& src, hir::Builder& b, ir
         unsupported(E(175), "return of an unpacked-array slice is not supported");
     }
     const ir::Place rv = ret_var_ref(*fn_ctx_, l, b);
-    emit_agg_store(rv, fn_ctx_->ret_type, src, b, l);
+    // A static function's cell only stages the value (ret_var_ref).
+    emit_agg_store(fn_ctx_->ret_static ? Dest::New : Dest::Existing, rv, fn_ctx_->ret_type, src, b, l);
     return rv;
 }
 

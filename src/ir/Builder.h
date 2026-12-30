@@ -159,7 +159,8 @@ public:
     // Nonblocking intra-assignment delay `lvalue <= #delay value` (LRM 9.4.5):
     // sample `value` now, store it to `lvalue` after `delay` ticks. As for hir::Builder::assign,
     // the update is dropped if a `force` or procedural `assign` owns the variable then.
-    Index store_nb_delay(Place lvalue, Index value, Index delay, SourceLoc loc);
+    // `last_use` is StoreNbDelayInfo's.
+    Index store_nb_delay(Place lvalue, Index value, Index delay, SourceLoc loc, bool last_use = false);
 
     // Inertial continuous-assignment delay `assign #delay lvalue = value` (LRM
     // 10.3.3): arm a detached epoch-stamped store of `value` for `now + delay`,
@@ -170,7 +171,12 @@ public:
     // (LRM 9.4.5): sample `value` and `count` now, store to `lvalue` after `count`
     // occurrences of `trig`'s `edge`, unless the variable is then owned, as for store_nb_delay.
     // `count` is a constant 1 for a plain `@e`.
-    Index store_nb_event(Place lvalue, Index value, Index count, ExtraRun<IntraTrigger> trigs, SourceLoc loc);
+    Index store_nb_event(Place                  lvalue,
+                         Index                  value,
+                         Index                  count,
+                         ExtraRun<IntraTrigger> trigs,
+                         SourceLoc              loc,
+                         bool                   last_use = false);
 
     // Record that the write `store` (as store() or hir::Builder::assign() returns it) is one
     // of the writes of a force, of a procedural `assign` or of a net's resolver, with the
@@ -333,7 +339,8 @@ public:
     Index queue_delete(Place q, Index idx, Ref queue_type, SourceLoc loc);
     // dst <= src: nonblocking deep copy (staged in Active, moved into dst in the
     // NBA region).
-    Index handle_copy_nb(Place dst, Place src, SourceLoc loc);
+    // `last_use` is HandleCopyNbInfo's.
+    Index handle_copy_nb(Place dst, Place src, SourceLoc loc, bool last_use = false);
     // Append src[lo:hi] (inclusive, i64 values; full-queue append passes lo = 0,
     // hi = INT64_MAX) onto the dst handle — a queue slice / concatenation operand.
     Index queue_append_range(Place dst, Place src, Index lo, Index hi, Ref queue_type, SourceLoc loc);

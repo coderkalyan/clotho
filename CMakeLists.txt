@@ -337,6 +337,13 @@ FetchContent_Declare(
   # are constant, for which a slice of an unpacked array covers all of its elements; its
   # range is read before the writes. Not upstream.
   #
+  # slang-stream-positions: where a stream may stand (LRM 11.4.14). It is allowed as an
+  # output or inout argument, as the target of force, release, assign and deassign when
+  # every operand is a whole singular variable, and cast to a wider type; it is an error
+  # as an arm of ?: and as a target that holds a net. A cast of a stream to an integral
+  # type is allowed in a constraint. The fields and widths of the built-in coverage
+  # option structures are set. Not upstream.
+  #
   # slang-const-eval-static-init: LRM 13.4.3 says a constant function call's
   # variables "are initialized as they would be for normal simulation". slang
   # skipped a static variable's initializer with a warning, so
@@ -470,6 +477,10 @@ FetchContent_Declare(
   # function that returns a dynamically sized data type". slang accepted such a call as the
   # operand of `$bits`, folding one that returns a queue to the element's width and running
   # one that returns a string. Not upstream.
+  #
+  # slang-bits-operand-type: IEEE 1800-2023 20.6.2 takes the legal operands of `$bits` from
+  # 6.24.3, the bit-stream types. slang also accepted a real, a shortreal and an unpacked
+  # union. Not upstream.
   #
   # slang-string-ato-const: `atoi`, `atohex`, `atooct`, `atobin` and `atoreal` gave a
   # constant expression another value than the runtime does (src/runtime/Strings.cpp):
