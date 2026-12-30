@@ -4,6 +4,7 @@
 #include <doctest/doctest.h>
 
 #include <cstdio>
+#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -581,6 +582,87 @@ TEST_CASE("an unpack that ends with an error changes no operand (LRM 11.4.14.3, 
             CHECK(c.out == "02 33 44 1 02 0 00000000 09 01 0901\n");
         }
     }
+}
+
+// slang evaluates constant functions, with its own implementation of which operands a range depends on, what
+// a queue leaves for the ranges after it, and how much of the source `<<` reverses. Each target is unpacked in a
+// constant function and by the same function at run time. A target that fails has no constant value.
+TEST_CASE("a stream is unpacked in a constant function as at run time (LRM 11.4.14.4, 13.4.3)") {
+    const std::pair<std::string_view, std::string_view> cases[] = {
+        // Sizes from the stream, before and after a queue.
+        { "{>>{n, q, a with [0 +: n]}}", "48'h02_11_12_13_14_15" },
+        { "{>>{q, n, a with [0 +: n]}}", "32'h11_12_13_00" },
+        { "{>>{q, n, a with [n +: 2]}}", "40'h11_12_01_13_14" },
+        { "{>>{q, m, a with [0 +: k], b with [0 +: m]}}", "40'h11_12_00_13_14" },
+        { "{>>{q, a with [0 +: q.size() - 3]}}", "24'h11_12_13" },
+        { "{>>{s, n, a with [0 : 1]}}", "40'h41_42_03_11_12" },
+        { "{>>{n, a with [0 +: n], m, b with [m -: 2]}}", "56'h02_11_12_03_13_14_15" },
+        // `<<`: the whole source, or as many bits as are needed.
+        { "{<<8{n, a with [0 +: n]}}", "24'h12_11_02" },
+        { "{<<8{n, a with [n +: 2]}}", "40'h12_11_01_13_14" },
+        { "{<<16{n, a with [0 +: n], m}}", "32'h12_03_02_11" },
+        { "{<<8{p.hi, a with [0 +: p.lo]}}", "40'h12_11_05_13_14" },
+        { "{<<8{p.hi, a with [0 +: p[7:0]]}}", "40'h12_11_05_13_14" },
+        { "{<<8{b[0], a with [0 +: b[1]]}}", "40'h12_11_05_13_14" },
+        { "{<<8{b with [0:1], a with [0 +: b[1]]}}", "32'h12_11_02_05" },
+        { "{<<8{n, a with [0 +: ((({n, r} = 16'h0) == 0) ? k : 1)]}}", "40'h12_11_05_13_14" },
+        { "{<<8{e[i].hi, a with [0 +: e[i][7:0]]}}", "40'h12_11_05_13_14" },
+        { "{<<8{g[i].hi, a with [0 +: g[0][7:0]]}}", "40'h12_11_05_13_14" },
+        { "{<<8{w[i][15:8], a with [0 +: w[k-2][7:0]]}}", "40'h12_11_05_13_14" },
+        { "{>>{q, n, a with [0 +: k * ($bits(n) / 8)]}}", "40'h11_12_01_13_14" },
+        // Elements that do not exist, which take their bits and keep nothing.
+        { "{>>{b[k+2], a with [0 +: b[k+2]]}}", "24'h02_11_12" },
+        { "{>>{b[k-3], a with [0 +: b[i-1]]}}", "24'h02_11_12" },
+        { "{>>{b[k+1], a with [0 +: b[k+1]]}}", "24'h02_11_12" },
+        { "{>>{g[k+3].lo, a with [0 +: g[k+3].lo]}}", "24'h02_11_12" },
+        // Other names of the parts, and what the range writes.
+        { "{>>{{n, m}, a with [0 +: n + m]}}", "32'h01_01_11_12" },
+        { "{>>{v[3:0], v[7:4], a with [0 +: v]}}", "24'h20_11_12" },
+        { "{>>{n, a with [0 +: ((n++ > 0 && n == 3) ? 3 : 1)]}}", "32'h02_11_12_13" },
+        { "{>>{n, a with [n++ +: 1], b with [0 +: n]}}", "32'h02_11_12_13" },
+        { "{>>{n, a with [0 +: (((n = 3) == 3 && n == 3) ? 3 : 1)]}}", "32'h02_11_12_13" },
+        { "{<<8{n, a with [0 +: (n = 2)]}}", "40'h12_11_05_13_14" },
+        { "{>>{q, n, a with [n +: (n = 2)]}}", "40'h11_12_01_13_14" },
+        // The size of a queue, slices, and what is outside an operand.
+        { "{>>{n, q with [0 +: n], q with [$+1 +: 2]}}", "40'h02_11_12_13_14" },
+        { "{>>{q with [1:2], a with [0 +: q.size()]}}", "40'h11_12_13_14_15" },
+        { "{>>{b[2:3], a with [0 +: b[3]]}}", "32'h01_02_11_12" },
+        { "{>>{b with [2:3], a with [0 +: b[1]]}}", "32'h01_02_11_12" },
+        { "{>>{q[0:0], n}}", "16'h11_02" },
+        { "{>>{q[-1:3], n, a with [0 +: n]}}", "32'h11_02_12_13" },
+        { "{>>{q[1:2], n}}", "8'h02" },
+        { "{>>{a with [u-1 : 0], n}}", "8'h02" },
+        { "{>>{q with [-3 +: 0], n}}", "8'h02" },
+    };
+    std::string functions;
+    std::string constants;
+    std::string prints;
+    for (size_t i = 0; i < std::size(cases); ++i) {
+        const auto name = std::to_string(i);
+        functions += "function automatic string f" + name + "(); byte n, m, r, k = 2, q [$] = '{7}, a [0:4], " +
+                     "b [0:3] = '{0, 2, 0, 0}; bit [7:0] v; string s; struct packed { byte hi, lo; } p; int unsigned "
+                     "u; int i; " +
+                     "struct packed { byte hi, lo; } e [2], g [$]; logic [1:0][15:0] w = 32'h0002_0002; " +
+                     "p.lo = 2; e = '{2, 2}; g = '{2, 2}; " + std::string(cases[i].first) + " = " +
+                     std::string(cases[i].second) +
+                     "; s = {s, $sformatf(\" %0d %0d %0d %0d %0d %0d %0d q\", n, m, r, k, v, p.hi, p.lo)}; " +
+                     "foreach (q[i]) s = {s, $sformatf(\" %0d\", q[i])}; s = {s, \" a\"}; " +
+                     "foreach (a[i]) s = {s, $sformatf(\" %0d\", a[i])}; s = {s, \" b\"}; " +
+                     "foreach (b[i]) s = {s, $sformatf(\" %0d\", b[i])}; return s; endfunction\n";
+        constants += "localparam string C" + name + " = f" + name + "();\n";
+        prints += "$display(\"" + name + " %s\", C" + name + "); $display(\"" + name + " %s\", f" + name + "());\n";
+    }
+    const Captured c =
+      run_capture_err("module t;\n" + functions + constants + "initial begin\n" + prints + "end\nendmodule\n");
+    CHECK(c.err.empty());
+    std::istringstream lines(c.out);
+    std::string        constant, run;
+    size_t             compared = 0;
+    while (std::getline(lines, constant) && std::getline(lines, run)) {
+        CHECK(constant == run);
+        ++compared;
+    }
+    CHECK(compared == std::size(cases));
 }
 
 // A function in a range uses the variables, not what is unpacked into them, which is easy to miss. The
