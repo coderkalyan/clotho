@@ -12,7 +12,9 @@ use smallvec::SmallVec;
 
 use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
 use crate::dist::{self, Cluster};
-use crate::model::{ConstraintId, Expr, Model, Node, SoftKind};
+use crate::evaluate::evaluate;
+use crate::kept::Carried;
+use crate::model::{ConstraintId, Expr, Model, Node, Soft, SoftKind};
 use crate::narrow::{DisjointSets, Group, Narrowed};
 use crate::plan::Plan;
 use crate::plan::split::{Outcome, Split};
@@ -20,7 +22,7 @@ use crate::request::{Request, Value};
 use crate::rules::Domain;
 use crate::settle::{self, Unsettled, Within, settle_within};
 use crate::soft::SoftOutcome;
-use crate::steps::{Carried, Choices};
+use crate::steps::Choices;
 
 /// What preparing and drawing work in, kept to reuse the allocations.
 #[derive(Clone, Debug, Default)]
@@ -267,14 +269,6 @@ impl Component {
         }
     }
 
-    /// Whether `expr` is one of the component's.
-    pub(crate) fn has(&self, expr: Expr) -> bool {
-        let at = self
-            .within
-            .binary_search_by_key(&expr.index(), |e| e.index());
-        at.is_ok()
-    }
-
     /// The random variables of the component, ascending.
     pub(crate) fn variables<'a>(
         &'a self,
@@ -293,16 +287,95 @@ impl Component {
         &self.within
     }
 
-    /// Whether `choices` carries something for a constraint of the component.
-    pub(crate) fn carries(&self, choices: &Choices) -> bool {
-        !choices.carried.is_empty()
-            && (self.constraints.iter()).any(|&(id, _)| choices.carried(id).is_some())
+    /// Whether each expression of the component is 1 with the values of `solution`
+    /// and the state values that settling has left in `scratch`.
+    pub(crate) fn holding<'a>(
+        &self,
+        model: &Model,
+        request: Request,
+        scratch: &'a mut Scratch,
+        solution: &[u64],
+    ) -> impl Fn(Expr) -> bool + use<'a> {
+        let (states, buffer) = (&scratch.states, &mut scratch.buffer);
+        if buffer.len() < model.nodes().len() {
+            buffer.resize(model.nodes().len(), None);
+        }
+        for &expr in &self.within {
+            buffer[expr.index()] = match (states[expr.index()], model.node(expr)) {
+                (_, Node::Variable(number)) => match request.values[*number] {
+                    Value::Error(_) => None,
+                    _ => Some(solution[*number]),
+                },
+                (Value::Known(value), _) => Some(value),
+                (Value::Error(_), _) => None,
+                (Value::Random, node) => {
+                    let operand = |operand: Expr| (model.width(operand), buffer[operand.index()]);
+                    evaluate(node, model.width(expr), solution, operand)
+                }
+            };
+        }
+        let values = &scratch.buffer;
+        move |expr: Expr| values[expr.index()] == Some(1)
     }
 
-    /// What `choices` carries for the distributions of the component, as
-    /// expressions with their values: the random condition, weights and bounds, and
-    /// that the expression matches the item. Nothing of a distribution whose condition
-    /// is known to be 0. `None`: something that is state by now has another value.
+    /// Panics unless `solution` satisfies what has to hold in the component: every
+    /// hard constraint, what is declared, and each soft constraint that `outcomes`
+    /// reports as kept. So a mistake in drawing can give wrong odds but no illegal
+    /// value.
+    pub(crate) fn verify(
+        &self,
+        model: &Model,
+        request: Request,
+        outcomes: &[(ConstraintId, SoftOutcome)],
+        scratch: &mut Scratch,
+        solution: &[u64],
+    ) {
+        let holds = self.holding(model, request, scratch, solution);
+        for &(id, expr) in &self.constraints {
+            let preferred = matches!(
+                model.soft(id),
+                Some(Soft {
+                    kind: SoftKind::Prefer { .. },
+                    ..
+                })
+            );
+            assert!(
+                preferred || holds(expr),
+                "a drawn value breaks constraint {}",
+                id.index()
+            );
+        }
+        for &expr in &self.declared {
+            assert!(holds(expr), "a drawn value is not one that is declared");
+        }
+        for &(id, outcome) in outcomes {
+            if outcome == SoftOutcome::Kept {
+                let at = self
+                    .constraints
+                    .binary_search_by_key(&id.index(), |(each, _)| each.index());
+                let expr = self.constraints[at.expect("a constraint of the component")].1;
+                assert!(
+                    holds(expr),
+                    "a drawn value breaks soft constraint {}",
+                    id.index()
+                );
+            }
+        }
+    }
+
+    /// The numbers of the variables of the component, ascending.
+    pub(crate) fn numbers<'a>(&'a self, model: &'a Model) -> impl Iterator<Item = usize> + 'a {
+        (self.within.iter()).filter_map(|&expr| match model.node(expr) {
+            Node::Variable(number) => Some(*number),
+            _ => None,
+        })
+    }
+
+    /// What `choices` carries for the component, as expressions with their values:
+    /// the values of variables, and for each distribution the random condition,
+    /// weights and bounds, and that the expression matches the item. Nothing of a
+    /// distribution whose condition is known to be 0. `None`: something that is state
+    /// by now has another value.
     fn required(
         &self,
         model: &Model,
@@ -314,8 +387,11 @@ impl Component {
             Value::Random | Value::Error(_) => None,
         };
         let mut wanted = Vec::new();
+        for (number, value) in choices.carried.values_in(model, self) {
+            wanted.push((model.variables()[number], value));
+        }
         for &(id, _) in &self.constraints {
-            let (Some(carried), Some(dist)) = (choices.carried(id), model.dist(id)) else {
+            let (Some(carried), Some(dist)) = (choices.carried.dist(id), model.dist(id)) else {
                 continue;
             };
             if dist.applies(known) == Some(false) {
@@ -470,6 +546,7 @@ pub(crate) fn prepare(
     request: Request,
     component: &Component,
     choices: &Choices,
+    heights: &[u32],
     scratch: &mut Scratch,
 ) -> Prepared {
     if scratch.states.len() < model.nodes().len() {
@@ -486,7 +563,16 @@ pub(crate) fn prepare(
         Ok(Some(open)) if !open.softs.is_empty() => Prepared::Soft(Box::new(open)),
         Ok(Some(open)) => {
             let hard = component.hard(model);
-            let found = Ready::narrow(model, request, &hard, &open.dists, choices, scratch, false);
+            let found = Ready::narrow(
+                model,
+                request,
+                &hard,
+                &open.dists,
+                heights,
+                choices,
+                scratch,
+                false,
+            );
             found.map_or(Prepared::Unsatisfiable, |mut ready| {
                 ready.outcomes = open.outcomes;
                 if let Cow::Owned(hard) = hard {
@@ -509,12 +595,13 @@ impl Ready {
         request: Request,
         component: &Component,
         dists: &[ConstraintId],
+        heights: &[u32],
         choices: &Choices,
         scratch: &mut Scratch,
         keep: bool,
     ) -> Option<Box<Ready>> {
         // What is carried for a distribution stands in place of choosing for it.
-        let carries = component.carries(choices);
+        let carries = choices.carried.any_in(model, component);
         let mut carried = Vec::new();
         let required = match carries {
             true => component.required(model, choices, &scratch.states)?,
@@ -529,8 +616,10 @@ impl Ready {
             narrowed.require_each(model, required, &mut more)?;
             work += more.used();
             carried = dists.to_vec();
-            carried.retain(|&id| matches!(choices.carried(id), Some(Carried::Item { .. })));
-            dists.to_mut().retain(|&id| choices.carried(id).is_none());
+            carried.retain(|&id| matches!(choices.carried.dist(id), Some(Carried::Item { .. })));
+            dists
+                .to_mut()
+                .retain(|&id| choices.carried.dist(id).is_none());
         }
         let variables: Vec<Expr> = component.variables(model, request).collect();
         let states = &scratch.states;
@@ -541,6 +630,7 @@ impl Ready {
             &carried,
             &narrowed,
             states,
+            heights,
             variables,
         );
         let mut splitting = Budget::new(SPLIT_LIMIT);

@@ -520,6 +520,43 @@ fn a_part_with_something_carried_is_in_the_next_solve() {
     }
 }
 
+/// So also where what is carried is the value of a variable ordered before a size.
+#[test]
+#[should_panic(expected = "no part has the key 0, for which a choice is carried")]
+fn a_part_with_a_carried_value_is_in_the_next_solve() {
+    let mut solver = Solver::new();
+    let id = solver.add(model(|m, [x, size], sizes, elements| {
+        let range = m.inside(size, std::slice::from_ref(&(1..=2)));
+        m.constraint(sizes, range);
+        let below = m.less(x, size);
+        m.constraint(sizes, below);
+        let before = m.variable_at(0).expect("x");
+        let after = m.variable_at(1).expect("size");
+        m.solve_before(sizes, &[before], &[after]);
+        let low = is(m, x, 0);
+        m.constraint(elements, low);
+    }));
+    let solves = [(SIZES, &[1][..], 0), (&[true, true], &[], 1)];
+    let mut source = SplitMix64(1);
+    let mut random = move || source.next();
+    let mut call = Call::new();
+    for (enabled, sizes, key) in solves {
+        let part = CallPart {
+            part: Part {
+                model: id,
+                values: &[Value::Random; 2],
+                enabled,
+                links: &[],
+                priority: &[],
+                member: None,
+            },
+            key,
+            sizes,
+        };
+        let _ = call.solve(&mut solver, &[part], &mut random);
+    }
+}
+
 /// The calls of `a[0] == n; a[0] < 3; soft n == size;` with `n` from 1 to 4.
 fn one_soft_size(size: u64) {
     let mut solver = Solver::new();
@@ -628,4 +665,157 @@ fn a_soft_size_that_a_disable_removes_sizes_nothing() {
         .leak();
     let failed = call.solve(&mut solver, &[part(last, &[true, true], &[])], &mut random);
     assert!(matches!(failed, Err(SolveError::InvalidConstraint { .. })));
+}
+
+/// `x -> n == 1; n inside {[1:3]}; solve x before n;` with the size `n`: `x` is 1 in
+/// half of the calls, so the value that the size solve draws for it is the one that
+/// the call ends with. Drawn again with the size known, `x` would be 1 in a third.
+#[test]
+fn a_variable_solved_before_a_size_keeps_its_value() {
+    let mut solver = Solver::new();
+    let id = solver.add({
+        let mut m = ModelBuilder::new();
+        let [x, n] = [(); 2].map(|()| m.variable(width(8)));
+        let [sizes, elements] = [(); 2].map(|()| m.block());
+        let bit = m.inside(x.expr(), std::slice::from_ref(&(0..=1)));
+        m.constraint(sizes, bit);
+        let range = m.inside(n.expr(), std::slice::from_ref(&(1..=3)));
+        m.constraint(sizes, range);
+        let set = is(&mut m, x.expr(), 1);
+        let one = is(&mut m, n.expr(), 1);
+        let implies = m.implies(set, one);
+        m.constraint(sizes, implies);
+        m.solve_before(sizes, &[x], &[n]);
+        let holds = m.less_equal(x.expr(), n.expr());
+        m.constraint(elements, holds);
+        m.finish()
+    });
+    let solves = Solves {
+        model: id,
+        variables: 2,
+        rounds: &[(SIZES, &[1])],
+    };
+    let counts = frequencies(&mut solver, &solves, 20_000);
+    assert_near(share(&counts, |v| v.unwrap()[0] == 1), 0.5);
+    assert_near(share(&counts, |v| v.unwrap() == [0, 2]), 1.0 / 6.0);
+}
+
+/// `solve a, b before n;` with a size `n`, and elements that require `b == 0` and
+/// `a -> x == 0` with 4-bit `x`. `a` is 1 in half of the calls, not in one of 17: the
+/// orderings before a size still count once the size is chosen. Where constraints tie
+/// `a` and `b` to the size, the size solve draws them, and where it has drawn `b == 1`,
+/// both values are given up and the call is approximate.
+#[test]
+fn an_order_before_a_size_counts_in_later_solves() {
+    for tied in [false, true] {
+        let mut solver = Solver::new();
+        let id = solver.add({
+            let mut m = ModelBuilder::new();
+            let [a, b, n, x] = [(); 4].map(|()| m.variable(width(8)));
+            let [sizes, elements] = [(); 2].map(|()| m.block());
+            let range = m.inside(n.expr(), std::slice::from_ref(&(1..=2)));
+            m.constraint(sizes, range);
+            for bit in [a, b] {
+                let small = m.inside(bit.expr(), std::slice::from_ref(&(0..=1)));
+                m.constraint(sizes, small);
+            }
+            if tied {
+                let sum = m.add(a.expr(), b.expr());
+                let within = m.less_equal(sum, n.expr());
+                m.constraint(sizes, within);
+            }
+            m.solve_before(sizes, &[a, b], &[n]);
+            let sixteen = number(&mut m, 16);
+            let below = m.less(x.expr(), sixteen);
+            m.constraint(elements, below);
+            let zero = is(&mut m, x.expr(), 0);
+            for cause in [a, b] {
+                let set = is(&mut m, cause.expr(), 1);
+                let implies = m.implies(set, zero);
+                m.constraint(elements, implies);
+            }
+            let clear = is(&mut m, b.expr(), 0);
+            m.constraint(elements, clear);
+            m.finish()
+        });
+        let solves = Solves {
+            model: id,
+            variables: 4,
+            rounds: &[(SIZES, &[2])],
+        };
+        let (counts, approximate) = count(&mut solver, &solves, 20_000);
+        assert_near(share(&counts, |v| v.unwrap()[0] == 1), 0.5);
+        assert_near(approximate, if tied { 0.5 } else { 0.0 });
+    }
+}
+
+/// `d dist {0 := 1, 1 := 1}; d -> n == 1; solve x before n;` with a size `n` and
+/// elements that require `a == x && a < 3`. Where the size solve has drawn `x == 3`,
+/// its value is given up and the item of `d` stays, so that `d` is 1 in half of the
+/// calls.
+#[test]
+fn a_value_is_given_up_before_an_item() {
+    let mut solver = Solver::new();
+    let id = solver.add(model(|m, [d, n, x, a], sizes, elements| {
+        let range = m.inside(n, std::slice::from_ref(&(1..=4)));
+        m.constraint(sizes, range);
+        let small = m.inside(x, std::slice::from_ref(&(0..=3)));
+        m.constraint(sizes, small);
+        evenly(m, sizes, d, 2);
+        let set = is(m, d, 1);
+        let one = is(m, n, 1);
+        let implies = m.implies(set, one);
+        m.constraint(sizes, implies);
+        // Ties `x` to `d`, also where the size is known.
+        let sum = m.add(x, d);
+        let limit = number(m, 100);
+        let within = m.less(sum, limit);
+        m.constraint(sizes, within);
+        let before = m.variable_at(2).expect("x");
+        let after = m.variable_at(1).expect("n");
+        m.solve_before(sizes, &[before], &[after]);
+        let same = m.equal(a, x);
+        m.constraint(elements, same);
+        let three = number(m, 3);
+        let below = m.less(a, three);
+        m.constraint(elements, below);
+    }));
+    let solves = Solves {
+        model: id,
+        variables: 4,
+        rounds: &[(SIZES, &[1])],
+    };
+    let (counts, approximate) = count(&mut solver, &solves, 20_000);
+    assert_near(share(&counts, |v| v.unwrap()[0] == 1), 0.5);
+    assert_near(approximate, 0.25);
+}
+
+/// A circle of orderings fails the first solve.
+#[test]
+fn a_circle_fails_a_solve_of_a_call() {
+    let mut solver = Solver::new();
+    let id = solver.add({
+        let mut m = ModelBuilder::new();
+        let [x, n] = [(); 2].map(|()| m.variable(width(8)));
+        let block = m.block();
+        m.solve_before(block, &[x], &[n]);
+        m.solve_before(block, &[n], &[x]);
+        m.finish()
+    });
+    let part = CallPart {
+        part: Part {
+            model: id,
+            values: &[Value::Random; 2],
+            enabled: &[true],
+            links: &[],
+            priority: &[],
+            member: None,
+        },
+        key: 0,
+        sizes: &[1],
+    };
+    let mut source = SplitMix64(1);
+    let mut random = move || source.next();
+    let failed = Call::new().solve(&mut solver, &[part], &mut random);
+    assert!(matches!(failed, Err(SolveError::CircularOrder { .. })));
 }

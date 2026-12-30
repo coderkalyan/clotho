@@ -74,6 +74,7 @@ enum class Status : std::uint32_t {
   NoSolution = CRV_STATUS_NO_SOLUTION,
   InvalidConstraint = CRV_STATUS_INVALID_CONSTRAINT,
   InternalError = CRV_STATUS_INTERNAL_ERROR,
+  CircularOrder = CRV_STATUS_CIRCULAR_ORDER,
 };
 
 // A model that a Solver has been given.
@@ -136,7 +137,7 @@ using Soft = crv_soft;
 
 struct SolveResult {
   Status status;
-  // The part with the invalid constraint, for that status.
+  // The part with the invalid constraint or the circular order, for those statuses.
   std::uint32_t part;
   // The invalid constraint of that part, for that status.
   ConstraintId constraint;
@@ -155,6 +156,8 @@ struct SolveResult {
   // What became of the soft constraints (crv_result), valid until the next call on the
   // solver.
   std::span<const Soft> soft;
+  // For a circular order, a block of that part with an ordering on the circle.
+  BlockId block;
 };
 
 // The bytes of a model, or why the builder cannot be used.
@@ -180,6 +183,8 @@ inline Status status(crv_status status) {
     return Status::NoSolution;
   case CRV_STATUS_INVALID_CONSTRAINT:
     return Status::InvalidConstraint;
+  case CRV_STATUS_CIRCULAR_ORDER:
+    return Status::CircularOrder;
   case CRV_STATUS_INTERNAL_ERROR:
     break;
   }
@@ -204,7 +209,7 @@ inline SolveResult solve_result(const crv_result &result) {
     soft = {result.soft, result.soft_count};
   }
   return {status(result.status), result.part, {result.constraint}, solution,
-          result.approximate, weights, constraints, soft};
+          result.approximate, weights, constraints, soft, {result.block}};
 }
 
 // A function object or function pointer `random` as the library calls it. `noexcept`:
@@ -264,6 +269,14 @@ public:
     return {crv_builder_disable_soft(get(), block.index, guards.data(), guards.size(),
                                      operands.data(), operands.size(), priority.data(),
                                      priority.size())};
+  }
+  // `solve before`: while `block` is enabled, the variables of `before` are solved
+  // before those of `after`. It changes how likely each solution is, never which
+  // values are solutions (crv_builder_solve_before).
+  void solve_before(BlockId block, std::span<const Variable> before,
+                    std::span<const Variable> after) {
+    crv_builder_solve_before(get(), block.index, before.data(), before.size(), after.data(),
+                             after.size());
   }
 
   Expr not_(Expr value) { return unary(CRV_UNARY_NOT, value); }

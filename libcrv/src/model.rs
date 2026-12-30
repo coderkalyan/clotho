@@ -506,6 +506,15 @@ impl DistItem {
     }
 }
 
+/// One `solve ... before` (18.5.9): while `block` is enabled, the variables of
+/// `before` are solved before those of `after`. The variables are given by number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Ordering {
+    pub(crate) block: BlockId,
+    pub(crate) before: Box<[usize]>,
+    pub(crate) after: Box<[usize]>,
+}
+
 #[derive(Clone, Debug)]
 struct Constraint {
     expr: Expr,
@@ -565,6 +574,7 @@ pub struct Model {
     /// Each list's expression and the number of the list whose members it takes, in the
     /// order of the lists' numbers.
     lists: Vec<(Expr, usize)>,
+    orderings: Vec<Ordering>,
     /// The number of blocks.
     blocks: usize,
 }
@@ -609,6 +619,11 @@ impl Model {
     pub(crate) fn constraints(&self) -> impl Iterator<Item = (ConstraintId, Expr)> {
         let constraints = self.constraints.iter().enumerate();
         constraints.map(|(number, constraint)| (ConstraintId(number), constraint.expr))
+    }
+
+    /// The variable orderings, in the order they were made.
+    pub(crate) fn orderings(&self) -> &[Ordering] {
+        &self.orderings
     }
 
     /// The number of constraints.
@@ -1404,6 +1419,42 @@ impl ModelBuilder {
             },
         }));
         constraint
+    }
+
+    /// `solve before` (18.5.9): while `block` is enabled, the variables of `before`
+    /// are solved before those of `after`. This changes how likely each solution is,
+    /// never which values are solutions, and it cannot make a call fail, except that a
+    /// call in which the orderings that count are circular has no order to solve in.
+    /// An ordering counts between the variables that are random in the call.
+    ///
+    /// Panics if the builder does not have the block or a variable.
+    #[track_caller]
+    pub fn solve_before(&mut self, block: BlockId, before: &[Variable], after: &[Variable]) {
+        let numbers = |list: &[Variable]| -> Box<[usize]> {
+            list.iter().map(|variable| variable.index()).collect()
+        };
+        let own = |variable: &Variable| {
+            self.model.variables.get(variable.index()) == Some(&variable.expr())
+        };
+        let known = before.iter().chain(after).all(own);
+        assert!(known, "`solve_before`: a variable of another builder");
+        let added = self.order(Ordering {
+            block,
+            before: numbers(before),
+            after: numbers(after),
+        });
+        assert!(added, "`solve_before`: a block of another builder");
+    }
+
+    /// Adds `ordering` if the builder has its block and variables.
+    pub(crate) fn order(&mut self, ordering: Ordering) -> bool {
+        let count = self.model.variables.len();
+        let mut numbers = ordering.before.iter().chain(&ordering.after);
+        let known = ordering.block.0 < self.model.blocks && numbers.all(|&v| v < count);
+        if known {
+            self.model.orderings.push(ordering);
+        }
+        known
     }
 
     /// The variable with this [`Variable::index`], or `None` if the builder has none.
