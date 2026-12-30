@@ -411,7 +411,7 @@ void errors() {
 
 } // namespace
 
-// rand bit [3:0] x, w;  bit on;
+// rand bit [3:0] x, w;  rand bit signed [3:0] s;  bit on;
 // constraint c { if (on) x dist {1 := 1, [4:5] := 1, [8:11] :/ 1}; }
 void distributions() {
     Builder    m;
@@ -429,21 +429,32 @@ void distributions() {
     // The same with a default, and a weight that reads the first.
     const crv::DistItem weighted[] = { crv::value_item(w, one, x), crv::default_item(one) };
     CHECK(m.dist(m.block(), {}, w, weighted).index == 1);
+    // constraint d { s dist {[-2:1] := 1, 5 := 4}; }
+    const Expr          s       = m.variable(4).expr;
+    const crv::DistItem signs[] = { crv::each_item(s, number(14), one, one, true),
+                                    crv::value_item(s, number(5), number(4)) };
+    CHECK(m.dist(m.block(), {}, s, signs).index == 2);
     CHECK(m.error() == nullptr);
     One                               solver = solver_for(m);
     Random                            random;
-    std::array<crv::Value, 3>         values{ crv::random_value, crv::random_value, crv::known(1) };
-    const std::array<std::uint8_t, 2> first{ 1, 0 };
+    std::array<crv::Value, 4>         values{ crv::random_value, crv::random_value, crv::known(1), crv::random_value };
+    const std::array<std::uint8_t, 3> first{ 1, 0, 1 };
     int                               counts[16] = {};
+    int                               signed_counts[16] = {};
     for (int call = 0; call < 400; ++call) {
         const crv::SolveResult result = solver.solve(values, first, random);
         CHECK(result.status == Status::Solved);
         ++counts[result.values[0]];
+        ++signed_counts[result.values[3]];
     }
+    // 1/8 for each of -2 to 1, which are 14, 15, 0 and 1 unsigned, and 1/2 for 5.
+    CHECK(signed_counts[14] > 25 && signed_counts[15] > 25 && signed_counts[0] > 25 && signed_counts[1] > 25);
+    CHECK(signed_counts[5] > 150 && signed_counts[5] < 250);
+    CHECK(signed_counts[14] + signed_counts[15] + signed_counts[0] + signed_counts[1] + signed_counts[5] == 400);
     // 1/4, 1/4 and 1/4 for 1, 4 and 5; 1/16 for each of 8 to 11.
     CHECK(counts[1] > 60 && counts[4] > 60 && counts[5] > 60 && counts[8] < 60);
     CHECK(counts[1] + counts[4] + counts[5] + counts[8] + counts[9] + counts[10] + counts[11] == 400);
-    const std::array<std::uint8_t, 2> both{ 1, 1 };
+    const std::array<std::uint8_t, 3> both{ 1, 1, 1 };
     // The second reads `x` in a weight, so the first comes first and keeps its weights.
     const crv::SolveResult read = solver.solve(values, both, random);
     CHECK(read.status == Status::Solved && !read.approximate);

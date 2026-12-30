@@ -734,6 +734,34 @@ fn parts_and_bytes_keep_distributions() {
     let drawn = solver.solve(&shared, &mut random).unwrap().unwrap();
     assert!(drawn.approximate.is_some());
     assert_eq!(drawn.values[0], drawn.values[2]);
+
+    // The bytes keep that a range is signed and that its weight is of each value: `y`
+    // is one of -2 to 1 in half of the calls together, and 5 in the other half.
+    let mut m = ModelBuilder::new();
+    let y = m.variable(width(8)).expr();
+    let [low, high, five] = [254, 1, 5].map(|value| m.constant(width(8), value));
+    let [one, four] = [1, 4].map(|weight| m.constant(width(32), weight));
+    let items = [
+        DistItem::Range {
+            left: y,
+            low,
+            high,
+            weight: one,
+            signed: true,
+            each: true,
+        },
+        DistItem::Value {
+            left: y,
+            value: five,
+            weight: four,
+        },
+    ];
+    let block = m.block();
+    m.dist(block, &[], y, &items);
+    let model = Model::from_bytes(&m.finish().to_bytes());
+    let mut expected = table(&[(&[5], 0.5)]);
+    expected.extend([254, 255, 0, 1].map(|value| (vec![value], 0.125)));
+    assert_distribution("signed", model, &[Value::Random], &expected, 4000);
 }
 
 /// A random weight takes the values that it has in the solutions without weighing:
