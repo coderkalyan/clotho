@@ -24,6 +24,10 @@ pub(crate) const GUIDED_LIMIT: u64 = DRAW_LIMIT;
 /// it may always go on for without getting deeper. Each next run has twice as many.
 pub(crate) const SEARCH_RUN: u64 = DRAW_LIMIT;
 
+/// The units that the [final searches](crate::fallback) of the groups of a call with
+/// items chosen share, after which they end without a solution or a proof.
+pub(crate) const SEARCH_LIMIT: u64 = DRAW_LIMIT;
+
 /// The work of a call or of a part of it, and the most it may be.
 #[derive(Debug)]
 pub(crate) struct Budget {

@@ -7,11 +7,15 @@
 //! [`evaluate`](mod@crate::evaluate). The rules for errors and for disabled
 //! constraints are stated again here.
 
+use std::collections::BTreeMap;
+
 use std::fmt::Write as _;
 use std::sync::atomic::Ordering::Relaxed;
 
 use crate::evaluate::evaluate;
-use crate::model::{BinaryOperator, ConstraintId, Expr, Model, ModelBuilder, Node};
+use crate::model::{
+    BinaryOperator, ConstraintId, DistItem, Distribution, Expr, Model, ModelBuilder, Node,
+};
 use crate::narrow::{Group, Narrowed};
 use crate::random::RandomSource;
 use crate::request::{ModelId, Part, Request, Value};
@@ -245,9 +249,10 @@ pub(crate) fn answer(model: &Model, request: Request) -> Answer {
         .constraints()
         .filter(|&(id, _)| request.enabled[model.block(id).index()])
         .collect();
+    let state = |expr: Expr| state_value(model, request.values, expr);
     let invalid = in_force
         .iter()
-        .find(|&&(_, expr)| state_value(model, request.values, expr) == Value::Error);
+        .find(|&&(_, expr)| state(expr) == Value::Error);
     if let Some(&(id, _)) = invalid {
         return Answer::Invalid(id);
     }
@@ -258,6 +263,201 @@ pub(crate) fn answer(model: &Model, request: Request) -> Answer {
             .all(|&(_, expr)| results[expr.index()] == Some(1))
     };
     Answer::Solutions(combinations(model, request.values).filter(holds).collect())
+}
+
+/// The probability of each solution of a call, by enumeration (18.5.3, 18.5.9). Empty
+/// if there is no solution.
+///
+/// Without distributions they are all equally likely. The distributions that weigh
+/// values of random variables are taken in stages: first those whose condition,
+/// weights and bounds are state; then each after those on whose expression it reads,
+/// and those that read each other together. A stage that reads random variables
+/// takes them from a solution drawn uniformly from those left. It then takes one
+/// item of each of its distributions that apply, in proportion to the product of
+/// their weights, among the combinations that a solution has, and the solutions that
+/// have them are left. Those left at the end are equally likely.
+pub(crate) fn weighted(model: &Model, request: Request) -> Vec<(Vec<u64>, f64)> {
+    let Answer::Solutions(all) = answer(model, request) else {
+        panic!("no constraint is invalid");
+    };
+    let random = |expr: Expr| state_value(model, request.values, expr) == Value::Random;
+    let dists: Vec<&Distribution> = (model.constraints())
+        .filter(|&(id, _)| request.enabled[model.block(id).index()])
+        .filter_map(|(id, _)| model.dist(id))
+        .filter(|dist| {
+            let applies = dist
+                .guard
+                .is_none_or(|g| state_value(model, request.values, g) != Value::Known(0));
+            applies && random(dist.expr)
+        })
+        .collect();
+    // The random variables that `expr` is computed from. Of `?:` with a known
+    // condition only the selected arm is read (11.4.11).
+    let variables = |expr: Expr| {
+        let mut found = Vec::new();
+        let mut pending = vec![expr];
+        while let Some(expr) = pending.pop() {
+            if random(expr) {
+                match model.node(expr) {
+                    Node::Variable(number) => found.push(*number),
+                    Node::Select {
+                        condition,
+                        then,
+                        otherwise,
+                    } => match state_value(model, request.values, *condition) {
+                        Value::Known(0) => pending.push(*otherwise),
+                        Value::Known(_) => pending.push(*then),
+                        _ => pending.extend([*condition, *then, *otherwise]),
+                    },
+                    node => pending.extend(operands(node)),
+                }
+            }
+        }
+        found
+    };
+    let reads: Vec<Vec<usize>> = dists
+        .iter()
+        .map(|dist| dist.inputs().flat_map(variables).collect())
+        .collect();
+    let mut left: Vec<usize> = (0..dists.len()).collect();
+    let mut stages: Vec<Vec<usize>> = Vec::new();
+    let state: Vec<usize> = left.extract_if(.., |&mut d| reads[d].is_empty()).collect();
+    if !state.is_empty() {
+        stages.push(state);
+    }
+    while !left.is_empty() {
+        let waits = |&d: &usize| {
+            let on = |&other: &usize| {
+                let expression = variables(dists[other].expr);
+                other != d && reads[d].iter().any(|v| expression.contains(v))
+            };
+            left.iter().any(on)
+        };
+        let mut now: Vec<usize> = left.iter().copied().filter(|d| !waits(d)).collect();
+        if now.is_empty() {
+            now = left.clone();
+        }
+        left.retain(|d| !now.contains(d));
+        stages.push(now);
+    }
+    let results: Vec<Vec<Option<u64>>> = all.iter().map(|s| evaluate_all(model, s)).collect();
+    let mut probabilities = vec![0.0; all.len()];
+    let weights = Weights {
+        model,
+        dists,
+        reads,
+        results,
+    };
+    let every: Vec<usize> = (0..all.len()).collect();
+    if !every.is_empty() {
+        weights.stage(&stages, &every, 1.0, &mut probabilities);
+    }
+    let solutions = all.into_iter().zip(probabilities);
+    solutions
+        .filter(|&(_, probability)| probability > 0.0)
+        .collect()
+}
+
+struct Weights<'a> {
+    model: &'a Model,
+    dists: Vec<&'a Distribution>,
+    reads: Vec<Vec<usize>>,
+    /// The value of each expression in each solution.
+    results: Vec<Vec<Option<u64>>>,
+}
+
+impl Weights<'_> {
+    fn value(&self, solution: usize, expr: Expr) -> u64 {
+        self.results[solution][expr.index()].expect("a defined value")
+    }
+
+    /// Adds `probability` over the solutions `set`, the `stages` still to be taken.
+    fn stage(&self, stages: &[Vec<usize>], set: &[usize], probability: f64, out: &mut [f64]) {
+        let Some((stage, later)) = stages.split_first() else {
+            for &solution in set {
+                out[solution] += probability / set.len() as f64;
+            }
+            return;
+        };
+        if stage.iter().all(|&d| self.reads[d].is_empty()) {
+            self.items(stage, later, set, probability, out);
+            return;
+        }
+        let mut inputs: BTreeMap<Vec<u64>, Vec<usize>> = BTreeMap::new();
+        for &solution in set {
+            let values = stage
+                .iter()
+                .flat_map(|&d| self.dists[d].inputs().map(move |e| self.value(solution, e)))
+                .collect();
+            inputs.entry(values).or_default().push(solution);
+        }
+        for part in inputs.values() {
+            let share = part.len() as f64 / set.len() as f64;
+            self.items(stage, later, part, probability * share, out);
+        }
+    }
+
+    /// The same for solutions that agree on what the stage reads.
+    fn items(
+        &self,
+        stage: &[usize],
+        later: &[Vec<usize>],
+        set: &[usize],
+        probability: f64,
+        out: &mut [f64],
+    ) {
+        // The combinations of one item of each distribution that applies, each with
+        // its weight and the solutions that have it.
+        let mut tuples = vec![(1.0, set.to_vec())];
+        for &d in stage {
+            let dist = self.dists[d];
+            let first = set[0];
+            if dist
+                .guard
+                .is_some_and(|guard| self.value(first, guard) == 0)
+            {
+                continue;
+            }
+            let mut items = Vec::new();
+            for (item, &matches) in dist.items.iter().zip(&dist.matches) {
+                let (weight, size) = match *item {
+                    DistItem::Value { weight, .. } => (weight, 1.0),
+                    DistItem::Range {
+                        weight,
+                        low,
+                        high,
+                        each,
+                        ..
+                    } => {
+                        let mask = self.model.width(low).max_value();
+                        let difference =
+                            self.value(first, high).wrapping_sub(self.value(first, low));
+                        let count = (difference & mask) as f64 + 1.0;
+                        (weight, if each { count } else { 1.0 })
+                    }
+                    DistItem::Default { weight } => (weight, 1.0),
+                };
+                let weight = self.value(first, weight) as f64 * size;
+                if weight > 0.0 {
+                    items.push((weight, matches));
+                }
+            }
+            tuples = (tuples.iter())
+                .flat_map(|(before, solutions)| {
+                    items.iter().filter_map(move |&(weight, matches)| {
+                        let have: Vec<usize> = (solutions.iter().copied())
+                            .filter(|&s| self.value(s, matches) == 1)
+                            .collect();
+                        (!have.is_empty()).then_some((before * weight, have))
+                    })
+                })
+                .collect();
+        }
+        let total: f64 = tuples.iter().map(|&(weight, _)| weight).sum();
+        for (weight, solutions) in tuples {
+            self.stage(later, &solutions, probability * weight / total, out);
+        }
+    }
 }
 
 /// The only value of an expression, if its domain has one and it is defined.
