@@ -1182,8 +1182,7 @@ struct ReactiveSafetyChecker : ASTVisitor<ReactiveSafetyChecker, VisitFlags::All
     //    process instead of pending a body nothing would resume. That process is
     //    resumed exactly once and then destroyed (emit_run_once in
     //    ir/llvm/RootTables.cpp), and no later region exists to bring it back -- so a
-    //    suspension there drops everything after it without a word, which is the
-    //    one outcome PRINCIPLES.md forbids outright.
+    //    suspension there drops everything after it without a word.
     //
     // A nonblocking assignment and a nonblocking event trigger are the two
     // constructs that survive into the inlined copy while doing nothing there.

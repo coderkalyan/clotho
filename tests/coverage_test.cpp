@@ -261,7 +261,7 @@ TEST_CASE("a clocking event samples the covergroup (LRM 19.3)") {
 // -- The refusal surface -----------------------------------------------------
 //
 // Each of these is a real LRM 19 construct this phase does not implement. They
-// must fail loudly and by name (PRINCIPLES.md), never sample silently: a coverage
+// must fail loudly and by name, never sample silently: a coverage
 // model that quietly drops a coverpoint reports progress that was never made.
 
 TEST_CASE("cross coverage is refused by name (LRM 19.6)") {

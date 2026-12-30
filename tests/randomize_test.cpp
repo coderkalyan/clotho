@@ -919,8 +919,7 @@ TEST_CASE("a remainder by a random zero is not a solution and does not fail the 
 // -- 7. The refusal surface --------------------------------------------------
 
 // Each construct that the solver does not support is a compile error at its own line,
-// whether or not the class is randomized, so that no constraint is dropped silently
-// (PRINCIPLES.md).
+// whether or not the class is randomized, so that no constraint is dropped silently.
 TEST_CASE("unsupported constraint forms are compile errors at their line") {
     const auto refused = [](std::string_view item, std::string_view message, std::string_view code) {
         const LowerResult r = lower_text(

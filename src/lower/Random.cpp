@@ -9,7 +9,7 @@ namespace clotho::lower {
 // variables of its kind, object or static.
 // slang has already rejected the types that are illegal for its mode
 // (Type::isValidForRand); what is refused here is the legal-but-unimplemented
-// remainder, each loud per PRINCIPLES.md.
+// remainder.
 Lowerer::RandProp Lowerer::admit_rand_prop(const slang::ast::ClassPropertySymbol& prop,
                                            std::optional<uint32_t>                field,
                                            uint32_t                               ordinal) {

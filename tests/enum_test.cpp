@@ -96,7 +96,7 @@ TEST_CASE("enum next / prev with a run-time step") {
 
 // A `chandle` carries no type identity -- it is an opaque pointer from foreign
 // code -- so there is nothing to check a cast to one against. Loud, not silently
-// mis-lowered (PRINCIPLES.md).
+// mis-lowered.
 TEST_CASE("$cast: chandle destination rejected") {
     check_rejected(R"(
         module m;

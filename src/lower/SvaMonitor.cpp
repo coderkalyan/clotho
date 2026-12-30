@@ -831,8 +831,7 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
     // are sampled, and a shape libsva cannot handle is still refused -- and
     // then reports nothing, pends nothing and tallies nothing. This is the one
     // place the subsystem accepts a construct and deliberately does nothing
-    // with it; everywhere else that would be the silent drop PRINCIPLES.md
-    // forbids.
+    // with it; everywhere else that would be a silent drop.
     bool verdicts = false;
     switch (mon.kind) {
         case ir::AssertionKind::Assert:
@@ -2339,7 +2338,7 @@ ir::Index Lowerer::any_verdict(const std::vector<ir::Index>& pass,
 //
 // The fail action runs here too, but lowered inline rather than pended: Final
 // is past the last time slot's Reactive drain, so a pend would queue a body
-// that nothing will ever resume -- exactly the silent drop PRINCIPLES.md forbids.
+// that nothing will ever resume -- a silent drop.
 // Inlining costs the action a restriction the pended copy does not carry, and
 // require_finish_inlinable is where that is charged: a Final process is
 // resumed once and destroyed, so this copy may not suspend at all. Only the
