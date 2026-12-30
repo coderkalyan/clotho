@@ -35,6 +35,14 @@ namespace {
 
 } // namespace
 
+extern "C" void rt_rand_not_compiled(const char* cls) {
+    std::fflush(stdout);
+    std::fprintf(
+      stderr, "internal error: randomize() of class %s was not compiled for the inline constraints of a call\n", cls);
+    std::fflush(stderr);
+    fatal_exit();
+}
+
 extern "C" void rt_dpi_export_task_suspended(const char* name) {
     // The task's coroutine came back from its first resume not done, so it parked
     // on a delay / event control / `wait`. Its caller is a C frame on the

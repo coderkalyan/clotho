@@ -235,6 +235,47 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   each model from its first solve; a run drops it. Nothing else in the
   runtime refers to it.
 
+## Inline constraints
+
+`obj.randomize() with { ... }` (18.7) solves the block together with the constraints of the
+object's class. The class's model belongs to the object's dynamic type and is compiled in its
+`$randomize`; the block sees the static type of the handle and reads the caller's state, so it
+is compiled where the call is. One solve takes both as parts, and their variables are one
+where they name the same object, property and element.
+
+- **Names.** A slang patch makes each name that the block finds in the object a member access
+  on a variable that stands for the object, so it differs from the same name of the caller's.
+  Which names are random variables of the call is decided by the code alone, in
+  `lower/RandNames.cpp`: a name found in the object, or one that begins with the receiver of
+  the call, is what it would be in a constraint block of the class. Every other name is a state
+  variable. Where such a name refers to a random variable of the object when the call runs, as
+  through another handle or a `ref` formal, the behavior is undefined. No address is compared
+  when the design runs.
+- **Who runs the call.** The call site. It begins a session, has `$rand.gather` run every
+  `pre_randomize`, and then, for each solve: describes the block's part, has the object's
+  `$randomize` describe the class's parts, describes the block's `foreach` parts, and has
+  `$randomize` solve. So the block's state is read after the hooks and again for each solve,
+  and the sizes that either side uses are known before any loop asks for a length.
+  `$rand.solve`, `$rand.finish` and the end of the session follow as in any call. The object
+  answers what only its class can: its generator, which variables are random in the call, and
+  its mode bits.
+- **Which classes take part.** Those a block's call can reach: the classes that derive from, or
+  implement, the static class of some such call. Their `$randomize` has the extra steps. A scan
+  of the design finds them, the properties that blocks name and the arrays whose size some
+  constraint uses, before anything lowers, since each `$randomize` is compiled against these.
+- A call without a block has no session of its own unless it needs one, and compiles as if
+  no block were in the design, save in the classes a block can reach.
+
+### The two orders of a call
+
+The steps of a call are emitted in two places. `emit_rand_call` emits them for a call with a
+block, a call that follows rand handles and `std::randomize` with handle arguments. The
+`$randomize` of a class without rand handles runs them in its own body for a call without a
+block, which spares the commonest call the calls between functions. Both must agree on the
+order of the hooks, the solve and the assignments, on a call that cannot satisfy its
+constraints storing nothing and running no `post_randomize`, and on ending the session on
+every way out.
+
 ## Random stability (18.14.2)
 
 - At `new` of a rand-owning class, exactly one draw of the *creating* thread
@@ -291,8 +332,8 @@ A constraint form that the solver does not support is refused at its construct b
 range with a random operand that takes real arithmetic, `inside` over an array, a queue or a string, a real value in a constraint such as
 `if (r)` with a real `r`, array reductions, random indexes, a `rand` array or sub-array read
 as a whole, the size of a `rand` dynamic array or queue of class handles (E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
-through a handle that is not the object's own, and inline
-`with` constraints. A function call is refused too, except a cast (LRM 6.24.1)
+through a handle that is not the object's own, and the
+`with` constraints of `std::randomize`. A function call is refused too, except a cast (LRM 6.24.1)
 and `$countones`, `$onehot` and `$onehot0` (LRM 20.9), which are translated also
 over random variables; a bit-vector or size system function, and the size method of
 an array, that reads no random variable is an input, and a user function is refused.

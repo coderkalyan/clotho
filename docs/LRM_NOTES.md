@@ -2312,11 +2312,14 @@ Ruled by the LRM judges (Inferred).
 
 Ruled by the LRM judges (Inferred).
 
-## 160. Names in an inline constraint block (8.11, 18.7)
+## 160. Names in an inline constraint block (6.20.1, 8.11, 18.7, A.8.2, G.5)
 
-- `randomize() with () { x == 3; }` is unrestricted, as `with { ... }` is. 18.7 restricts a block
-  with a "parenthesized identifier_list", and the grammar has no empty list. Against it, `(x, y)`,
-  `(x)`, `()` suggests that nothing is listed, which would make every name local.
+- `randomize() with () { x == 3; }` is restricted, and `x` is the caller's: the list is empty, so
+  no unqualified name starts in the object. Syntax 18-10 allows the empty pair, and footnote 43
+  uses "the optional parenthesized identifier_list" for the whole group, since G.5 leaves no
+  parentheses after `with` in a scope randomize. 6.20.1 likewise counts a parameter_port_list,
+  "even an empty one". Against it, an identifier_list has at least one identifier, and empty
+  parentheses after `randomize` itself mean the default.
 - `this.y` names the randomized object's `y`, in a restricted block too; `local::this.y` names the
   caller's. 8.11 makes `this` "the object that was used to invoke the subroutine", and 18.7.1 binds
   names qualified by `this` "to the class of the object handle". Against it, 18.7 starts "all other
@@ -2394,8 +2397,8 @@ Ruled by the LRM judges (Inferred).
 - A method may pass a property of its class to `std::randomize`; the class's constraints, modes and
   hooks play no part. 18.12 takes "the variables that are visible in the scope". Against it, it
   offers the function "instead of class member variables".
-- `local::` is legal in a scope randomize and names the scope of the call, where plain names already
-  resolve. Footnote 43 says what "shall be illegal" there and omits it. Against it, `local::` exists
+- `local::` is legal in a scope randomize and names the scope of the call, where plain names
+  resolve too, save one that a loop variable hides. Footnote 43 says what "shall be illegal" there and omits it. Against it, `local::` exists
   to bypass an object's class, and there is none.
 
 Ruled by the LRM judges (Inferred).

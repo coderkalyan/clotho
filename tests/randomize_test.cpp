@@ -1,5 +1,7 @@
 #include <doctest/doctest.h>
 
+#include <fmt/format.h>
+
 #include <cstdio>
 #include <format>
 #include <set>
@@ -1072,6 +1074,40 @@ TEST_CASE("a remainder by a random zero is not a solution and does not fail the 
 
 // Each construct that the solver does not support is a compile error at its own line,
 // whether or not the class is randomized, so that no constraint is dropped silently.
+// An index with such a call is not shown to be the receiver's, so the name is state, which a
+// constraint reads without calling a function.
+TEST_CASE("a name with a function call in an index is state, where the call is refused") {
+    for (const char* item : { "x == local::a[f()].y", "local::a[f()].q.size() == 2",
+                              "foreach (local::a[f()].q[i]) local::a[f()].q[i] == 1" }) {
+        const std::string design = std::string(R"(
+            class C; rand bit [7:0] x, y; rand bit [7:0] q[$]; endclass
+            module m;
+                C a[2];
+                function int f(); return 0; endfunction
+                initial void'(a[f()].randomize() with { )") +
+                                   item + "; }); endmodule";
+        CHECK(reject(design.c_str()).find("a function call in a constraint is not supported") != std::string::npos);
+    }
+}
+
+// Legal code whatever the two names refer to; what it does where they are one object is not
+// defined, so only that it compiles is checked.
+TEST_CASE("an index that is not shown to be the receiver's is accepted") {
+    CHECK(lower_text(R"(
+        class C; rand bit [7:0] x; endclass
+        class H;
+            int k;
+            C a[2];
+            function void run();
+                void'(a[this.k].randomize() with { local::a[k + 0].x == 5; });
+            endfunction
+        endclass
+        module m;
+            initial begin automatic H h = new; h.run(); end
+        endmodule)")
+            .ok);
+}
+
 TEST_CASE("unsupported constraint forms are compile errors at their line") {
     const auto refused = [](std::string_view item, std::string_view message, std::string_view code) {
         const LowerResult r = lower_text(
@@ -1196,13 +1232,10 @@ endmodule
 
     CHECK(reject(R"(
         module m;
-            class C;
-                rand bit [3:0] x;
-            endclass
-            initial begin automatic C c = new(); void'(c.randomize() with { x > 4; }); end
+            initial begin automatic int x; void'(std::randomize(x) with { x > 4; }); end
         endmodule
     )")
-            .find("inline constraints on randomize() are not supported") != std::string::npos);
+            .find("inline constraints on std::randomize() are not supported") != std::string::npos);
 }
 
 // LRM 18.6.1 and 18.6.3: a randomize() call assigns the variables, also when a
@@ -1534,6 +1567,26 @@ TEST_CASE("array sizes that wait for each other are not supported") {
     }
 }
 
+// The class and an inline block are each checked alone when compiled, so a cycle of sizes with
+// a part in each is found when the call runs.
+TEST_CASE("array sizes that wait for each other through an inline block fail the call") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class C;
+                rand int a[], b[];
+                constraint k { a.size() == 2; b.size() == 2; foreach (a[i]) a[i] < b.size(); }
+            endclass
+            initial begin
+                automatic C c = new;
+                $display("%0d", c.randomize() with { foreach (b[i]) b[i] < a.size(); });
+            end
+        endmodule
+    )");
+    CHECK(run.out == "0\n");
+    CAPTURE(run.err);
+    CHECK(run.err.find("array sizes that wait for each other are not supported") != std::string::npos);
+}
+
 #if !defined(_WIN32)
 // The solver chooses among all the sizes the constraints allow, and stops the run on one above the limit.
 TEST_CASE("a size above the limit stops the run with the array and the constraint") {
@@ -1739,6 +1792,26 @@ TEST_CASE("an approximate result names the constraint of a foreach with an itera
     CHECK(occurrences(run.err, "block 'order' at source:6:") == 1);
     CHECK(run.err.find(" in iteration ") != std::string::npos);
     CHECK(run.err.find(" more") == std::string::npos);
+}
+
+TEST_CASE("a constraint of the class beside an inline block is not named as an iteration") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class C;
+                rand bit [31:0] x[32];
+                constraint order { )" + uneven_order() + R"( }
+            endclass
+            initial begin
+                automatic C c = new;
+                $display("%0d", c.randomize() with { 1; });
+            end
+        endmodule
+    )");
+    CHECK(run.out == "1\n");
+    CAPTURE(run.err);
+    CHECK(warnings(run.err, "C") == 1);
+    CHECK(run.err.find("hardest to meet: block 'order' at source:5:") != std::string::npos);
+    CHECK(run.err.find(" in iteration ") == std::string::npos);
 }
 
 // A call that returns 0 stores nothing (LRM 18.6.3), so it says nothing of its values, and the
@@ -2408,4 +2481,159 @@ TEST_CASE("rand_mode() query rejects non-singular variables (LRM 18.8)") {
             end
         endmodule
     )") == "0\n");
+}
+
+// -- Inline constraints (LRM 18.7) -------------------------------------------
+
+// local:: followed by the receiver of the call, or a property in a method of the object,
+// names the random variable, also where the block spells it as the caller does.
+TEST_CASE("a name of the caller's that reaches a random variable of the object randomized is that variable") {
+    CHECK(run_capture(R"(
+        module m;
+            class C;
+                rand int x, y, a[3];
+                function int linked();
+                    return randomize() with (x) { x == y; y == 7; x == 7; };
+                endfunction
+                function int element(int k);
+                    return randomize() with (x) { x == a[k]; a[k] == 9; };
+                endfunction
+            endclass
+            initial begin
+                automatic C c = new;
+                automatic int ok = c.linked();
+                $display("%0d %0d %0d", ok, c.x, c.y);
+                ok = c.element(1);
+                $display("%0d %0d %0d", ok, c.x, c.a[1]);
+                // A variable that is not random in the call keeps its value.
+                c.x.rand_mode(0);
+                c.x = 3;
+                ok = c.randomize() with { y == local::c.x + 1; };
+                $display("%0d %0d %0d", ok, c.x, c.y);
+            end
+        endmodule
+    )") == "1 7 7\n1 9 9\n1 3 4\n");
+}
+
+// A call on an object whose class has no constraint block has no solve of its own: what an
+// earlier call with inline constraints chose is not stored again.
+TEST_CASE("a call without a block draws its variables after one with a block") {
+    CHECK(run_capture(R"(
+        module m;
+            class Plain; rand int x; endclass
+            class Holder; rand Plain p = new; rand int x; endclass
+            initial begin
+                automatic Plain p = new;
+                automatic Holder h = new;
+                automatic bit same_p = 1, same_h = 1, same_n = 1;
+                void'(p.randomize() with { x == 5; });
+                void'(h.randomize() with { x == 5; });
+                repeat (3) begin
+                    void'(p.randomize(x));
+                    same_n &= p.x == 5;
+                    void'(p.randomize());
+                    void'(h.randomize());
+                    same_p &= p.x == 5;
+                    same_h &= h.x == 5;
+                end
+                $display("%0d %0d %0d", same_p, same_h, same_n);
+            end
+        endmodule
+    )") == "0 0 0\n");
+}
+
+// The values of a call without a block do not depend on the blocks of other calls in the
+// design, and a randc variable that some block names keeps its cycle (LRM 18.4.2, 18.14.2).
+TEST_CASE("a block elsewhere in the design leaves the values of other calls as they were") {
+    const auto design = [](std::string_view elsewhere) {
+        return run_capture(fmt::format(R"(
+            module m;
+                class C;
+                    rand bit [15:0] x, a[3];
+                    rand bit [15:0] d[];
+                    rand C next;
+                    function new(bit link = 1); d = new[2]; if (link) next = new(0); endfunction
+                endclass
+                class Cyclic; randc bit [1:0] n; bit [1:0] seen; endclass
+                class Other; rand bit [15:0] y; endclass
+                initial begin
+                    automatic C c = new;
+                    automatic Other o = new;
+                    automatic Cyclic k = new;
+                    automatic bit [3:0] seen = 0;
+                    c.srandom(7);
+                    repeat (3) begin
+                        void'(c.randomize());
+                        $display("%0d %p %p %0d", c.x, c.a, c.d, c.next.x);
+                    end
+                    repeat (4) begin
+                        void'(k.randomize());
+                        seen[k.n] = 1;
+                    end
+                    $display("%b", seen);
+                    {}
+                end
+            endmodule
+        )", elsewhere));
+    };
+    const std::string without = design("");
+    CHECK(without == design("if ($test$plusargs(\"never\")) void'(o.randomize() with { y == local::c.x + local::c.a[0] + local::k.n; });"));
+    CHECK(without == design("if ($test$plusargs(\"never\")) void'(c.randomize() with { d.size() == 2; x == 1; });"));
+}
+
+// Dispatch on a null receiver fails as it does without a block, before the block is read.
+TEST_CASE("randomize() with on a null handle is the error of a null handle") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class C; rand int x; int lim; endclass
+            initial begin
+                automatic C c = null, d = null;
+                $display("returned %0d", c.randomize() with { x == local::d.lim; });
+            end
+        endmodule
+    )");
+    CHECK_MESSAGE(run.out.empty(), run.out);
+    CHECK_MESSAGE(run.err.find("null") != std::string::npos, run.err);
+    CHECK_MESSAGE(run.err.find("cannot be evaluated") == std::string::npos, run.err);
+    CHECK(test::design_exit_code(run) != 0);
+}
+
+// A name that neither the object nor the caller has is reported for what the object lacks or
+// hides (LRM 18.7), and the warning about a caller's variable of the same name is for a name
+// that is the object's.
+TEST_CASE("the messages about the names of an inline block say which lookup the name took") {
+    const auto messages = [](std::string_view block) {
+        const test::DesignRun run = test::run_design_captured(fmt::format(R"(
+            module m;
+                class K; local int hid = 1; endclass
+                class Has; int z = 1; endclass
+                class C;
+                    rand int x; struct packed {{ int len; }} hdr; int arr[2]; K k = new; Has a = new;
+                    int b = 3; int idx = 1;
+                    static function int go(C o);
+                        int two[2] = '{{5, 6}};
+                        return o.randomize() with {{ x == two[local::idx]; }};
+                    endfunction
+                endclass
+                C c = new;
+                struct {{ int y; }} a;
+                int b;
+                initial $display("%0d", {});
+            endmodule
+        )",
+                                                                          block));
+        return run.err;
+    };
+    const auto call = [&](std::string_view constraint) {
+        return messages(fmt::format("c.randomize() with {{ {}; }}", constraint));
+    };
+    const auto has = [](const std::string& err, std::string_view message) {
+        CHECK_MESSAGE(err.find(message) != std::string::npos, err);
+    };
+    has(call("x == hdr.lenn"), "no member named 'lenn'");
+    has(call("x == arr[k.hid]"), "'hid' is a local member of 'K'");
+    has(messages("C::go(c)"), "invalid use of non-static class property 'idx'");
+    has(call("x == b"), "randomize-var-shadow");
+    const std::string fallback = call("x == a.y");
+    CHECK_MESSAGE(fallback.find("randomize-var-shadow") == std::string::npos, fallback);
 }

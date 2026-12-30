@@ -2,6 +2,7 @@
 
 #include "lower/ForEachTarget.h"
 #include "lower/Lowerer.h"
+#include "lower/RandNames.h"
 
 #include <slang/ast/SystemSubroutine.h>
 #include <slang/syntax/SyntaxVisitor.h>
@@ -1068,12 +1069,52 @@ void RngReceiverScan::handle(const ClassType& cls) {
     in_class.pop_back();
 }
 
-void RngReceiverScan::handle(const slang::ast::ConstraintBlockSymbol& /*block*/) {
-    out->constraints = true;
+void RngReceiverScan::handle(const slang::ast::ConstraintBlockSymbol& block) {
+    out->constraints                   = true;
+    const slang::ast::Constraint& body = block.getConstraints();
+    if (!body.bad()) {
+        ankerl::unordered_dense::set<const slang::ast::Symbol*> named; // a class's own need no record
+        collect_constraint_props(body, RandScope{}, named, out->sized);
+    }
+}
+
+void collect_constraint_props(const slang::ast::Constraint&                            c,
+                              const RandScope&                                         scope,
+                              ankerl::unordered_dense::set<const slang::ast::Symbol*>& named,
+                              ankerl::unordered_dense::set<const slang::ast::Symbol*>& sized) {
+    // The rand property that `e` names, if it can be a variable of the block: of an inline
+    // block, only one of the object's own.
+    const auto rand = [&](const Expression& e) -> const slang::ast::Symbol* {
+        const std::optional<PropertyName> name = property_name(e, scope);
+        const bool                        can =
+          name && Lowerer::block_can_randomize(*name->prop) && (!scope.inlined || name->reach == NameReach::Own);
+        return can ? name->prop : nullptr;
+    };
+    const auto take = [&](const Expression& e) {
+        if (const slang::ast::Symbol* prop = rand(e)) {
+            named.insert(prop);
+        }
+    };
+    auto scan = slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& n) { take(n); },
+                                        [&](auto& v, const slang::ast::MemberAccessExpression& n) {
+                                            take(n);
+                                            v.visitDefault(n);
+                                        },
+                                        [&](auto& v, const slang::ast::CallExpression& n) {
+                                            if (const auto read = Lowerer::element_count_of(n); read && read->method) {
+                                                if (const slang::ast::Symbol* array = rand(*read->array)) {
+                                                    sized.insert(array);
+                                                }
+                                            }
+                                            v.visitDefault(n);
+                                        });
+    c.visit(scan);
 }
 
 void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
     bool scope_randomize = false;
+    // Of a randomize call with an inline block.
+    const slang::ast::CallExpression::RandomizeCallInfo* inlined = nullptr;
     if (call.getSubroutineName() == "constraint_mode") {
         out->constraint_modes = true;
         visitDefault(call);
@@ -1093,19 +1134,31 @@ void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
         return;
     } else {
         scope_randomize = is_scope_randomize(call);
+        const auto* info =
+          std::get_if<slang::ast::CallExpression::RandomizeCallInfo>(&std::get<1>(call.subroutine).extraInfo);
+        if (!scope_randomize && info != nullptr && info->inlineConstraints != nullptr) {
+            inlined          = info;
+            out->constraints = true;
+        }
     }
     if (!scope_randomize) {
         const ClassType* cls = nullptr;
         if (const Expression* t = call.thisClass()) {
             cls = t->type->getCanonicalType().as_if<ClassType>();
-        } else if (call.getSubroutineName() == "randomize" && !call.arguments().empty() &&
-                   call.arguments()[0]->type->getCanonicalType().isClass()) {
-            cls = call.arguments()[0]->type->getCanonicalType().as_if<ClassType>();
         } else if (!in_class.empty()) {
             cls = in_class.back();
         }
         if (cls != nullptr) {
             out->marked.insert(cls);
+            if (inlined != nullptr) {
+                out->inline_receivers.insert(cls);
+                if (!inlined->inlineConstraints->bad()) {
+                    const RandScope scope{
+                        .object = inlined->objectVar, .inlined = true, .cls = cls, .receiver = call.thisClass()
+                    };
+                    collect_constraint_props(*inlined->inlineConstraints, scope, out->inline_named, out->sized);
+                }
+            }
         }
     }
     visitDefault(call);
@@ -1776,7 +1829,9 @@ void SensitivityCollector::handle(const CallExpression& c) {
     // A virtual interface is no class object: a method called through one is a
     // hierarchical call, analyzed as a normal function (9.2.2.2.1).
     const bool object_call = receiver != nullptr && receiver->type->getCanonicalType().isClass();
-    if (object_call) {
+    // The handle that randomize() is called on is read as its arguments are: which object
+    // the call writes changes with it.
+    if (object_call && !(c.isSystemCall() && c.getSubroutineName() == "randomize")) {
         read_object(*receiver);
     } else if (receiver != nullptr) {
         receiver->visit(*this);
@@ -1791,12 +1846,21 @@ void SensitivityCollector::handle(const CallExpression& c) {
     if (c.isSystemCall()) {
         // An array method's `with` clause (LRM 7.12) is read by the call. Its iterator is
         // no signal, so it adds nothing.
+        const bool outer = in_inner_expression;
         if (const Expression* clause = std::get<1>(c.subroutine).getIteratorInfo().first) {
-            const bool outer    = in_inner_expression;
             in_inner_expression = true;
             clause->visit(*this);
-            in_inner_expression = outer;
         }
+        // What the inline block of a randomize call reads through a handle (18.7) is read
+        // as by a statement, also where the call is in a clause or an initializer: a park
+        // that cannot evaluate a handle is an error, and no wait is left out.
+        const auto* info =
+          std::get_if<slang::ast::CallExpression::RandomizeCallInfo>(&std::get<1>(c.subroutine).extraInfo);
+        if (info != nullptr && info->inlineConstraints != nullptr) {
+            in_inner_expression = false;
+            info->inlineConstraints->visit(*this);
+        }
+        in_inner_expression = outer;
         return;
     }
     if (mode != SensitivityMode::Comb || object_call) {
@@ -1924,7 +1988,7 @@ const Expression* CalleeScope::evaluable(const Expression& h) const {
 }
 
 // Whether class `type`, or a class it extends, declares `prop`.
-static bool class_has(const slang::ast::Type& type, const slang::ast::ClassPropertySymbol& prop) {
+bool class_has(const slang::ast::Type& type, const slang::ast::ClassPropertySymbol& prop) {
     const slang::ast::Scope* owner = prop.getParentScope();
     for (const ClassType* k = type.getCanonicalType().as_if<ClassType>(); k != nullptr;) {
         if (static_cast<const slang::ast::Scope*>(k) == owner) {
@@ -1958,6 +2022,16 @@ HandleRef CalleeScope::resolve(const Expression& e) const {
     };
     if (h.kind == ExpressionKind::NamedValue) {
         const ValueSymbol& sym = h.as<NamedValueExpression>().symbol;
+        // The object of an inline block is what the receiver of its call holds here. Where
+        // that is the `this` of the waiting code, the test evaluates the name itself.
+        if (const std::optional<const Expression*> object = block_object(sym)) {
+            if (*object != nullptr) {
+                return resolve(**object);
+            }
+            if (in_callee) {
+                return self;
+            }
+        }
         if (in_callee) {
             if (sym.name == "this" || sym.name == "super") {
                 return self;
@@ -2177,6 +2251,13 @@ void SensitivityCollector::mark_stable_handles() {
         void take(const ValueSymbol& sym) {
             if (sym.kind == SymbolKind::Parameter || sym.kind == SymbolKind::Specparam ||
                 sym.kind == SymbolKind::EnumValue) {
+                return;
+            }
+            // The object of an inline block is what the receiver of its call holds.
+            if (const std::optional<const Expression*> object = block_object(sym)) {
+                if (*object != nullptr) {
+                    (*object)->visit(*this);
+                }
                 return;
             }
             const std::optional<ir::Signal> sig = c->lookup(sym);

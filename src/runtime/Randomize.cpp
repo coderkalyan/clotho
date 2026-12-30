@@ -137,6 +137,12 @@ extern "C" uint64_t rt_rand_begin(const rt_rand_call* call, uint64_t object, uin
     return g_depth;
 }
 
+// The generator of a session that the call site of a call with inline constraints began:
+// the called object's.
+extern "C" void rt_rand_use_rng(uint64_t token, uint64_t* rng) {
+    session(token).rng = rng;
+}
+
 // The session of a std::randomize call, on the objects then given by rt_rand_root. No
 // object is called, so the values come from a generator seeded by the calling thread
 // (LRM 18.14.2).

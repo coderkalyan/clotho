@@ -92,6 +92,11 @@
 
 namespace clotho::lower {
 
+struct RandScope;
+
+// Whether class `type`, or a class it extends, declares `prop`.
+bool class_has(const slang::ast::Type& type, const slang::ast::ClassPropertySymbol& prop);
+
 using namespace slang::ast;
 
 // Raised when lowering cannot go on with a construct, for the reason it states.
@@ -727,11 +732,25 @@ struct RngClasses {
     bool constraints = false;
     // Some call of the design is constraint_mode (LRM 18.9).
     bool constraint_modes = false;
+    // The classes that calls with inline constraints are made on (LRM 18.7).
+    ankerl::unordered_dense::set<const ClassType*> inline_receivers;
+    // The rand properties that some inline constraint block names, and those whose size() some
+    // constraint uses, inline or of a class. The bodies of randomize() are compiled against
+    // them, so they are complete before anything lowers; a call that finds one missing stops
+    // the compiler.
+    ankerl::unordered_dense::set<const slang::ast::Symbol*> inline_named;
+    ankerl::unordered_dense::set<const slang::ast::Symbol*> sized;
     // A constraint_mode call through `super` or a class scope, in a method of a class that a class below it
     // replaces the name in (LRM 8.15, 18.5.2): those classes. The call is a run-time error in an object of one
     // of them, so only such a call is checked at run time (lower_constraint_mode_call).
     ankerl::unordered_dense::map<const CallExpression*, std::vector<const ClassType*>> replaced_below;
 };
+
+// Adds to `named` the rand properties that `c` names, and to `sized` those whose size() it uses.
+void collect_constraint_props(const slang::ast::Constraint&                            c,
+                              const RandScope&                                         scope,
+                              ankerl::unordered_dense::set<const slang::ast::Symbol*>& named,
+                              ankerl::unordered_dense::set<const slang::ast::Symbol*>& sized);
 
 // The `super` and class-scope constraint_mode calls of the design (LRM 8.15, 8.23): in any body used or not, and in
 // statements outside every class. Every class is visited, specializations included. Returns the first one the design
@@ -1657,6 +1676,8 @@ public:
     // Whether the system function `name` gives a property of its operand's type or declaration
     // and does not read its value (LRM 20.6.2, 20.7).
     static bool is_query_sysfn(std::string_view name);
+    // Whether the system function `name` computes a value from its arguments alone.
+    static bool is_pure_bitvec_sysfn(std::string_view name);
 
     // The variable or net at the root of a chain of selects and members, or null when `e`
     // has no single named root.
@@ -2143,15 +2164,54 @@ private:
     // Gives the model variable `variable` the value `v`. A value with an x or z bit gives the
     // variable none: an evaluation error, which the solver reads as one.
     void             give_value(hir::Builder& b, ir::Index variable, ir::Index v, ir::SourceLoc l);
+    // The operands of CrvRef but the value, each in 64 bits (rt_crv_ref).
+    struct CrvRefOperands {
+        ir::Index variable;
+        ir::Index object;
+        ir::Index key;
+        ir::Index element;
+        ir::Index size;
+        ir::Index active;
+    };
+    // Says which random variable of the solve a variable of the model stands for, which
+    // holds `held`.
+    void emit_crv_ref(hir::Builder& b, const CrvRefOperands& of, ir::Index held, ir::SourceLoc l);
+    struct TempCell;
+    // A call with inline constraints (LRM 18.7), as the site that solves them with the
+    // object's own has it.
+    struct InlineCall {
+        const slang::ast::Constraint* constraints = nullptr;
+        const slang::ast::Symbol*     object      = nullptr; // what names the object in them
+        const slang::ast::ClassType*  cls         = nullptr; // of the handle
+        const Expression*             receiver    = nullptr; // of the call, null for `this`
+        const TempCell*               self        = nullptr; // and holds it
+        // The steps of the object's $randomize: it describes the parts of its class, and
+        // solves all of them, returning as rt_crv_solve does.
+        std::function<void()>      describe;
+        std::function<ir::Index()> solve;
+    };
+    // Where a solve is emitted.
+    struct ConstraintSite {
+        // In a $randomize of a design with inline constraints: true where the step only
+        // describes the class's parts, for a solve that the call site runs.
+        std::optional<ir::Index> describe_only;
+        // At a call with inline constraints: theirs are the only parts described here.
+        const InlineCall* call = nullptr;
+    };
     ConstraintSolve  emit_constraint_solve(const slang::ast::ClassType&                     clt,
                                            const ClassRand&                                 rd,
-                                           ir::Place                                        body,
+                                           ir::Index                                        self,
                                            ir::Ref                                          class_ref,
                                            ir::Index                                        session,
                                            const std::function<ir::Index(const RandProp&)>& active,
-                                           hir::Builder&                                    b);
+                                           hir::Builder&                                    b,
+                                           const ConstraintSite&                            site);
     ConstraintScope* constraint_scope_ = nullptr;
     friend class ConstraintBuilder;
+    friend void collect_constraint_props(const slang::ast::Constraint&,
+                                         const RandScope&,
+                                         ankerl::unordered_dense::set<const slang::ast::Symbol*>&,
+                                         ankerl::unordered_dense::set<const slang::ast::Symbol*>&);
     // The bit rand_mode keeps for one variable (get_mode, set_mode).
     struct ModeBit {
         ir::Place word;
@@ -4253,8 +4313,6 @@ private:
 
     static bool is_sampled_value_fn(std::string_view name);
 
-    static bool is_pure_bitvec_sysfn(std::string_view name);
-
     ir::Signal sva_history_slot(ir::Signal live, const Expression* gate, uint32_t n, hir::Builder& b);
 
     void store_when(ir::Signal sig, ir::Index value, ir::Index when, hir::Builder& b, ir::SourceLoc l);
@@ -4601,13 +4659,16 @@ private:
     ParkReads* park_reads_ = nullptr;
 
     ParkReads plan_park_reads(const ExprWaitDeps& deps);
+    const Expression& waited_handle(const Expression& e) const;
     void      clear_park_reads(const ParkReads& park, hir::Builder& b, ir::SourceLoc l);
     void      record_park_read(const Expression& e, ir::Index value, hir::Builder& b);
-    // The value taken from `at`, or nullopt when the park has to evaluate it.
-    std::optional<ir::Index> parked_read(const ParkReads&  park,
-                                         const Expression* at,
-                                         hir::Builder&     b,
-                                         ir::SourceLoc     l);
+    // The value taken from `at`, or nullopt when the park has to evaluate it. `field` tells
+    // apart the notifiers taken from one handle: the reads of an inline block share it.
+    std::optional<ir::Index> parked_read(const ParkReads&        park,
+                                         const Expression*       at,
+                                         hir::Builder&           b,
+                                         ir::SourceLoc           l,
+                                         std::optional<uint32_t> field = std::nullopt);
 
     // The user loops around the statement being lowered, within this body.
     struct LoopState {
@@ -7624,6 +7685,10 @@ private:
     void build_randomize_body(const slang::ast::ClassType& clt, ir::Ref class_ref, ir::FunctionId id);
 
     static bool is_rand_handle(const RandProp& p);
+    // Whether the inline block of a call can make `prop` a random variable of its solve: the
+    // scan of the design, the body of randomize() and the call site all ask this. A block that
+    // names a randc or static variable is refused where it is translated.
+    static bool block_can_randomize(const slang::ast::ClassPropertySymbol& prop);
 
     // Whether randomize() of this design has constraints to solve.
     bool design_solves() const {
@@ -7633,6 +7698,24 @@ private:
     bool design_modes() const {
         return rng_classes_ != nullptr && rng_classes_->constraint_modes;
     }
+
+    // Whether an object of `clt` can be the one a call with inline constraints is made on, so
+    // that the class takes the steps of such a call.
+    bool receives_inline(const slang::ast::ClassType& clt) const {
+        return rng_classes_ != nullptr && std::ranges::any_of(rng_classes_->inline_receivers, [&](const auto* cls) {
+                   return &clt == cls || clt.isDerivedFrom(*cls) || clt.implements(*cls);
+               });
+    }
+    // Emits the steps of a call over the objects of `session`, from the walk of them to
+    // their post_randomize; who begins the session ends it, in the same body. `solve` returns an int, 0 where a
+    // constraint cannot be met, or nothing where there is nothing to solve; `assign` emits what the call site assigns
+    // itself, before the objects' variables. Returns that int, or 1.
+    ir::Index      emit_rand_call(ir::Ref                                         any_ref,
+                                  ir::Index                                       session,
+                                  slang::function_ref<std::optional<ir::Index>()> solve,
+                                  slang::function_ref<void()>                     assign,
+                                  hir::Builder&                                   b,
+                                  ir::SourceLoc                                   l);
     ir::FunctionId rand_driver(ir::Ref any_ref);
 
     ir::FunctionId rand_gather(ir::Ref any_ref);
@@ -7648,7 +7731,8 @@ private:
     ir::FunctionId add_rand_glue(std::string          name,
                                  std::vector<ir::Ref> locals,
                                  hir::Builder&        b,
-                                 ir::Ref              result = ir::Ref::Invalid);
+                                 ir::Ref              result = ir::Ref::Invalid,
+                                 size_t               params = 1);
 
     void emit_rand_each(ir::Ref                          any_ref,
                         uint64_t                         step,
@@ -7892,6 +7976,15 @@ private:
     const slang::ast::ClassType* class_of_ref(ir::Ref ref);
 
     ir::Index lower_randomize_call(const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
+
+    // `obj.randomize(...) with {...}` (LRM 18.7). `record` is the call's (rt_rand_call).
+    ir::Index lower_inline_randomize(const CallExpression&                                call,
+                                     const slang::ast::CallExpression::RandomizeCallInfo& info,
+                                     const slang::ast::ClassType&                         clt,
+                                     ir::Index                                            self,
+                                     ir::Index                                            record,
+                                     hir::Builder&                                        b,
+                                     ir::SourceLoc                                        l);
 
     ir::Index lower_scope_randomize(const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 
@@ -8596,7 +8689,15 @@ private:
     static constexpr uint64_t                                             kRandStepPost       = 4;
     static constexpr uint64_t                                             kRandStepHolds      = 5;
     static constexpr uint64_t                                             kRandStepSolve      = 6;
-    std::optional<ir::FunctionId>                                         rand_driver_;
+    // The steps of a call with inline constraints, which the call site runs.
+    static constexpr uint64_t kRandStepBind           = 7;  // give the session the object's generator
+    static constexpr uint64_t kRandStepDescribe       = 8;  // describe the class's parts of the solve
+    static constexpr uint64_t kRandStepSolveDescribed = 9;  // solve the parts described
+    static constexpr uint64_t     kRandStepActive         = 10; // plus w: which of ordinals 32w.. are random
+    // What `$randomize` compiled for a call with inline constraints returns for kRandStepBind,
+    // the first step such a call asks. Any other body returns 0 or 1, as a call does.
+    static constexpr uint64_t                                             kRandBound = 2;
+    std::optional<ir::FunctionId> rand_driver_;
     std::optional<ir::FunctionId>                                         rand_gather_;
     std::optional<ir::FunctionId>                                         rand_finish_;
     std::optional<ir::FunctionId>                                         rand_check_;

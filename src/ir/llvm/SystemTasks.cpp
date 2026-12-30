@@ -717,6 +717,18 @@ void BodyEmitter::lower_rand(Index i) {
         case RandOp::CrvValue:
             call(RUNTIME_FN(rt_crv_value), { word(0) });
             return;
+        case RandOp::UseRng:
+            call(RUNTIME_FN(rt_rand_use_rng), { word(0), addr(1) });
+            return;
+        case RandOp::CrvForget:
+            call(RUNTIME_FN(rt_crv_forget), { word(0) });
+            return;
+        case RandOp::NotCompiled: {
+            const auto model = ir_->extra_data<CrvModelInfo>(info.model);
+            call(RUNTIME_FN(rt_rand_not_compiled),
+                 { b_.CreateGlobalString(ir_->extra_bytes(model.class_name, model.class_size)) });
+            return;
+        }
     }
 }
 

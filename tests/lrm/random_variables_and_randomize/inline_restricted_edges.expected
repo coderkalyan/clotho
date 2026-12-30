@@ -1,2 +1,0 @@
-() x: ok=1 x=3
-(x) this.y: ok=1 x=5

@@ -1,0 +1,5 @@
+constraint block: 1, 5
+type: 1, 6
+method of another type: 1, 2
+member of an int: 1, 7
+virtual interface: 1, 8
