@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install a Clotho release for this machine, from GitHub, into ~/.clotho:
 #
-#   curl -fsSL https://raw.githubusercontent.com/coderkalyan/clotho/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/clotho-sim/clotho/main/install.sh | sh
 #
 # CLOTHO_VERSION=v0.1.0 picks a release (default: the latest); CLOTHO_HOME picks the
 # directory. The archive is checked against the release's SHA256SUMS before anything
@@ -11,7 +11,7 @@
 # an archive this way before it publishes it.
 set -eu
 
-repo=coderkalyan/clotho
+repo=clotho-sim/clotho
 home=${CLOTHO_HOME:-"$HOME/.clotho"}
 
 die() {

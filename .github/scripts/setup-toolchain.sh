@@ -16,7 +16,7 @@
 set -euo pipefail
 
 toolchain=toolchain-llvm-23.1.8-3
-toolchain_url="https://github.com/coderkalyan/clotho/releases/download/$toolchain"
+toolchain_url="https://github.com/clotho-sim/clotho/releases/download/$toolchain"
 zig_version=0.16.0
 rustup_version=1.29.1
 ccache_version=4.14.4

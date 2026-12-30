@@ -20,6 +20,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -2099,10 +2100,13 @@ private:
         ModeWords              block_modes; // the constraint_mode bits, when the design has constraint_mode calls
     };
     // A solve of a class's constraints as emitted: whether it succeeded, and for each of
-    // ClassRand::props, the number of its variable of the model if a constraint reads it.
+    // ClassRand::props, whether a constraint names it.
     struct ConstraintSolve {
-        ir::Index                            ok{};
-        std::vector<std::optional<uint32_t>> variables;
+        ir::Index         ok{};
+        std::vector<bool> named;
+        // Scalars that the model of the class names, outside every foreach: each solve that
+        // succeeds has their values.
+        std::vector<bool> certain;
     };
     static std::vector<const slang::ast::ConstraintBlockSymbol*> constraint_blocks(const slang::ast::ClassType& clt);
     // The signal of each static constraint block's mode (static_constraint_state).
@@ -6033,12 +6037,22 @@ private:
         b.loop(cond, pred, body_r, step, /*bottom_test*/ false, l);
     }
 
-    // Loop over the elements of a fixed array, queue or dynamic array from the left,
-    // calling `body(elem_lvalue)` inside the loop's body region. The bound is
-    // snapshotted once, like every other runtime-length walk here (LRM 12.7.3 leaves a mid-loop resize
-    // undefined), and each region re-emits its own leaves (see TempCell).
+    // The order of a fixed array's elements in emit_elem_loop: from its left bound (the order of a
+    // foreach or a stream), or from its lowest index (the draw order of a random array, LRM 18.4).
+    enum class ElemWalk : uint8_t { Left, Lowest };
+
+    // Loop over the elements of a fixed array, queue or dynamic array, one dimension of it, calling
+    // `body(elem_lvalue, pos)`, or `body(elem_lvalue)`, inside the loop's body region, where `pos` is the
+    // element's position in the walk, counted from 0. The bound is snapshotted once, like every other runtime-length walk
+    // here (LRM 12.7.3 leaves a mid-loop resize undefined), and each region re-emits its own leaves
+    // (see TempCell).
     template<typename Body>
-    void emit_elem_loop(ir::Place elems, ir::Ref ty, hir::Builder& b, ir::SourceLoc l, Body body) {
+    void emit_elem_loop(ir::Place     elems,
+                        ir::Ref       ty,
+                        hir::Builder& b,
+                        ir::SourceLoc l,
+                        Body          body,
+                        ElemWalk      walk = ElemWalk::Left) {
         using T                   = hir::Inst::Tag;
         const ir::Type  t         = std::get<ir::Type>(module_.pool.get(ty));
         const bool      fixed     = t.kind == ir::Type::Kind::UnpackedArray;
@@ -6060,9 +6074,19 @@ private:
         const ir::ExtraSlice cond = b.close_region();
 
         b.open_region();
-        const DeclIndexMap map =
-          fixed ? DeclIndexMap{ .first = t.left, .step = t.left <= t.right ? 1 : -1 } : DeclIndexMap{};
-        body(b.elem_select(elems, decl_index_at(map, b.load(idx.lv(b, l), l), i32, b, l), ty, l));
+        DeclIndexMap map{};
+        if (fixed && walk == ElemWalk::Left) {
+            map = DeclIndexMap{ .first = t.left, .step = t.left <= t.right ? 1 : -1 };
+        } else if (fixed) {
+            map = DeclIndexMap{ .first = std::min(t.left, t.right), .step = 1 };
+        }
+        const ir::Index pos = b.load(idx.lv(b, l), l);
+        const ir::Place elem = b.elem_select(elems, decl_index_at(map, pos, i32, b, l), ty, l);
+        if constexpr (std::is_invocable_v<Body&, ir::Place, ir::Index>) {
+            body(elem, pos);
+        } else {
+            body(elem);
+        }
         const ir::ExtraSlice body_r = b.close_region();
 
         b.open_region();
@@ -7412,24 +7436,66 @@ private:
 
     void record_glue_function(ir::FunctionId id, std::string name);
 
-    // What a random variable is made of: the type of its singular elements, how many
-    // there are and, for an array, its dimensions, outermost first.
+    // Called with each element of a random array that is not an array itself.
+    using RandLeafAction = slang::function_ref<void(ir::Place)>;
+
+    // The dimensions of a random variable, outermost first, and the type of its elements. A dimension is
+    // a fixed range, or no range for a dynamic array or queue, whose size is read at run time. A dynamic
+    // one is the only dimension a random variable has (rand_type_unsupported refuses the rest).
     struct RandShape {
         struct Dim {
-            const slang::ast::Type* array = nullptr;
-            int32_t                 lower = 0;
-            uint32_t                width = 0;
+            const slang::ast::Type*             array = nullptr;
+            std::optional<slang::ConstantRange> range; // empty for a dynamic array or queue
         };
-        const slang::ast::Type* leaf  = nullptr;
-        uint64_t                count = 1;
+        const slang::ast::Type* leaf = nullptr;
         std::vector<Dim>        dims;
+
+        bool dynamic() const {
+            return !dims.empty() && !dims.front().range;
+        }
+        // The elements of the fixed dimensions: 1 when there are none.
+        uint64_t fixed_count() const {
+            uint64_t n = 1;
+            for (const Dim& d : dims) {
+                if (d.range) {
+                    n *= d.range->width();
+                }
+            }
+            return n;
+        }
     };
 
     static RandShape rand_shape(const slang::ast::Type& ty);
 
-    ir::Place rand_element(ir::Place lv, const RandShape& shape, uint64_t k, hir::Builder& b, ir::SourceLoc l);
+    // Whether `e` selects an element of an array that is a `rand` property.
+    static bool is_rand_element(const Expression& e);
 
     ir::Place rand_element(ir::Place lv, const RandShape& shape, ir::Index k, hir::Builder& b, ir::SourceLoc l);
+
+    // An element of a random variable: its place, and its number as rand_element counts them.
+    struct RandElement {
+        ir::Place place;
+        ir::Index number;
+    };
+
+    // The element of `lv` that `indexes` select, one for each dimension, outermost first. The
+    // number is that of the element only where each index is in range: a read of the place
+    // then succeeds.
+    RandElement rand_element_at(ir::Place                  lv,
+                                const RandShape&           shape,
+                                std::span<const ir::Index> indexes,
+                                hir::Builder&              b,
+                                ir::SourceLoc              l);
+
+    // Call `act` with element `k` of `lv` if it is an element of the variable: each one of a fixed array, and
+    // of a dynamic array or queue those it holds now. A hook may remove the element a handle path leads to
+    // (LRM 18.6.2): then `act` is not called and that path is not reached.
+    void emit_rand_element_if(ir::Place        lv,
+                              const RandShape& shape,
+                              ir::Index        k,
+                              RandLeafAction   act,
+                              hir::Builder&    b,
+                              ir::SourceLoc    l);
 
     static uint32_t rand_key(uint32_t ordinal, bool shared);
 
@@ -7444,7 +7510,9 @@ private:
                           hir::Builder&    b,
                           ir::SourceLoc    l);
 
-    using RandElementAction = slang::function_ref<void(ir::Place, const slang::ast::Type&)>;
+    using RandElementAction = slang::function_ref<void(ir::Place, ir::Index, const slang::ast::Type&)>;
+
+    void emit_rand_walk(ir::Place at, ir::Ref ty, RandLeafAction leaf, hir::Builder& b, ir::SourceLoc l);
 
     void for_each_rand_element(ir::Place               lv,
                                const slang::ast::Type& ty,

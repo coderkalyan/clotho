@@ -993,57 +993,62 @@ refused "class_objects/object_kept_by_nonblocking" TODO: Deferred record with an
 refused "class_inheritance/super_new_initialized_local" #668 a local before `super.new` is refused
 refused "interface_classes/randomize_inline_scope" TODO: Constraint blocks, and TODO: Inline constraints
 refused "interface_classes/randomize_inline_state" TODO: Constraint blocks, and TODO: Inline constraints
-refused "random_variables_and_randomize/args_array" TODO: Inline constraints, and TODO: randomize(x) naming a non-rand property, and TODO: rand_mode() on a subelement
+refused "random_variables_and_randomize/args_array" TODO: Inline constraints
 refused "random_variables_and_randomize/args_override_rand_mode" TODO: Inline constraints
-refused "random_variables_and_randomize/args_enum" TODO: randomize(x) naming a non-rand property, and TODO: Inline constraints
-refused "random_variables_and_randomize/args_object" TODO: Constraint blocks, and TODO: randomize(x) naming a non-rand property
-refused "random_variables_and_randomize/args_set" TODO: Constraint blocks, and TODO: randomize(x) naming a non-rand property
-refused "random_variables_and_randomize/args_scope" TODO: Inline constraints, and TODO: randomize(x) naming a non-rand property
-refused "random_variables_and_randomize/array_associative" #182 `rand` property of an unsupported type, and TODO: Constraint blocks
-refused "random_variables_and_randomize/array_resize" #182 `rand` property of an unsupported type, and TODO: Constraint blocks, and TODO: Inline constraints
-refused "random_variables_and_randomize/array_elements" #182 `rand` property of an unsupported type, and TODO: Constraint blocks
-refused "random_variables_and_randomize/array_resize_handles" #182 `rand` property of an unsupported type, and TODO: Constraint blocks
-refused "random_variables_and_randomize/array_resize_rand_mode" #182 `rand` property of an unsupported type, and TODO: Constraint blocks, and TODO: rand_mode() on a subelement
-refused "random_variables_and_randomize/array_size_inactive" TODO: Constraint solver and the random-variable model
-refused "random_variables_and_randomize/array_size_discarded_soft" #182 `rand` property of an unsupported type, and TODO: Constraint blocks, and TODO: Inline constraints
-refused "random_variables_and_randomize/checker_null_inline" TODO: Constraint solver and the random-variable model
-refused "random_variables_and_randomize/constraint_mode_object" TODO: Constraint blocks, and TODO: Inline constraints
-refused "random_variables_and_randomize/constraint_mode_replaced" TODO: Constraint blocks, and TODO: Inline constraints
-refused "random_variables_and_randomize/constraint_mode_per_object" TODO: Constraint solver and the random-variable model
-refused "random_variables_and_randomize/constraint_mode_state" TODO: Constraint blocks, and TODO: Inline constraints
+refused "random_variables_and_randomize/args_enum" TODO: randomize(x) naming a non-rand property
+refused "random_variables_and_randomize/args_object" TODO: randomize(x) naming a non-rand property
+refused "random_variables_and_randomize/args_set" TODO: randomize(x) naming a non-rand property
+refused "random_variables_and_randomize/args_scope" TODO: Inline constraints
+refused "random_variables_and_randomize/array_associative" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
+refused "random_variables_and_randomize/array_resize" TODO: Inline constraints
+refused "random_variables_and_randomize/array_elements" TODO: Constraint blocks
+refused "random_variables_and_randomize/array_resize_handles" TODO: Random variables in constraints, a size constraint on a rand dynamic array
+refused "random_variables_and_randomize/array_resize_rand_mode" TODO: `rand_mode()` on a subelement
+refused "random_variables_and_randomize/array_size_inactive" TODO: Inline constraints
+refused "random_variables_and_randomize/array_size_discarded_soft" TODO: Inline constraints
+refused "random_variables_and_randomize/checker_null_inline" TODO: Inline constraints
+refused "random_variables_and_randomize/constraint_mode_object" TODO: Inline constraints
+refused "random_variables_and_randomize/constraint_mode_replaced" TODO: Inline constraints
+refused "random_variables_and_randomize/constraint_mode_per_object" TODO: Random variables in constraints
+refused "random_variables_and_randomize/constraint_mode_state" TODO: Inline constraints
 refused "random_variables_and_randomize/dynamic_constraints" TODO: Constraint blocks
-refused "random_variables_and_randomize/enum_domain_nested_constrained" TODO: Constraint solver and the random-variable model
-refused "random_variables_and_randomize/enum_domain_constrained" TODO: Constraint solver and the random-variable model
-refused "random_variables_and_randomize/enum_domain_struct_constrained" #182 `rand` property of an unsupported type, and TODO: Inline constraints
-refused "random_variables_and_randomize/enum_domain_struct" TODO: Constraint solver and the random-variable model
-refused "random_variables_and_randomize/enum_state_outside" TODO: Constraint blocks, and TODO: Inline constraints
-refused "random_variables_and_randomize/failure_retains" #182 `rand` property of an unsupported type, and TODO: Inline constraints
-refused "random_variables_and_randomize/hooks_around_solve" TODO: Constraint blocks
-refused "random_variables_and_randomize/hooks_build_members" #182 `rand` property of an unsupported type, and TODO: Constraint blocks
-refused "random_variables_and_randomize/hooks_nested_call" TODO: Constraint blocks, and TODO: Inline constraints
-refused "random_variables_and_randomize/hooks_resized_array" TODO: Constraint solver and the random-variable model
-refused "random_variables_and_randomize/illegal_rand_mode_query_struct" #182 `rand` property of an unsupported type, and #566 a query of a whole array is accepted
-refused "random_variables_and_randomize/inline_adds" TODO: Constraint blocks, and TODO: Inline constraints
-refused "random_variables_and_randomize/inline_base_handle" TODO: Constraint blocks, and TODO: Inline constraints
+refused "random_variables_and_randomize/enum_domain_nested_constrained" TODO: Inline constraints
+refused "random_variables_and_randomize/enum_domain_constrained" TODO: Inline constraints
+refused "random_variables_and_randomize/enum_domain_struct_constrained" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
+refused "random_variables_and_randomize/enum_domain_struct" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
+refused "random_variables_and_randomize/enum_state_outside" TODO: Inline constraints
+refused "random_variables_and_randomize/failure_retains" TODO: Inline constraints
+refused "random_variables_and_randomize/hooks_around_solve" TODO: Random variables in constraints, through a handle
+refused "random_variables_and_randomize/hooks_build_members" TODO: Constraint blocks
+refused "random_variables_and_randomize/hooks_nested_call" TODO: Inline constraints
+refused "random_variables_and_randomize/hooks_resized_array" TODO: Random variables in constraints, a size constraint on a rand dynamic array
+refused "random_variables_and_randomize/illegal_rand_mode_query_struct" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
+refused "random_variables_and_randomize/inline_adds" TODO: Inline constraints
+refused "random_variables_and_randomize/inline_base_handle" TODO: Inline constraints
 refused "random_variables_and_randomize/inline_dotted" TODO: Inline constraints
 refused "random_variables_and_randomize/inline_forms" TODO: Inline constraints
 refused "random_variables_and_randomize/inline_local" TODO: Inline constraints
 refused "random_variables_and_randomize/inline_local_object" TODO: Inline constraints
 refused "random_variables_and_randomize/inline_local_types" TODO: Inline constraints
 refused "random_variables_and_randomize/inline_restricted" TODO: Inline constraints
-refused "random_variables_and_randomize/inline_restricted_edges" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/inline_restricted_edges" TODO: Inline constraints
 refused "random_variables_and_randomize/inline_this_super" TODO: Inline constraints
 refused "random_variables_and_randomize/inline_scope" TODO: Inline constraints
-refused "random_variables_and_randomize/legal_calls" TODO: Constraint blocks, and TODO: Inline constraints
-refused "random_variables_and_randomize/many_elements" TODO: rand_mode() on a subelement
-refused "random_variables_and_randomize/object_handle" TODO: Constraint blocks, and TODO: Inline constraints
-refused "random_variables_and_randomize/object_ring" TODO: Constraint blocks, and TODO: Inline constraints
+refused "random_variables_and_randomize/legal_calls" TODO: Inline constraints
+refused "random_variables_and_randomize/many_elements" TODO: `rand_mode()` on a subelement
+refused "random_variables_and_randomize/object_handle" TODO: Inline constraints
+refused "random_variables_and_randomize/object_ring" TODO: Inline constraints
 refused "random_variables_and_randomize/packed_enum_member" TODO: Inline constraints
-refused "random_variables_and_randomize/rand_four_state_constrained" TODO: Constraint solver and the random-variable model
-refused "random_variables_and_randomize/rand_mode_array" TODO: Inline constraints, and TODO: rand_mode() on a subelement
-refused "random_variables_and_randomize/rand_mode_element_in_constraint" TODO: rand_mode() on a subelement, and TODO: Inline constraints
-refused "random_variables_and_randomize/rand_mode_struct" #182 `rand` property of an unsupported type, and TODO: Inline constraints, and TODO: rand_mode() on a subelement
-refused "random_variables_and_randomize/rand_mode_struct_in_constraint" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/rand_four_state_constrained" TODO: Inline constraints
+refused "random_variables_and_randomize/rand_mode_array" TODO: `rand_mode()` on a subelement
+refused "random_variables_and_randomize/rand_mode_element_in_constraint" TODO: `rand_mode()` on a subelement
+refused "random_variables_and_randomize/rand_mode_struct" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
+refused "random_variables_and_randomize/rand_mode_struct_in_constraint" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
+refused "constraint_arrays/contained_objects" TODO: Random variables in constraints
+refused "constraint_arrays/nonrand_handle_array" TODO: Random variables in constraints
+refused "constraint_arrays/same_object_twice" TODO: Random variables in constraints
+refused "constraint_arrays/inline_loop" TODO: Inline constraints
+refused "constraint_arrays/randomize_nonrand_array" TODO: randomize(x) naming a non-rand property
 refused "constraint_blocks/foreach_state_guard" TODO: Random variables in constraints
 refused "constraint_blocks/foreach_state_of_handles" TODO: Random variables in constraints
 refused "constraint_blocks/inside_array" TODO: Constraint blocks
@@ -1054,39 +1059,38 @@ refused "constraint_blocks/inside_random_set" TODO: Random variables in constrai
 refused "constraint_blocks/inside_array_four_state" TODO: Constraint blocks
 refused "constraint_blocks/real_guard" TODO: Constraint blocks
 refused "random_variables_and_randomize/rand_range" TODO: Inline constraints
-refused "random_variables_and_randomize/rand_real" #182 `rand` property of an unsupported type, and TODO: Constraint blocks
-refused "random_variables_and_randomize/rand_spread_dynamic" TODO: Constraint solver and the random-variable model
-refused "random_variables_and_randomize/rand_spread_struct" TODO: Constraint solver and the random-variable model
-refused "random_variables_and_randomize/rand_uniform_real" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/rand_real" TODO: `rand real`
+refused "random_variables_and_randomize/rand_spread_struct" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
+refused "random_variables_and_randomize/rand_uniform_real" TODO: `rand real`
 refused "random_variables_and_randomize/randc_array" #139 `randc` on an array property
-refused "random_variables_and_randomize/randc_constrained_cycle" TODO: Constraint blocks
+refused "random_variables_and_randomize/randc_constrained_cycle" TODO: Random variables in constraints, randc
 refused "random_variables_and_randomize/randc_constraint_change" TODO: Inline constraints
-refused "random_variables_and_randomize/randc_failure" TODO: Constraint solver and the random-variable model
-refused "random_variables_and_randomize/randc_solved_first" TODO: Constraint blocks
+refused "random_variables_and_randomize/randc_failure" TODO: Random variables in constraints, randc
+refused "random_variables_and_randomize/randc_solved_first" TODO: Random variables in constraints, randc
 refused "random_variables_and_randomize/state_string" TODO: Constraint blocks
-refused "random_variables_and_randomize/unpacked_struct" #182 `rand` property of an unsupported type, and TODO: Inline constraints
+refused "random_variables_and_randomize/unpacked_struct" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
 refused "random_generation_and_stability/object_without_rand" TODO: randomize(x) naming a non-rand property
-refused "random_generation_and_stability/process_srandom_constrained" TODO: Constraint solver and the random-variable model
-refused "random_generation_and_stability/scope_array_size" #182 `rand` property of an unsupported type, and TODO: Inline constraints
+refused "random_generation_and_stability/process_srandom_constrained" TODO: Inline constraints
+refused "random_generation_and_stability/scope_array_size" TODO: Inline constraints
 refused "random_generation_and_stability/scope_call_legal" TODO: Inline constraints
-refused "random_generation_and_stability/scope_class_handle" TODO: Constraint solver and the random-variable model
+refused "random_generation_and_stability/scope_class_handle" TODO: Inline constraints
 refused "random_generation_and_stability/scope_constrained_values" TODO: Inline constraints
 refused "random_generation_and_stability/scope_constraint_forms" TODO: Inline constraints
 refused "random_generation_and_stability/scope_failure_keeps_values" TODO: Inline constraints
 refused "random_generation_and_stability/scope_fixed_array" TODO: Inline constraints
 refused "random_generation_and_stability/scope_four_state" TODO: Inline constraints
-refused "random_generation_and_stability/scope_in_class_method" TODO: Constraint blocks, and TODO: Inline constraints
+refused "random_generation_and_stability/scope_in_class_method" TODO: Inline constraints
 refused "random_generation_and_stability/scope_in_expression" TODO: Inline constraints
 refused "random_generation_and_stability/scope_no_arguments" TODO: Inline constraints
-refused "random_generation_and_stability/scope_omitted_parentheses" TODO: Constraint solver and the random-variable model
-refused "random_generation_and_stability/scope_real" #182 `rand` property of an unsupported type, and TODO: Inline constraints
+refused "random_generation_and_stability/scope_omitted_parentheses" TODO: Inline constraints
+refused "random_generation_and_stability/scope_real" TODO: Inline constraints
 refused "random_generation_and_stability/scope_related_variables" TODO: Inline constraints
-refused "random_generation_and_stability/scope_soft_no_arguments" TODO: Constraint solver and the random-variable model
+refused "random_generation_and_stability/scope_soft_no_arguments" TODO: Inline constraints
 refused "random_generation_and_stability/scope_state_variables" TODO: Inline constraints
 refused "random_generation_and_stability/scope_update_event" TODO: Inline constraints
 refused "random_generation_and_stability/scope_unqualified" TODO: Inline constraints
 refused "random_generation_and_stability/scope_variable_kinds" TODO: Inline constraints
-refused "random_generation_and_stability/scope_class_property_constrained" TODO: Constraint solver and the random-variable model
+refused "random_generation_and_stability/scope_class_property_constrained" TODO: Inline constraints
 refused "randcase_and_randsequence/rs_rand_join_nested" #68 nested `rand join`
 refused "concurrent_statements/action_nonblocking_assignment" #110 intra-assignment timing in an action block
 refused "concurrent_statements/assert_dist_ignores_weight" #651 `dist` in a concurrent assertion is refused
@@ -1830,12 +1834,13 @@ refused "dynamic_arrays/illegal_new_in_expression" #504 illegal code accepted
 refused "associative_arrays/alloc_struct_member" TODO: Associative-array literal with an aggregate value element
 refused "formatted_input/plusargs_string_variable" #87 the search string has to be a literal
 refused "formatted_input/scan_format_variable" #87 the format has to be a literal
+refused "random_variables_and_randomize/rda_fail_keeps" TODO: Inline constraints
+refused "random_variables_and_randomize/rda_args_plain" TODO: randomize(x) naming a non-rand property
+refused "random_variables_and_randomize/rda_one_constrained" TODO: Inline constraints
 refused "constraint_mode/member_object" TODO: Random variables in constraints
-refused "constraint_mode/off_array_size" TODO: rand dynamic arrays, queues, associative arrays and unpacked structs
+refused "constraint_mode/off_array_size" TODO: Random variables in constraints
 refused "constraint_mode/off_disable_soft" TODO: Constraint blocks
 refused "constraint_mode/off_dist" TODO: Constraint blocks
-refused "constraint_mode/off_foreach" TODO: Random variables in constraints
-refused "constraint_mode/off_foreach_index" TODO: Random variables in constraints
 refused "constraint_mode/off_function_order" TODO: Constraint blocks
 refused "constraint_mode/off_randc" TODO: Random variables in constraints
 refused "constraint_mode/off_soft" TODO: Constraint blocks

@@ -1,0 +1,4 @@
+fails=0
+a[0] inline=00011100 plain=00011111
+a[1] inline=00011000 plain=00011111
+a[2] inline=00010000 plain=00011111

@@ -1,0 +1,10 @@
+fails=0
+p.a[0] seen=1000
+p.a[1] seen=0011
+p.a[2] seen=0011
+q.a[0] seen=0111
+q.a[1] seen=0111
+q.a[2] seen=1000
+a[0] seen=1110
+a[1] seen=1100
+pairs seen=0000000001110111

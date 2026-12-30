@@ -1,0 +1,6 @@
+no argument: ok=1 d=8 q=6 x=1
+d: ok=1 d=8 q=0 x=0
+x, q: ok=1 d=0 q=6 x=1
+null: ok=1 d=0 q=0 x=0
+no argument: ok=1 d=8 q=6 x=1
+sizes: 8 6

@@ -1,0 +1,3 @@
+fails=0 a=1 0
+b[0] seen=1111
+b[1] seen=1000
