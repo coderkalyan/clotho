@@ -644,23 +644,24 @@ uint32_t crv_builder_constraint(struct crv_builder *builder,
                                 struct crv_expr condition);
 
 /**
- * Requires, while `block` is enabled and `guard`, unless null, is 1, that `value`
+ * Requires, while `block` is enabled and each of the `guards` is 1, that `value`
  * matches one of the items with a weight that is not 0, and weighs its values as
- * `value dist { items }` does. Returns the number of the constraint. For nested
- * conditions, `if (g1) if (g2)`, the guard is crv_builder_select of `g1`, `g2` and 0:
- * a logical and would hide an error in `g1` where `g2` is 0. The guard, weights and
- * bounds may depend on random variables. Distributions whose variables
+ * `value dist { items }` does. Returns the number of the constraint. The guards are
+ * the conditions of the `if`s around the constraint, the outermost first, and count
+ * as nested `if`s do: each is read only where those before it are 1. The guards,
+ * weights and bounds may depend on random variables. Distributions whose variables
  * constraints connect have their items chosen by the product of their weights, and
  * the result is then approximate.
  *
  * # Safety
  *
- * `builder` is null or from crv_builder_new, not yet freed and not in use. `guard`
- * is null or points to an expression, and `items` points to `count` items.
+ * `builder` is null or from crv_builder_new, not yet freed and not in use. `guards`
+ * points to `guard_count` expressions and `items` to `count` items.
  */
 uint32_t crv_builder_dist(struct crv_builder *builder,
                           uint32_t block,
-                          const struct crv_expr *guard,
+                          const struct crv_expr *guards,
+                          size_t guard_count,
                           struct crv_expr value,
                           const struct crv_dist_item *items,
                           size_t count);
@@ -711,6 +712,35 @@ struct crv_expr crv_builder_select(struct crv_builder *builder,
                                    struct crv_expr condition,
                                    struct crv_expr then,
                                    struct crv_expr otherwise);
+
+/**
+ * Whether `value` is from `low` to `high`, compared as signed numbers if
+ * `is_signed`: a member of a set that is a range. Strict, so that an undefined
+ * operand or an error in one is one of the result.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use.
+ */
+struct crv_expr crv_builder_in_range(struct crv_builder *builder,
+                                     struct crv_expr value,
+                                     struct crv_expr low,
+                                     struct crv_expr high,
+                                     bool is_signed);
+
+/**
+ * Whether any of the Booleans `members` holds, one for each member of a set: their
+ * bit-wise or, which is strict, so that an error in one member is one of the set also
+ * where another matches. There has to be a member.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use. `members`
+ * points to `count` expressions.
+ */
+struct crv_expr crv_builder_any_of(struct crv_builder *builder,
+                                   const struct crv_expr *members,
+                                   size_t count);
 
 /**
  * Whether `value` is in one of the unsigned ranges.

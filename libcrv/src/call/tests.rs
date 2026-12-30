@@ -29,7 +29,7 @@ fn is(m: &mut ModelBuilder, value: Expr, v: u64) -> Expr {
 /// `value dist { 0 := 1, ... }` with a weight of 1 for each of the `count` values.
 fn evenly(m: &mut ModelBuilder, block: BlockId, value: Expr, count: u64) {
     let items: Vec<DistItem> = (0..count).map(|v| item(m, value, v, 1)).collect();
-    m.dist(block, None, value, &items);
+    m.dist(block, &[], value, &items);
 }
 
 /// `value := weight` of 8 bits.
@@ -287,7 +287,7 @@ fn a_random_weight_is_kept_with_the_item() {
             },
             item(m, x, 1, 1),
         ];
-        m.dist(sizes, None, x, &items);
+        m.dist(sizes, &[], x, &items);
         let chosen = m.equal(x, set);
         let [two, three] = [2, 3].map(|v| number(m, v));
         let either = m.select(chosen, two, three);
@@ -318,7 +318,7 @@ fn a_random_condition_is_kept_with_the_size() {
         let either = m.inside(burst, std::slice::from_ref(&(0..=1)));
         m.constraint(sizes, either);
         let items = [item(m, size, 1, 1), item(m, size, 2, 99)];
-        m.dist(sizes, Some(set), size, &items);
+        m.dist(sizes, &[set], size, &items);
     }));
     let solves = Solves {
         model: id,
@@ -350,7 +350,7 @@ fn a_random_bound_is_kept_with_the_item() {
             each: true,
         };
         let items = [range, item(m, x, 200, 2)];
-        m.dist(sizes, None, x, &items);
+        m.dist(sizes, &[], x, &items);
         let high = is(m, x, 200);
         let [first, second] = [1, 2].map(|v| number(m, v));
         let either = m.select(high, first, second);
@@ -386,7 +386,7 @@ fn a_weight_of_a_size_is_kept() {
             },
             item(m, size, 3, 1),
         ];
-        m.dist(sizes, None, size, &items);
+        m.dist(sizes, &[], size, &items);
     }));
     let solves = Solves {
         model: id,
@@ -414,7 +414,7 @@ fn a_distribution_connected_with_a_carried_one_is_approximate() {
         let sized = m.equal(size, either);
         m.constraint(sizes, sized);
         let items = [item(m, y, 0, 1), item(m, y, 1, 3)];
-        m.dist(elements, None, y, &items);
+        m.dist(elements, &[], y, &items);
         let same = m.equal(x, y);
         m.constraint(elements, same);
     }));

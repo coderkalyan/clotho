@@ -757,7 +757,7 @@ impl ModelBuilder {
         Some(members.fold(first, |any, member| self.or(any, member)))
     }
 
-    /// Requires, while `block` is enabled and `guard`, if there is one, is 1, that
+    /// Requires, while `block` is enabled and each of the `guards` is 1, that
     /// `expr` matches one of the `items` with a weight that is not 0, and weighs its
     /// values as `expr dist { items }` does (18.5.3): an item is chosen in proportion
     /// to its weight among those that some solution matches, then a solution that
@@ -765,28 +765,31 @@ impl ModelBuilder {
     ///
     /// An undefined value or an error in any item, bound or weight is one of the
     /// constraint, also where another item matches; a guard that is 0 hides it all.
-    /// Several conditions are one `guard` as nested `if`s are one: for `if (g1) if
-    /// (g2)` it is `select(g1, g2, 0)`, and not `logical_and`, which hides an error in
-    /// `g1` where `g2` is 0.
     ///
-    /// The guard, weights and bounds may depend on random variables. The distribution
+    /// The `guards` are the conditions of the `if`s around the constraint, the
+    /// outermost first, and count as nested `if`s do: each is read only where those
+    /// before it are 1, so that an error in one is one of the constraint whatever a
+    /// later one is (18.5.12).
+    ///
+    /// The guards, weights and bounds may depend on random variables. The distribution
     /// then weighs with the values that these have in a solution drawn without its
     /// weights. Distributions whose variables constraints connect have their items
     /// chosen by the product of their weights, and the result is then
     /// [approximate](crate::Solution::approximate).
     ///
     /// Panics if the builder does not have the block, there is no item or more than
-    /// one default, the guard is not a Boolean, or what an item compares differs in
+    /// one default, a guard is not a Boolean, or what an item compares differs in
     /// width.
     #[track_caller]
     pub fn dist(
         &mut self,
         block: BlockId,
-        guard: Option<Expr>,
+        guards: &[Expr],
         expr: Expr,
         items: &[DistItem],
     ) -> ConstraintId {
         assert!(!items.is_empty(), "`dist`: the list of items is empty");
+        let guard = self.nested("dist", guards);
         let defaults = |item: &&DistItem| matches!(item, DistItem::Default { .. });
         assert!(
             items.iter().filter(defaults).count() <= 1,
@@ -858,6 +861,20 @@ impl ModelBuilder {
             matches: matched,
         }));
         constraint
+    }
+
+    /// The one condition that nested `if`s with the conditions `guards`, the
+    /// outermost first, are, or `None` without any.
+    #[track_caller]
+    fn nested(&mut self, operator: &str, guards: &[Expr]) -> Option<Expr> {
+        for (position, &guard) in guards.iter().enumerate() {
+            self.require(operator, position, guard, Width::BOOLEAN);
+        }
+        let (&innermost, outer) = guards.split_last()?;
+        Some(outer.iter().rev().fold(innermost, |inner, &outer| {
+            let without = self.constant(Width::BOOLEAN, 0);
+            self.select(outer, inner, without)
+        }))
     }
 
     /// The model of the variables and constraints made.

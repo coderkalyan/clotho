@@ -203,10 +203,11 @@ public:
   ConstraintId constraint(BlockId block, Expr condition) {
     return {crv_builder_constraint(get(), block.index, condition)};
   }
-  // `value dist { items }` while the block is enabled and `guard`, if given, holds.
-  ConstraintId dist(BlockId block, std::optional<Expr> guard, Expr value,
+  // `value dist { items }` while the block is enabled and the `guards`, the conditions
+  // of the `if`s around it with the outermost first, hold (crv_builder_dist).
+  ConstraintId dist(BlockId block, std::span<const Expr> guards, Expr value,
                     std::span<const DistItem> items) {
-    return {crv_builder_dist(get(), block.index, guard ? &*guard : nullptr, value,
+    return {crv_builder_dist(get(), block.index, guards.data(), guards.size(), value,
                              items.data(), items.size())};
   }
 
@@ -264,6 +265,16 @@ public:
 
   Expr select(Expr condition, Expr then, Expr otherwise) {
     return crv_builder_select(get(), condition, then, otherwise);
+  }
+  // Whether `value` is from `low` to `high`, a range member of a set
+  // (crv_builder_in_range).
+  Expr in_range(Expr value, Expr low, Expr high, bool is_signed) {
+    return crv_builder_in_range(get(), value, low, high, is_signed);
+  }
+  // Whether any of the members of a set holds, of which there is at least one
+  // (crv_builder_any_of).
+  Expr any_of(std::span<const Expr> members) {
+    return crv_builder_any_of(get(), members.data(), members.size());
   }
   Expr inside(Expr value, std::span<const Range> ranges) {
     return crv_builder_inside(get(), value, ranges.data(), ranges.size());
