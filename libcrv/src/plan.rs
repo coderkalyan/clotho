@@ -62,10 +62,10 @@ type Parts = SmallVec<[(Set, u128); 1]>;
 enum Step {
     /// Writes a variable: one of the members of `parts`, all equally likely.
     Draw { variable: Expr, parts: Parts },
-    /// Writes distinct values for several variables.
-    Unique(Unique),
-    /// Values for the variables of a sum.
-    Cuts(Cuts),
+    /// Writes distinct values for several variables, those of this `unique`.
+    Unique(Expr, Unique),
+    /// Values for the variables of this sum.
+    Cuts(Expr, Cuts),
     /// Writes a variable: the one value with which the computation's path gives its
     /// value. The try misses if the variable cannot have it.
     Compute {
@@ -105,8 +105,8 @@ impl Plan {
             // `unique`, which takes what is left of its operands: an equality gives
             // a value for certain, where distinct values give it only by chance.
             for &number in taken {
-                let (at, cuts) = &sums[number];
-                builder.cut(at, cuts);
+                let (sum, at, cuts) = &sums[number];
+                builder.cut(*sum, at, cuts);
             }
             let uniques = builder.unique_operands();
             let computations = builder.computations(&uniques);
@@ -137,10 +137,10 @@ impl Plan {
         for step in &self.steps {
             match step {
                 Step::Draw { parts, .. } => over = over.times(count_of(parts)),
-                Step::Unique(unique) => {
+                Step::Unique(_, unique) => {
                     over = unique.bounds().fold(over, Weight::times);
                 }
-                Step::Cuts(cuts) => {
+                Step::Cuts(_, cuts) => {
                     let (ways, orders) = cuts.ways();
                     (over, under) = (over.and(ways), under.and(orders));
                 }
@@ -156,42 +156,17 @@ impl Plan {
         &self.variables
     }
 
-    /// One try. `true`: [`values`](Self::values) gives a solution of the group; the
-    /// next try that uses `buffer` overwrites it. The `model` is the one the plan was
-    /// made for.
+    /// One try. On success, [`values`](Self::values) gives a solution of the group; the
+    /// next try that uses `buffer` overwrites it. A try that misses gives the
+    /// expression where it does: the check that is false, the equality of a computed
+    /// variable without the value it needs, or the `unique` or sum that a step draws.
+    /// The `model` is the one the plan was made for.
     pub(crate) fn attempt(
         &self,
         model: &Model,
         buffer: &mut [Option<u64>],
         choose: &mut impl Choose,
-    ) -> bool {
-        self.run::<false>(model, buffer, choose, &mut |_| {})
-    }
-
-    /// A try that goes on where it would miss, so that it writes a value for every
-    /// variable of the group, for finding what the tries miss. Calls `missed` with
-    /// the equality of each computed variable that cannot have the value that
-    /// satisfies it, which then has that value nevertheless, or any of its own if no
-    /// value satisfies the equality.
-    pub(crate) fn assign(
-        &self,
-        model: &Model,
-        buffer: &mut [Option<u64>],
-        choose: &mut impl Choose,
-        missed: &mut impl FnMut(Expr),
-    ) {
-        self.run::<true>(model, buffer, choose, missed);
-    }
-
-    /// One try, which goes on past misses with `PAST` and returns `false` at the
-    /// first without.
-    fn run<const PAST: bool>(
-        &self,
-        model: &Model,
-        buffer: &mut [Option<u64>],
-        choose: &mut impl Choose,
-        missed: &mut impl FnMut(Expr),
-    ) -> bool {
+    ) -> Result<(), Expr> {
         for &(at, value) in &self.constants {
             buffer[at] = value;
         }
@@ -201,14 +176,14 @@ impl Plan {
                     let index = choose.below(count_of(parts));
                     buffer[variable.index()] = Some(member(parts, index));
                 }
-                Step::Unique(unique) => {
-                    if !unique.attempt::<PAST>(buffer, choose) {
-                        return false;
+                Step::Unique(expr, unique) => {
+                    if !unique.attempt(buffer, choose) {
+                        return Err(*expr);
                     }
                 }
-                Step::Cuts(cuts) => {
-                    if !cuts.attempt::<PAST>(buffer, choose) {
-                        return false;
+                Step::Cuts(expr, cuts) => {
+                    if !cuts.attempt(buffer, choose) {
+                        return Err(*expr);
                     }
                 }
                 Step::Compute {
@@ -216,36 +191,34 @@ impl Plan {
                     parts,
                     computation,
                 } => {
-                    let found = computation.path.iter().try_fold(
-                        computation.value,
-                        |value, &(expr, position)| {
-                            let operand =
-                                |operand: Expr| (model.width(operand), buffer[operand.index()]);
-                            inverse(model.node(expr), position, value, operand)
-                        },
-                    );
-                    let value = match found {
-                        Some(value) if holds(parts, value) => value,
-                        _ if !PAST => return false,
-                        _ => {
-                            missed(computation.path[0].0);
-                            found.unwrap_or_else(|| member(parts, choose.below(count_of(parts))))
-                        }
-                    };
+                    let equality = computation.path[0].0;
+                    let mut value = computation.value;
+                    for &(expr, position) in &computation.path {
+                        let operand =
+                            |operand: Expr| (model.width(operand), buffer[operand.index()]);
+                        let node = model.node(expr);
+                        let Some(found) = inverse(node, position, value, operand) else {
+                            return Err(equality);
+                        };
+                        value = found;
+                    }
+                    if !holds(parts, value) {
+                        return Err(equality);
+                    }
                     buffer[variable.index()] = Some(value);
                 }
                 Step::Evaluate { expr, check } => {
                     let operand = |operand: Expr| (model.width(operand), buffer[operand.index()]);
                     // Variables are drawn, so `evaluate` needs none.
                     let result = evaluate(model.node(*expr), model.width(*expr), &[], operand);
-                    if !PAST && check.as_ref().is_some_and(|check| !check.contains(result)) {
-                        return false;
+                    if check.as_ref().is_some_and(|check| !check.contains(result)) {
+                        return Err(*expr);
                     }
                     buffer[expr.index()] = result;
                 }
             }
         }
-        true
+        Ok(())
     }
 
     /// One value per variable of the group. Meaningful after a try that succeeded.
@@ -272,7 +245,7 @@ impl Plan {
     /// The number of steps that write several variables.
     #[cfg(test)]
     pub(crate) fn direct(&self) -> usize {
-        let direct = |step: &&Step| matches!(step, Step::Unique(_) | Step::Cuts(_));
+        let direct = |step: &&Step| matches!(step, Step::Unique(..) | Step::Cuts(..));
         self.steps.iter().filter(direct).count()
     }
 
@@ -297,7 +270,7 @@ impl Plan {
     fn building_cost(&self) -> u64 {
         let unique = self.steps.iter().map(|step| {
             let length = match step {
-                Step::Unique(unique) => unique.bounds().count() as u64,
+                Step::Unique(_, unique) => unique.bounds().count() as u64,
                 _ => 0,
             };
             length.saturating_mul(length) / 4
@@ -313,8 +286,8 @@ impl Plan {
             .iter()
             .try_fold(1u128, |product, step| match step {
                 Step::Draw { parts, .. } => product.checked_mul(count_of(parts)),
-                Step::Unique(unique) => unique.bounds().try_fold(product, u128::checked_mul),
-                Step::Cuts(cuts) => product.checked_mul(cuts.count()?),
+                Step::Unique(_, unique) => unique.bounds().try_fold(product, u128::checked_mul),
+                Step::Cuts(_, cuts) => product.checked_mul(cuts.count()?),
                 Step::Compute { .. } | Step::Evaluate { .. } => Some(product),
             })
     }

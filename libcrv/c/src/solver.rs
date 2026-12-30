@@ -356,9 +356,9 @@ fn value_of(value: &CrvValue) -> Value {
 }
 
 /// Draws values that satisfy the enabled constraints of all parts together, all
-/// solutions equally likely unless the result says that it is approximate. The parts and their arrays are read before the first call
-/// of `next_random`, which returns 64 uniform random bits. It must not unwind or use
-/// the solver.
+/// solutions equally likely unless the result says that it is approximate. The parts
+/// and their arrays are read before the first call of `next_random`, which returns 64
+/// uniform random bits. It must not unwind or use the solver.
 ///
 /// # Safety
 ///

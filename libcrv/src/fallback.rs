@@ -3,8 +3,8 @@
 //! Values for a group whose exact tries have run out of work: a solution that is
 //! legal and only roughly as likely as the others.
 //!
-//! 1. A fixed number of further tries of the group's plan, which go on past misses,
-//!    find which constraints they miss, for the caller to name.
+//! 1. A fixed number of further tries of the group's plan count where they miss, for
+//!    the caller to be told which constraints that is in.
 //! 2. [Guided draws](guided), within [`GUIDED_LIMIT`].
 //! 3. A [final search](search) for any solution, within [`FINAL_LIMIT`], if they
 //!    find none. Only it can tell that there is none.
@@ -23,11 +23,10 @@ use smallvec::SmallVec;
 use self::search::Found;
 use crate::budget::{Budget, FINAL_LIMIT, GUIDED_LIMIT};
 use crate::evaluate::evaluate;
-use crate::model::{BinaryOperator, ConstraintId, Expr, Model, Node};
+use crate::model::{ConstraintId, Expr, Model, Node};
 use crate::narrow::{Group, Narrowed};
 use crate::prepare::GroupPlan;
 use crate::random::Choose;
-use crate::width::Width;
 
 /// The tries after which the constraints are listed by their misses.
 const MISS_TRIES: u32 = 64;
@@ -41,113 +40,97 @@ pub(crate) enum Fallback {
     LimitReached(Vec<ConstraintId>),
 }
 
-/// The variables of a step that exact tries have not drawn, and what they have to
-/// satisfy.
+/// The variables of a step that exact tries have not drawn. A solution of theirs is
+/// one for which the checks of their group hold.
 pub(crate) struct Stuck<'a> {
     model: &'a Model,
     /// The narrowed component.
     state: &'a Narrowed,
     group: &'a Group,
-    /// What a solution of the step makes 1, each with the constraint that says so,
-    /// `None` for the values that a variable was declared with: of each constraint,
-    /// the operands of its conjunctions that read a variable of the step and none
-    /// that another step has yet to choose. So a constraint that joins unrelated
-    /// terms of two groups counts for each with its own.
-    required: Vec<Required>,
-    /// The expressions of [`required`](Self::required), ascending, each after its
-    /// operands.
-    within: Vec<Expr>,
-    /// The value of each expression of `within`, at its index.
+    /// The expressions of the component, ascending, the operands of each among them.
+    expressions: &'a [Expr],
+    /// The constraints that read a variable of the group.
+    constraints: Vec<Constraint>,
+    /// The value of each expression that a check reads or is, at its index.
     values: Vec<Option<u64>>,
+    /// What [`mark`](Self::mark) has marked, at each expression's index.
+    marked: Vec<bool>,
 }
 
-struct Required {
-    constraint: Option<ConstraintId>,
+struct Constraint {
+    id: ConstraintId,
     expr: Expr,
-    /// The positions of the variables of the step that it reads.
+    /// The positions in the group of the variables that it reads.
     reads: SmallVec<[usize; 4]>,
 }
 
 impl<'a> Stuck<'a> {
-    /// The step of the variables of `group`, one of the groups of `state`, with the
-    /// constraints and declarations of its component.
+    /// The step of the variables of `group`, one of the groups of `state`, a component
+    /// with these enabled constraints and expressions.
     pub(crate) fn new(
         model: &'a Model,
         state: &'a Narrowed,
         group: &'a Group,
         constraints: &[(ConstraintId, Expr)],
-        declared: &[Expr],
+        expressions: &'a [Expr],
     ) -> Stuck<'a> {
-        let mut required = Vec::new();
-        let mut within = Vec::new();
-        let mut seen = vec![usize::MAX; model.nodes().len()];
-        let mut reached = vec![false; model.nodes().len()];
-        let mut number = 0;
-        let constraints = constraints.iter().map(|&(id, expr)| (Some(id), expr));
-        let declared = declared.iter().map(|&expr| (None, expr));
-        for (constraint, root) in constraints.chain(declared) {
-            let mut conjuncts = vec![root];
-            while let Some(expr) = conjuncts.pop() {
-                if let Node::Binary {
-                    operator: BinaryOperator::And | BinaryOperator::LogicalAnd,
-                    left,
-                    right,
-                } = *model.node(expr)
-                    && model.width(expr) == Width::BOOLEAN
-                {
-                    conjuncts.extend([right, left]);
-                    continue;
+        let mut values = vec![None; model.nodes().len()];
+        // What the checks read and nothing draws or evaluates has one value.
+        for &expr in &group.evaluated {
+            let known = |operand| state.decided(operand).flatten();
+            for operand in model.node(expr).relevant_operands(known) {
+                if let Some(value) = state.decided(operand) {
+                    values[operand.index()] = value;
                 }
-                number += 1;
-                let mut reads = SmallVec::new();
-                let mut other = false;
-                let mut under = vec![expr];
-                let mut walked = Vec::new();
-                while let Some(at) = under.pop() {
-                    if std::mem::replace(&mut seen[at.index()], number) == number {
-                        continue;
-                    }
-                    walked.push(at);
-                    if let Node::Variable(_) = model.node(at) {
-                        let place = group
-                            .variables
-                            .binary_search_by_key(&at.index(), |v| v.index());
-                        match place {
-                            Ok(place) => reads.push(place),
-                            Err(_) => other |= state.is_open(at),
-                        }
-                    }
-                    under.extend(model.node(at).operands());
-                }
-                if other || reads.is_empty() {
-                    continue;
-                }
-                for at in walked {
-                    if !std::mem::replace(&mut reached[at.index()], true) {
-                        within.push(at);
-                    }
-                }
-                required.push(Required {
-                    constraint,
-                    expr,
-                    reads,
-                });
             }
         }
-        within.sort_unstable_by_key(|expr| expr.index());
-        Stuck {
+        let mut stuck = Stuck {
             model,
             state,
             group,
-            required,
-            within,
-            values: vec![None; model.nodes().len()],
+            expressions,
+            constraints: Vec::new(),
+            values,
+            marked: vec![false; model.nodes().len()],
+        };
+        // The constraint that last reached each expression.
+        let mut seen = vec![usize::MAX; model.nodes().len()];
+        for (number, &(id, expr)) in constraints.iter().enumerate() {
+            let mut reads = SmallVec::new();
+            let mut under = vec![expr];
+            while let Some(at) = under.pop() {
+                if std::mem::replace(&mut seen[at.index()], number) != number {
+                    let variables = &group.variables;
+                    let place = variables.binary_search_by_key(&at.index(), |v| v.index());
+                    reads.extend(place.ok());
+                    under.extend(model.node(at).operands());
+                }
+            }
+            if !reads.is_empty() {
+                stuck.constraints.push(Constraint { id, expr, reads });
+            }
+        }
+        stuck
+    }
+
+    /// Marks each expression of the component that is one of `these` or has one of
+    /// them under it.
+    fn mark(&mut self, these: impl Iterator<Item = Expr>) {
+        for &expr in self.expressions {
+            self.marked[expr.index()] = false;
+        }
+        for expr in these {
+            self.marked[expr.index()] = true;
+        }
+        for &expr in self.expressions {
+            let mut operands = self.model.node(expr).operands();
+            let under = operands.any(|operand| self.marked[operand.index()]);
+            self.marked[expr.index()] |= under;
         }
     }
 
     /// Writes into `solution` values for the variables of the step, `plan` being that
-    /// of its group. `solution` has the values of all other variables that its
-    /// constraints read.
+    /// of its group.
     pub(crate) fn draw(
         &mut self,
         plan: &GroupPlan,
@@ -167,8 +150,10 @@ impl<'a> Stuck<'a> {
         }
     }
 
-    /// The constraints of the step, those that the most of some tries of its plan
-    /// miss first.
+    /// The constraints of the step, those first that have the expression where the
+    /// most of some tries of its plan miss. A try misses in one place, the first that
+    /// its plan comes to, so a constraint checked late is counted only for the tries
+    /// that pass the checks before it.
     fn by_misses(
         &mut self,
         plan: &GroupPlan,
@@ -177,74 +162,52 @@ impl<'a> Stuck<'a> {
         solution: &mut [u64],
     ) -> Vec<ConstraintId> {
         let model = self.model;
-        let mut misses: Vec<(ConstraintId, u32)> = Vec::new();
-        for id in self
-            .required
-            .iter()
-            .filter_map(|required| required.constraint)
-        {
-            if misses.last().is_none_or(|&(last, _)| last != id) {
-                misses.push((id, 0));
-            }
-        }
+        let mut missed: Vec<Expr> = Vec::new();
         for _ in 0..MISS_TRIES {
-            let mut equalities = SmallVec::<[Expr; 4]>::new();
-            let mut missed = |equality| equalities.push(equality);
-            match plan {
-                GroupPlan::Plain(plan) => {
-                    plan.assign(model, buffer, choose, &mut missed);
-                    plan.write(model, buffer, solution);
-                }
+            missed.extend(match plan {
+                GroupPlan::Plain(plan) => plan.attempt(model, buffer, choose).err(),
                 GroupPlan::Split(split) => {
-                    split.assign(model, buffer, choose, solution, &mut missed);
+                    let work = &mut Budget::default();
+                    let result = split.attempt(model, buffer, choose, solution, work);
+                    result.err().map(|(_, expr)| expr)
+                }
+            });
+        }
+        missed.sort_unstable_by_key(|expr| expr.index());
+        let mut misses = vec![0; self.constraints.len()];
+        for same in missed.chunk_by(|a, b| a == b) {
+            self.mark(std::iter::once(same[0]));
+            for (count, constraint) in misses.iter_mut().zip(&self.constraints) {
+                if self.marked[constraint.expr.index()] {
+                    *count += same.len();
                 }
             }
-            self.evaluate(solution);
-            let mut failed: SmallVec<[ConstraintId; 8]> = (self.required.iter())
-                .filter(|required| self.values[required.expr.index()] != Some(1))
-                .filter_map(|required| required.constraint)
-                .collect();
-            // A computed value outside its variable's set, which no constraint of the
-            // step tells apart, is the equality's miss.
-            if failed.is_empty() {
-                let holding = equalities.iter().filter_map(|&equality| {
-                    let mut required = self.required.iter();
-                    required
-                        .find(|each| reaches(model, each.expr, equality))?
-                        .constraint
-                });
-                failed.extend(holding);
-            }
-            failed.sort_unstable_by_key(|id| id.index());
-            failed.dedup();
-            for (id, count) in &mut misses {
-                *count += u32::from(failed.contains(id));
-            }
         }
-        misses.sort_by_key(|&(id, count)| (Reverse(count), id.index()));
-        misses.into_iter().map(|(id, _)| id).collect()
-    }
-
-    /// Computes the values of `within` from those of the variables in `solution`.
-    fn evaluate(&mut self, solution: &[u64]) {
-        for &expr in &self.within {
-            let operand = |operand: Expr| (self.model.width(operand), self.values[operand.index()]);
-            let width = self.model.width(expr);
-            let value = evaluate(self.model.node(expr), width, solution, operand);
-            self.values[expr.index()] = value;
-        }
+        let mut order: Vec<_> = misses.into_iter().zip(&self.constraints).collect();
+        // Stable, so that equal ones stay in the order they were made.
+        order.sort_by_key(|&(count, _)| Reverse(count));
+        order
+            .into_iter()
+            .map(|(_, constraint)| constraint.id)
+            .collect()
     }
 
     /// Writes the values that `state` has decided into `solution`, and tells whether
-    /// they satisfy everything required of the step.
+    /// the checks of the group hold for them.
     fn solved(&mut self, state: &Narrowed, solution: &mut [u64]) -> bool {
+        let model = self.model;
         for &variable in &self.group.variables {
             let value = state.decided(variable).flatten();
             solution[self.number(variable)] = value.expect("every variable is decided");
+            self.values[variable.index()] = value;
         }
-        self.evaluate(solution);
-        let holds = |required: &Required| self.values[required.expr.index()] == Some(1);
-        self.required.iter().all(holds)
+        for &expr in &self.group.evaluated {
+            let operand = |operand: Expr| (model.width(operand), self.values[operand.index()]);
+            let value = evaluate(model.node(expr), model.width(expr), &[], operand);
+            self.values[expr.index()] = value;
+        }
+        let holds = |&expr: &Expr| self.state.domain(expr).contains(self.values[expr.index()]);
+        self.group.unsettled.iter().all(holds)
     }
 
     fn number(&self, variable: Expr) -> usize {
@@ -258,30 +221,23 @@ impl<'a> Stuck<'a> {
     /// values, the one with the smallest quotient of their number and the number of
     /// undecided constraints that read it, the first of equal ones. A constraint is
     /// undecided while narrowing has an expression of it to check.
-    fn most_constrained(&self, state: &Narrowed, budget: &mut Budget) -> Option<Expr> {
+    fn most_constrained(&mut self, state: &Narrowed, budget: &mut Budget) -> Option<Expr> {
         let variables = &self.group.variables;
         let open: SmallVec<[usize; 16]> = (0..variables.len())
-            .filter(|&place| state.is_open(variables[place]))
+            .filter(|&place| state.decided(variables[place]).is_none())
             .collect();
         if open.len() <= 1 {
             return open.first().map(|&place| variables[place]);
         }
         // A pass over the expressions, like a try of a plan.
         budget.spend(1 + state.len() as u64 / 16);
-        let mut undecided = vec![false; self.model.nodes().len()];
-        for group in state.groups(self.model) {
-            for expr in group.unsettled {
-                undecided[expr.index()] = true;
-            }
-        }
-        for &expr in &self.within {
-            let mut operands = self.model.node(expr).operands();
-            undecided[expr.index()] |= operands.any(|operand| undecided[operand.index()]);
-        }
+        let groups = state.groups(self.model);
+        self.mark(groups.into_iter().flat_map(|group| group.unsettled));
+        let variables = &self.group.variables;
         let mut counts = vec![0u128; variables.len()];
-        for required in &self.required {
-            if required.constraint.is_some() && undecided[required.expr.index()] {
-                for &place in &required.reads {
+        for constraint in &self.constraints {
+            if self.marked[constraint.expr.index()] {
+                for &place in &constraint.reads {
                     counts[place] += 1;
                 }
             }
@@ -294,21 +250,6 @@ impl<'a> Stuck<'a> {
             .min_by(|&a, &b| (values(a) * counts[b]).cmp(&(values(b) * counts[a])));
         least.map(|place| variables[place])
     }
-}
-
-/// Whether `expr` is `wanted` or has it as an operand, directly or not.
-fn reaches(model: &Model, expr: Expr, wanted: Expr) -> bool {
-    let mut pending = vec![expr];
-    let mut seen = std::collections::BTreeSet::new();
-    while let Some(expr) = pending.pop() {
-        if expr == wanted {
-            return true;
-        }
-        if seen.insert(expr.index()) {
-            pending.extend(model.node(expr).operands());
-        }
-    }
-    false
 }
 
 #[cfg(test)]

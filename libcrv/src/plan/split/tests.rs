@@ -234,7 +234,7 @@ fn trying_a_half_again_would_be_biased() {
         let Kind::Leaf { plan, .. } = &split.parts[branch.node].kind else {
             panic!("a leaf");
         };
-        let hit = (0..2).any(|_| plan.attempt(&model, &mut buffer, decisions));
+        let hit = (0..2).any(|_| plan.attempt(&model, &mut buffer, decisions).is_ok());
         hit.then(|| plan.values(&buffer).collect())
     })
     .expect("a small tree");
