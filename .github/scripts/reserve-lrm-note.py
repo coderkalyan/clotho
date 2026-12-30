@@ -17,8 +17,8 @@ from pathlib import Path
 from lrm_notes import NOTES, REF_PREFIX, headings, reserved
 
 ROOT = Path(__file__).resolve().parents[2]
-# gh fills in the braces from the checkout.
-REPO = "repos/{owner}/{repo}"
+# Not taken from the checkout, so that a clone of a fork cannot reserve in the fork.
+REPO = "repos/clotho-sim/clotho"
 REFS = f"{REPO}/git"
 
 

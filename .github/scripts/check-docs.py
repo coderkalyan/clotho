@@ -248,7 +248,7 @@ def check_notes(root):
     for number in sorted(set(numbers)):
         if numbers.count(number) > 1:
             yield f"{NOTES}: two notes are numbered {number}"
-    for line in re.findall(r"^##+ +[0-9].*", text, re.MULTILINE):
+    for line in re.findall(r"^#+[ \t]*[0-9].*", text, re.MULTILINE):
         if not HEADING.match(line):
             yield f"{NOTES}: a note starts '## <number>. ', not {line!r}"
     try:
