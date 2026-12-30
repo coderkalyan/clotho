@@ -1,0 +1,4 @@
+body: n=02 f=a1 00 00
+ref: n=02 f=b1 00 00
+value: n=02 f=c1 c2 00
+value, nonblocking: n=02 f=d1 d2 00

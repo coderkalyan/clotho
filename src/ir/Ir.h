@@ -594,6 +594,14 @@ struct QueueSliceInfo {
 // Extra payload for the one-operand associative-array tags (AssocSelect,
 // AssocExists, AssocDeleteKey, AssocFirst/Last/Next/Prev). `arg` is the key value
 // (select/exists/delete-key) or the key cell's lvalue (first/last/next/prev). The handle lvalue is the op.
+struct FindPlaceInfo {
+    Index in;
+    // Whether `in` is a fixed-size array, queue or dynamic array to look for the element of.
+    uint32_t elements;
+
+    static constexpr auto fields = std::tuple{ &FindPlaceInfo::in, &FindPlaceInfo::elements };
+};
+
 struct AssocArg {
     // Key value / key cell lvalue, per the tag.
     Index arg;
@@ -2102,8 +2110,6 @@ inline constexpr uint32_t begin     = 0;
 inline constexpr uint32_t end       = 1;
 inline constexpr uint32_t join      = 2;
 inline constexpr uint32_t reorder   = 3; // reverse blocks cut from the last bit (LRM 11.4.14.2)
-inline constexpr uint32_t trial_begin = 4; // stores until trial_end tell no waiter
-inline constexpr uint32_t trial_end   = 5;
 inline constexpr uint32_t kind_bits = 3;
 inline constexpr uint32_t max_value = (1u << (32 - kind_bits)) - 1;
 } // namespace stream_step

@@ -1,0 +1,12 @@
+past the end: 00 00
+below 0: 00 00
+last: 31 32
+member of no element: 00 00
+dynamic array: 00 00
+queue: 00 00
+queue after a range of it: 71 72
+unknown key: 00 00
+known key: 91 92
+string key: a1 a2
+other string key: 00 00
+dropped by the bound: 00 00

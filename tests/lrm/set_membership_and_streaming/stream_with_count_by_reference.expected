@@ -1,0 +1,4 @@
+queue first: q '{17, 34} crc cc tail '{1, 2}
+reversed: q {} crc cc tail '{34, 17}
+two references: q '{17, 34} crc cc tail '{1, 2}
+$bits: q '{17, 34} crc cc tail '{1, 2}

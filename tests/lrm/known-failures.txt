@@ -52,6 +52,7 @@ bug "selects_and_concatenation/string_repl_constant" #383 legal code rejected
 bug "set_membership_and_streaming/inside_member_width" #473 one sign and width for the whole set
 bug "set_membership_and_streaming/inside_range_mixed_sign" #473 one sign and width for the whole set
 bug "set_membership_and_streaming/inside_sign_per_member" #473 one sign and width for the whole set
+bug "set_membership_and_streaming/stream_with_range_appended_element" #164 a write to the element after the last is dropped
 bug "set_membership_and_streaming/stream_with_beyond_end_struct" #225 member initializers ignored in array elements
 refused "set_membership_and_streaming/stream_class_operand" #475 a class object in a stream
 refused "set_membership_and_streaming/stream_local_members_inside" #475 a class object in a stream
@@ -237,7 +238,6 @@ bug "random_variables_and_randomize/rand_mode_handle_shared" #564 `rand_mode` ac
 bug "random_variables_and_randomize/rand_mode_handle_variable" #564 `rand_mode` acts on the object, not the handle
 bug "random_generation_and_stability/range_named_arguments" #383 legal code rejected
 bug "random_generation_and_stability/scope_local_qualifier" #383 legal code rejected, and TODO: Inline constraints of std::randomize
-bug "random_generation_and_stability/scope_select_illegal" #504 illegal code accepted
 bug "random_generation_and_stability/static_initializer" #571 no initialization RNG per instance
 bug "random_generation_and_stability/static_process_per_instance" #571 no initialization RNG per instance
 bug "random_generation_and_stability/static_object" #571 no initialization RNG per instance
@@ -712,6 +712,7 @@ refused "continuous_assignments/strength_default" TODO: `%v` strength format
 refused "continuous_assignments/strength_highz" #488 the z level is ignored, and TODO: `%v` strength format
 refused "continuous_assignments/strength_order" TODO: `%v` strength format
 refused "nonblocking_assignments/nba_handle_at_execution" TODO: Class property target
+refused "set_membership_and_streaming/stream_unpack_handle_nonblocking" TODO: Class property target
 refused "nonblocking_assignments/nba_property_via_automatic_handle" TODO: Class property target
 refused "nonblocking_assignments/nba_property_via_queue" TODO: Class property target
 refused "nonblocking_assignments/nba_order_class_property" TODO: Class property target

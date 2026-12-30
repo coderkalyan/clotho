@@ -1,0 +1,7 @@
+increment: 02 a a1 a2 a3
+other handle: 02 a b1 b2 b3
+assignment: 02 a c1 c2 c3
+output argument: 02 a d1 d2 d3
+nonblocking: 02 a e1 e2 e3
+next range: 02 a 00 f2 f3
+queue: 05 a 11 12 00

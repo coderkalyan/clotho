@@ -350,16 +350,6 @@ Index BasicBuilder<I>::stream_undo(Index length, uint32_t slice, SourceLoc loc) 
 }
 
 template<class I>
-Index BasicBuilder<I>::stream_trial_begin(SourceLoc loc) {
-    return emit({ Tag::StreamOp, InstPayload{ .imm = stream_step::trial_begin } }, loc);
-}
-
-template<class I>
-Index BasicBuilder<I>::stream_trial_end(SourceLoc loc) {
-    return emit({ Tag::StreamOp, InstPayload{ .imm = stream_step::trial_end } }, loc);
-}
-
-template<class I>
 Index BasicBuilder<I>::stream_length(SourceLoc loc) {
     return emit({ Tag::StreamLength, InstPayload{ .none = 0 } }, loc);
 }
@@ -407,6 +397,31 @@ Index BasicBuilder<I>::concat(std::span<const Index> parts, SourceLoc loc) {
     const ExtraIndex extra = add_extra(slice);
 
     return emit({ Tag::Concat, builder_detail::pay(&InstPayload::extra, extra) }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::find_place(Place p, Place in, bool elements, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(FindPlaceInfo{ .in = in.i_, .elements = elements ? 1U : 0U });
+    return emit({ Tag::FindPlace, InstPayload{ .op_extra = { .op = p.i_, .extra = extra } } }, loc);
+}
+
+template<class I>
+std::optional<Place> BasicBuilder<I>::selected_from(Place p) const {
+    const Index base = tag(p.i_) == Tag::AssocSelect ? payload(p.i_).op_extra.op : select_base(*this, p.i_);
+    return base == kNoIndex ? std::nullopt : std::optional(Place(base));
+}
+
+template<class I>
+Place BasicBuilder<I>::select_again(Place p, Place base, SourceLoc loc) {
+    assert(selected_from(p) && "a variable selects nothing");
+    InstPayload select = payload(p.i_);
+    const Tag   which  = tag(p.i_);
+    if (which == Tag::BitSelect) {
+        select.binary.l = base.i_;
+    } else {
+        select.op_extra.op = base.i_;
+    }
+    return Place(emit({ which, select }, loc));
 }
 
 template<class I>

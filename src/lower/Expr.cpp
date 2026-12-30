@@ -3,6 +3,8 @@
 #include "lower/Lowerer.h"
 #include "lower/RandNames.h"
 
+#include <slang/ast/ValuePath.h>
+
 namespace clotho::lower {
 
 // The value of `operand` converted to `to`, as an assignment or a cast converts it (LRM 6.16,
@@ -54,7 +56,9 @@ ir::Index Lowerer::lower_expr(const Expression& expr, hir::Builder& b) {
             return *v;
         }
     }
-    const ir::Index v = lower_expr_value(expr, b);
+    const std::optional<ir::Place> unpacked = range_place(expr, Access::Read, b);
+    const ir::Index                v =
+      unpacked ? narrow_to_declared(b.load(*unpacked, loc(expr)), *expr.type, b, loc(expr)) : lower_expr_value(expr, b);
     if (constraint_scope_ != nullptr) {
         constraint_scope_->read(expr, v, b);
     }
@@ -176,8 +180,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             // does not hold. slang binds it to a `this` it declares itself: the
             // subroutine's, or the class's for a default on an `extern` prototype.
             if (default_scope_.this_object && default_scope_.this_object->names_this &&
-                sym.kind == SymbolKind::Variable && sym.name == "this" &&
-                sym.as<VariableSymbol>().flags.has(slang::ast::VariableFlags::CompilerGenerated)) {
+                slang::ast::ValuePath::isThisHandle(expr)) {
                 return default_scope_.this_object->handle;
             }
             return b.load(value_lvalue(sym, b, l), l);
@@ -404,8 +407,10 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
                 unsupported(E(159), "'$' is not supported in this context");
             }
             const ir::Ref   i32  = make_int_type(32, false);
-            const ir::Index size = queue_dollar_->count ? b.convert(*queue_dollar_->count, i32, false, l)
-                                                        : b.container_size(queue_dollar_->src, l);
+            const QueueDollarCtx& queue = *queue_dollar_;
+            const ir::Index size = queue.count                 ? b.convert(*queue.count, i32, false, l)
+                                   : queue.in_range != nullptr ? container_size_of(*queue.in_range, queue.src, b, l)
+                                                               : b.container_size(queue.src, l);
             return b.binary(hir::Inst::Tag::Sub, size, b.constant(module_.pool.put_int(i32, 1), l), l);
         }
         case ExpressionKind::MinTypMax:
@@ -1803,129 +1808,205 @@ Lowerer::Checked<ir::Place> Lowerer::lower_conversion_place(const Expression& ex
     return { temp, fits };
 }
 
-// Whether `e` selects a class property, which two different handles can both reach.
-bool Lowerer::selects_property(const Expression& e) {
-    switch (e.kind) {
-        case ExpressionKind::NamedValue:
-        case ExpressionKind::HierarchicalValue:
-            return e.as<ValueExpressionBase>().symbol.kind == SymbolKind::ClassProperty;
-        case ExpressionKind::ElementSelect:
-            return selects_property(e.as<ElementSelectExpression>().value());
-        case ExpressionKind::RangeSelect:
-            return selects_property(e.as<RangeSelectExpression>().value());
-        case ExpressionKind::MemberAccess: {
-            const auto& ma = e.as<MemberAccessExpression>();
-            return ma.member.kind == SymbolKind::ClassProperty || selects_property(ma.value());
+// The indices that a constant select of an element, or of consecutive ones, names.
+std::optional<std::pair<int64_t, int64_t>> Lowerer::const_select(const Expression& select) {
+    if (const auto* element = select.as_if<ElementSelectExpression>()) {
+        const std::optional<int32_t> at = try_const_int(element->selector());
+        return at ? std::optional(std::pair<int64_t, int64_t>{ *at, *at }) : std::nullopt;
+    }
+    const auto*                  rs    = select.as_if<RangeSelectExpression>();
+    const std::optional<int32_t> left  = rs != nullptr ? try_const_int(rs->left()) : std::nullopt;
+    const std::optional<int32_t> right = left ? try_const_int(rs->right()) : std::nullopt;
+    if (!right) {
+        return std::nullopt;
+    }
+    switch (rs->getSelectionKind()) {
+        case RangeSelectionKind::Simple:
+            return std::pair<int64_t, int64_t>{ std::min(*left, *right), std::max(*left, *right) };
+        case RangeSelectionKind::IndexedUp:
+            return std::pair<int64_t, int64_t>{ *left, int64_t{ *left } + *right - 1 };
+        case RangeSelectionKind::IndexedDown:
+            return std::pair<int64_t, int64_t>{ int64_t{ *left } - *right + 1, *left };
+    }
+    return std::nullopt;
+}
+
+// What `select`, one of a PlacePath, selects from.
+static const Expression& selected_value(const Expression& select) {
+    if (const auto* element = select.as_if<ElementSelectExpression>()) {
+        return element->value();
+    }
+    if (const auto* range = select.as_if<RangeSelectExpression>()) {
+        return range->value();
+    }
+    return select.as<MemberAccessExpression>().value();
+}
+
+Lowerer::PlacePath Lowerer::place_path(const Expression& of) {
+    PlacePath  path;
+    const auto rooted = [&](const slang::ast::Symbol& symbol, bool interface, const Expression* handle) {
+        const auto* value = symbol.as_if<ValueSymbol>();
+        path.symbol       = value != nullptr ? &canonical_value_symbol(*value) : &symbol;
+        path.interface    = interface;
+        path.handle       = handle;
+        std::ranges::reverse(path.selects);
+        return path;
+    };
+    for (const Expression* e = &of;;) {
+        switch (e->kind) {
+            case ExpressionKind::NamedValue:
+            case ExpressionKind::HierarchicalValue:
+                return rooted(e->as<ValueExpressionBase>().symbol, false, nullptr);
+            case ExpressionKind::ElementSelect:
+                path.selects.push_back(e);
+                e = &e->as<ElementSelectExpression>().value();
+                break;
+            case ExpressionKind::RangeSelect:
+                path.selects.push_back(e);
+                e = &e->as<RangeSelectExpression>().value();
+                break;
+            case ExpressionKind::Conversion:
+                path.selects.clear(); // the parts of what it gives are not those of its operand
+                e = &e->as<ConversionExpression>().operand();
+                break;
+            case ExpressionKind::MemberAccess: {
+                const auto& ma = e->as<MemberAccessExpression>();
+                if (ma.value().type->getCanonicalType().isVirtualInterface()) {
+                    return rooted(ma.member, true, &ma.value());
+                }
+                if (ma.member.kind == SymbolKind::ClassProperty) {
+                    return rooted(ma.member, false, &ma.value());
+                }
+                path.selects.push_back(e);
+                e = &ma.value();
+                break;
+            }
+            default:
+                return {};
         }
-        default:
-            return false;
     }
 }
 
-// Whether `a` and `b`, each a variable or a part of one, may be the same storage. This is
-// about the variable that holds the part, and not about the handles it is reached through: a
-// property of an object or a member of an interface is a variable of its own. Where it cannot be
-// told, they may:
+// Compares two paths from the same variable, level by level. The constant evaluator has the same rule
+// (`mayOverlap` in patches/slang-stream-operands.patch).
+Lowerer::Common Lowerer::common_part(const PlacePath& x, const PlacePath& y) {
+    bool certain = true;
+    for (size_t k = 0; k < std::min(x.selects.size(), y.selects.size()); ++k) {
+        const Expression&       a    = *x.selects[k];
+        const Expression&       b    = *y.selects[k];
+        const slang::ast::Type& from = selected_value(a).type->getCanonicalType();
+        // The bits that the rest of each path selects from here.
+        const auto bits = [&](const PlacePath& path) {
+            return flat_bits(from, std::span(path.selects).subspan(k), Fold::Runtime);
+        };
+        const auto  fixed = [](const NetBits& p) { return p.kind == NetBits::Kind::Fixed; };
+        const auto* m     = a.as_if<MemberAccessExpression>();
+        const auto* n     = b.as_if<MemberAccessExpression>();
+        if (m != nullptr && n != nullptr && m->member.name == n->member.name) {
+            continue;
+        }
+        if (m != nullptr && n != nullptr && from.isUnpackedUnion()) {
+            // Members of an unpacked union share its storage, in a way that no clause defines (LRM 7.3).
+            const NetBits p = bits(x);
+            const NetBits q = bits(y);
+            return certain && fixed(p) && fixed(q) && p.overlaps(q) ? Common::Part : Common::Unknown;
+        }
+        if (m != nullptr && n != nullptr && !from.isPackedUnion()) {
+            return Common::None;
+        }
+        const bool elements = a.kind == ExpressionKind::ElementSelect && b.kind == ExpressionKind::ElementSelect;
+        if (from.isIntegral() && !elements) {
+            const NetBits p = bits(x);
+            const NetBits q = bits(y);
+            if (!p.overlaps(q)) {
+                return Common::None;
+            }
+            return certain && fixed(p) && fixed(q) ? Common::Part : Common::Unknown;
+        }
+        const auto i = const_select(a);
+        const auto j = const_select(b);
+        if (i && j && (i->second < j->first || j->second < i->first)) {
+            return Common::None;
+        }
+        certain = certain && i && j;
+        if (!elements) {
+            break; // the range is the last select of its path
+        }
+        // Whichever elements they are, what is apart in one is apart in the variable.
+    }
+    return certain ? Common::Part : Common::Unknown;
+}
+
+// Whether the variable that `whole` is a part of can have the one that `part` is a part of in it, by their types.
+// A variable here is what a `ref` can stand for: bits, characters and slices are parts of one.
+bool Lowerer::can_hold(const Expression& whole, const Expression& part) {
+    const auto variable = [](const Expression& e) {
+        const Expression* found = &e;
+        for (const Expression* at = &e;;) {
+            const Expression* from = nullptr;
+            if (const auto* conversion = at->as_if<ConversionExpression>()) {
+                from = &conversion->operand();
+            } else if (at->kind == ExpressionKind::ElementSelect || at->kind == ExpressionKind::RangeSelect ||
+                       at->kind == ExpressionKind::MemberAccess) {
+                from = &selected_value(*at);
+            } else {
+                return found;
+            }
+            const slang::ast::Type& type = from->type->getCanonicalType();
+            // The members of a union share their storage.
+            if (at->kind == ExpressionKind::Conversion || at->kind == ExpressionKind::RangeSelect ||
+                type.isIntegral() || type.isString() || type.isUnpackedUnion()) {
+                found = from;
+            }
+            at = from;
+        }
+    };
+    return type_holds(lower_type(*variable(whole)->type), lower_type(*variable(part)->type));
+}
+
+// Whether `a` and `b`, each a variable or a part of one, may have a part in common. This is about the
+// variable that holds them, and not about the handles it is reached through: a property of an object
+// or a member of an interface is a variable of its own. Where it cannot be told, they may:
 //
 //   - either names no variable (a concatenation, a value);
-//   - both are rooted at one variable, modport names seen through (LRM 25.5);
-//   - both come from one declaration, of a property or of something in an interface: which object
-//     or instance a handle refers to is not known, and slang has a symbol for each instance;
-//   - either is a `ref` formal (13.5.2);
-//   - either is a port's variable or net, which can be its connection's storage (23.3.3),
-//     unless the other is declared beside it and is no port.
-bool Lowerer::may_be_one_place(const Expression& a, const Expression& b) {
-    struct Holder {
-        const slang::ast::Symbol* symbol    = nullptr;
-        bool                      interface = false; // a member of what a virtual interface refers to
-
-        // A static property is a variable like any other.
-        bool property() const {
-            const auto* p = symbol->as_if<slang::ast::ClassPropertySymbol>();
-            return p != nullptr && p->lifetime != slang::ast::VariableLifetime::Static;
-        }
-        // Whether it can be the storage of something that has another declaration: it has a port or
-        // modport, or is one.
-        bool port() const {
-            const auto* variable = symbol->as_if<slang::ast::VariableSymbol>();
-            return variable == nullptr || variable->getFirstPortBackref() != nullptr;
-        }
-    };
-    const auto holder = [](const Expression& of) -> Holder {
-        for (const Expression* e = &of;;) {
-            switch (e->kind) {
-                case ExpressionKind::NamedValue:
-                case ExpressionKind::HierarchicalValue:
-                    return { &e->as<ValueExpressionBase>().symbol };
-                case ExpressionKind::ElementSelect:
-                    e = &e->as<ElementSelectExpression>().value();
-                    break;
-                case ExpressionKind::RangeSelect:
-                    e = &e->as<RangeSelectExpression>().value();
-                    break;
-                case ExpressionKind::Conversion:
-                    e = &e->as<ConversionExpression>().operand();
-                    break;
-                case ExpressionKind::MemberAccess: {
-                    const auto& ma = e->as<MemberAccessExpression>();
-                    if (ma.value().type->getCanonicalType().isVirtualInterface()) {
-                        return { &ma.member, true };
-                    }
-                    if (ma.member.kind == SymbolKind::ClassProperty) {
-                        return { &ma.member };
-                    }
-                    e = &ma.value();
-                    break;
-                }
-                default:
-                    return {};
-            }
-        }
-    };
-    const Holder x = holder(a);
-    const Holder y = holder(b);
-    if (x.symbol == nullptr || y.symbol == nullptr || x.symbol == y.symbol) {
+//   - both are rooted at one variable, modport names seen through (LRM 25.5), and no members or
+//     constant indices keep them apart;
+//   - the same where both come from one declaration, of a property or of something in an interface:
+//     which object or instance a handle refers to is not known, and slang has a symbol for each
+//     instance;
+//   - either is a `ref` formal (13.5.2) or a `ref` port (23.3.3.2), which has a type equivalent to that of
+//     the variable it stands for;
+//   - for Sharing::OneStorage, either is another port, whose variable or net can be its connection's
+//     storage (23.3.3).
+//
+// A port is not what is declared beside it, unless that is a port as well.
+bool Lowerer::may_overlap(const Expression& a, const Expression& b, Sharing sharing) {
+    const PlacePath x = place_path(a);
+    const PlacePath y = place_path(b);
+    if (x.symbol == nullptr || y.symbol == nullptr) {
         return true;
     }
-    const auto ref = [](const Holder& h) {
-        const auto* value = h.symbol->as_if<ValueSymbol>();
-        return value != nullptr && SpeculationScan::is_ref_formal(*value);
+    if (x.symbol == y.symbol ||
+        ((x.property() || x.interface || y.interface) && x.symbol->getSyntax() == y.symbol->getSyntax())) {
+        return common_part(x, y) != Common::None;
+    }
+    const auto port = [&](const PlacePath& p, bool by_ref) {
+        const auto* value = p.symbol->as_if<ValueSymbol>();
+        const auto* back  = value != nullptr ? value->getFirstPortBackref() : nullptr;
+        return back != nullptr && (!by_ref || back->port->direction == slang::ast::ArgumentDirection::Ref);
     };
-    if (ref(x) || ref(y)) {
+    const bool by_ref = sharing == Sharing::OneVariable;
+    // By reference, one can only be the other, or a part of it, if their types allow it.
+    if (by_ref && !can_hold(a, b) && !can_hold(b, a)) {
+        return false;
+    }
+    if (SpeculationScan::is_ref_formal(*x.symbol) || SpeculationScan::is_ref_formal(*y.symbol)) {
         return true;
     }
-    const bool one_declaration = x.symbol->getSyntax() == y.symbol->getSyntax();
-    if (x.property() && y.property()) {
-        return one_declaration;
-    }
-    if (x.interface || y.interface) {
-        return one_declaration || (!x.property() && x.port()) || (!y.property() && y.port());
-    }
-    return !x.property() && !y.property() &&
-           may_be_one_variable(x.symbol->as<ValueSymbol>(), y.symbol->as<ValueSymbol>());
-}
-
-// may_be_one_place for whole variables.
-bool Lowerer::may_be_one_variable(const ValueSymbol& a, const ValueSymbol& b) {
-    const ValueSymbol& x = canonical_value_symbol(a);
-    const ValueSymbol& y = canonical_value_symbol(b);
-    if (&x == &y || SpeculationScan::is_ref_formal(x) || SpeculationScan::is_ref_formal(y)) {
-        return true;
-    }
-    const bool x_port = x.getFirstPortBackref() != nullptr;
-    const bool y_port = y.getFirstPortBackref() != nullptr;
-    return (x_port || y_port) && !(x_port != y_port && x.getParentScope() == y.getParentScope());
-}
-
-// may_be_one_place for what the bodies of called subroutines read.
-bool Lowerer::may_read_storage(const CalleeReads& reads, const Expression& e) {
-    const ValueSymbol* root = lvalue_root(e);
-    if (root == nullptr || vif_member_access(e) != nullptr) {
-        return !reads.values.empty() || !reads.props.empty() || !reads.vif.empty();
-    }
-    return !reads.vif.empty() || (!reads.props.empty() && selects_property(e)) ||
-           std::ranges::any_of(reads.values,
-                               [&](const ValueSymbol* read) { return may_be_one_variable(*read, *root); });
+    const bool x_port = port(x, by_ref);
+    const bool y_port = port(y, by_ref);
+    return !x.property() && !y.property() && (x_port || y_port) &&
+           !(x_port != y_port && x.symbol->getParentScope() == y.symbol->getParentScope());
 }
 
 ir::Index Lowerer::lower_select_bound(const Expression&             bound,
@@ -2428,6 +2509,9 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
         if (const std::optional<ir::Place> p = constraint_scope_->lvalue(expr, b)) {
             return *p;
         }
+    }
+    if (const std::optional<ir::Place> p = range_place(expr, access, b)) {
+        return *p;
     }
     const ir::SourceLoc l = loc(expr);
     switch (expr.kind) {

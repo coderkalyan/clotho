@@ -531,7 +531,15 @@ Lowerer::NetBits Lowerer::net_bits(const Expression& lhs, const ValueSymbol& roo
         }
     }
 
-    const uint64_t total = flat_width(root.getType());
+    std::ranges::reverse(steps);
+    return flat_bits(root.getType(), steps, mode);
+}
+
+// The bits that `selects` name of a variable of type `type`, the first of them applied to the variable.
+Lowerer::NetBits Lowerer::flat_bits(const slang::ast::Type&            type,
+                                    std::span<const Expression* const> selects,
+                                    Fold                               mode) {
+    const uint64_t total = flat_width(type);
     if (total == 0) {
         return whole_net();
     }
@@ -539,7 +547,7 @@ Lowerer::NetBits Lowerer::net_bits(const Expression& lhs, const ValueSymbol& roo
     int64_t       lo = 0, hi = static_cast<int64_t>(total);
     const NetBits none{ .kind = NetBits::Kind::None, .lo = 0, .width = 0 };
     bool          through_union = false;
-    for (const Expression* step : std::views::reverse(steps)) {
+    for (const Expression* step : selects) {
         const NetBits run_time{ .kind  = NetBits::Kind::RunTime,
                                 .lo    = static_cast<uint64_t>(lo),
                                 .width = static_cast<uint64_t>(hi - lo) };

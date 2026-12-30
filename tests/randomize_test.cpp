@@ -148,23 +148,144 @@ TEST_CASE("std::randomize selects an element argument at the call") {
     CHECK(run_capture(src) == "1 0\n1 0\n1 1 1\n1 1 1\n");
 }
 
-// Clotho accepts a property reached through a handle, which 18.12 does not provide for
-// (docs/LRM_NOTES.md, note 162). Only that property changes, and no hook runs.
-TEST_CASE("std::randomize takes a property through a handle") {
-    constexpr std::string_view src = R"(
+// 18.12, 18.4: an argument is a variable, or a whole element or member of one. None of these forms
+// is reported. Two members of a union are arguments of one call unless the same variable, members and
+// constant indices lead to it: an index that is not a constant is not compared, however it is written.
+TEST_CASE("std::randomize takes elements and members of variables without a diagnostic") {
+    const LowerResult r = lower_text(R"(
+        package k; int v; endpackage
         module m;
-            class C;
-                bit [63:0] addr, other = 5;
-                function void pre_randomize(); other = 6; endfunction
+            typedef struct { int f; int a[2]; } s_t;
+            typedef union { int a; int b; } u_t;
+            typedef union packed { int a; int b; } p_t;
+            class B; int x; endclass
+            class C extends B;
+                static int y;
+                static s_t ss;
+                static u_t sus[2];
+                static int sj;
+                u_t us[2];
+                int z, j;
+                function int f(); return std::randomize(this.z, super.x, this.y); endfunction
+                function int g(); return std::randomize(us[j].a, us[this.j].b); endfunction
             endclass
+            s_t s;
+            u_t u, w, us[2], uu[2][2];
+            p_t p;
+            int d[] = new [2], q[$] = '{ 1, 2 }, as[string], i, j;
+            C h = new, hs[2], none;
+            function int next(); return i++; endfunction
             initial begin
-                automatic C c = new();
-                automatic int ok = std::randomize(c.addr);
-                $display("%0d %0d %0d", ok, c.addr != 0, c.other);
+                void'(std::randomize(s.f, s.a[1], u.b, w.a, us[0].b, us[1].a));
+                void'(std::randomize(us[i].b, us[j].a, p, d[0], q[1], as["a"], h, hs[0]));
+                void'(std::randomize(us[next()].a, us[next()].b));
+                void'(std::randomize(us[i++].a, us[i++].b));
+                void'(std::randomize(us[$urandom_range(1)].a, us[$urandom_range(1)].b));
+                void'(std::randomize(k::v, C::y));
+                void'(std::randomize(h.y, none.ss.f, hs[1].ss.a[0]));
+                void'(std::randomize(C::sus[0].a, h.sus[1].b));
+                void'(std::randomize(us[i].a, us[i].b));
+                void'(std::randomize(us[i + 1].a, us[i + 1].b));
+                void'(std::randomize(us[m.i].a, us[i].b));
+                void'(std::randomize(C::sus[C::sj].a, C::sus[h.sj].b));
+                void'(std::randomize(uu[1][i].a, uu[1][i].b, uu[0][1].a, uu[1][1].b));
             end
         endmodule
-    )";
-    CHECK(run_capture(src) == "1 1 5\n");
+    )");
+    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+    // The design also has variables that are never read, which are reported.
+    CHECK_MESSAGE(
+      std::ranges::none_of(r.diagnostics,
+                           [](const Diagnostic& d) { return d.message.find("randomize") != std::string::npos; }),
+      r.diagnostic_text());
+}
+
+// Two arguments within one member of a union are legal (18.12, 6.24.3). Lowering supports no union
+// with a structure in it, so only the absence of a diagnostic about the arguments is checked.
+TEST_CASE("std::randomize takes two members of one structure in a union") {
+    const LowerResult r = lower_text(R"(
+        module m;
+            union { struct { int f; int g; } s; int b; } u;
+            initial void'(std::randomize(u.s.f, u.s.g));
+        endmodule
+    )");
+    CHECK_MESSAGE(r.diagnostic_text().find("std::randomize") == std::string::npos, r.diagnostic_text());
+}
+
+// Each line of the block is one call that 18.12 or 18.4 makes an error.
+TEST_CASE("std::randomize refuses what is not a variable of the scope or a member or element of one") {
+    constexpr std::string_view          head  = R"(
+        interface I; int v; struct { int f; } s; endinterface
+        module m;
+            typedef union { int a; int b; } u_t;
+            class C;
+                int x; int a[2]; C h; struct { int f; } s;
+                u_t u;
+                static u_t sus[2];
+            endclass
+            C h = new;
+            I vi();
+            virtual I vif = vi;
+            u_t u, us[2], uu[2][2], ud[], um[string];
+            struct { u_t u; } s;
+            union packed { int a; int b; } p;
+            int a[2], i;
+            initial begin
+)";
+    const std::vector<std::string_view> calls = {
+        "std::randomize(h.a[0])",
+        "std::randomize(h.s.f)",
+        "std::randomize(vif.s.f)",
+        "std::randomize(vi.v)",
+        "std::randomize(m.i)",
+        "std::randomize(p.a)",
+        "std::randomize(a[1][0])",
+        "std::randomize(a[0][3:0])",
+        "std::randomize(a[0:1])",
+        "std::randomize(us[1].a, us[0 + 1].b)",
+        "std::randomize(ud[1].a, ud[0 + 1].b)",
+        "std::randomize(um[\"a\"].a, um[\"a\"].b)",
+        "std::randomize(us[1'b1].a, us[1].b)",
+        "std::randomize(uu[1][0].a, uu[1'b1][2'd0].b)",
+        "std::randomize(C::sus[1].a, h.sus[1].b)",
+        "std::randomize(s.u.a, i, s.u.b)",
+    };
+    std::string src(head);
+    for (const std::string_view call : calls) {
+        src += std::format("void'({});\n", call);
+    }
+    src += "end\nendmodule\n";
+    const LowerResult r = lower_text(src);
+    CHECK(!r.ok);
+    const auto first = static_cast<uint32_t>(std::ranges::count(head, '\n')) + 1;
+    for (size_t i = 0; i < calls.size(); i++) {
+        CAPTURE(calls[i]);
+        CHECK_MESSAGE(std::ranges::count_if(r.diagnostics,
+                                            [&](const Diagnostic& d) {
+                                                return d.message.find("randomize a local variable and assign it") !=
+                                                         std::string::npos &&
+                                                       r.sources->resolve(d.span.start).line == first + i;
+                                            }) == 1,
+                      r.diagnostic_text());
+    }
+}
+
+// `this.u` is the property `u` (18.12), so these are two members of one union.
+TEST_CASE("std::randomize refuses two members of a union property named with and without this") {
+    const LowerResult r = lower_text(R"(
+        module m;
+            typedef union { int a; int b; } u_t;
+            class C;
+                u_t u;
+                function int f(); return std::randomize(this.u.a, u.b); endfunction
+            endclass
+            C h = new;
+            initial void'(h.f());
+        endmodule
+    )");
+    CHECK(!r.ok);
+    CHECK_MESSAGE(r.diagnostic_text().find("randomize a local variable and assign it") != std::string::npos,
+                  r.diagnostic_text());
 }
 
 // The index of an argument can make a call of its own, which is separate from the

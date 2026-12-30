@@ -53,6 +53,10 @@ OPCODE(ClassIsA,              "class_is_a",               OpType,      fx::none,
 
 // -- State access --
 OPCODE(Load,                  "load",                     Unary,       fx::hw,      ty::first)
+// Where the whole place `op` is in another one (FindPlaceInfo), by address: 0 if it is that place, or the position of
+// the element of an array that has it in its storage, and all ones if it is not there. Neither is read, and a place
+// that an invalid index selects is nowhere.
+OPCODE(FindPlace,             "find_place",               OpExtra,     fx::none,    ty::word,      FindPlaceInfo)
 // `lhs <= #d rhs` (LRM 9.4.5): samples rhs now, does not block the process. This and the other
 // deferred stores block thunk elision: their record slot is anchored on the coroutine.
 OPCODE(StoreNbDelay,          "store_nb_delay",           OpExtra,     fx::blocks,  ty::none,      StoreNbDelayInfo)
@@ -375,8 +379,7 @@ OPCODE(StrToPacked,           "str_to_packed",            OpType,      fx::none,
 // does not have being what a read outside it gives.
 //
 // stream_undo keeps the first `op` bits and undoes the reversal of `imm`-bit blocks in them (LRM
-// 11.4.14.3). stream_op also brackets the stores of a trial, which the same process takes back
-// before it can suspend, so they wake nothing.
+// 11.4.14.3).
 OPCODE(StreamOp,              "stream_op",                Imm,         fx::none,    ty::none)
 OPCODE(StreamPut,             "stream_put",               OpExtra,     fx::none,    ty::none,      StreamInfo)
 OPCODE(StreamLength,          "stream_length",            None,        fx::none,    ty::word)

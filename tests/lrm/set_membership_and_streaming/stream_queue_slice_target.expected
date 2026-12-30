@@ -1,0 +1,10 @@
+constant: q '{1, 7, 8, 4} n 0 a {}
+from a queue: q '{1, 7, 8, 4} n 0 a {}
+indexed: q '{1, 7, 8, 4} n 5 a {}
+last: q '{1, 2, 7, 8} n 5 a {}
+cut at the start: q '{7, 2, 3, 4} n 5 a {}
+cut at the end: q '{1, 2, 3, 7} n 5 a {}
+empty: q '{1, 2, 3, 4} n 5 a {}
+after a queue: q '{1, 7, 2, 4} n 5 a '{8, 9}
+read in a range: q '{1, 7, 2, 4} n 0 a '{8, 9}
+strings: '{"a", "ABC", ""} n 5

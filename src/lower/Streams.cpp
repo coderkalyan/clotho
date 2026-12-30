@@ -62,6 +62,16 @@ Lowerer::StreamShape Lowerer::stream_shape(const slang::ast::Type& t) {
     unsupported(E(103), "streaming a class object is not supported");
 }
 
+Lowerer::StreamShape Lowerer::stream_range_shape(StreamShape element, std::optional<uint64_t> count) {
+    element.bits *= count.value_or(0);
+    element.terms *= count.value_or(0);
+    element.counted = !count;
+    element.may_grow |= element.grows;
+    element.grows = false; // where the range is empty
+    element.entries &= count != 0;
+    return element;
+}
+
 Lowerer::StreamShape Lowerer::stream_shape(const StreamingConcatenationExpression& sc) {
     StreamShape shape;
     for (const auto& stream : sc.streams()) {
@@ -70,24 +80,12 @@ Lowerer::StreamShape Lowerer::stream_shape(const StreamingConcatenationExpressio
         if (e.kind == ExpressionKind::Streaming) {
             part = stream_shape(e.as<StreamingConcatenationExpression>());
         } else if (stream.withExpr != nullptr) {
-            part                                = stream_shape(*e.type->getCanonicalType().getArrayElementType());
-            const std::optional<uint64_t> count = const_stream_range(*stream.withExpr);
-            part.bits *= count.value_or(0);
-            part.terms *= count.value_or(0);
-            part.counted = !count;
-            part.may_grow |= part.grows;
-            part.grows = false; // where the range is empty
-            part.entries &= count != 0;
+            part = stream_range_shape(stream_shape(*e.type->getCanonicalType().getArrayElementType()),
+                                      const_stream_range(*stream.withExpr));
         } else {
             part = stream_shape(*e.type);
         }
-        shape.bits += part.bits;
-        shape.terms += part.terms;
-        shape.grows |= part.grows;
-        shape.may_grow |= part.may_grow;
-        shape.entries |= part.entries;
-        shape.counted |= part.counted;
-        shape.splits_bytes |= part.splits_bytes;
+        shape += part;
     }
     shape.terms += stream_reversal_terms(shape.bits, sc.getSliceSize());
     shape.splits_bytes |= sc.getSliceSize() % 8 != 0;
@@ -134,7 +132,7 @@ ir::Index Lowerer::lower_stream_bound(const Expression& bound, const StreamBound
     const Expression&             whole = stream_range_array(bounds.range);
     std::optional<QueueDollarCtx> dollar;
     if (is_queue(whole)) {
-        dollar = QueueDollarCtx{ bounds.array, lower_type(*whole.type) };
+        dollar = QueueDollarCtx{ .src = bounds.array, .qty = lower_type(*whole.type), .count = {}, .in_range = &whole };
     }
     return lower_select_bound(bound, dollar, b, loc(bounds.range));
 }
@@ -204,7 +202,8 @@ Lowerer::StreamRange Lowerer::place_stream_range(StreamBounds& bounds, const Str
     const ir::Ref   bit1  = make_int_type(1, false);
     const ir::Index wide  = b.convert(at, make_int_type(width, b.type_of(at).four_state), true, l);
     const ir::Index first = b.convert(wide, two, true, l);
-    ir::Index       bad   = b.binary(T::Bor, count.bad, b.convert(b.unary(T::IsUnknown, wide, l), bit1, false, l), l);
+    const ir::Index unknown = b.binary(T::Bor, count.bad, b.convert(b.unary(T::IsUnknown, wide, l), bit1, false, l), l);
+    ir::Index       bad     = unknown;
     if (!array.getCanonicalType().hasFixedRange()) {
         // Every element selected has an index that such an array can have.
         const ir::Index zero  = b.constant(module_.pool.put_int(two, 0), l);
@@ -212,7 +211,11 @@ Lowerer::StreamRange Lowerer::place_stream_range(StreamBounds& bounds, const Str
         const ir::Index some  = b.binary(T::Ne, count.count, int_const(0, 64, b, l), l);
         bad                   = b.binary(T::Bor, bad, b.binary(T::Band, below, some, l), l);
     }
-    return { .first = first, .count = b.select(bad, int_const(0, 64, b, l), count.count, l), .bad = bad, .down = down };
+    return { .first   = first,
+             .count   = b.select(bad, int_const(0, 64, b, l), count.count, l),
+             .bad     = bad,
+             .unknown = unknown,
+             .down    = down };
 }
 
 Lowerer::StreamRange Lowerer::lower_stream_range(const Expression& range, ir::Place array, hir::Builder& b) {

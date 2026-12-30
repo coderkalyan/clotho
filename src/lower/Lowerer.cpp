@@ -280,7 +280,7 @@ bool Lowerer::is_agg_abi_ref(ir::Ref type) const {
 // output argument (see lower_lvalue's Assignment case) and an associative-
 // array first/last/next/prev key argument (lower_assoc_method). Unwrap
 // before dispatching on the element's own kind.
-const Expression& Lowerer::unwrap_lvalue_elem(const Expression& e) {
+const Expression& unwrap_lvalue_elem(const Expression& e) {
     return e.kind == ExpressionKind::Assignment ? e.as<AssignmentExpression>().left() : e;
 }
 

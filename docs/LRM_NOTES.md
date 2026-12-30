@@ -2807,11 +2807,19 @@ Ruled by the LRM judges (Inferred).
   after all have theirs (18.6.2).
 - The indices and objects that select an argument are evaluated at the call too, and every
   argument is identified by them after the hooks.
-- An element of an unpacked array, or a member of an unpacked structure, is a legal argument:
-  6.24.3 passes members, and 18.8 has each as a random variable of its own. A part of a packed
-  value is not. Against it, Syntax 18-11 has identifiers only.
-- Extension: Clotho also accepts a property through a handle, `std::randomize(h.x)`, with a
-  warning. 18.12 works on "the variables of the current scope", and `h.x` is part of an object.
+- An element of an unpacked array, or a member of an unpacked structure or union, is a legal
+  argument: 6.24.3 passes members, 18.8 has elements and members as random variables of their
+  own, and naming a union member chooses the one to draw. A part of a packed value or of a string
+  is not. An unpacked union as a whole is not, nor are two of its members in one call (18.4).
+  Two members are refused only where constants alone show that they are of one union: the same
+  variable, the same members, and equal constant indices. A call with an index that is not a
+  constant is accepted, `std::randomize(us[i].a, us[i].b)` too, and the later write wins. Against
+  it, Syntax 18-11 has identifiers only, and 7.3 footnote 20 allows no
+  `rand` union member.
+- A hierarchical name, a property through a class handle, `std::randomize(h.x)`, and a signal
+  through a virtual interface are errors: 18.12 works on "the variables of the current scope".
+  `this.x` is the variable itself, and so is a static property however it is named, `h.s`
+  included. Against it, 23.7 calls `h.x` and a structure member both member selects.
 - An argument is drawn as a plain variable, also if it is a `randc` property of an object in the
   same call: the function assigns variables of the scope, and a property's `randc` belongs to
   its class's `randomize()`. Against it, 18.4.2 speaks of `randomize()` without saying which.
@@ -4804,8 +4812,10 @@ Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tes
 
 ```
 {<<byte{len, payload with [0 +: len], crc}} = q;  // C1 22 11 02: len 2, payload 11 22, crc C1
-{>>{b, n, a with [0 +: n]}} = 32'h05060107;       // b 05 06, n 1, a 07
+{>>{n, b, a with [0 +: n]}} = 32'h01050607;       // n 1, b 05 06, a 07
+{>>{b, n, a with [0 +: n]}} = 32'h05060107;       // b 05 06 01, n 7: an error, a has no bits
 {>>{n, a with [0 +: n]}} <= 24'h021122;           // the new n, 2
+{>>{n, a with [0 +: count()]}} = 24'h021122;      // count reads the old n
 {>>{h, p}} = 32'h01020304;                        // byte h, shortint p[$]: an error
 ```
 
@@ -4815,17 +4825,35 @@ Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tes
   11.4.14.3, which lets a source have "more bits than are needed" and takes them "from its left (most
   significant) end", and from the receiver in the example of 11.4.14.4, which works here only while
   the queue holds one packet. Where no range reads its number of elements from the stream, the size
-  is known and the leftmost bits are taken, also if a range reads its position. A count is taken to
-  come from the stream if that cannot be ruled out: from an imported C function, through a `ref`
-  argument, or from the same property through another handle.
+  is known and the leftmost bits are taken, also if a range reads its position.
 - **An operand with a range is not greedy**, before or after one without a range, since 11.4.14.4
-  has the range "explicitly specify the extent". Where a range after the greedy operand depends on
-  its size, the largest size that fits is taken. The range is then evaluated for each size tried,
-  although 11.4.14.4 speaks of one evaluation "immediately before" the array is unpacked. Against
-  it, the array is still the first dynamically sized item.
+  has the range "explicitly specify the extent".
+- **What the greedy operand leaves.** It is to "accept all the available data (excluding subsequent
+  fixed-size items)". Bits are set aside for the fixed-size operands after it, and for the ranges
+  after it whose number of elements depends on neither it nor an operand between it and the range.
+  Those are evaluated when the greedy operand is reached, a little before their array is. Nothing is
+  set aside for any other range, and it is a run-time error if that one then needs bits. Not taken:
+  the largest size with which every range gets what it asks for. That gives a result in more cases,
+  but takes a search that evaluates the ranges once for each size, although 11.4.14.4 speaks of one
+  evaluation "immediately before" the array is unpacked, and a range that agrees with several sizes
+  gets an arbitrary one.
 - **A range sees what the statement has unpacked before it**, also under `<=`, where the variable
-  still has its old value. 11.4.14.4 makes no exception. Against it, 4.9.4 uses "the values in
-  effect" when the update is scheduled.
+  still has its old value: "the expression can refer to data that are unpacked by the same operator
+  but before the array". That is what the range expression reads itself, under any name. The body of a
+  function it calls, and a `ref` argument, read the variable, which has its old value: under `<=`
+  10.4.2 schedules the update, so no other reading is possible. Under `=`, not taken: the function sees
+  the new value, as if each operand were assigned when it is unpacked. The statement would then give
+  another result with `=` than with `<=`, and an error would leave some operands assigned.
+- **The statement is one action.** The operands are assigned, or their updates scheduled, once every
+  range is evaluated and every size checked. An error leaves all of them as they were, except one that
+  the range has changed, as `n++` does. What a range or a function in it writes to an operand is
+  replaced in the end. The rest of a range reads what the range has written itself, also through an
+  `output` argument or a built-in method such as `first`. It does not read what the body of a function
+  has written, directly or through a `ref` argument: those are the variable, not the unpacked value.
+- **When a size comes from the stream.** The number of elements depends on an operand if the range
+  expression reads it. Where it cannot be told whether two names are one variable (two handles, a
+  `ref` argument, two computed indices), they count as one for how many bits are set aside or
+  reversed. The range still reads the variable it names.
 - **A range that selects nothing is legal**: `[0 +: n]` and `[0 : n-1]` with `n` 0, and `[3:1]`, which
   7.10.1 has as an empty queue. A negative count, an unknown bound and an index below 0 of a queue or
   dynamic array are errors of the run, also with constant bounds, because the range is evaluated just
@@ -4864,8 +4892,9 @@ Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tes
   index. Against it, the operands of a stream are expressions in the grammar, not lvalues.
 
 Ruled by the LRM judges (Inferred, and Open for the ranges that are not legal), except the bounded
-queue as the only target (Text). Code:
-`src/lower/StreamUnpack.cpp`. Tests: `tests/lrm/set_membership_and_streaming`,
+queue as the only target (Text). Decided by the maintainer, where the clause is open: what the greedy
+operand leaves, and what a function sees under `=`. Code: `src/lower/StreamUnpack.cpp`,
+`src/lower/StreamReads.cpp`. Tests: `tests/lrm/set_membership_and_streaming`,
 `tests/streaming_test.cpp`.
 
 ## 274. `foreach` constraints over arrays that are not random (18.5.7.1, 18.5.12)

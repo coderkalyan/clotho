@@ -297,6 +297,8 @@ private:
 
     llvm::Value* ref_actual_ptr(const Guarded& lv, Ref type);
 
+    void lower_find_place(Index i);
+
     llvm::Value* lv_mm_ptr(const LValue& lv);
     llvm::Value* lv_z_ptr(const LValue& lv);
 
@@ -2377,13 +2379,9 @@ private:
     const Function* cur_fn_         = nullptr;
     uint32_t        cur_proc_scope_ = Process::no_scope;
     // Set while lowering a PreInit process, whose stores apply variable declaration
-    // initializers, and between the markers of a trial: they must generate no events, so
+    // initializers: they must generate no events, so
     // wait-queue servicing is skipped.
     bool silent_stores_ = false;
-    // Between the two markers of a trial (stream_step), whose stores are silent too, and what
-    // silent_stores_ is outside it.
-    bool in_trial_      = false;
-    bool silent_before_ = false;
     bool runs_once_     = false;
     // LRM 24.3.
     bool in_program_body_ = false;

@@ -4,6 +4,7 @@
 #include <doctest/doctest.h>
 
 #include <cstdio>
+#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -328,6 +329,7 @@ TEST_CASE("a `<<` unpack of a known size leaves the bits it does not need (LRM 1
         module t;
             byte q [$] = '{8'h33, 8'h22, 8'h11, 8'h01, 8'h7E}, i, a [4], b [$], z;
             int  n = 1, calls = 0;
+            struct packed { byte hi, lo; } p;
             function automatic int count(); calls++; return n; endfunction
             initial begin
                 {<<byte{i, a with [i +: 2]}} = 32'h22_11_01_7E;
@@ -336,11 +338,14 @@ TEST_CASE("a `<<` unpack of a known size leaves the bits it does not need (LRM 1
                 $display("%0d %h %h %p, %0d", i, a[1], a[2], b, calls);
                 {<<byte{z, b with [0 +: n]}} = q;
                 $display("%h %p", z, b);
+                p = 16'h0001;
+                {<<byte{p.hi, b with [0 +: p[7:0]]}} = q;
+                $display("%h %p", p.hi, b);
             end
         endmodule
     )");
     CHECK(c.err.empty());
-    CHECK(c.out == "1 11 22\n1 11 22 '{51}, 1\n22 '{51}\n");
+    CHECK(c.out == "1 11 22\n1 11 22 '{51}, 1\n22 '{51}\n22 '{51}\n");
 }
 
 TEST_CASE("a `with` count that no operand holds is not from the stream (LRM 11.4.14.3)") {
@@ -424,17 +429,17 @@ TEST_CASE("a `<<` unpack evaluates its range once (LRM 11.4.14.4)") {
         module t;
             byte n, aa [int], hdr [2], data [], q [$];
             int  calls = 0;
-            function automatic int count(); calls++; hdr[1]++; return n; endfunction
+            function automatic int count(byte n); calls++; hdr[1]++; return n; endfunction
             initial begin
                 aa[1] = 0;
                 aa[2] = 0;
                 q = {<<byte{8'd3, 8'h11, 8'h22, 8'h05, 8'h07, 8'h33, 8'h44, 8'h55}};
-                {<<byte{n, aa, hdr, data with [0 +: count()]}} = q;
+                {<<byte{n, aa, hdr, data with [0 +: count(n)]}} = q;
                 $display("%0d %h %h %p %p, %0d", n, aa[1], aa[2], hdr, data, calls);
             end
         endmodule
     )");
-    CHECK(c.out == "3 11 22 '{5, 8} '{51, 68, 85}, 1\n");
+    CHECK(c.out == "3 11 22 '{5, 7} '{51, 68, 85}, 1\n");
 }
 
 TEST_CASE("the source of an unpack is read before the index of a target is evaluated") {
@@ -465,7 +470,7 @@ TEST_CASE("an associative array of strings takes what is left only where it has 
                 {>>{aa, n, q, a with [0 +: n]}} = 40'h02_0A_0B_0C_0D;
                 $display("%0d %0d %0d %h %h", aa.size(), n, q.size(), a[0], a[1]);
                 aa[3] = "x";
-                {>>{aa, n, q, a with [0 +: n]}} = 32'h41_42_01_0A;
+                {>>{n, aa, q, a with [0 +: n]}} = 32'h01_41_42_0A;
                 $display("%s %0d %0d %h", aa[3], n, q.size(), a[0]);
             end
         endmodule
@@ -473,7 +478,8 @@ TEST_CASE("an associative array of strings takes what is left only where it has 
     CHECK(c.out == "0 2 2 0c 0d\nAB 1 0 0a\n");
 }
 
-TEST_CASE("a `with` range reads through a function what a virtual interface operand is given (LRM 11.4.14.4)") {
+// Only what the range itself reads is what the statement unpacks.
+TEST_CASE("a function in a `with` range reads the variable, whatever name the operand has (LRM 11.4.14.4)") {
     const Captured c = run_capture_err(R"(
         interface ifc; int n; endinterface
         module t;
@@ -489,20 +495,18 @@ TEST_CASE("a `with` range reads through a function what a virtual interface oper
             end
         endmodule
     )");
-    CHECK(c.out == "2 10 11\n");
+    CHECK(c.out == "2 10 0\n");
 }
 
-// The range is evaluated on trial values of the operands before it, which wake nothing and are
-// gone when the statement ends: the variable changes once, when the update is due.
+// The variable changes once, when the update is due.
 TEST_CASE("the values a `with` range reads early do not show (LRM 11.4.14.4, 10.4.2)") {
     const Captured c = run_capture_err(R"(
         module t;
             byte n = 1, a [0:3];
             int  wakes = 0;
-            function automatic int count(); return n; endfunction
             always @(n) wakes++;
             initial begin
-                #1 {>>{n, a with [0 +: count()]}} <= 24'h021122;
+                #1 {>>{n, a with [0 +: n]}} <= 24'h021122;
                 $display("before %0d", n);
                 #0 $display("still %0d, %0d wakes", n, wakes);
                 #1 $display("after %0d %h %h, %0d wakes", n, a[0], a[1], wakes);
@@ -512,24 +516,253 @@ TEST_CASE("the values a `with` range reads early do not show (LRM 11.4.14.4, 10.
     CHECK(c.out == "before 1\nstill 1, 0 wakes\nafter 2 11 22, 1 wakes\n");
 }
 
-// Without an operand that takes what is left, `>>` needs no trial, and what the range itself writes
-// stays.
+// What is unpacked replaces what the function wrote there, and nothing else.
 TEST_CASE("a function in a `with` range can write to an operand (LRM 11.4.14.4)") {
     const Captured c = run_capture_err(R"(
         module t;
             byte hdr [4], a [2], q [$];
             int  calls = 0;
-            function automatic int count(); hdr[3]++; calls++; return hdr[0]; endfunction
+            function automatic int count(byte n); hdr[0]++; hdr[3]++; calls++; return n; endfunction
             function automatic int push(); q.push_back(7); return 1; endfunction
             initial begin
-                {>>{hdr with [0:1], a with [0 +: count()]}} = 32'h02_05_0a_0b;
+                {>>{hdr with [0:1], a with [0 +: count(hdr[0])]}} = 32'h02_05_0a_0b;
                 $display("%0d: %p %p", calls, hdr, a);
+                q = '{1};
                 {>>{q with [0:0], a with [0 +: push()]}} = 16'h05_0c;
                 $display("%p %p", q, a);
             end
         endmodule
     )");
     CHECK(c.out == "1: '{2, 5, 0, 1} '{10, 11}\n'{5, 7} '{12, 11}\n");
+}
+
+// The operands before the one at fault keep their values too.
+TEST_CASE("an unpack that ends with an error changes no operand (LRM 11.4.14.3, 11.4.14.4)") {
+    const std::pair<std::string_view, std::string_view> cases[] = {
+        { "{>>{n, f with [0 +: n], t}}", "32'h03_A1_A2_A3" },       // too few bits
+        { "{>>{n, u, f with [0 +: u]}}", "24'h05_xx_A1" },          // unknown bound
+        { "{>>{n, w}}", "src" },                                    // 24 bits for 16-bit elements
+        { "{>>{q, n, f with [0 +: n]}}", "32'h31_02_A1_02" },       // sized by an operand after q
+        { "{>>{q, f with [0 +: q[0]]}}", "32'h02_31_A1_A2" },       // sized by q
+        { "{>>{q, h1.n, f with [0 +: h2.n]}}", "32'h31_32_05_A1" }, // may be one variable
+        { "{<<8{n, f with [0 +: n]}}", "40'hA4_A3_A2_A1_03" },      // bits left over
+        { "{<<8{h1.n, f with [0 +: h2.n]}}", "24'hA1_02_55" },      // may be one variable
+        { "{<<8{e[i], f with [0 +: e[j]]}}", "24'hA1_02_55" },      // may be one element
+        { "{>>{n, f with [0 +: stop()]}}", "24'h05_A1_A2" },        // the function ends the run
+    };
+    for (const auto& [target, source] : cases) {
+        for (const std::string_view assign : { "=", "<=" }) {
+            if (assign == "<=" && target.find("h1") != std::string_view::npos) {
+                continue; // a property takes no nonblocking assignment yet (docs/TODO.md)
+            }
+            CAPTURE(target);
+            CAPTURE(assign);
+            const Captured c = run_capture_err(R"(
+                module t;
+                    class C; byte n; endclass
+                    C           h1 = new, h2 = new;
+                    byte        n = 2, t = 8'h33, q [$] = '{2}, f [0:3], e [0:1] = '{9, 1};
+                    byte        src [$] = '{1, 2, 3, 4};
+                    logic [7:0] u = 8'h44;
+                    shortint    w [$];
+                    int         i = 0, j = 1;
+                    function automatic int stop(); $fatal; return 1; endfunction
+                    initial begin
+                        h1.n = 9;
+                        h2.n = 1;
+                        )" + std::string(target) +
+                                               " " + std::string(assign) + " " + std::string(source) + R"(;
+                        #1 $display("unreachable");
+                    end
+                    final $display("%h %h %h %0d %h %0d %h%h%h%h %h %h %h%h", n, t, u, q.size(), q[0], w.size(),
+                                   f[0], f[1], f[2], f[3], h1.n, h2.n, e[0], e[1]);
+                endmodule
+            )");
+            CHECK_FALSE(c.err.empty());
+            CHECK(c.out == "02 33 44 1 02 0 00000000 09 01 0901\n");
+        }
+    }
+}
+
+// slang evaluates constant functions, with its own implementation of which operands a range depends on, what
+// a queue leaves for the ranges after it, and how much of the source `<<` reverses. Each target is unpacked in a
+// constant function and by the same function at run time. A target that fails has no constant value.
+TEST_CASE("a stream is unpacked in a constant function as at run time (LRM 11.4.14.4, 13.4.3)") {
+    const std::pair<std::string_view, std::string_view> cases[] = {
+        // Sizes from the stream, before and after a queue.
+        { "{>>{n, q, a with [0 +: n]}}", "48'h02_11_12_13_14_15" },
+        { "{>>{q, n, a with [0 +: n]}}", "32'h11_12_13_00" },
+        { "{>>{q, n, a with [n +: 2]}}", "40'h11_12_01_13_14" },
+        { "{>>{q, m, a with [0 +: k], b with [0 +: m]}}", "40'h11_12_00_13_14" },
+        { "{>>{q, a with [0 +: q.size() - 3]}}", "24'h11_12_13" },
+        { "{>>{s, n, a with [0 : 1]}}", "40'h41_42_03_11_12" },
+        { "{>>{n, a with [0 +: n], m, b with [m -: 2]}}", "56'h02_11_12_03_13_14_15" },
+        // `<<`: the whole source, or as many bits as are needed.
+        { "{<<8{n, a with [0 +: n]}}", "24'h12_11_02" },
+        { "{<<8{n, a with [n +: 2]}}", "40'h12_11_01_13_14" },
+        { "{<<16{n, a with [0 +: n], m}}", "32'h12_03_02_11" },
+        { "{<<8{p.hi, a with [0 +: p.lo]}}", "40'h12_11_05_13_14" },
+        { "{<<8{p.hi, a with [0 +: p[7:0]]}}", "40'h12_11_05_13_14" },
+        { "{<<8{b[0], a with [0 +: b[1]]}}", "40'h12_11_05_13_14" },
+        { "{<<8{b with [0:1], a with [0 +: b[1]]}}", "32'h12_11_02_05" },
+        { "{<<8{n, a with [0 +: ((({n, r} = 16'h0) == 0) ? k : 1)]}}", "40'h12_11_05_13_14" },
+        { "{<<8{e[i].hi, a with [0 +: e[i][7:0]]}}", "40'h12_11_05_13_14" },
+        { "{<<8{g[i].hi, a with [0 +: g[0][7:0]]}}", "40'h12_11_05_13_14" },
+        { "{<<8{w[i][15:8], a with [0 +: w[k-2][7:0]]}}", "40'h12_11_05_13_14" },
+        { "{>>{q, n, a with [0 +: k * ($bits(n) / 8)]}}", "40'h11_12_01_13_14" },
+        // Elements that do not exist, which take their bits and keep nothing.
+        { "{>>{b[k+2], a with [0 +: b[k+2]]}}", "24'h02_11_12" },
+        { "{>>{b[k-3], a with [0 +: b[i-1]]}}", "24'h02_11_12" },
+        { "{>>{b[k+1], a with [0 +: b[k+1]]}}", "24'h02_11_12" },
+        { "{>>{g[k+3].lo, a with [0 +: g[k+3].lo]}}", "24'h02_11_12" },
+        // Other names of the parts, and what the range writes.
+        { "{>>{{n, m}, a with [0 +: n + m]}}", "32'h01_01_11_12" },
+        { "{>>{v[3:0], v[7:4], a with [0 +: v]}}", "24'h20_11_12" },
+        { "{>>{n, a with [0 +: ((n++ > 0 && n == 3) ? 3 : 1)]}}", "32'h02_11_12_13" },
+        { "{>>{n, a with [n++ +: 1], b with [0 +: n]}}", "32'h02_11_12_13" },
+        { "{>>{n, a with [0 +: (((n = 3) == 3 && n == 3) ? 3 : 1)]}}", "32'h02_11_12_13" },
+        { "{<<8{n, a with [0 +: (n = 2)]}}", "40'h12_11_05_13_14" },
+        { "{>>{q, n, a with [n +: (n = 2)]}}", "40'h11_12_01_13_14" },
+        // The size of a queue, slices, and what is outside an operand.
+        { "{>>{n, q with [0 +: n], q with [$+1 +: 2]}}", "40'h02_11_12_13_14" },
+        { "{>>{q with [1:2], a with [0 +: q.size()]}}", "40'h11_12_13_14_15" },
+        { "{>>{b[2:3], a with [0 +: b[3]]}}", "32'h01_02_11_12" },
+        { "{>>{b with [2:3], a with [0 +: b[1]]}}", "32'h01_02_11_12" },
+        { "{>>{q[0:0], n}}", "16'h11_02" },
+        { "{>>{q[-1:3], n, a with [0 +: n]}}", "32'h11_02_12_13" },
+        { "{>>{q[1:2], n}}", "8'h02" },
+        { "{>>{a with [u-1 : 0], n}}", "8'h02" },
+        { "{>>{q with [-3 +: 0], n}}", "8'h02" },
+    };
+    std::string functions;
+    std::string constants;
+    std::string prints;
+    for (size_t i = 0; i < std::size(cases); ++i) {
+        const auto name = std::to_string(i);
+        functions += "function automatic string f" + name + "(); byte n, m, r, k = 2, q [$] = '{7}, a [0:4], " +
+                     "b [0:3] = '{0, 2, 0, 0}; bit [7:0] v; string s; struct packed { byte hi, lo; } p; int unsigned "
+                     "u; int i; " +
+                     "struct packed { byte hi, lo; } e [2], g [$]; logic [1:0][15:0] w = 32'h0002_0002; " +
+                     "p.lo = 2; e = '{2, 2}; g = '{2, 2}; " + std::string(cases[i].first) + " = " +
+                     std::string(cases[i].second) +
+                     "; s = {s, $sformatf(\" %0d %0d %0d %0d %0d %0d %0d q\", n, m, r, k, v, p.hi, p.lo)}; " +
+                     "foreach (q[i]) s = {s, $sformatf(\" %0d\", q[i])}; s = {s, \" a\"}; " +
+                     "foreach (a[i]) s = {s, $sformatf(\" %0d\", a[i])}; s = {s, \" b\"}; " +
+                     "foreach (b[i]) s = {s, $sformatf(\" %0d\", b[i])}; return s; endfunction\n";
+        constants += "localparam string C" + name + " = f" + name + "();\n";
+        prints += "$display(\"" + name + " %s\", C" + name + "); $display(\"" + name + " %s\", f" + name + "());\n";
+    }
+    const Captured c =
+      run_capture_err("module t;\n" + functions + constants + "initial begin\n" + prints + "end\nendmodule\n");
+    CHECK(c.err.empty());
+    std::istringstream lines(c.out);
+    std::string        constant, run;
+    size_t             compared = 0;
+    while (std::getline(lines, constant) && std::getline(lines, run)) {
+        CHECK(constant == run);
+        ++compared;
+    }
+    CHECK(compared == std::size(cases));
+}
+
+// A function in a range uses the variables, not what is unpacked into them, which is easy to miss. The
+// warning is given only for what is certain to be the same variable.
+TEST_CASE("a function in a `with` range that uses an operand itself gets a warning (LRM 11.4.14.4)") {
+    const auto warnings = [](std::string_view target) {
+        const LowerResult r = lower_text(R"(
+            interface ifc; byte n; function automatic int count(); return n; endfunction endinterface
+            class C;
+                byte n;
+                struct { byte x, y; } s;
+                function int count(); return n; endfunction
+                function int count_y(); return s.y; endfunction
+                function void own(); byte a [8]; {>>{n, a with [0 +: count()]}} = 8'h00; endfunction
+                function void of(C o); byte a [8]; {>>{o.n, a with [0 +: count()]}} = 8'h00; endfunction
+                virtual function int count_virtual(); return 0; endfunction
+            endclass
+            class D extends C;
+                virtual function int count_virtual(); return n; endfunction
+            endclass
+            module t;
+                byte n, m, a [8], q [$];
+                C    h = new, g = h;
+                union { byte b; int w; } u;
+                struct packed { byte hi, lo; } p;
+                ifc  i ();
+                virtual ifc v = i, w = i;
+                function automatic int reads(); return n; endfunction
+                function automatic int reads_w(); return u.w; endfunction
+                function automatic int reads_bits(); return p[15:8]; endfunction
+                function automatic int nested(); return reads(); endfunction
+                function automatic int recursive(int depth);
+                    byte own, rest [8];
+                    if (depth > 0) {>>{own, rest with [0 +: recursive(depth - 1)]}} = 8'h00;
+                    return own;
+                endfunction
+                function automatic int in_sequence();
+                    randsequence (main) main : { in_sequence = n; }; endsequence
+                endfunction
+                function automatic int writes(); m = 1; return 0; endfunction
+                function automatic int pushes(); q.push_back(1); return 0; endfunction
+                function automatic int by_value(byte n); return n; endfunction
+                function automatic int by_ref(ref byte x); return x; endfunction
+                initial begin )" + std::string(target) +
+                                         R"(; end
+            endmodule
+        )");
+        REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+        std::string found;
+        for (const Diagnostic& d : r.diagnostics) {
+            if (d.code == "W0011") {
+                found += d.message.find("reads the old value of") != std::string::npos ? "reads"
+                         : d.message.find("by reference") != std::string::npos         ? "refers"
+                                                                                       : "writes";
+            }
+        }
+        return found;
+    };
+    const std::string_view none, reads = "reads", refers = "refers", writes = "writes";
+    CHECK(warnings("{>>{n, a with [0 +: reads()]}} = 8'h00") == reads);
+    CHECK(warnings("{>>{{m, n}, a with [0 +: nested()]}} = 16'h00") == reads);
+    CHECK(warnings("{>>{n, a with [0 +: by_ref(n)]}} = 8'h00") == refers);
+    CHECK(warnings("{>>{n, a with [0 +: by_value(n)]}} = 8'h00") == none);
+    CHECK(warnings("{>>{a with [0 +: reads()], n}} = 8'h00") == none);
+    CHECK(warnings("{>>{a with [0 +: writes()], m}} = 8'h00") == writes);
+    CHECK(warnings("{>>{a with [0 +: writes()], n}} = 8'h00") == none);
+    CHECK(warnings("{>>{a with [0 +: pushes()], q}} = 8'h00") == writes);
+    CHECK(warnings("{>>{h.n, a with [0 +: h.count()]}} = 8'h00") == reads);
+    CHECK(warnings("{>>{h.n, a with [0 +: g.count()]}} = 8'h00") == none);
+    CHECK(warnings("{>>{h.s, a with [0 +: h.count_y()]}} = 16'h00") == reads);
+    CHECK(warnings("{>>{h.s.x, a with [0 +: h.count_y()]}} = 8'h00") == none);
+    CHECK(warnings("{>>{u.b, a with [0 +: reads_w()]}} = 8'h00") == reads);
+    CHECK(warnings("{>>{p.hi, a with [0 +: reads_bits()]}} = 8'h00") == reads);
+    CHECK(warnings("{>>{p.lo, a with [0 +: reads_bits()]}} = 8'h00") == none);
+    CHECK(warnings("{>>{v.n, a with [0 +: v.count()]}} = 8'h00") == reads);
+    CHECK(warnings("{>>{v.n, a with [0 +: w.count()]}} = 8'h00") == none);
+    CHECK(warnings("h.own()") == reads);
+    CHECK(warnings("h.of(g)") == none);
+    // A virtual method can run an override (LRM 8.20), and a `randsequence` is part of the body.
+    CHECK(warnings("{>>{h.n, a with [0 +: h.count_virtual()]}} = 8'h00") == reads);
+    CHECK(warnings("{>>{n, a with [0 +: in_sequence()]}} = 8'h00") == reads);
+    // An automatic variable of the same function belongs to another activation.
+    CHECK(warnings("void'(recursive(1))") == none);
+}
+
+// Elements at negative indices do not exist, and those after them do (LRM 7.4.5).
+TEST_CASE("an unpack into a slice that starts before a dynamic array writes the rest of it (LRM 7.4.5)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            byte d [] = '{1, 2, 3};
+            int  i = -1;
+            initial begin
+                {>>{d[i +: 2]}} = 16'h0708;
+                $display("%p", d);
+                {>>{d[i -: 2]}} = 16'h090A;
+                $display("%p", d);
+            end
+        endmodule
+    )");
+    CHECK(c.out == "'{8, 2, 3}\n'{8, 2, 3}\n");
 }
 
 // The rule is the same for both sides and for constant bounds, and holds only where the range is used.
@@ -676,17 +909,17 @@ TEST_CASE("a bit-stream cast to a structure with 2-state and 4-state members (LR
 TEST_CASE("a cast of a queue to a fixed-size array checks its size (LRM 6.24.3)") {
     const auto run = [](std::string_view values, std::string_view statement) {
         return run_capture_err("module t; typedef byte B3 [3]; typedef struct { byte a, b, c; } S; "
-                               "byte q [$] = " + std::string(values) + ", r [$]; bit [23:0] w; S s; "
-                               "initial begin " + std::string(statement) +
+                               "byte q [$] = " +
+                               std::string(values) +
+                               ", r [$]; bit [23:0] w; S s; "
+                               "initial begin " +
+                               std::string(statement) +
                                " #1 $write(\"%h\", w); foreach (r[i]) $write(\" %h\", r[i]); $display; end endmodule");
     };
     const std::pair<std::string_view, std::string_view> cases[] = {
-        { "w = {>>{B3'(q)}};", "010203\n" },
-        { "w = {<<8{B3'(q)}};", "030201\n" },
-        { "r = {B3'(q)};", "000000 01 02 03\n" },
-        { "r <= B3'(q);", "000000 01 02 03\n" },
-        { "w = $countones(B3'(q));", "000004\n" },
-        { "s = S'(q); w = {>>{s}};", "010203\n" },
+        { "w = {>>{B3'(q)}};", "010203\n" },       { "w = {<<8{B3'(q)}};", "030201\n" },
+        { "r = {B3'(q)};", "000000 01 02 03\n" },  { "r <= B3'(q);", "000000 01 02 03\n" },
+        { "w = $countones(B3'(q));", "000004\n" }, { "s = S'(q); w = {>>{s}};", "010203\n" },
     };
     for (const auto& [statement, out] : cases) {
         CAPTURE(statement);
