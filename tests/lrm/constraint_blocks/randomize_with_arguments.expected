@@ -1,0 +1,2 @@
+randomize(x) fails=0 x=11100000 y=00000100
+randomize(y) fails=0 x=00010000 y=00000011

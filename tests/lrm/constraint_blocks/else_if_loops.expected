@@ -1,0 +1,4 @@
+null fails=0 seen=11100111
+first fails=0 seen=11111100
+second fails=0 seen=11100111
+third fails=0 seen=00111111

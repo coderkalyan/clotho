@@ -1,0 +1,2 @@
+all true: ok=1
+middle false: ok=0

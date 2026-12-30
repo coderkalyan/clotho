@@ -2051,8 +2051,15 @@ private:
         std::vector<std::optional<uint32_t>> variables;
     };
     static std::vector<const slang::ast::ConstraintBlockSymbol*> constraint_blocks(const slang::ast::ClassType& clt);
+    // Calls `emit` with the 2-state value of `v` in a region that runs where `v` has no x or z
+    // bit (LRM 18.3, 18.5.12), or where the 64-bit flag `also` is not 0.
+    void if_known(hir::Builder&                         b,
+                  ir::Index                             v,
+                  std::optional<ir::Index>              also,
+                  ir::SourceLoc                         l,
+                  const std::function<void(ir::Index)>& emit);
     // Gives the model variable `variable` the value `v`. A value with an x or z bit gives the
-    // variable none: an evaluation error, which the solver reads as one (LRM 18.3, 18.5.12).
+    // variable none: an evaluation error, which the solver reads as one.
     void             give_value(hir::Builder& b, ir::Index variable, ir::Index v, ir::SourceLoc l);
     ConstraintSolve  emit_constraint_solve(const slang::ast::ClassType&                     clt,
                                            const ClassRand&                                 rd,
@@ -4397,30 +4404,43 @@ private:
 
     void lower_repeat(const RepeatLoopStatement& r, hir::Builder& b);
 
+    // What a `foreach` iterates, of a statement or of a constraint, and what it does in
+    // each iteration.
+    struct Foreach {
+        const Expression&                              array;
+        std::span<const ForeachLoopStatement::LoopDim> dims;
+        slang::SourceRange                             range;
+        ir::SourceLoc                                  loc;
+        bool                                           may_break = false; // the body has a `break`
+        std::function<void(hir::Builder&)>             body;
+    };
+
     void lower_foreach(const ForeachLoopStatement& f, hir::Builder& b);
 
-    ir::Ref foreach_dim_ref(const ForeachLoopStatement& f, size_t dim);
+    void lower_foreach(const Foreach& f, hir::Builder& b);
 
-    ir::Place foreach_base_lv(const ForeachLoopStatement& f, size_t dim, hir::Builder& b, ir::SourceLoc l);
+    ir::Ref foreach_dim_ref(const Foreach& f, size_t dim);
 
-    void lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, hir::Builder& b);
+    ir::Place foreach_base_lv(const Foreach& f, size_t dim, hir::Builder& b, ir::SourceLoc l);
 
-    void lower_foreach_body(const ForeachLoopStatement& f, size_t dim, hir::Builder& b, ir::SourceLoc l);
+    void lower_foreach_dim(const Foreach& f, size_t dim, hir::Builder& b);
 
-    void lower_foreach_runtime_dim(const ForeachLoopStatement& f,
-                                   size_t                      dim,
-                                   ir::Ref                     ty,
-                                   ir::Place                   iter_lv,
-                                   ir::Index                   len,
-                                   hir::Builder&               b,
-                                   ir::SourceLoc               l);
+    void lower_foreach_body(const Foreach& f, size_t dim, hir::Builder& b, ir::SourceLoc l);
 
-    void lower_foreach_assoc_dim(const ForeachLoopStatement& f,
-                                 size_t                      dim,
-                                 ir::Ref                     ty,
-                                 ir::Place                   iter_lv,
-                                 hir::Builder&               b,
-                                 ir::SourceLoc               l);
+    void lower_foreach_runtime_dim(const Foreach& f,
+                                   size_t         dim,
+                                   ir::Ref        ty,
+                                   ir::Place      iter_lv,
+                                   ir::Index      len,
+                                   hir::Builder&  b,
+                                   ir::SourceLoc  l);
+
+    void lower_foreach_assoc_dim(const Foreach& f,
+                                 size_t         dim,
+                                 ir::Ref        ty,
+                                 ir::Place      iter_lv,
+                                 hir::Builder&  b,
+                                 ir::SourceLoc  l);
 
     TempCell make_temp_cell(ir::Ref type, std::string_view role, bool force_agg = false);
 
