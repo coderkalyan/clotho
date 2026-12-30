@@ -30,11 +30,18 @@ env:
 
 jobs:
   linux-x64:
-    runs-on: ubuntu-24.04
+    runs-on:
+      - runs-on=${{ github.run_id }}
+      - family=c8a+c8i
+      - cpu=4+8
+      - ram=8+32
+      - spot=lowest-price
+      - image=ubuntu24-full-x64
     container: quay.io/pypa/manylinux_2_28_x86_64
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: runs-on/action@v2
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/build
         with:
           name: linux-x64
