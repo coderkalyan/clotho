@@ -287,6 +287,13 @@ enum class Access : uint8_t {
 // What a container built-in method does to its receiver (LRM 7.9 / 7.10 / 7.12).
 Access method_access(std::string_view name);
 
+// The target `e` stands for, which slang wraps in an assignment in some places.
+const Expression& unwrap_lvalue_elem(const Expression& e);
+
+// What a call does with the variable that is one of its arguments. Pass: the subroutine has it by reference.
+enum class ArgumentUse { Read, Write, Change, Pass };
+ArgumentUse argument_use(const slang::ast::CallExpression& call, size_t index);
+
 // What a store to a property of this type can classify, and therefore which change
 // notifiers the property may carry (LRM 9.4.2: "any change in the value").
 enum class PropNotify : uint8_t {
@@ -475,6 +482,9 @@ struct HandleRef {
     bool operator==(const HandleRef&) const = default;
 };
 
+// Whether `a` and `b` are certainly the same handle, each as the code that holds one expression can name it.
+bool same_handle(const HandleRef& a, const HandleRef& b);
+
 // A member of a virtual interface that a process waits on (LRM 25.9).
 struct VifRead {
     // The handle whose instance is waited on. Unknown: the wait cannot evaluate the
@@ -546,6 +556,14 @@ using EnteredBodies = std::vector<std::pair<const SubroutineSymbol*, CalleeScope
 // Add the pair unless one with the same reads is there, after widening `scope` for a body
 // already walked in many.
 bool enter_body(EnteredBodies& entered, const SubroutineSymbol& sub, CalleeScope& scope);
+// Calls `visit` with each function body that a call of `sub` can run, in the scope it runs in, unless it has
+// been entered: its own, and with `overrides` that of every method that can stand in for it (LRM 8.20). A DPI
+// import, a pure virtual prototype and a built-in method have none.
+void enter_bodies(EnteredBodies&                                                          entered,
+                  const SubroutineSymbol&                                                 sub,
+                  const CalleeScope&                                                      scope,
+                  const MethodOverrides*                                                  overrides,
+                  const std::function<void(const SubroutineSymbol&, const CalleeScope&)>& visit);
 
 // What an `@` or `wait` expression depends on through the subroutines it calls. LRM
 // 9.4.2: "Changing the value of object data members, aggregate elements, or the size
@@ -2613,8 +2631,6 @@ private:
     bool contains_struct_ref(ir::Ref type) const;
 
     bool is_agg_abi_ref(ir::Ref type) const;
-
-    static const Expression& unwrap_lvalue_elem(const Expression& e);
 
     static const slang::ast::AssignmentPatternExpressionBase* as_assignment_pattern(const Expression& e);
 

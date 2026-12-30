@@ -1449,7 +1449,8 @@ Lowerer::Checked<ir::Operand> Lowerer::lower_container_element_value(const Expre
 Access method_access(std::string_view name) {
     const bool writes = name == "push_back" || name == "push_front" || name == "pop_back" || name == "pop_front" ||
                         name == "insert" || name == "delete" || name == "reverse" || name == "sort" ||
-                        name == "rsort" || name == "shuffle" || name == "new";
+                        name == "rsort" || name == "shuffle" || name == "new" || name == "putc" || name == "itoa" ||
+                        name == "hextoa" || name == "octtoa" || name == "bintoa" || name == "realtoa";
     return writes ? Access::Write : Access::Read;
 }
 
