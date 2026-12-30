@@ -127,7 +127,8 @@ impl ModelBuilder {
                 Some(dist) => {
                     let items: Vec<DistItem> =
                         dist.items.iter().map(|item| item.map(there)).collect();
-                    self.dist(block, dist.guard.map(there), there(dist.expr), &items)
+                    let guard = dist.guard.map(there);
+                    self.dist(block, guard.as_slice(), there(dist.expr), &items)
                 }
                 None => self.constraint(block, there(expr)),
             };

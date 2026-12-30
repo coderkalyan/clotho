@@ -192,7 +192,7 @@ impl Model {
             let expr = input.operand(&builder);
             let items: Vec<DistItem> = input.list(|input| input.item(&builder));
             let nodes = builder.model().nodes().len();
-            builder.dist(block, guard, expr, &items);
+            builder.dist(block, guard.as_slice(), expr, &items);
             // Every expression of the constraint was among those read.
             require(builder.model().nodes().len() == nodes);
         }

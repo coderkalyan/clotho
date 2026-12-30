@@ -425,10 +425,10 @@ void distributions() {
         crv::each_item(x, number(4), number(5), one),
         crv::range_item(x, number(8), number(11), one),
     };
-    CHECK(m.dist(m.block(), on, x, items).index == 0);
+    CHECK(m.dist(m.block(), { &on, 1 }, x, items).index == 0);
     // The same with a default, and a weight that reads the first.
     const crv::DistItem weighted[] = { crv::value_item(w, one, x), crv::default_item(one) };
-    CHECK(m.dist(m.block(), std::nullopt, w, weighted).index == 1);
+    CHECK(m.dist(m.block(), {}, w, weighted).index == 1);
     CHECK(m.error() == nullptr);
     One                               solver = solver_for(m);
     Random                            random;
@@ -451,7 +451,7 @@ void distributions() {
     Builder             wrong;
     const Expr          y = wrong.variable(4).expr;
     const crv::DistItem item{ 7, y, y, y, y };
-    wrong.dist(wrong.block(), std::nullopt, y, { &item, 1 });
+    wrong.dist(wrong.block(), {}, y, { &item, 1 });
     CHECK(wrong.error() != nullptr);
 }
 
@@ -468,7 +468,7 @@ static void sizes() {
     const crv::DistItem items[] = { crv::value_item(ack, zero, weight),
                                     crv::value_item(ack, one, weight) };
     const crv::BlockId  chosen  = m.block();
-    m.dist(chosen, std::nullopt, ack, items);
+    m.dist(chosen, {}, ack, items);
     const Expr two   = m.equal(size, m.constant(4, 2));
     const Expr three = m.equal(size, m.constant(4, 3));
     m.constraint(chosen, m.select(ack, two, three));

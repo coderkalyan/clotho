@@ -457,42 +457,42 @@ pub unsafe extern "C" fn crv_builder_constraint(
     }
 }
 
-/// Requires, while `block` is enabled and `guard`, unless null, is 1, that `value`
+/// Requires, while `block` is enabled and each of the `guards` is 1, that `value`
 /// matches one of the items with a weight that is not 0, and weighs its values as
-/// `value dist { items }` does. Returns the number of the constraint. For nested
-/// conditions, `if (g1) if (g2)`, the guard is crv_builder_select of `g1`, `g2` and 0:
-/// a logical and would hide an error in `g1` where `g2` is 0. The guard, weights and
-/// bounds may depend on random variables. Distributions whose variables
+/// `value dist { items }` does. Returns the number of the constraint. The guards are
+/// the conditions of the `if`s around the constraint, the outermost first, and count
+/// as nested `if`s do: each is read only where those before it are 1. The guards,
+/// weights and bounds may depend on random variables. Distributions whose variables
 /// constraints connect have their items chosen by the product of their weights, and
 /// the result is then approximate.
 ///
 /// # Safety
 ///
-/// `builder` is null or from crv_builder_new, not yet freed and not in use. `guard`
-/// is null or points to an expression, and `items` points to `count` items.
+/// `builder` is null or from crv_builder_new, not yet freed and not in use. `guards`
+/// points to `guard_count` expressions and `items` to `count` items.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crv_builder_dist(
     builder: *mut CrvBuilder,
     block: u32,
-    guard: *const CrvExpr,
+    guards: *const CrvExpr,
+    guard_count: usize,
     value: CrvExpr,
     items: *const CrvDistItem,
     count: usize,
 ) -> u32 {
-    // SAFETY: the caller's guarantee about the builder, the guard and the array.
+    // SAFETY: the caller's guarantee about the builder and the arrays.
     unsafe {
-        let guard = guard.as_ref().copied();
         build(builder, |m| {
             let items = array(items, count).iter().enumerate();
             let items: Vec<DistItem> = items
                 .map(|(position, item)| dist_item(m, position, item))
                 .collect();
-            let guard = guard.map(|guard| expr(m, "dist", 0, guard));
+            let guards = exprs(m, "dist", array(guards, guard_count));
             let value = expr(m, "dist", 0, value);
             let block = m
                 .block_id(block)
                 .unwrap_or_else(|| panic!("`dist`: no block has the number {block}"));
-            let constraint = m.dist(block, guard, value, &items).index();
+            let constraint = m.dist(block, &guards, value, &items).index();
             u32::try_from(constraint).expect("too many constraints")
         })
     }
@@ -590,6 +590,56 @@ pub unsafe extern "C" fn crv_builder_select(
             let then = expr(m, "select", 1, then);
             let otherwise = expr(m, "select", 2, otherwise);
             made(m.select(condition, then, otherwise))
+        })
+    }
+}
+
+/// Whether `value` is from `low` to `high`, compared as signed numbers if
+/// `is_signed`: a member of a set that is a range. Strict, so that an undefined
+/// operand or an error in one is one of the result.
+///
+/// # Safety
+///
+/// `builder` is null or from crv_builder_new, not yet freed and not in use.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_in_range(
+    builder: *mut CrvBuilder,
+    value: CrvExpr,
+    low: CrvExpr,
+    high: CrvExpr,
+    is_signed: bool,
+) -> CrvExpr {
+    // SAFETY: the caller's guarantee.
+    unsafe {
+        build(builder, |m| {
+            let value = expr(m, "in_range", 0, value);
+            let low = expr(m, "in_range", 1, low);
+            let high = expr(m, "in_range", 2, high);
+            made(m.in_range(value, low, high, is_signed))
+        })
+    }
+}
+
+/// Whether any of the Booleans `members` holds, one for each member of a set: their
+/// bit-wise or, which is strict, so that an error in one member is one of the set also
+/// where another matches. There has to be a member.
+///
+/// # Safety
+///
+/// `builder` is null or from crv_builder_new, not yet freed and not in use. `members`
+/// points to `count` expressions.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_any_of(
+    builder: *mut CrvBuilder,
+    members: *const CrvExpr,
+    count: usize,
+) -> CrvExpr {
+    // SAFETY: the caller's guarantee about the builder and the array.
+    unsafe {
+        build(builder, |m| {
+            let members = exprs(m, "any_of", array(members, count));
+            let any = m.any_of(members);
+            made(any.expect("`any_of`: there is no member"))
         })
     }
 }
