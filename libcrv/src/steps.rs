@@ -10,7 +10,7 @@ use smallvec::SmallVec;
 use crate::budget::{Budget, DRAW_LIMIT, SEARCH_LIMIT, SPLIT_LIMIT};
 use crate::dist::{self, Cluster, Stage};
 use crate::evaluate::evaluate;
-use crate::fallback::{Budgets, Fallback, Sets, Shared, Stuck};
+use crate::fallback::{self, Budgets, Fallback, Sets, Stuck};
 use crate::model::{ConstraintId, Expr, Model, Node};
 use crate::narrow::Narrowed;
 use crate::plan::Plan;
@@ -138,7 +138,9 @@ pub(crate) struct Drawing<'a, C> {
     pub(crate) approximate: Option<Approximate>,
     /// Made when the first group of the call runs out of work: what the groups from
     /// that one on share.
-    pub(crate) shared: Option<Box<Shared>>,
+    pub(crate) shared: Option<Box<Budgets>>,
+    /// What the fallback and its search work in, made when first needed.
+    pub(crate) stuck: Option<Box<fallback::Scratch>>,
     /// The groups of the call that can miss and are still to be drawn.
     pub(crate) waiting: u64,
     pub(crate) choices: &'a mut Choices,
@@ -162,10 +164,8 @@ pub(crate) struct Approximate {
 /// What the tries that choose the soft constraints of one component share.
 pub(crate) struct Trials {
     work: Budget,
-    shared: Option<Box<Shared>>,
-    /// What the tries for an earlier component worked in, which has an element for
-    /// every expression of the model: the next to need one takes it, with new limits.
-    spare: Option<Box<Shared>>,
+    shared: Option<Box<Budgets>>,
+    stuck: Option<Box<fallback::Scratch>>,
 }
 
 impl Default for Trials {
@@ -173,7 +173,7 @@ impl Default for Trials {
         Trials {
             work: Budget::new(DRAW_LIMIT),
             shared: None,
-            spare: None,
+            stuck: None,
         }
     }
 }
@@ -220,13 +220,14 @@ impl<C: Choose> Drawing<'_, C> {
     /// tries: whether these find a solution decides what it keeps, which the other
     /// components must not.
     pub(crate) fn renew_capped(&mut self) {
-        let used = self.trials.shared.take();
         self.trials = Trials {
-            spare: used.or_else(|| self.trials.spare.take()),
+            // The scratch has an element for every expression of the model and no
+            // limits.
+            stuck: self.trials.stuck.take(),
             ..Trials::default()
         };
         if let Some(shared) = &mut self.shared {
-            shared.budgets.search = Budget::new(SEARCH_LIMIT);
+            shared.search = Budget::new(SEARCH_LIMIT);
         }
     }
 
@@ -293,14 +294,12 @@ impl<C: Choose> Drawing<'_, C> {
             solution,
             approximate: None,
             shared: trials.shared,
+            stuck: trials.stuck,
             choosing: Budget::default(),
             waiting: 0,
             choices,
             capped: true,
-            trials: Trials {
-                spare: trials.spare,
-                ..Trials::default()
-            },
+            trials: Trials::default(),
         }
     }
 
@@ -308,7 +307,7 @@ impl<C: Choose> Drawing<'_, C> {
         Trials {
             work: self.work,
             shared: self.shared,
-            spare: self.trials.spare,
+            stuck: self.stuck,
         }
     }
 
@@ -318,7 +317,7 @@ impl<C: Choose> Drawing<'_, C> {
     ///
     /// A group whose tries run out of work is drawn by the fallback. From then on the
     /// groups of the call take the work of their tries from what they
-    /// [share](Shared).
+    /// [share](Budgets).
     fn groups(
         &mut self,
         component: &Component,
@@ -339,37 +338,32 @@ impl<C: Choose> Drawing<'_, C> {
             self.waiting = self.waiting.saturating_sub(u64::from(can_miss));
             let shared = self.shared.is_some();
             if let Some(shared) = &self.shared {
-                self.work = shared.budgets.exact.part(shares);
+                self.work = shared.exact.part(shares);
             }
             let drawn = match plan {
                 GroupPlan::Plain(plan) => self.planned(plan),
                 GroupPlan::Split(split) => self.split_draw(split),
             };
             if let Some(all) = self.shared.as_mut().filter(|_| shared) {
-                all.budgets.exact.spend(self.work.used());
+                all.exact.spend(self.work.used());
             }
             if drawn {
                 continue;
             }
             let model = self.model;
-            let spare = &mut self.trials.spare;
-            let shared = self.shared.get_or_insert_with(|| match spare.take() {
-                Some(mut shared) => {
-                    shared.budgets = Budgets::new();
-                    shared
-                }
-                None => Box::new(Shared::new(model)),
-            });
+            let budgets = self.shared.get_or_insert_default();
+            let scratch =
+                (self.stuck).get_or_insert_with(|| Box::new(fallback::Scratch::new(model)));
             let sets = sets.get_or_insert_with(|| {
                 let narrowed = narrowed.take().expect("the sets are made once");
-                let state = narrowed(&mut shared.scratch.states);
-                Sets::new(model, state, component, &mut shared.scratch)
+                let state = narrowed(&mut scratch.states);
+                Sets::new(model, state, component, scratch)
             });
-            let mut stuck = Stuck::new(model, sets, first, &mut shared.scratch, capped);
+            let mut stuck = Stuck::new(model, sets, first, scratch, capped);
             let outcome = stuck.draw(
                 plan,
                 shares,
-                &mut shared.budgets,
+                budgets,
                 &mut self.scratch.buffer,
                 &mut self.choose,
                 self.solution,
@@ -392,24 +386,18 @@ impl<C: Choose> Drawing<'_, C> {
         approximate.weights.extend(dists);
     }
 
-    /// Draws the variables of a cluster in `narrowed`, `capped` if that has items
-    /// that may leave no solution.
+    /// Draws `variables` in `narrowed`, `capped` if that has items that may leave no
+    /// solution.
     fn attempt(
         &mut self,
         component: &Component,
-        cluster: &Cluster,
+        variables: &[Expr],
         narrowed: &Narrowed,
         splitting: &mut Budget,
         capped: bool,
     ) -> Attempt {
         self.spend(narrowed.len() as u64);
-        let ready = Ready::of(
-            self.model,
-            narrowed,
-            &cluster.variables,
-            splitting,
-            self.scratch,
-        );
+        let ready = Ready::of(self.model, narrowed, variables, splitting, self.scratch);
         match ready {
             Some(ready) => self.groups(component, &ready, |_| narrowed.clone(), capped),
             None => Attempt::Refuted,
@@ -444,15 +432,21 @@ impl<C: Choose> Drawing<'_, C> {
             if known.is_none() && !stage.cone.is_empty() {
                 self.require_items(cluster, narrowed.to_mut())?;
                 // Nothing is chosen yet, so a proof is one about the component.
-                match self.attempt(component, cluster, &narrowed, splitting, self.capped) {
-                    Attempt::Drawn => known = Some(self.values(cluster)),
+                match self.attempt(
+                    component,
+                    &cluster.variables,
+                    &narrowed,
+                    splitting,
+                    self.capped,
+                ) {
+                    Attempt::Drawn => known = Some(self.values(&cluster.variables)),
                     Attempt::Refuted => return Err(Stop::NoSolution),
                     Attempt::Undecided => return Err(Stop::Undecided),
                 }
             }
             let chosen = self.choices.chosen.len();
             if let Some(values) = &known {
-                self.restore(cluster, values);
+                self.restore(&cluster.variables, values);
                 if !self.fix_inputs(stage, narrowed.to_mut()) {
                     return self.last(component, cluster, known, splitting);
                 }
@@ -466,7 +460,7 @@ impl<C: Choose> Drawing<'_, C> {
             match self.items(component, cluster, &narrowed, dists, splitting) {
                 Items::Drawn(next, picked) => {
                     narrowed = Cow::Owned(next);
-                    known = Some(self.values(cluster));
+                    known = Some(self.values(&cluster.variables));
                     self.record_items(applying, &picked);
                 }
                 // Without an earlier choice, that no item is left is a proof.
@@ -483,7 +477,7 @@ impl<C: Choose> Drawing<'_, C> {
         }
         match known {
             Some(values) => {
-                self.restore(cluster, &values);
+                self.restore(&cluster.variables, &values);
                 Ok(())
             }
             None => self.last(component, cluster, None, splitting),
@@ -503,12 +497,18 @@ impl<C: Choose> Drawing<'_, C> {
         let constraints = constraints.copied();
         self.roughly_weighed(constraints);
         if let Some(values) = known {
-            self.restore(cluster, &values);
+            self.restore(&cluster.variables, &values);
             return Ok(());
         }
         let mut narrowed = cluster.narrowed.clone();
         self.require_items(cluster, &mut narrowed)?;
-        match self.attempt(component, cluster, &narrowed, splitting, self.capped) {
+        match self.attempt(
+            component,
+            &cluster.variables,
+            &narrowed,
+            splitting,
+            self.capped,
+        ) {
             Attempt::Drawn => Ok(()),
             Attempt::Refuted => Err(Stop::NoSolution),
             Attempt::Undecided => Err(Stop::Undecided),
@@ -576,7 +576,7 @@ impl<C: Choose> Drawing<'_, C> {
         self.spend(work.used());
         self.work.spend(work.used());
         if let Some(shared) = &mut self.shared {
-            shared.budgets.exact.spend(work.used());
+            shared.exact.spend(work.used());
         }
     }
 
@@ -587,15 +587,15 @@ impl<C: Choose> Drawing<'_, C> {
         self.choosing.spend(units);
     }
 
-    /// The values that the solution has for the variables of a cluster, and those of
-    /// the ones that are not drawn.
-    fn values(&self, cluster: &Cluster) -> Values {
-        let numbers = cluster.variables.iter().map(|&v| number(self.model, v));
+    /// The values that the solution has for `variables`, and those of the ones that
+    /// are not drawn.
+    fn values(&self, variables: &[Expr]) -> Values {
+        let numbers = variables.iter().map(|&v| number(self.model, v));
         numbers.map(|number| self.solution[number]).collect()
     }
 
-    fn restore(&mut self, cluster: &Cluster, values: &[u64]) {
-        for (&variable, &value) in cluster.variables.iter().zip(values) {
+    fn restore(&mut self, variables: &[Expr], values: &[u64]) {
+        for (&variable, &value) in variables.iter().zip(values) {
             self.solution[number(self.model, variable)] = value;
         }
     }
@@ -632,12 +632,18 @@ impl<C: Choose> Drawing<'_, C> {
                 (input, only)
             })
             .collect();
-        let required = required.iter().map(|(expr, only)| (*expr, only));
+        self.require(narrowed, &required).is_some()
+    }
+
+    /// Requires each expression of `required` to have its values. `None`: narrowing
+    /// shows that there is no solution with them, or ran out of work.
+    fn require(&mut self, narrowed: &mut Narrowed, required: &[(Expr, Domain)]) -> Option<()> {
+        let required = required.iter().map(|(expr, domain)| (*expr, domain));
         self.spend(narrowed.len() as u64);
         let mut work = Budget::default();
-        let fixed = narrowed.require_each(model, required, &mut work);
+        let found = narrowed.require_each(self.model, required, &mut work);
         self.charge(&work);
-        fixed.is_some()
+        found
     }
 
     /// The value that settling gave an expression that a distribution reads, or else
@@ -721,7 +727,7 @@ impl<C: Choose> Drawing<'_, C> {
                 Picked::NoneLeft if picked.is_empty() => return Items::Refuted,
                 Picked::NoneLeft => return Items::Undecided,
             }
-            match self.attempt(component, cluster, &next, splitting, true) {
+            match self.attempt(component, &cluster.variables, &next, splitting, true) {
                 Attempt::Drawn => {
                     if product {
                         let ids = dists.iter().map(|&(id, _)| id);

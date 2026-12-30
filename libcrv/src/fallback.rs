@@ -64,13 +64,8 @@ pub(crate) enum Fallback {
     Undecided,
 }
 
-/// What the groups of a call share once one of them has run out of work.
-pub(crate) struct Shared {
-    pub(crate) budgets: Budgets,
-    pub(crate) scratch: Scratch,
-}
-
-/// The units that are left to the groups of a call.
+/// The units that are left to the groups of a call once one of them has run out of
+/// work.
 pub(crate) struct Budgets {
     pub(crate) exact: Budget,
     guided: Budget,
@@ -79,18 +74,9 @@ pub(crate) struct Budgets {
     pub(crate) search: Budget,
 }
 
-impl Shared {
-    pub(crate) fn new(model: &Model) -> Shared {
-        Shared {
-            budgets: Budgets::new(),
-            scratch: Scratch::new(model),
-        }
-    }
-}
-
-impl Budgets {
+impl Default for Budgets {
     /// The whole limits.
-    pub(crate) fn new() -> Budgets {
+    fn default() -> Budgets {
         Budgets {
             exact: Budget::new(DRAW_LIMIT),
             guided: Budget::new(GUIDED_LIMIT),
