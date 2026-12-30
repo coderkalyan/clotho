@@ -44,6 +44,44 @@ typedef uint32_t crv_status;
 #endif // __cplusplus
 
 /**
+ * What became of a soft constraint in a call.
+ */
+enum crv_soft_outcome
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * It is required: it holds wherever its guard is true and no `disable soft`
+   * applies.
+   */
+  CRV_SOFT_OUTCOME_KEPT,
+  /**
+   * Discarded: it contradicts the constraints and the stronger soft ones.
+   */
+  CRV_SOFT_OUTCOME_CONFLICT,
+  /**
+   * Discarded: there is no value for something it reads.
+   */
+  CRV_SOFT_OUTCOME_MISSING,
+  /**
+   * Discarded by a disable soft.
+   */
+  CRV_SOFT_OUTCOME_DISABLED,
+  /**
+   * Discarded without proof: within the limits there was no solution with it.
+   */
+  CRV_SOFT_OUTCOME_UNDECIDED,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum crv_soft_outcome crv_soft_outcome;
+#else
+typedef uint32_t crv_soft_outcome;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * An operator with one operand.
  */
 enum crv_unary
@@ -269,9 +307,15 @@ enum crv_value_kind
    */
   CRV_VALUE_KIND_KNOWN,
   /**
-   * Evaluating it failed.
+   * Evaluating it failed: an x or z bit, a division by zero.
    */
   CRV_VALUE_KIND_ERROR,
+  /**
+   * There is no value: a missing array element, a null handle. As an error,
+   * except that a soft constraint that reads it after `soft`, and no error of
+   * the other kind, is discarded.
+   */
+  CRV_VALUE_KIND_MISSING,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -472,6 +516,15 @@ struct crv_part {
    */
   size_t link_count;
   /**
+   * What comes before the priority of each soft constraint and disable soft of
+   * the part: its place among the parts.
+   */
+  const uint32_t *priority;
+  /**
+   * The number of elements of `priority`.
+   */
+  size_t priority_count;
+  /**
    * For crv_call_solve, a number that stands for this part in every solve of the
    * call, as for one object's class or one iteration of one of its loops. Two parts
    * of one solve differ in it, also parts of different objects; a repeated one is
@@ -501,6 +554,24 @@ struct crv_constraint {
    * The number of the constraint in that part's model.
    */
   uint32_t constraint;
+};
+
+/**
+ * A soft constraint of a call and what became of it.
+ */
+struct crv_soft {
+  /**
+   * The number of the part in the call, from 0.
+   */
+  uint32_t part;
+  /**
+   * The number of the constraint in that part's model.
+   */
+  uint32_t constraint;
+  /**
+   * Whether it holds, and if not, why.
+   */
+  crv_soft_outcome outcome;
 };
 
 /**
@@ -549,6 +620,15 @@ struct crv_result {
    * The number of elements of `constraints`.
    */
   size_t constraint_count;
+  /**
+   * If solved, each soft constraint in force whose guard is not false, the
+   * strongest first. Valid until the next call on the solver; null for none.
+   */
+  const struct crv_soft *soft;
+  /**
+   * The number of elements of `soft`.
+   */
+  size_t soft_count;
 };
 
 #ifdef __cplusplus
@@ -664,6 +744,62 @@ uint32_t crv_builder_dist(struct crv_builder *builder,
                           struct crv_expr value,
                           const struct crv_dist_item *items,
                           size_t count);
+
+/**
+ * Requires, while `block` is enabled and `guard`, unless null, is 1, that
+ * `condition` holds unless that contradicts stronger constraints (18.5.13), and
+ * returns the number of the constraint. Of two soft constraints the one with the
+ * greater priority is the stronger: that of the part, then `priority`, compared
+ * element by element. Two soft constraints of a call must not have the same.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use. `guard`
+ * is null or points to an expression, and `priority` points to `count` numbers.
+ */
+uint32_t crv_builder_soft(struct crv_builder *builder,
+                          uint32_t block,
+                          const struct crv_expr *guard,
+                          struct crv_expr condition,
+                          const uint32_t *priority,
+                          size_t count);
+
+/**
+ * As crv_builder_dist for a soft constraint: it is discarded for the values that it
+ * allows, never for its weights.
+ *
+ * # Safety
+ *
+ * As for crv_builder_dist, and `priority` points to `priority_count` numbers.
+ */
+uint32_t crv_builder_soft_dist(struct crv_builder *builder,
+                               uint32_t block,
+                               const struct crv_expr *guard,
+                               struct crv_expr value,
+                               const struct crv_dist_item *items,
+                               size_t count,
+                               const uint32_t *priority,
+                               size_t priority_count);
+
+/**
+ * `disable soft` (18.5.13.2): while `block` is enabled and `guard`, unless null, is
+ * 1, discards every soft constraint weaker than the priority that reads one of the
+ * variables, or a part of it, after its `soft`. Returns the number of the
+ * constraint.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use. `guard`
+ * is null or points to an expression, `operands` points to `count` variables and
+ * `priority` to `priority_count` numbers.
+ */
+uint32_t crv_builder_disable_soft(struct crv_builder *builder,
+                                  uint32_t block,
+                                  const struct crv_expr *guard,
+                                  const struct crv_variable *operands,
+                                  size_t count,
+                                  const uint32_t *priority,
+                                  size_t priority_count);
 
 /**
  * Applies a crv_unary.

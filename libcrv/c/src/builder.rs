@@ -261,6 +261,26 @@ fn exprs(model: &ModelBuilder, operator: &str, operands: &[CrvExpr]) -> Vec<Expr
         .collect()
 }
 
+/// The variables with these numbers.
+fn variables(model: &ModelBuilder, operator: &str, list: &[CrvVariable]) -> Vec<crv::Variable> {
+    let found = list.iter().enumerate().map(|(position, variable)| {
+        let number = variable.index;
+        model.variable_at(number).unwrap_or_else(|| {
+            panic!("`{operator}`, operand {position}: no variable has the number {number}")
+        })
+    });
+    found.collect()
+}
+
+fn block_of(model: &ModelBuilder, operator: &str, number: u32) -> BlockId {
+    let found = model.block_id(number);
+    found.unwrap_or_else(|| panic!("`{operator}`: no block has the number {number}"))
+}
+
+fn made_constraint(number: usize) -> u32 {
+    u32::try_from(number).expect("too many constraints")
+}
+
 /// Panics for a number that stands for no operator.
 fn unknown(operator: &str, number: u32) -> ! {
     panic!("`{operator}`: no operator has the number {number}")
@@ -448,11 +468,8 @@ pub unsafe extern "C" fn crv_builder_constraint(
     unsafe {
         build(builder, |m| {
             let condition = expr(m, "constraint", 0, condition);
-            let block = m
-                .block_id(block)
-                .unwrap_or_else(|| panic!("`constraint`: no block has the number {block}"));
-            let constraint = m.constraint(block, condition).index();
-            u32::try_from(constraint).expect("too many constraints")
+            let block = block_of(m, "constraint", block);
+            made_constraint(m.constraint(block, condition).index())
         })
     }
 }
@@ -489,11 +506,109 @@ pub unsafe extern "C" fn crv_builder_dist(
                 .collect();
             let guard = guard.map(|guard| expr(m, "dist", 0, guard));
             let value = expr(m, "dist", 0, value);
-            let block = m
-                .block_id(block)
-                .unwrap_or_else(|| panic!("`dist`: no block has the number {block}"));
-            let constraint = m.dist(block, guard, value, &items).index();
-            u32::try_from(constraint).expect("too many constraints")
+            let block = block_of(m, "dist", block);
+            made_constraint(m.dist(block, guard, value, &items).index())
+        })
+    }
+}
+
+/// Requires, while `block` is enabled and `guard`, unless null, is 1, that
+/// `condition` holds unless that contradicts stronger constraints (18.5.13), and
+/// returns the number of the constraint. Of two soft constraints the one with the
+/// greater priority is the stronger: that of the part, then `priority`, compared
+/// element by element. Two soft constraints of a call must not have the same.
+///
+/// # Safety
+///
+/// `builder` is null or from crv_builder_new, not yet freed and not in use. `guard`
+/// is null or points to an expression, and `priority` points to `count` numbers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_soft(
+    builder: *mut CrvBuilder,
+    block: u32,
+    guard: *const CrvExpr,
+    condition: CrvExpr,
+    priority: *const u32,
+    count: usize,
+) -> u32 {
+    // SAFETY: the caller's guarantee about the builder, the guard and the array.
+    unsafe {
+        let guard = guard.as_ref().copied();
+        build(builder, |m| {
+            let guard = guard.map(|guard| expr(m, "soft", 0, guard));
+            let condition = expr(m, "soft", 0, condition);
+            let block = block_of(m, "soft", block);
+            made_constraint(
+                m.soft(block, guard, condition, array(priority, count))
+                    .index(),
+            )
+        })
+    }
+}
+
+/// As crv_builder_dist for a soft constraint: it is discarded for the values that it
+/// allows, never for its weights.
+///
+/// # Safety
+///
+/// As for crv_builder_dist, and `priority` points to `priority_count` numbers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_soft_dist(
+    builder: *mut CrvBuilder,
+    block: u32,
+    guard: *const CrvExpr,
+    value: CrvExpr,
+    items: *const CrvDistItem,
+    count: usize,
+    priority: *const u32,
+    priority_count: usize,
+) -> u32 {
+    // SAFETY: the caller's guarantee about the builder, the guard and the arrays.
+    unsafe {
+        let guard = guard.as_ref().copied();
+        build(builder, |m| {
+            let items = array(items, count).iter().enumerate();
+            let items: Vec<DistItem> = items
+                .map(|(position, item)| dist_item(m, position, item))
+                .collect();
+            let guard = guard.map(|guard| expr(m, "soft_dist", 0, guard));
+            let value = expr(m, "soft_dist", 0, value);
+            let block = block_of(m, "soft_dist", block);
+            let priority = array(priority, priority_count);
+            made_constraint(m.soft_dist(block, guard, value, &items, priority).index())
+        })
+    }
+}
+
+/// `disable soft` (18.5.13.2): while `block` is enabled and `guard`, unless null, is
+/// 1, discards every soft constraint weaker than the priority that reads one of the
+/// variables, or a part of it, after its `soft`. Returns the number of the
+/// constraint.
+///
+/// # Safety
+///
+/// `builder` is null or from crv_builder_new, not yet freed and not in use. `guard`
+/// is null or points to an expression, `operands` points to `count` variables and
+/// `priority` to `priority_count` numbers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_disable_soft(
+    builder: *mut CrvBuilder,
+    block: u32,
+    guard: *const CrvExpr,
+    operands: *const CrvVariable,
+    count: usize,
+    priority: *const u32,
+    priority_count: usize,
+) -> u32 {
+    // SAFETY: the caller's guarantee about the builder, the guard and the arrays.
+    unsafe {
+        let guard = guard.as_ref().copied();
+        build(builder, |m| {
+            let guard = guard.map(|guard| expr(m, "disable_soft", 0, guard));
+            let operands = variables(m, "disable_soft", array(operands, count));
+            let block = block_of(m, "disable_soft", block);
+            let priority = array(priority, priority_count);
+            made_constraint(m.disable_soft(block, guard, &operands, priority).index())
         })
     }
 }

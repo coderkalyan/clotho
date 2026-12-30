@@ -57,6 +57,10 @@ pub struct Part<'a> {
     /// variables of this one, at most one link for each, in ascending order of
     /// [`Link::variable`].
     pub links: &'a [Link],
+    /// What comes before the priority of each [soft](crate::ModelBuilder::soft)
+    /// constraint and `disable soft` of the part: the place of the part among those
+    /// of the call. Empty for a part whose priorities stand as they are.
+    pub priority: &'a [u32],
 }
 
 /// Makes a variable of a part the same as one before it in the call: of an earlier

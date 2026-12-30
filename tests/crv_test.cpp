@@ -34,7 +34,7 @@ TEST_CASE("libcrv solves constraints and reports that there is no solution") {
     const std::array<std::uint8_t, 1> enabled{ 1 };
     std::array<crv::Value, 3>         values{ crv::random_value, crv::random_value, crv::known(10) };
     // Refers to the arrays, so it follows changes of the values.
-    const crv::Part call_part = crv::part(*model, values, enabled);
+    const crv::Part call_part = crv::part(*model, values, enabled, {}, {});
     for (int call = 0; call < 100; ++call) {
         const crv::SolveResult result = solver.solve({ &call_part, 1 }, random);
         REQUIRE(result.status == crv::Status::Solved);

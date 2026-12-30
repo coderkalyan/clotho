@@ -216,6 +216,7 @@ fn the_same_words_give_the_same_values_from_any_solver() {
             values: &[Value::Random; 2],
             enabled: &[true],
             links: &[],
+            priority: &[],
         };
         let solution = solver.solve(&[part], &mut || random()).expect("a solution");
         solution.expect("there are solutions").values.to_vec()
@@ -336,12 +337,14 @@ fn an_approximate_result_names_the_constraints_by_part() {
             values: &[Value::Random],
             enabled: &[true],
             links: &[],
+            priority: &[],
         },
         Part {
             model: ids[1],
             values: &[Value::Random; 2],
             enabled: &[true],
             links: &[],
+            priority: &[],
         },
     ];
     let solution = solver.solve(&parts, &mut seeded(1)).expect("a solution");

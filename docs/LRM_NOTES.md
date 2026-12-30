@@ -4973,3 +4973,34 @@ The LRM sets no limit on a size; Clotho stops the run with an error on one above
 
 Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`, `src/runtime/Constraints.cpp`. Tests:
 `tests/lrm/constraint_sizes`.
+
+## 989. Soft constraints without a value, and `disable soft` (18.3, 18.5.12, 18.5.13)
+
+- A soft constraint whose expression reads something that does not exist, as an element past the end
+  of an array or a member through a null handle, is discarded with a warning and `randomize()` can
+  succeed. 18.5.13 discards a soft constraint that no solution satisfies. Against it, 18.3 and
+  18.5.7.1 make such a read an error. One that also reads an x or z bit or divides by zero is an
+  error, as below. Decided reading (with the maintainer): the judges did not agree.
+- A soft constraint that divides by a state value of zero, or compares with x or z bits, is an error,
+  as a hard one is: 18.3 has no exception for soft constraints, and 18.5.13.1 discards them only for
+  contradiction, also one that a stronger constraint contradicts. Open. A random divisor is only a
+  combination that is no solution. Inferred.
+- A guard outside `soft` works as on a hard constraint: false, the constraint is eliminated; without
+  a value, the call fails (18.5.12). Inferred.
+- `disable soft` under a condition on random variables discards in the solutions where the condition
+  is true, so `soft x == 5; if (g) disable soft x;` has `g == 0, x == 5` and `g == 1` with any `x`,
+  each solution as likely (18.5.5, 18.5.13). Inferred.
+- A discarded constraint counts as true (18.5.13), so an error in what follows `soft` is not reported
+  where `disable soft` discards the constraint. Under a condition on random variables, the error
+  remains in the solutions where the condition is false. An error in a condition in front of `soft`
+  is reported whether the constraint is discarded or not (18.5.12). Inferred.
+- `disable soft x` discards the weaker soft constraints that read `x` or a bit of it after `soft`,
+  also as a `dist` value or weight; a use in a guard does not count (18.5.13.2; the text for the
+  guard, Inferred for a weight).
+- A soft constraint is discarded only if it cannot hold together with the hard constraints and the
+  stronger soft ones that are kept, decided from the strongest down (18.5.13.1). Keeping as many as
+  possible would also fit the two-constraint model there. Inferred. Departure: one that the solver can
+  neither satisfy nor refute within its limit of work is discarded too, with a warning, and near the
+  limit identical calls can keep different ones.
+
+Ruled by the LRM judges. Code: `libcrv/src/soft.rs`. Tests: `libcrv/src/soft/tests.rs`.

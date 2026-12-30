@@ -62,6 +62,7 @@ constexpr DistItem default_item(Expr weight) {
 using Value = crv_value;
 inline constexpr Value random_value{CRV_VALUE_KIND_RANDOM, 0};
 inline constexpr Value error_value{CRV_VALUE_KIND_ERROR, 0};
+inline constexpr Value missing_value{CRV_VALUE_KIND_MISSING, 0};
 constexpr Value known(std::uint64_t value) { return {CRV_VALUE_KIND_KNOWN, value}; }
 
 enum class Status : std::uint32_t {
@@ -86,9 +87,11 @@ using PartConstraint = crv_constraint;
 using Part = crv_part;
 
 // `values` has one element per variable of the model and `enabled` one per block.
+// `priority` comes before the priorities of its soft constraints (crv_part), which no
+// two of a call may share.
 inline Part part(ModelId model, std::span<const Value> values,
-                 std::span<const std::uint8_t> enabled,
-                 std::span<const Link> links = {}) {
+                 std::span<const std::uint8_t> enabled, std::span<const Link> links,
+                 std::span<const std::uint32_t> priority) {
   Part made{};
   made.model = model.index;
   made.values = values.data();
@@ -97,6 +100,8 @@ inline Part part(ModelId model, std::span<const Value> values,
   made.enabled_count = enabled.size();
   made.links = links.data();
   made.link_count = links.size();
+  made.priority = priority.data();
+  made.priority_count = priority.size();
   return made;
 }
 
@@ -104,14 +109,17 @@ inline Part part(ModelId model, std::span<const Value> values,
 // (crv_part). The parts of one solve differ in their keys.
 inline Part call_part(ModelId model, std::span<const Value> values,
                       std::span<const std::uint8_t> enabled, std::uint64_t key,
-                      std::span<const std::uint32_t> sizes = {},
-                      std::span<const Link> links = {}) {
-  Part made = part(model, values, enabled, links);
+                      std::span<const std::uint32_t> sizes, std::span<const Link> links,
+                      std::span<const std::uint32_t> priority) {
+  Part made = part(model, values, enabled, links, priority);
   made.key = key;
   made.sizes = sizes.data();
   made.size_count = sizes.size();
   return made;
 }
+
+// A soft constraint of a call and what became of it.
+using Soft = crv_soft;
 
 struct SolveResult {
   Status status;
@@ -128,6 +136,9 @@ struct SolveResult {
   // The constraints that an approximate solution is due to (crv_result), valid until
   // the next call on the solver.
   std::span<const PartConstraint> constraints;
+  // What became of the soft constraints (crv_result), valid until the next call on the
+  // solver.
+  std::span<const Soft> soft;
 };
 
 // The bytes of a model, or why the builder cannot be used.
@@ -168,8 +179,12 @@ inline SolveResult solve_result(const crv_result &result) {
   if (result.constraints != nullptr) {
     constraints = {result.constraints, result.constraint_count};
   }
+  std::span<const Soft> soft;
+  if (result.soft != nullptr) {
+    soft = {result.soft, result.soft_count};
+  }
   return {status(result.status), result.part, {result.constraint}, solution,
-          result.approximate, constraints};
+          result.approximate, constraints, soft};
 }
 
 // A function object or function pointer `random` as the library calls it. `noexcept`:
@@ -208,6 +223,26 @@ public:
                     std::span<const DistItem> items) {
     return {crv_builder_dist(get(), block.index, guard ? &*guard : nullptr, value,
                              items.data(), items.size())};
+  }
+  // As constraint and dist, for a soft constraint with a priority (crv_builder_soft).
+  ConstraintId soft(BlockId block, std::optional<Expr> guard, Expr condition,
+                    std::span<const std::uint32_t> priority) {
+    return {crv_builder_soft(get(), block.index, guard ? &*guard : nullptr, condition,
+                             priority.data(), priority.size())};
+  }
+  ConstraintId soft_dist(BlockId block, std::optional<Expr> guard, Expr value,
+                         std::span<const DistItem> items,
+                         std::span<const std::uint32_t> priority) {
+    return {crv_builder_soft_dist(get(), block.index, guard ? &*guard : nullptr, value,
+                                  items.data(), items.size(), priority.data(),
+                                  priority.size())};
+  }
+  ConstraintId disable_soft(BlockId block, std::optional<Expr> guard,
+                            std::span<const Variable> operands,
+                            std::span<const std::uint32_t> priority) {
+    return {crv_builder_disable_soft(get(), block.index, guard ? &*guard : nullptr,
+                                     operands.data(), operands.size(), priority.data(),
+                                     priority.size())};
   }
 
   Expr not_(Expr value) { return unary(CRV_UNARY_NOT, value); }

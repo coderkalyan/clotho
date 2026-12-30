@@ -6,17 +6,20 @@
 //!
 //! None of it takes the caller's random words.
 
+use std::borrow::Cow;
+
 use smallvec::SmallVec;
 
 use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
 use crate::dist::{self, Cluster};
-use crate::model::{ConstraintId, Expr, Model, Node};
+use crate::model::{ConstraintId, Expr, Model, Node, SoftKind};
 use crate::narrow::{DisjointSets, Group, Narrowed};
 use crate::plan::Plan;
 use crate::plan::split::{Outcome, Split};
 use crate::request::{Request, Value};
 use crate::rules::Domain;
 use crate::settle::{self, Unsettled, Within, settle_within};
+use crate::soft::SoftOutcome;
 use crate::steps::{Carried, Choices};
 
 /// What preparing and drawing work in, kept to reuse the allocations.
@@ -28,6 +31,10 @@ pub(crate) struct Scratch {
     pub(crate) states: Vec<Value>,
     /// What the tries of splitting draw, at the variables' numbers.
     drawn: Vec<u64>,
+    /// What the tries that choose soft constraints draw, and the last solution that
+    /// they have found: one value per variable, set for each call that has any.
+    pub(crate) tried: Vec<u64>,
+    pub(crate) known: Vec<u64>,
 }
 
 /// What depends on the flags and on which values of a call are random.
@@ -51,6 +58,8 @@ struct Connections {
     constraints: Vec<(ConstraintId, Expr)>,
     /// [`Model::declared`] of the random variables, each with its variable's number.
     declared: Vec<(usize, Expr)>,
+    /// For each soft constraint in force with a guard, that the guard is defined.
+    defined: Vec<Expr>,
     /// Whether a constraint in force needs each expression.
     reached: Vec<bool>,
     /// Whether each expression depends on a random variable.
@@ -69,13 +78,23 @@ impl Connections {
             .filter(|&&(number, _)| request.values[number] == Value::Random)
             .copied()
             .collect();
+        let defined: Vec<Expr> = (constraints.iter())
+            .filter_map(|&(id, _)| match model.soft(id)?.kind {
+                SoftKind::Prefer { written, .. } => written.map(|(_, defined)| defined),
+                SoftKind::Disable { .. } => None,
+            })
+            .collect();
 
         let nodes = model.nodes().len();
         let mut reached = vec![false; nodes];
         for &(_, expr) in &constraints {
             reached[expr.index()] = true;
         }
-        for &(_, expr) in &declared {
+        for expr in declared
+            .iter()
+            .map(|&(_, expr)| expr)
+            .chain(defined.iter().copied())
+        {
             reached[expr.index()] = true;
         }
         for index in (0..nodes).rev() {
@@ -104,6 +123,7 @@ impl Connections {
         Connections {
             constraints,
             declared,
+            defined,
             reached,
             random,
             sets,
@@ -116,6 +136,7 @@ impl Connections {
         let Connections {
             constraints,
             declared,
+            defined,
             reached,
             random,
             mut sets,
@@ -152,6 +173,12 @@ impl Connections {
         for &(_, expr) in &declared {
             let at = component(expr).expect("a declaration of a random variable");
             own[at].declared.push(expr);
+        }
+        // Settling has the error of a guard on state.
+        for expr in defined {
+            if let Some(at) = component(expr) {
+                own[at].declared.push(expr);
+            }
         }
         let mut found = vec![usize::MAX; nodes];
         let mut make = |mut roots: Vec<Expr>, own: Own, number: usize| {
@@ -198,21 +225,46 @@ struct Own {
     declared: Vec<Expr>,
 }
 
-/// Constraints that share no random variable with the others.
+/// Constraints that share no random variable with the others: all that are enabled,
+/// or those that are [in force](Component::without_soft).
+#[derive(Clone)]
 pub(crate) struct Component {
     /// The expressions of the constraints and variables, ascending, the operands of
     /// each among them.
     within: Vec<Expr>,
-    /// The enabled constraints, in the order they were made.
+    /// The constraints.
     constraints: Vec<(ConstraintId, Expr)>,
-    /// [`Model::declared`] of the random variables.
+    /// What is required beside the constraints: [`Model::declared`] of the random
+    /// variables, and that the guards of soft constraints are defined.
     declared: Vec<Expr>,
 }
 
 impl Component {
-    /// The enabled constraints, in the order they were made.
+    /// The constraints, those in force from the strongest soft one down after the
+    /// hard ones.
     pub(crate) fn constraints(&self) -> &[(ConstraintId, Expr)] {
         &self.constraints
+    }
+
+    /// The component with its hard constraints and, of the soft ones, only `kept`.
+    pub(crate) fn without_soft(&self, model: &Model, kept: &[(ConstraintId, Expr)]) -> Component {
+        let hard = self
+            .constraints
+            .iter()
+            .filter(|&&(id, _)| !prefers(model, id));
+        Component {
+            within: self.within.clone(),
+            constraints: hard.chain(kept).copied().collect(),
+            declared: self.declared.clone(),
+        }
+    }
+
+    /// The component without any soft constraint.
+    pub(crate) fn hard(&self, model: &Model) -> Cow<'_, Component> {
+        match self.constraints.iter().any(|&(id, _)| prefers(model, id)) {
+            true => Cow::Owned(self.without_soft(model, &[])),
+            false => Cow::Borrowed(self),
+        }
     }
 
     /// Whether `expr` is one of the component's.
@@ -221,6 +273,18 @@ impl Component {
             .within
             .binary_search_by_key(&expr.index(), |e| e.index());
         at.is_ok()
+    }
+
+    /// The random variables of the component, ascending.
+    pub(crate) fn variables<'a>(
+        &'a self,
+        model: &'a Model,
+        request: Request<'a>,
+    ) -> impl Iterator<Item = Expr> + 'a {
+        self.within.iter().copied().filter(move |&expr| {
+            matches!(*model.node(expr), Node::Variable(number)
+                if request.values[number] == Value::Random)
+        })
     }
 
     /// The expressions of the constraints and variables, ascending, the operands of
@@ -289,22 +353,46 @@ impl Component {
         Within {
             expressions: &self.within,
             constraints: &self.constraints,
-            declared: &self.declared,
         }
     }
 
     /// The narrowing with a budget of the component's own, so that the result does not
-    /// depend on the others, and the work that it took.
+    /// depend on the others, and the work that it took. The `others` get their domains
+    /// and are not required.
     fn narrowing(
         &self,
         model: &Model,
         states: &[Value],
-        constraints: &[Expr],
+        others: &[(ConstraintId, Expr)],
     ) -> (Option<Narrowed>, u64) {
         let mut work = Budget::new(DRAW_LIMIT);
+        let random = self.constraints.iter().map(|&(_, expr)| expr);
+        let mut required = Vec::with_capacity(self.constraints.len() + self.declared.len());
+        required.extend(random.filter(|expr| states[expr.index()] == Value::Random));
+        required.extend_from_slice(&self.declared);
+        let others: Vec<Expr> = others.iter().map(|&(_, expr)| expr).collect();
         let within = &self.within;
-        let narrowed = Narrowed::within(model, states, constraints, within, &mut work);
+        let narrowed = Narrowed::within(model, states, &required, &others, within, &mut work);
         (narrowed, work.used())
+    }
+
+    /// The soft constraints of `softs` that the component's hard constraints already
+    /// show to hold in no solution, by narrowing alone, and the work of finding them.
+    /// `None`: the hard ones have no solution.
+    pub(crate) fn refuted(
+        &self,
+        model: &Model,
+        states: &[Value],
+        softs: &[(ConstraintId, Expr)],
+    ) -> (Option<Vec<ConstraintId>>, u64) {
+        let (narrowed, work) = self.hard(model).narrowing(model, states, softs);
+        let found = narrowed.map(|narrowed| {
+            let never = |&&(_, expr): &&(ConstraintId, Expr)| {
+                states[expr.index()] == Value::Random && !narrowed.domain(expr).contains(Some(1))
+            };
+            softs.iter().filter(never).map(|&(id, _)| id).collect()
+        });
+        (found, work)
     }
 
     /// The narrowed sets that preparing the component planned from, made once more:
@@ -319,12 +407,18 @@ impl Component {
     ) -> Narrowed {
         states.resize(model.nodes().len(), Value::Random);
         let open = settle_within(model, request.values, &self.within(), states);
-        let Ok(Some(open)) = open else {
+        let Ok(Some(_)) = open else {
             unreachable!("the component is ready");
         };
-        let (narrowed, _) = self.narrowing(model, states, &open.constraints);
+        let (narrowed, _) = self.narrowing(model, states, &[]);
         narrowed.expect("the component is ready")
     }
+}
+
+/// Whether the constraint is a soft one that a call can discard.
+fn prefers(model: &Model, constraint: ConstraintId) -> bool {
+    let soft = model.soft(constraint);
+    soft.is_some_and(|soft| matches!(soft.kind, SoftKind::Prefer { .. }))
 }
 
 /// What a component comes to before anything is drawn.
@@ -335,6 +429,8 @@ pub(crate) enum Prepared {
     /// that there is no solution.
     Unsatisfiable,
     Ready(Box<Ready>),
+    /// A component with soft constraints, which drawing chooses among.
+    Soft(Box<settle::Open>),
 }
 
 /// A narrowed component.
@@ -349,9 +445,15 @@ pub(crate) struct Ready {
     /// The distributions of the component with their variables, which the values and
     /// groups leave out.
     pub(crate) clusters: Vec<Cluster>,
-    /// The component narrowed with what the call carries for it, which the fallback
-    /// starts from. `None` without anything carried.
-    pub(crate) required: Option<Box<Narrowed>>,
+    /// The component narrowed, which the fallback starts from where the hard
+    /// constraints alone do not give it again: with soft constraints, or with
+    /// something carried.
+    pub(crate) narrowed: Option<Box<Narrowed>>,
+    /// The component with the constraints in force, where some of its soft ones are
+    /// not.
+    pub(crate) component: Option<Box<Component>>,
+    /// What has become of the soft constraints that settling is done with.
+    pub(crate) outcomes: Vec<(ConstraintId, SoftOutcome)>,
 }
 
 /// How a group is drawn.
@@ -381,70 +483,72 @@ pub(crate) fn prepare(
     ) {
         Err(failed) => Prepared::Failed(failed),
         Ok(None) => Prepared::Unsatisfiable,
-        Ok(Some(open)) => Ready::narrow(model, request, component, open, choices, scratch),
+        Ok(Some(open)) if !open.softs.is_empty() => Prepared::Soft(Box::new(open)),
+        Ok(Some(open)) => {
+            let hard = component.hard(model);
+            let found = Ready::narrow(model, request, &hard, &open.dists, choices, scratch, false);
+            found.map_or(Prepared::Unsatisfiable, |mut ready| {
+                ready.outcomes = open.outcomes;
+                if let Cow::Owned(hard) = hard {
+                    ready.component = Some(Box::new(hard));
+                }
+                Prepared::Ready(ready)
+            })
+        }
     }
 }
 
 impl Ready {
-    /// Narrows the component and makes the plans of its groups.
-    fn narrow(
+    /// Narrows the component to satisfy its constraints and makes the plans of its
+    /// groups, `dists` being those that weigh. What `choices` carries is
+    /// required too. The narrowed sets are kept if `keep`, or if something is carried.
+    /// `None`: there is no solution.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn narrow(
         model: &Model,
         request: Request,
         component: &Component,
-        mut open: settle::Open,
+        dists: &[ConstraintId],
         choices: &Choices,
         scratch: &mut Scratch,
-    ) -> Prepared {
-        let (narrowed, mut work) = component.narrowing(model, &scratch.states, &open.constraints);
-        let Some(mut narrowed) = narrowed else {
-            return Prepared::Unsatisfiable;
-        };
+        keep: bool,
+    ) -> Option<Box<Ready>> {
         // What is carried for a distribution stands in place of choosing for it.
         let carries = component.carries(choices);
         let mut carried = Vec::new();
+        let required = match carries {
+            true => component.required(model, choices, &scratch.states)?,
+            false => Vec::new(),
+        };
+        let (narrowed, mut work) = component.narrowing(model, &scratch.states, &[]);
+        let mut narrowed = narrowed?;
+        let mut dists = Cow::Borrowed(dists);
         if carries {
-            let Some(required) = component.required(model, choices, &scratch.states) else {
-                return Prepared::Unsatisfiable;
-            };
             let required = required.iter().map(|(expr, only)| (*expr, only));
             let mut more = Budget::default();
-            if narrowed.require_each(model, required, &mut more).is_none() {
-                return Prepared::Unsatisfiable;
-            }
+            narrowed.require_each(model, required, &mut more)?;
             work += more.used();
-            carried = open.dists.clone();
+            carried = dists.to_vec();
             carried.retain(|&id| matches!(choices.carried(id), Some(Carried::Item { .. })));
-            open.dists.retain(|&id| choices.carried(id).is_none());
+            dists.to_mut().retain(|&id| choices.carried(id).is_none());
         }
-        let variables: Vec<Expr> = component
-            .within
-            .iter()
-            .copied()
-            .filter(|&expr| {
-                matches!(*model.node(expr), Node::Variable(number)
-                    if request.values[number] == Value::Random)
-            })
-            .collect();
+        let variables: Vec<Expr> = component.variables(model, request).collect();
         let states = &scratch.states;
         let (clusters, rest) = dist::clusters(
             model,
             &component.constraints,
-            &open.dists,
+            &dists,
             &carried,
             &narrowed,
             states,
             variables,
         );
         let mut splitting = Budget::new(SPLIT_LIMIT);
-        match Ready::of(model, &narrowed, &rest, &mut splitting, scratch) {
-            Some(mut ready) => {
-                ready.work = work;
-                ready.clusters = clusters;
-                ready.required = carries.then(|| Box::new(narrowed));
-                Prepared::Ready(Box::new(ready))
-            }
-            None => Prepared::Unsatisfiable,
-        }
+        let mut ready = Box::new(Ready::of(model, &narrowed, &rest, &mut splitting, scratch)?);
+        ready.work = work;
+        ready.clusters = clusters;
+        ready.narrowed = (keep || carries).then(|| Box::new(narrowed));
+        Some(ready)
     }
 
     /// The values and plans of what is left to draw of `variables` in `narrowed`, as
@@ -487,7 +591,9 @@ impl Ready {
             groups: plans.collect::<Option<_>>()?,
             of_groups,
             clusters: Vec::new(),
-            required: None,
+            narrowed: None,
+            component: None,
+            outcomes: Vec::new(),
         })
     }
 }

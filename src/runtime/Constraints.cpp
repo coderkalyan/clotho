@@ -405,7 +405,8 @@ crv::SolveResult solve_parts(std::span<const uint8_t> flags, uint64_t* rng) {
         g_solved.push_back(crv::part(p.id,
                                      std::span(g_values).subspan(before.values, p.values - before.values),
                                      enabled,
-                                     std::span(g_links).subspan(before.links, p.links - before.links)));
+                                     std::span(g_links).subspan(before.links, p.links - before.links),
+                                     {}));
         before = p;
     }
     g_solving_class.store(g_parts.front().model->class_name, std::memory_order_relaxed);
@@ -836,7 +837,7 @@ extern "C" uint64_t rt_crv_holds(const rt_crv_model* model) {
     g_values.resize(start + model->variable_count, crv::error_value);
     assert(model->block_count == 1 && "a condition has one block, in force");
     static constexpr uint8_t enabled[] = { 1 };
-    const crv::Part          part      = crv::part(id, std::span(g_values).subspan(start), enabled);
+    const crv::Part          part      = crv::part(id, std::span(g_values).subspan(start), enabled, {}, {});
     // With no random variable the solver draws nothing.
     const crv::SolveResult result = g_solver->solve({ &part, 1 }, [] { return uint64_t{ 0 }; });
     g_values.resize(start);

@@ -14,12 +14,15 @@
 //! The bytes are only passed from the library to itself, so wrong ones are a mistake
 //! of the caller and reading them panics.
 
-use crate::model::{BinaryOperator, DistItem, Expr, Model, ModelBuilder, Node, UnaryOperator};
+use crate::model::{
+    BinaryOperator, DistItem, Distribution, Expr, Model, ModelBuilder, Node, SoftKind,
+    UnaryOperator,
+};
 use crate::set::Range;
 use crate::width::Width;
 
 /// The number of the format, which changes whenever the meaning of the bytes does.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 
 // What the first byte of an expression says it is. Its width is the second.
 const VARIABLE: u8 = 0;
@@ -31,6 +34,12 @@ const INSIDE: u8 = 5;
 const TABLE: u8 = 6;
 const UNIQUE: u8 = 7;
 const SUM: u8 = 8;
+
+const HARD: u8 = 0;
+const DIST: u8 = 1;
+const SOFT: u8 = 2;
+const SOFT_DIST: u8 = 3;
+const DISABLE_SOFT: u8 = 4;
 
 /// The message of the panic for bytes that are not those of a model.
 const NOT_A_MODEL: &str = "not a model written by this version of the library";
@@ -109,50 +118,48 @@ impl Model {
         put_length(&mut out, self.blocks());
         put_length(&mut out, self.constraints().count());
         for (id, expr) in self.constraints() {
-            // A block has a number below that of blocks.
             put_u32(&mut out, self.block(id).index() as u32);
-            let Some(dist) = self.dist(id) else {
-                out.push(0);
-                put_expr(&mut out, expr);
-                continue;
-            };
-            // What `dist` was given; it makes the constraint from that.
-            out.push(1 + u8::from(dist.guard.is_some()));
-            dist.guard
-                .into_iter()
-                .for_each(|guard| put_expr(&mut out, guard));
-            put_expr(&mut out, dist.expr);
-            put_length(&mut out, dist.items.len());
-            for item in &dist.items {
-                match *item {
-                    DistItem::Default { weight } => {
-                        out.push(0);
-                        put_expr(&mut out, weight);
+            let dist = self.dist(id);
+            let Some(soft) = self.soft(id) else {
+                match dist {
+                    Some(dist) => {
+                        out.push(DIST);
+                        put_dist(&mut out, dist);
                     }
-                    DistItem::Value {
-                        left,
-                        value,
-                        weight,
-                    } => {
-                        out.push(1);
-                        for expr in [left, value, weight] {
-                            put_expr(&mut out, expr);
-                        }
-                    }
-                    DistItem::Range {
-                        left,
-                        low,
-                        high,
-                        weight,
-                        signed,
-                        each,
-                    } => {
-                        out.push(2 + u8::from(each) + 2 * u8::from(signed));
-                        for expr in [left, low, high, weight] {
-                            put_expr(&mut out, expr);
-                        }
+                    None => {
+                        out.push(HARD);
+                        put_expr(&mut out, expr);
                     }
                 }
+                continue;
+            };
+            match (&soft.kind, dist) {
+                (SoftKind::Disable { guard, operands }, _) => {
+                    out.push(DISABLE_SOFT);
+                    put_optional(&mut out, *guard);
+                    put_length(&mut out, operands.len());
+                    for &operand in operands {
+                        put_expr(&mut out, operand);
+                    }
+                }
+                (SoftKind::Prefer { .. }, Some(dist)) => {
+                    out.push(SOFT_DIST);
+                    put_dist(&mut out, dist);
+                }
+                (
+                    SoftKind::Prefer {
+                        guard, condition, ..
+                    },
+                    None,
+                ) => {
+                    out.push(SOFT);
+                    put_optional(&mut out, *guard);
+                    put_expr(&mut out, *condition);
+                }
+            }
+            put_length(&mut out, soft.priority.len());
+            for &element in &soft.priority {
+                put_u32(&mut out, element);
             }
         }
         out
@@ -182,22 +189,88 @@ impl Model {
         for _ in 0..input.u32() {
             let block = builder.block_id(input.u32()).expect(NOT_A_MODEL);
             let kind = input.u8();
-            if kind == 0 {
+            if kind == HARD {
                 let expr = input.operand(&builder);
                 builder.constraint(block, expr);
                 continue;
             }
-            require(kind <= 2);
-            let guard = (kind == 2).then(|| input.operand(&builder));
-            let expr = input.operand(&builder);
-            let items: Vec<DistItem> = input.list(|input| input.item(&builder));
+            // What the constraint is made of: every expression that the builder makes
+            // for it has been read.
+            if kind == DIST || kind == SOFT_DIST {
+                let guard = input.optional(&builder);
+                let expr = input.operand(&builder);
+                let items: Vec<DistItem> = input.list(|input| input.item(&builder));
+                let priority: Option<Vec<u32>> =
+                    (kind == SOFT_DIST).then(|| input.list(Reader::u32));
+                let nodes = builder.model().nodes().len();
+                match priority {
+                    Some(priority) => builder.soft_dist(block, guard, expr, &items, &priority),
+                    None => builder.dist(block, guard, expr, &items),
+                };
+                require(builder.model().nodes().len() == nodes);
+                continue;
+            }
+            require(kind == SOFT || kind == DISABLE_SOFT);
+            let guard = input.optional(&builder);
+            let operands: Vec<Expr> = match kind {
+                SOFT => vec![input.operand(&builder)],
+                _ => input.list(|input| input.operand(&builder)),
+            };
+            let priority: Vec<u32> = input.list(Reader::u32);
             let nodes = builder.model().nodes().len();
-            builder.dist(block, guard, expr, &items);
-            // Every expression of the constraint was among those read.
+            if kind == SOFT {
+                builder.soft(block, guard, operands[0], &priority);
+            } else {
+                let variable = |&e: &Expr| matches!(builder.model().node(e), Node::Variable(_));
+                require(operands.iter().all(variable));
+                builder.disable(block, guard, &operands, &priority);
+            }
             require(builder.model().nodes().len() == nodes);
         }
         require(input.0.is_empty());
         builder.finish()
+    }
+}
+
+fn put_optional(out: &mut Vec<u8>, expr: Option<Expr>) {
+    out.push(u8::from(expr.is_some()));
+    expr.into_iter().for_each(|expr| put_expr(out, expr));
+}
+
+fn put_dist(out: &mut Vec<u8>, dist: &Distribution) {
+    put_optional(out, dist.guard);
+    put_expr(out, dist.expr);
+    put_length(out, dist.items.len());
+    for item in &dist.items {
+        match *item {
+            DistItem::Default { weight } => {
+                out.push(0);
+                put_expr(out, weight);
+            }
+            DistItem::Value {
+                left,
+                value,
+                weight,
+            } => {
+                out.push(1);
+                for expr in [left, value, weight] {
+                    put_expr(out, expr);
+                }
+            }
+            DistItem::Range {
+                left,
+                low,
+                high,
+                weight,
+                signed,
+                each,
+            } => {
+                out.push(2 + u8::from(each) + 2 * u8::from(signed));
+                for expr in [left, low, high, weight] {
+                    put_expr(out, expr);
+                }
+            }
+        }
     }
 }
 
@@ -278,6 +351,12 @@ impl Reader<'_> {
     /// An expression that the builder already has.
     fn operand(&mut self, builder: &ModelBuilder) -> Expr {
         builder.expression(self.u32()).expect(NOT_A_MODEL)
+    }
+
+    fn optional(&mut self, builder: &ModelBuilder) -> Option<Expr> {
+        let present = self.u8();
+        require(present <= 1);
+        (present == 1).then(|| self.operand(builder))
     }
 
     /// An item of a distribution.
