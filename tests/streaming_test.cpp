@@ -583,6 +583,89 @@ TEST_CASE("an unpack that ends with an error changes no operand (LRM 11.4.14.3, 
     }
 }
 
+// A function in a range uses the variables, not what is unpacked into them, which is easy to miss. The
+// warning is given only for what is certain to be the same variable.
+TEST_CASE("a function in a `with` range that uses an operand itself gets a warning (LRM 11.4.14.4)") {
+    const auto warnings = [](std::string_view target) {
+        const LowerResult r = lower_text(R"(
+            interface ifc; byte n; function automatic int count(); return n; endfunction endinterface
+            class C;
+                byte n;
+                struct { byte x, y; } s;
+                function int count(); return n; endfunction
+                function int count_y(); return s.y; endfunction
+                function void own(); byte a [8]; {>>{n, a with [0 +: count()]}} = 8'h00; endfunction
+                function void of(C o); byte a [8]; {>>{o.n, a with [0 +: count()]}} = 8'h00; endfunction
+                virtual function int count_virtual(); return 0; endfunction
+            endclass
+            class D extends C;
+                virtual function int count_virtual(); return n; endfunction
+            endclass
+            module t;
+                byte n, m, a [8], q [$];
+                C    h = new, g = h;
+                union { byte b; int w; } u;
+                struct packed { byte hi, lo; } p;
+                ifc  i ();
+                virtual ifc v = i, w = i;
+                function automatic int reads(); return n; endfunction
+                function automatic int reads_w(); return u.w; endfunction
+                function automatic int reads_bits(); return p[15:8]; endfunction
+                function automatic int nested(); return reads(); endfunction
+                function automatic int recursive(int depth);
+                    byte own, rest [8];
+                    if (depth > 0) {>>{own, rest with [0 +: recursive(depth - 1)]}} = 8'h00;
+                    return own;
+                endfunction
+                function automatic int in_sequence();
+                    randsequence (main) main : { in_sequence = n; }; endsequence
+                endfunction
+                function automatic int writes(); m = 1; return 0; endfunction
+                function automatic int pushes(); q.push_back(1); return 0; endfunction
+                function automatic int by_value(byte n); return n; endfunction
+                function automatic int by_ref(ref byte x); return x; endfunction
+                initial begin )" + std::string(target) +
+                                         R"(; end
+            endmodule
+        )");
+        REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+        std::string found;
+        for (const Diagnostic& d : r.diagnostics) {
+            if (d.code == "W0011") {
+                found += d.message.find("reads the old value of") != std::string::npos ? "reads"
+                         : d.message.find("by reference") != std::string::npos         ? "refers"
+                                                                                       : "writes";
+            }
+        }
+        return found;
+    };
+    const std::string_view none, reads = "reads", refers = "refers", writes = "writes";
+    CHECK(warnings("{>>{n, a with [0 +: reads()]}} = 8'h00") == reads);
+    CHECK(warnings("{>>{{m, n}, a with [0 +: nested()]}} = 16'h00") == reads);
+    CHECK(warnings("{>>{n, a with [0 +: by_ref(n)]}} = 8'h00") == refers);
+    CHECK(warnings("{>>{n, a with [0 +: by_value(n)]}} = 8'h00") == none);
+    CHECK(warnings("{>>{a with [0 +: reads()], n}} = 8'h00") == none);
+    CHECK(warnings("{>>{a with [0 +: writes()], m}} = 8'h00") == writes);
+    CHECK(warnings("{>>{a with [0 +: writes()], n}} = 8'h00") == none);
+    CHECK(warnings("{>>{a with [0 +: pushes()], q}} = 8'h00") == writes);
+    CHECK(warnings("{>>{h.n, a with [0 +: h.count()]}} = 8'h00") == reads);
+    CHECK(warnings("{>>{h.n, a with [0 +: g.count()]}} = 8'h00") == none);
+    CHECK(warnings("{>>{h.s, a with [0 +: h.count_y()]}} = 16'h00") == reads);
+    CHECK(warnings("{>>{h.s.x, a with [0 +: h.count_y()]}} = 8'h00") == none);
+    CHECK(warnings("{>>{u.b, a with [0 +: reads_w()]}} = 8'h00") == reads);
+    CHECK(warnings("{>>{p.hi, a with [0 +: reads_bits()]}} = 8'h00") == reads);
+    CHECK(warnings("{>>{p.lo, a with [0 +: reads_bits()]}} = 8'h00") == none);
+    CHECK(warnings("{>>{v.n, a with [0 +: v.count()]}} = 8'h00") == reads);
+    CHECK(warnings("{>>{v.n, a with [0 +: w.count()]}} = 8'h00") == none);
+    CHECK(warnings("h.own()") == reads);
+    CHECK(warnings("h.of(g)") == none);
+    // A virtual method can run an override (LRM 8.20), and a `randsequence` is part of the body.
+    CHECK(warnings("{>>{h.n, a with [0 +: h.count_virtual()]}} = 8'h00") == reads);
+    CHECK(warnings("{>>{n, a with [0 +: in_sequence()]}} = 8'h00") == reads);
+    // An automatic variable of the same function belongs to another activation.
+    CHECK(warnings("void'(recursive(1))") == none);
+}
+
 // Elements at negative indices do not exist, and those after them do (LRM 7.4.5).
 TEST_CASE("an unpack into a slice that starts before a dynamic array writes the rest of it (LRM 7.4.5)") {
     const Captured c = run_capture_err(R"(

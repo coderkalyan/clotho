@@ -491,6 +491,7 @@ std::vector<Lowerer::StreamItem> Lowerer::stream_items(const StreamingConcatenat
             item.unpack_early |= item.shape.entries;
         }
     }
+    warn_range_calls(items);
     return items;
 }
 

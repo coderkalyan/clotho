@@ -6556,6 +6556,8 @@ private:
 
     std::optional<TempCell> changed_in_range(size_t operand) const;
 
+    void warn_range_calls(std::span<const StreamItem> items);
+
     std::optional<ir::Place> range_place(const Expression& e, Access access, hir::Builder& b);
 
     ir::Index container_size_of(const Expression& e, ir::Place live, hir::Builder& b, ir::SourceLoc l);
@@ -6781,6 +6783,8 @@ private:
     };
 
     static PlacePath place_path(const Expression& e);
+
+    static std::optional<HandleRef> owner_of(const PlacePath& path, const CalleeScope& scope);
 
     // Whether two parts of one variable have a part in common: no, certainly, or only the run can tell.
     enum class Common : uint8_t { None, Part, Unknown };
