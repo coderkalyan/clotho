@@ -13,4 +13,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          # check-docs.py compares the LRM note numbers with main's.
+          fetch-depth: 0
       - run: python3 .github/scripts/check-docs.py

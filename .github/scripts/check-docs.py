@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Check the reference entries in docs/errors/ and docs/lrm/.
+"""Check the reference entries in docs/errors/ and docs/lrm/, and the note numbers
+of docs/LRM_NOTES.md.
 
 The website publishes them, so a malformed entry has to fail before it reaches
 main. The formats are described in the README.md of each directory.
@@ -8,6 +9,7 @@ usage: check-docs.py [repository root]
 """
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -216,6 +218,48 @@ def check_reasons(root):
                 yield f"{path.relative_to(root)}: {code} is {reason} here, and its page says otherwise"
 
 
+NOTES = "docs/LRM_NOTES.md"
+HEADING = re.compile(r"^## ([0-9]+)\. ", re.MULTILINE)
+# "LRM_NOTES.md, note 5" and its variants, also wrapped onto a second comment line.
+CITATION = re.compile(
+    r"\bLRM(?:_NOTES(?:\.md)?`?| note),?(?:\s|//|#)+(?:notes?(?:\s|//|#)+)?([0-9]+)(?!\.?[0-9])"
+)
+
+
+def git(root, *args):
+    command = ["git", "-C", str(root), *args]
+    return subprocess.run(command, check=True, capture_output=True, text=True).stdout
+
+
+def check_notes(root):
+    """Note numbers are unique, reserved (see reserve-lrm-note.py) and permanent."""
+    text = (root / NOTES).read_text(encoding="utf-8")
+    numbers = [int(n) for n in HEADING.findall(text)]
+    notes = set(numbers)
+    for number in sorted(notes):
+        if numbers.count(number) > 1:
+            yield f"{NOTES}: two notes are numbered {number}"
+
+    base = git(root, "merge-base", "origin/main", "HEAD").strip()
+    before = set(map(int, HEADING.findall(git(root, "show", f"{base}:{NOTES}"))))
+    for number in sorted(before - notes):
+        yield f"{NOTES}: note {number} is on main; its number cannot change or be removed"
+    if added := notes - before:
+        refs = git(root, "ls-remote", "origin", "refs/lrm/*").split()[1::2]
+        for number in sorted(added - {int(ref.rsplit("/", 1)[1]) for ref in refs}):
+            yield (
+                f"{NOTES}: note {number} is not reserved; "
+                f"run .github/scripts/reserve-lrm-note.py {number}"
+            )
+
+    for name in git(root, "grep", "-lI", "-E", "LRM(_NOTES| note)").splitlines():
+        cited = CITATION.findall((root / name).read_text(encoding="utf-8"))
+        if name == NOTES:
+            cited += re.findall(r"\bnotes? ([0-9]+)(?!\.?[0-9])", text)
+        for number in sorted(set(map(int, cited)) - notes):
+            yield f"{name}: cites LRM note {number}, which does not exist"
+
+
 def main():
     root = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).parents[2]).resolve()
     failures = 0
@@ -230,6 +274,10 @@ def main():
                 print(f"{path.relative_to(root)}: {problem}")
 
     for problem in [*check_codes(root), *check_reasons(root)]:
+        failures += 1
+        print(problem)
+
+    for problem in check_notes(root):
         failures += 1
         print(problem)
 
