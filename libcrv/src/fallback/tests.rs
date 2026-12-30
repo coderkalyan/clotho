@@ -32,6 +32,7 @@ struct OneGroup {
     state: Narrowed,
     group: Group,
     constraints: Vec<(ConstraintId, Expr)>,
+    expressions: Vec<Expr>,
 }
 
 impl OneGroup {
@@ -50,7 +51,11 @@ impl OneGroup {
         let mut groups = state.groups(&model);
         assert_eq!(groups.len(), 1, "one group");
         let constraints = model.constraints().collect();
+        let expressions = (0..model.nodes().len())
+            .map(|index| model.expression(index))
+            .collect();
         OneGroup {
+            expressions,
             state,
             group: groups.remove(0),
             constraints,
@@ -59,8 +64,14 @@ impl OneGroup {
     }
 
     fn stuck(&self) -> Stuck<'_> {
-        let constraints = &self.constraints;
-        Stuck::new(&self.model, &self.state, &self.group, constraints, &[])
+        let (constraints, expressions) = (&self.constraints, &self.expressions);
+        Stuck::new(
+            &self.model,
+            &self.state,
+            &self.group,
+            constraints,
+            expressions,
+        )
     }
 
     /// The total variation distance from all solutions equally likely of guided draws
@@ -345,9 +356,9 @@ fn a_computed_equality_does_not_lead_the_list() {
 }
 
 /// `z == x + x` with `z < 16`: the tries compute `z`, mostly outside what `z < 16`
-/// leaves of it, which is the constraint to name first.
+/// leaves of it, and miss at the equality that computes it.
 #[test]
-fn a_computed_value_outside_its_set_counts_the_constraint_that_narrowed_it() {
+fn a_computed_value_outside_its_set_is_a_miss_of_its_equality() {
     let mut m = ModelBuilder::new();
     let [x, z] = [(); 2].map(|()| m.variable(width(32)).expr());
     let double = m.add(x, x);
@@ -365,7 +376,7 @@ fn a_computed_value_outside_its_set_counts_the_constraint_that_narrowed_it() {
     let mut stuck = problem.stuck();
     let constraints = stuck.by_misses(&plan, &mut buffer, &mut choose, &mut [0, 0]);
     let numbers: Vec<usize> = constraints.iter().map(|id| id.index()).collect();
-    assert_eq!(numbers, [1, 0]);
+    assert_eq!(numbers, [0, 1]);
 }
 
 /// Three groups of one component, the middle one hard: the others have the limit of
@@ -394,7 +405,8 @@ fn groups_beside_a_group_that_falls_back_are_drawn_exactly() {
     let mut counts: BTreeMap<[u64; 2], [u32; 2]> = BTreeMap::new();
     for _ in 0..600 {
         let (values, constraints) = drawn(&mut solver, &mut random);
-        assert_eq!(constraints, Some(vec![1]));
+        // The band first, then the two links, which read it and are never missed.
+        assert_eq!(constraints, Some(vec![1, 3, 4]));
         counts.entry([values[0], values[1]]).or_default()[0] += 1;
         counts.entry([values[4], values[5]]).or_default()[1] += 1;
     }

@@ -484,13 +484,6 @@ impl Narrowed {
         Some(())
     }
 
-    /// Whether `expr` has more than one possibility left. `false` for one that
-    /// narrowing does not look at.
-    pub(crate) fn is_open(&self, expr: Expr) -> bool {
-        let position = self.graph.position(expr);
-        position.is_some_and(|position| self.domains[position].as_only().is_none())
-    }
-
     /// The possibility of an expression, one that [`domain`](Self::domain) accepts, if
     /// it has exactly one. Such an expression is a constant for those above it.
     pub(crate) fn decided(&self, expr: Expr) -> Option<Possibility> {

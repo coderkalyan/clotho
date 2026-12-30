@@ -70,7 +70,7 @@ impl<C: Choose> Drawing<'_, C> {
                 state,
                 &groups[number],
                 component.constraints(),
-                component.declared(),
+                component.expressions(),
             );
             match stuck.draw(plan, self.buffer, &mut self.choose, self.solution) {
                 Fallback::Solved(constraints) => {
@@ -91,7 +91,7 @@ impl<C: Choose> Drawing<'_, C> {
         loop {
             let found = plan.attempt(self.model, self.buffer, &mut self.choose);
             self.work.spend(plan.cost());
-            if found {
+            if found.is_ok() {
                 break;
             }
             // Only after a miss, so a try that cannot miss is always made.

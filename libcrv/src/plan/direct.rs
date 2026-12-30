@@ -83,13 +83,8 @@ impl Unique {
         self.members.iter().map(|member| member.choices)
     }
 
-    /// Writes distinct values into `buffer`; `false` is a miss. With `PAST`, a
-    /// variable that misses takes a value that another has, and the step goes on.
-    pub(super) fn attempt<const PAST: bool>(
-        &self,
-        buffer: &mut [Option<u64>],
-        choose: &mut impl Choose,
-    ) -> bool {
+    /// Writes distinct values into `buffer`; `false` is a miss.
+    pub(super) fn attempt(&self, buffer: &mut [Option<u64>], choose: &mut impl Choose) -> bool {
         // Where the values taken so far are in the set of the current member.
         let mut taken: SmallVec<[u64; 64]> = SmallVec::new();
         for (number, current) in self.members.iter().enumerate() {
@@ -100,34 +95,24 @@ impl Unique {
             };
             if current.repeats {
                 if let Some(place) = place(&self.members[number - 1]) {
-                    // Only after a miss can the value be there.
-                    if let Err(at) = taken.binary_search(&place) {
-                        taken.insert(at, place);
-                    }
+                    let at = taken.partition_point(|&each| each < place);
+                    taken.insert(at, place);
                 }
             } else {
                 taken.clear();
                 taken.extend(self.members[..number].iter().filter_map(place));
                 taken.sort_unstable();
-                if PAST {
-                    taken.dedup();
-                }
             }
             let mut index = choose.below(current.choices);
-            let left = count_of(parts) - taken.len() as u128;
-            if u128::from(index) < left {
-                // The `index`-th value that is not taken.
-                for &place in &taken {
-                    if place > index {
-                        break;
-                    }
-                    index += 1;
-                }
-            } else if PAST {
-                // Fewer choices are beyond what is left than there are values taken.
-                index = taken[(u128::from(index) - left) as usize];
-            } else {
+            if u128::from(index) >= count_of(parts) - taken.len() as u128 {
                 return false;
+            }
+            // The `index`-th value that is not taken.
+            for &place in &taken {
+                if place > index {
+                    break;
+                }
+                index += 1;
             }
             buffer[current.variable.index()] = Some(member(parts, index));
         }
@@ -249,14 +234,8 @@ impl Cuts {
             .try_fold(1u128, u128::checked_mul)
     }
 
-    /// Writes the values into `buffer`; `false` is a miss. With `PAST`, a part above
-    /// what its variable allows becomes the largest that it does, and the step goes
-    /// on.
-    pub(super) fn attempt<const PAST: bool>(
-        &self,
-        buffer: &mut [Option<u64>],
-        choose: &mut impl Choose,
-    ) -> bool {
+    /// Writes the values into `buffer`; `false` is a miss.
+    pub(super) fn attempt(&self, buffer: &mut [Option<u64>], choose: &mut impl Choose) -> bool {
         let points = self.points();
         let chosen = choose_sorted(points, self.parts() - 1, choose);
         let mut start = 0;
@@ -269,10 +248,10 @@ impl Cuts {
         };
         for &(variable, least, span) in &self.terms {
             let part = part();
-            if !PAST && part > u128::from(span) {
+            if part > u128::from(span) {
                 return false;
             }
-            let part = part.min(u128::from(span)) as u64;
+            let part = part as u64;
             let offset = if self.complement { span - part } else { part };
             buffer[variable.index()] = Some(least + offset);
         }

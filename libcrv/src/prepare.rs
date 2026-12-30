@@ -210,9 +210,10 @@ impl Component {
         &self.constraints
     }
 
-    /// [`Model::declared`] of the random variables.
-    pub(crate) fn declared(&self) -> &[Expr] {
-        &self.declared
+    /// The expressions of the constraints and variables, ascending, the operands of
+    /// each among them.
+    pub(crate) fn expressions(&self) -> &[Expr] {
+        &self.within
     }
 
     fn within(&self) -> Within<'_> {
