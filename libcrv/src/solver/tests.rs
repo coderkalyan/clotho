@@ -431,9 +431,7 @@ fn every_group_of_a_component_gets_its_share_of_splitting() {
     let mut solver = One::new(model.clone());
     let mut random = seeded(1);
     for _ in 0..50 {
-        let drawn = solver
-            .solve(request, &mut random)
-            .expect("within the limit");
+        let drawn = solver.solve(request, &mut random).expect("no error");
         let drawn = exact(drawn);
         assert!(model.accepts(drawn), "{drawn:?}");
     }
@@ -464,9 +462,7 @@ fn one_hit_in_the_trial_does_not_stop_splitting() {
     let mut solver = One::new(model.clone());
     let mut random = seeded(1);
     for _ in 0..50 {
-        let drawn = solver
-            .solve(request, &mut random)
-            .expect("within the limit");
+        let drawn = solver.solve(request, &mut random).expect("no error");
         let drawn = exact(drawn);
         assert!(model.accepts(drawn), "{drawn:?}");
     }
@@ -894,9 +890,7 @@ fn what_splitting_takes_is_not_taken_from_the_draws() {
     let mut solver = One::new(model.clone());
     let mut random = seeded(1);
     for _ in 0..20 {
-        let drawn = solver
-            .solve(request, &mut random)
-            .expect("within the limit");
+        let drawn = solver.solve(request, &mut random).expect("no error");
         let drawn = exact(drawn);
         assert!(model.accepts(drawn), "{drawn:?}");
     }
@@ -939,9 +933,7 @@ fn a_split_that_costs_more_than_the_plan_is_not_kept() {
     let mut solver = One::new(model.clone());
     let mut random = seeded(1);
     for _ in 0..200 {
-        let drawn = solver
-            .solve(request, &mut random)
-            .expect("within the limit");
+        let drawn = solver.solve(request, &mut random).expect("no error");
         let drawn = exact(drawn);
         assert!(model.accepts(drawn), "{drawn:?}");
     }
