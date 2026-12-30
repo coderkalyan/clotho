@@ -1135,8 +1135,9 @@ void Lowerer::emit_object_rng_seed(const slang::ast::ClassType& clt,
     const ir::Index seed = b.convert(b.urandom(l), u64, false, l);
     b.obj_rand_seed(rng, seed, l);
     // Every variable (LRM 18.8) and every constraint block (LRM 18.9) starts on.
-    clear_mode_words(rd.vars, body, class_ref, b, l);
-    clear_mode_words(rd.block_modes, body, class_ref, b, l);
+    const ir::Index on = b.constant(module_.pool.put_int(u64, 1), l);
+    fill_mode_words(rd.vars, body, class_ref, on, b, l);
+    fill_mode_words(rd.block_modes, body, class_ref, on, b, l);
 }
 
 // Lower a class shallow copy (LRM 8.12): `dst = new src`. Allocates a second

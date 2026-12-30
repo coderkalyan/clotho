@@ -187,13 +187,6 @@ Issues and pull requests are welcome. Start with
 [`CONTRIBUTING.md`](CONTRIBUTING.md). Contributions require agreeing to the
 Clotho Contributor License Agreement.
 
-To build and run the test suite:
-
-```sh
-cmake --build build --target clotho_test
-ctest --test-dir build -j 8
-```
-
 ## License
 
 Copyright (C) 2026 Kalyan Sriram.

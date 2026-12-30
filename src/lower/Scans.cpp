@@ -777,7 +777,7 @@ void CalleeReadScan::enter(const SubroutineSymbol& sub, const CalleeScope& calle
 void CalleeReadScan::handle(const CallExpression& call) {
     // The receiver and the arguments belong to the expression the call sits in.
     visitDefault(call);
-    if (reads_constraint_mode(call)) {
+    if (queried_block(call) != nullptr) {
         out->mode_calls.push_back(&call);
     }
     if (call.isSystemCall() || call.subroutine.index() != 0) {
@@ -844,65 +844,31 @@ CalleeReads callee_reads(const Expression& e, const MethodOverrides& overrides) 
     return reads;
 }
 
-bool reads_constraint_mode(const CallExpression& call) {
+const ConstraintBlockSymbol* named_block(const CallExpression& call) {
     if (call.getSubroutineName() != "constraint_mode") {
-        return false;
+        return nullptr;
     }
     if (!call.isSystemCall() && !called_subroutine(call).flags.has(slang::ast::MethodFlags::BuiltIn)) {
-        return false;
+        return nullptr;
     }
-    // The block is arguments()[0] of a named call, and a named query has no further argument. The
-    // set form, `obj.c.constraint_mode(on)`, reads no mode: its argument is the value written. The
-    // unnamed form is only a set, since an unnamed query is illegal (LRM 18.9).
+    // The block is arguments()[0] of a named call. The unnamed form names no block: it is only a set,
+    // since an unnamed query is illegal (LRM 18.9).
     const auto args = call.arguments();
-    if (args.size() != 1) {
-        return false;
+    if (args.empty()) {
+        return nullptr;
     }
-    const Expression& target = *args[0];
+    const Expression&         target = *args[0];
     const slang::ast::Symbol* symbol = target.getSymbolReference();
     if (const auto* any = target.as_if<slang::ast::ArbitrarySymbolExpression>()) {
         symbol = any->symbol;
     }
-    return symbol != nullptr && symbol->as_if<slang::ast::ConstraintBlockSymbol>() != nullptr;
+    return symbol != nullptr ? symbol->as_if<ConstraintBlockSymbol>() : nullptr;
 }
 
-// Finds the first constraint_mode() call of a sensitivity walk (first_mode_read).
-struct ModeReadScan : slang::ast::ASTVisitor<ModeReadScan, VisitFlags::AllGood> {
-    const MethodOverrides* callees = nullptr;
-    const CallExpression*  found   = nullptr;
-
-    void handle(const CallExpression& call) {
-        if (found != nullptr) {
-            return;
-        }
-        if (callees != nullptr) {
-            // callee_reads covers the call, its receiver and arguments, and every body it reaches.
-            const CalleeReads reads = callee_reads(call, *callees);
-            if (!reads.mode_calls.empty()) {
-                found = reads.mode_calls.front();
-            }
-            return;
-        }
-        if (reads_constraint_mode(call)) {
-            found = &call;
-            return;
-        }
-        visitDefault(call);
-    }
-};
-
-const CallExpression* first_mode_read(const Expression& e, const MethodOverrides* callees) {
-    ModeReadScan scan;
-    scan.callees = callees;
-    e.visit(scan);
-    return scan.found;
-}
-
-const CallExpression* first_mode_read(const Statement& s, const MethodOverrides* callees) {
-    ModeReadScan scan;
-    scan.callees = callees;
-    s.visit(scan);
-    return scan.found;
+// The block a query reads (LRM 18.9). The set form, `obj.c.constraint_mode(on)`, reads no mode: its
+// argument is the value written.
+const ConstraintBlockSymbol* queried_block(const CallExpression& call) {
+    return call.arguments().size() == 1 ? named_block(call) : nullptr;
 }
 
 // The design-wide notifiers `e` needs: one per instance property and per built-in
@@ -1800,6 +1766,17 @@ static void refuse_unwatched_default(const CallExpression& call) {
 // add anything"), and under ImplicitEvent (@*) rules no callee body does (9.2.2.2.2).
 void SensitivityCollector::handle(const CallExpression& c) {
     note_call_writes(c);
+    // A query of a block's mode is not a read this walk lists, so a process that waits on the mode would
+    // not wake when it changes (E0085). A static block's mode is a signal, but this walk lists no signal
+    // for it. An object's mode is a sensitivity only where this walk lists an object's property, which is
+    // ImplicitEvent (@*, see handle(MemberAccessExpression)); always_comb does not (LRM 9.2.2.2.1, note 57).
+    if (mode_read == nullptr) {
+        const ConstraintBlockSymbol* block = queried_block(c);
+        if (block != nullptr &&
+            (block->flags.has(slang::ast::ConstraintBlockFlags::Static) || mode != SensitivityMode::Comb)) {
+            mode_read = &c;
+        }
+    }
     const Expression* receiver = c.thisClass();
     // A virtual interface is no class object: a method called through one is a
     // hierarchical call, analyzed as a normal function (9.2.2.2.1).

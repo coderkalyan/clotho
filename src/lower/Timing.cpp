@@ -165,13 +165,12 @@ void Lowerer::collect_inferred_sensitivity(const Statement&            body,
                                            SensitivityMode             mode,
                                            std::vector<ir::WaitEvent>& out,
                                            HandleReads*                handles) {
-    if (const CallExpression* call =
-          first_mode_read(body, mode == SensitivityMode::Comb ? &method_overrides() : nullptr)) {
-        refuse_mode_read(*call);
-    }
     const auto           declare_static = [this](const ValueSymbol& v) { return signal_of(v); };
     SensitivityCollector c(sigmap_, mode, declare_static);
     body.visit(c);
+    if (c.mode_read != nullptr) {
+        refuse_mode_read(*c.mode_read);
+    }
     if (handles != nullptr) {
         c.mark_stable_handles();
         *handles = std::move(c.handles);

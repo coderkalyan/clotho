@@ -282,8 +282,7 @@ void Lowerer::lower_procedural_block(const ProceduralBlockSymbol& sym) {
     ir::Ir body_ir = b.finish();
     // A `final` block is zero-time (LRM 9.2.3): it must not suspend. slang
     // rejects a time-consuming statement in a `final` at elaboration, so this
-    // guard is defense in depth (PRINCIPLES.md: never silently accept an
-    // unimplemented case) — reached only if that check ever regresses.
+    // guard is defense in depth — reached only if that check ever regresses.
     if (activation == ir::Activation::Final) {
         for (size_t i = 0; i < body_ir.inst_count(); ++i) {
             const ir::Inst::Tag t = body_ir.tag(static_cast<ir::Index>(i));
