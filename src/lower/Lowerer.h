@@ -94,8 +94,6 @@ namespace clotho::lower {
 
 struct RandScope;
 
-struct RandScope;
-
 using namespace slang::ast;
 
 // Raised when lowering cannot go on with a construct, for the reason it states.
@@ -2173,13 +2171,10 @@ private:
         const slang::ast::ClassType*  cls         = nullptr; // of the handle
         const Expression*             receiver    = nullptr; // of the call, null for `this`
         const TempCell*               self        = nullptr; // and holds it
-        // 1 where the property of the object is random in the call, else 0, as 64 bits.
-        std::function<ir::Index(const slang::ast::ClassPropertySymbol&)> active;
         // The steps of the object's $randomize: it describes the parts of its class, and
         // solves all of them, returning as rt_crv_solve does.
         std::function<void()>      describe;
         std::function<ir::Index()> solve;
-        ir::Index                  session{}; // the call's
     };
     // Where a solve is emitted.
     struct ConstraintSite {

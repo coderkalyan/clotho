@@ -580,7 +580,7 @@ private:
         counted_.clear();
         when_on(l, [&] {
             attempt(l, [&] {
-                const ir::Index v = lower_state(e, [&](const Expression& state) { return l_.lower_expr(state, out_); });
+                const ir::Index v = l_.lower_expr(e, out_);
                 l_.give_value(out_, word(number, l), v, l);
             });
         });
@@ -840,7 +840,7 @@ private:
         }
         const auto read = [&] {
             return attempt(l, [&] {
-                lower_state(array, [&](const Expression& state) { read_array(state, l); });
+                read_array(array, l);
                 const ir::Index one = out_.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 1), l);
                 l_.give_value(out_, word(number, l), one, l);
             });
@@ -1021,23 +1021,6 @@ private:
         }
         selects = std::move(ref->selects);
         return ref->own;
-    }
-
-    // Emits `emit` where `cond` holds.
-    template<typename Emit>
-    void when(ir::Index cond, ir::SourceLoc l, Emit&& emit) {
-        out_.open_region();
-        emit();
-        const ir::ExtraSlice then_region = out_.close_region();
-        out_.open_region();
-        const ir::ExtraSlice else_region = out_.close_region();
-        out_.cond(cond, then_region, else_region, l);
-    }
-
-    // Lowers by `lower` what a constraint reads of `e` as state.
-    template<typename Lower>
-    static std::invoke_result_t<Lower&, const Expression&> lower_state(const Expression& e, Lower&& lower) {
-        return lower(e);
     }
 
     static const slang::ast::Type& leaf_of(const slang::ast::ClassPropertySymbol& prop) {
@@ -1933,8 +1916,7 @@ private:
             std::vector<ir::Index> indexes;
             indexes.reserve(ref.selects.size());
             for (const slang::ast::ElementSelectExpression* s : ref.selects) {
-                indexes.push_back(
-                  lower_state(s->selector(), [&](const Expression& e) { return l_.lower_index(e, out_); }));
+                indexes.push_back(l_.lower_index(s->selector(), out_));
             }
             const Lowerer::RandElement element = l_.rand_element_at(place, shape, indexes, count, out_, l);
             if (!ref.selects.empty()) {
@@ -2708,8 +2690,9 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
               b.select_lazy(b.unary(hir::Inst::Tag::Lnot, *site.describe_only, l), then, solved, other, word(1), l);
         }
     };
-    // A call with inline constraints may choose sizes that only the class of the object has.
-    if (!sizes && call == nullptr) {
+    // A call with inline constraints may choose sizes that only the class of the object has,
+    // and none where no constraint of the design uses a size.
+    if (!sizes && (call == nullptr || rng_classes_->sized.empty())) {
         describe(word(1));
         return solve;
     }

@@ -3182,36 +3182,34 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
             actives.emplace(what, cell);
         }
 
+        // 1 where the property of the object is random in the call, else 0, as 64 bits.
+        const auto is_active = [&](const slang::ast::ClassPropertySymbol& prop) {
+            const auto found = actives.find(half_of(prop));
+            if (found == actives.end()) {
+                internal_error("internal: a variable of an inline constraint block was not asked about");
+            }
+            return bit_of_call(b.load(found->second.lv(b, l), l), prop);
+        };
         const InlineCall inline_call{
             .constraints = info.inlineConstraints,
             .object      = info.objectVar,
             .cls         = &clt,
             .receiver    = receiver,
             .self        = &object,
-            .active =
-              [&](const slang::ast::ClassPropertySymbol& prop) {
-                  const auto found = actives.find(half_of(prop));
-                  if (found == actives.end()) {
-                      internal_error("internal: a variable of an inline constraint block was not asked about");
-                  }
-                  return bit_of_call(b.load(found->second.lv(b, l), l), prop);
-              },
-            .describe = [&] { (void)step(kRandStepDescribe); },
+            .describe    = [&] { (void)step(kRandStepDescribe); },
             .solve = [&] { return step(kRandStepSolveDescribed); },
-            .session = session,
         };
         // The block sees the variables of the handle's class; an interface class has none.
         const auto            found = class_rand_.find(&clt);
         const ClassRand       rd    = found != class_rand_.end() ? found->second : ClassRand{}; // a copy
-        const ConstraintSolve solve =
-          emit_constraint_solve(clt,
-                                rd,
-                                b.load(object.lv(b, l), l),
-                                class_ref,
-                                session,
-                                [&](const RandProp& p) { return inline_call.active(*p.sym); },
-                                b,
-                                { .call = &inline_call });
+        const ConstraintSolve solve = emit_constraint_solve(clt,
+                                                            rd,
+                                                            b.load(object.lv(b, l), l),
+                                                            class_ref,
+                                                            session,
+                                                            [&](const RandProp& p) { return is_active(*p.sym); },
+                                                            b,
+                                                            { .call = &inline_call });
 
         const TempCell result = make_temp_cell(i32, "rand_solved");
         b.assign(result.lv(b, l), b.constant(module_.pool.put_int(i32, 0), l), l);

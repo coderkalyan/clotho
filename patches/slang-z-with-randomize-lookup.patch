@@ -24,10 +24,18 @@ then in the object, then in the scope containing the call, its iterators, patter
 and sequence locals included, where `local::` begins (18.7, 18.7.1).
 
 diff --git a/include/slang/ast/ASTContext.h b/include/slang/ast/ASTContext.h
-index aacfdfdde..0804db188 100644
+index aacfdfdde..c29e0f64c 100644
 --- a/include/slang/ast/ASTContext.h
 +++ b/include/slang/ast/ASTContext.h
-@@ -289,11 +289,22 @@ public:
+@@ -13,6 +13,7 @@
+ #include "slang/ast/Lookup.h"
+ #include "slang/ast/Scope.h"
+ #include "slang/ast/SemanticFacts.h"
++#include "slang/diagnostics/Diagnostics.h"
+ #include "slang/numeric/ConstantValue.h"
+ #include "slang/syntax/SyntaxFwd.h"
+ #include "slang/util/FlatMap.h"
+@@ -289,14 +290,30 @@ public:
          /// the the class handle symbol.
          const Symbol* thisVar = nullptr;
  
@@ -50,7 +58,15 @@ index aacfdfdde..0804db188 100644
          /// A set of variables for a scope randomize call that should be
          /// treated as a rand variable.
          flat_hash_set<const Symbol*> scopeRandVars;
-@@ -305,6 +316,10 @@ public:
++
++        /// The dotted names that the object did not resolve, with the error of each. A name
++        /// is bound again where one holding it falls back to the caller, and is not tried
++        /// in the object again: each level of nesting would double the work.
++        mutable flat_hash_map<const syntax::SyntaxNode*, Diagnostic> notInObject;
+     };
+ 
+     /// If this context is for creating an inline constraint block for a randomize
+@@ -305,6 +322,10 @@ public:
      /// for example.
      const RandomizeDetails* randomizeDetails = nullptr;
  
@@ -171,15 +187,31 @@ index 59fca361f..db2b46e18 100644
  
      /// Additional context that applies to system subroutine calls.
 diff --git a/source/ast/Compilation.cpp b/source/ast/Compilation.cpp
-index 6db2cbc97..c29bf84e1 100644
+index 6db2cbc97..8288c13ad 100644
 --- a/source/ast/Compilation.cpp
 +++ b/source/ast/Compilation.cpp
-@@ -1844,6 +1844,22 @@ Diagnostic& Compilation::addDiag(Diagnostic diag) {
+@@ -1844,6 +1844,38 @@ Diagnostic& Compilation::addDiag(Diagnostic diag) {
          return tempDiag;
      }
  
-+    if (nameTrial && diag.location.buffer() == nameTrial->range.start().buffer() &&
-+        diag.location >= nameTrial->range.start() && diag.location < nameTrial->range.end()) {
++    // Whether the diagnostic is within the name on trial, parts of which macros may have
++    // produced, each in a buffer of its own.
++    auto inName = [&](SourceRange range) {
++        if (diag.location.buffer() == range.start().buffer() && diag.location >= range.start() &&
++            diag.location < range.end()) {
++            return true;
++        }
++        if (!sourceManager || (!sourceManager->isMacroLoc(diag.location) &&
++                               !sourceManager->isMacroLoc(range.end()))) {
++            return false;
++        }
++        auto at = sourceManager->getFullyExpandedLoc(diag.location);
++        auto first = sourceManager->getFullyExpandedLoc(range.start());
++        auto last = sourceManager->getFullyExpandedLoc(range.end());
++        return at.buffer() == first.buffer() && last.buffer() == first.buffer() && at >= first &&
++               at <= last;
++    };
++    if (nameTrial && inName(nameTrial->range)) {
 +        const bool error = getDefaultSeverity(diag.code) >= DiagnosticSeverity::Error;
 +        if (!error || nameTrial->notName) {
 +            nameTrial->failed |= error;
@@ -198,7 +230,7 @@ index 6db2cbc97..c29bf84e1 100644
          while (symbol) {
              if (symbol->kind == SymbolKind::GenerateBlock)
 diff --git a/source/ast/Expression.cpp b/source/ast/Expression.cpp
-index ac1cdfdf2..e50fa8017 100644
+index ac1cdfdf2..5c34f7102 100644
 --- a/source/ast/Expression.cpp
 +++ b/source/ast/Expression.cpp
 @@ -1168,6 +1168,14 @@ Expression& Expression::bindName(Compilation& comp, const NameSyntax& syntax,
@@ -216,7 +248,7 @@ index ac1cdfdf2..e50fa8017 100644
      bitmask<LookupFlags> flags = LookupFlags::None;
      if (invocation && invocation->arguments)
          flags |= LookupFlags::AllowDeclaredAfter | LookupFlags::AlwaysAllowUpward;
-@@ -1187,14 +1195,23 @@ Expression& Expression::bindName(Compilation& comp, const NameSyntax& syntax,
+@@ -1187,37 +1195,100 @@ Expression& Expression::bindName(Compilation& comp, const NameSyntax& syntax,
          flags |= LookupFlags::AllowIncompleteForwardTypedefs | LookupFlags::TypeReference;
      }
  
@@ -242,7 +274,16 @@ index ac1cdfdf2..e50fa8017 100644
                  result.reportDiags(context);
                  return bindLookupResult(comp, result, invocation, withClause, context);
              }
-@@ -1204,20 +1221,66 @@ Expression& Expression::bindName(Compilation& comp, const NameSyntax& syntax,
+         }
+ 
+-        if (context.randomizeDetails && context.randomizeDetails->classType) {
++        if (context.randomizeDetails) {
++            auto& known = context.randomizeDetails->notInObject;
++            if (auto it = known.find(&syntax); it != known.end())
++                unresolved = it->second;
++        }
++
++        if (context.randomizeDetails && context.randomizeDetails->classType && !unresolved) {
              // Inside a class-scoped randomize call, first do a lookup in the class scope.
              // If it's not found, we proceed to do a normal lookup.
              LookupResult result;
@@ -296,6 +337,8 @@ index ac1cdfdf2..e50fa8017 100644
 +        }
 +
 +        const bool inRandomize = context.randomizeDetails != nullptr;
++        if (inRandomize && unresolved)
++            context.randomizeDetails->notInObject.emplace(&syntax, *unresolved);
 +        if (callerTempVar) {
 +            LookupResult result;
 +            if (Lookup::findTempVar(*context.scope, *callerTempVar, syntax, result, nullptr,
@@ -313,7 +356,7 @@ index ac1cdfdf2..e50fa8017 100644
                  result.reportDiags(context);
                  return bindLookupResult(comp, result, invocation, withClause, context);
              }
-@@ -1227,6 +1290,10 @@ Expression& Expression::bindName(Compilation& comp, const NameSyntax& syntax,
+@@ -1227,6 +1298,10 @@ Expression& Expression::bindName(Compilation& comp, const NameSyntax& syntax,
      // Normal name lookup and resolution.
      LookupResult result;
      Lookup::name(syntax, context, flags, result);
@@ -324,7 +367,7 @@ index ac1cdfdf2..e50fa8017 100644
      result.reportDiags(context);
  
      if (result.systemSubroutine) {
-@@ -1408,8 +1475,17 @@ Expression& Expression::bindLookupResult(Compilation& comp, LookupResult& result
+@@ -1408,8 +1483,17 @@ Expression& Expression::bindLookupResult(Compilation& comp, LookupResult& result
          }
      }
  
@@ -343,7 +386,7 @@ index ac1cdfdf2..e50fa8017 100644
          auto& selector = result.selectors[i];
          auto memberSelect = std::get_if<LookupResult::MemberSelector>(&selector);
          if (memberSelect) {
-@@ -1457,6 +1533,8 @@ Expression& Expression::bindLookupResult(Compilation& comp, LookupResult& result
+@@ -1457,6 +1541,8 @@ Expression& Expression::bindLookupResult(Compilation& comp, LookupResult& result
          }
      }
  
@@ -352,7 +395,7 @@ index ac1cdfdf2..e50fa8017 100644
      if (!expr->bad() && !errorIfInvoke())
          return badExpr(comp, expr);
  
-@@ -1541,6 +1619,9 @@ Expression* Expression::tryBindInterfaceRef(const ASTContext& context,
+@@ -1541,6 +1627,9 @@ Expression* Expression::tryBindInterfaceRef(const ASTContext& context,
  
      // Try to look up that name.
      LookupResult result;

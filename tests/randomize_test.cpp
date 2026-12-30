@@ -2232,8 +2232,8 @@ TEST_CASE("rand_mode() query rejects non-singular variables (LRM 18.8)") {
 
 // -- Inline constraints (LRM 18.7) -------------------------------------------
 
-// A name of the caller's that reaches a rand variable of the call is linked to it or, where
-// it cannot be, stops the run: it is never read as a value the call is changing.
+// local:: followed by the receiver of the call, or a property in a method of the object,
+// names the random variable, also where the block spells it as the caller does.
 TEST_CASE("a name of the caller's that reaches a random variable of the object randomized is that variable") {
     CHECK(run_capture(R"(
         module m;

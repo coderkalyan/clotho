@@ -260,18 +260,6 @@ where they name the same object, property and element.
   implement, the static class of some such call. Their `$randomize` has the extra steps. A scan
   of the design finds them, the properties that blocks name and the arrays whose size some
   constraint uses, before anything lowers, since each `$randomize` is compiled against these.
-- **A name of the caller's that reaches a rand variable**, as `local::x` or `h.x`, can be a
-  variable of the call. Which object holds it is found in the call, among the objects that the
-  last walk took, and that object says whether the variable is active. Where it is not, or no
-  object of the call holds it, it is state. An active one of the object called is that random
-  variable, linked by identity. The run stops where it cannot be linked: an active variable of
-  another object, an active size or element of a dynamic array, an active `randc` variable,
-  and an active one that only state can stand for, as in an index.
-- **A `ref` formal in a block** can refer to such a variable without naming its object, so the
-  call asks about its address. At the first such read every object of the call offers its
-  variables of that type, an array as a range of addresses, and every read then looks its
-  address up. The variable there is treated as above. Only a design whose blocks read a `ref`
-  of a type that a `rand` variable has compiles this step.
 - A call without a block has no session of its own unless it needs one, and compiles as if
   no block were in the design, save in the classes a block can reach.
 
