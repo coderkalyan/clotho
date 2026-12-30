@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 //! Values for a group whose exact tries have run out of work: a solution that is
-//! legal and only roughly as likely as the others.
+//! legal, but only roughly as likely as the others. It can be far from that, as for
+//! long chains of comparisons, and has no particular distribution where only the
+//! final search finds it.
 //!
 //! 1. A fixed number of further tries of the group's plan. One that hits is as exact
 //!    as any. Otherwise where they miss tells which constraints to name.

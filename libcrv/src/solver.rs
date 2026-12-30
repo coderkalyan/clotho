@@ -31,9 +31,11 @@ pub struct Solution<'a> {
     /// then those of the second, and so on.
     pub values: &'a [u64],
     /// `None` if all solutions are equally likely. Otherwise the exact draws ran out
-    /// of work for some variables, which only makes their solutions roughly as likely
-    /// as each other, and these are the constraints on them, for each group of
-    /// variables those that the most tries missed first.
+    /// of work for some variables: their values are legal, but only roughly as likely
+    /// as the others. They can be far from it, as for long chains of comparisons, and
+    /// have no particular distribution where only the final search finds one. These
+    /// are the constraints on such variables, for each group of them those that the
+    /// most tries missed first.
     pub approximate: Option<&'a [PartConstraint]>,
 }
 
@@ -226,8 +228,8 @@ impl Solver {
     }
 
     /// Values for every variable of the parts that satisfy the enabled constraints of
-    /// all of them, all solutions equally likely (18.5.9) unless the solution says it
-    /// is [approximate](Solution::approximate); `None` if it is proved that there is
+    /// all of them, all solutions equally likely (18.5.9) unless the result says it is
+    /// [approximate](Solution::approximate); `None` if it is proved that there is
     /// no solution.
     ///
     /// The values are those of the variables of the first part in the order they were

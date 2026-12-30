@@ -83,8 +83,8 @@ struct SolveResult {
   // If solved, one value per variable of each part, those of the first part first,
   // valid until the next call on the solver.
   std::span<const std::uint64_t> values;
-  // If solved, whether the solutions are only roughly equally likely, as the exact
-  // draws ran out of work.
+  // If solved, whether the exact draws ran out of work: the values are then legal, but
+  // only roughly as likely as the others, and can be far from it (crv_result).
   bool approximate;
   // The constraints that an approximate solution or a reached limit is due to
   // (crv_result), valid until the next call on the solver.

@@ -34,8 +34,8 @@
 //!
 //! A [`Solver`] owns models and draws the values of one call, all solutions equally
 //! likely. Where that takes more than a fixed amount of work, it gives a solution
-//! that is only roughly as likely as the others, and says so. Here `len` and `kind`
-//! are random and `max_len` is given:
+//! that is legal but only roughly as likely as the others, or less than that, and
+//! says so. Here `len` and `kind` are random and `max_len` is given:
 //!
 //! ```
 //! # use crv::{ModelBuilder, Width};

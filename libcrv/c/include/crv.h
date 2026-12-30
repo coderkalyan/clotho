@@ -447,8 +447,10 @@ struct crv_result {
   size_t value_count;
   /**
    * If solved, false if all solutions are equally likely. True if the exact draws
-   * ran out of work for some variables, which only makes their solutions roughly
-   * as likely as each other.
+   * ran out of work for some variables: their values are legal, but only roughly as
+   * likely as the others. They can be far from it, as for long chains of
+   * comparisons, and have no particular distribution where only the final search
+   * finds one.
    */
   bool approximate;
   /**
