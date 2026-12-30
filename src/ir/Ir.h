@@ -1321,6 +1321,8 @@ enum class RandOp : uint32_t {
     CrvBlock,  // (word, bits): the enable flags of 64 blocks of the part being described
     CrvSize,   // (key, current, loop) -> the size the array has in this solve
     CrvDep,    // (variable, key, CrvDepKind): what the variable has to do with the array's size
+    CrvEnter,  // () -> a token of the randomize() call that begins (rt_crv_enter). RandQuery.
+    CrvLeave,  // (token, the call's result): the call around it runs again
 };
 
 // What a variable of a part has to do with the number of elements of an array, as
