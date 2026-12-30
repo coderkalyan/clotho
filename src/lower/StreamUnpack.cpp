@@ -610,7 +610,7 @@ ir::Index Lowerer::lower_item_range(StreamItem& item, hir::Builder& b, ir::Sourc
     if (!item.checked) {
         // A slice at an unknown position has no elements to write and still its size (LRM 7.4.5).
         const ir::Index nowhere = b.constant(module_.pool.put_int(wide, uint64_t{ 1 } << 48), l);
-        first                   = b.select(range.bad, nowhere, first, l);
+        first                   = b.select(range.unknown, nowhere, first, l);
         count                   = int_const(*item.const_count, 64, b, l);
         bad                     = int_const(0, 1, b, l);
     } else if (!item.operand->type->getCanonicalType().hasFixedRange()) {
@@ -817,7 +817,7 @@ void Lowerer::store_stream_range(StreamItem&   item,
     const slang::ast::Type& array = item.operand->type->getCanonicalType();
     if (item.checked && !src.trial && array.hasFixedRange()) {
         const StreamRange range{
-            .first = item.first.get(b, l), .count = item.count.get(b, l), .bad = ir::kNoIndex, .down = item.down
+            .first = item.first.get(b, l), .count = item.count.get(b, l), .bad = ir::kNoIndex, .unknown = ir::kNoIndex, .down = item.down
         };
         report_outside(range, array, *item.range, "only the elements inside it are assigned", b, l);
     }
