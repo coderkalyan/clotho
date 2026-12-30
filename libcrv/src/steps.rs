@@ -1,29 +1,88 @@
 // SPDX-License-Identifier: MIT
 
-//! Drawing the values of the groups of a component (18.5.9).
+//! Drawing the values of a component (18.5.9): group by group, and before that the
+//! items of its distributions.
 
-use crate::budget::Budget;
+use std::borrow::Cow;
+
+use smallvec::SmallVec;
+
+use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
+use crate::dist::{self, Cluster, Stage};
+use crate::evaluate::evaluate;
 use crate::fallback::{Fallback, Sets, Shared, Stuck};
-use crate::model::{ConstraintId, Model};
+use crate::model::{ConstraintId, Expr, Model, Node};
+use crate::narrow::Narrowed;
 use crate::plan::Plan;
+use crate::plan::number;
 use crate::plan::split::Split;
-use crate::prepare::{Component, GroupPlan, Ready};
+use crate::plan::weight::{Weight, branches, draw};
+use crate::prepare::{Component, GroupPlan, Ready, Scratch};
 use crate::random::Choose;
-use crate::request::Request;
+use crate::request::{Request, Value};
+use crate::rules::Domain;
+use crate::width::Width;
 
 /// Proved: there is no solution.
 pub(crate) struct NoSolution;
+
+/// The tries with items chosen independently after which the distributions of a stage
+/// have them chosen one after another. Until then the items are as likely as the
+/// products of their weights, among those with a solution; one after another they are
+/// only roughly so. A try costs a narrowing of the cluster. The number is a tuned
+/// limit between the two.
+const TUPLES: u32 = 32;
+
+/// The values of the variables of a cluster.
+type Values = SmallVec<[u64; 8]>;
+
+/// A distribution that applies, with the items that it can choose and their weights.
+type Weighed = (ConstraintId, SmallVec<[(usize, Weight); 8]>);
+
+/// The item drawn for each distribution, by position.
+type Picks = SmallVec<[usize; 4]>;
+
+/// How drawing an item of each distribution ended.
+enum Picked {
+    All,
+    /// No solution has them.
+    Refuted,
+    /// A distribution has no item left beside those picked.
+    NoneLeft,
+}
+
+/// How choosing items ended.
+enum Items {
+    /// The cluster is drawn, with the items required in this narrowing.
+    Drawn(Narrowed),
+    /// Proved: no items have a solution.
+    Refuted,
+    /// None with a solution was found within the limits.
+    Undecided,
+}
+
+/// How drawing a narrowing ended.
+enum Attempt {
+    Drawn,
+    /// Proved: there is no solution with them.
+    Refuted,
+    /// Neither a solution nor a proof within the limits.
+    Undecided,
+}
 
 /// What drawing the groups of a call works on.
 pub(crate) struct Drawing<'a, C> {
     pub(crate) model: &'a Model,
     pub(crate) choose: C,
     pub(crate) work: Budget,
-    pub(crate) buffer: &'a mut [Option<u64>],
+    pub(crate) scratch: &'a mut Scratch,
     /// One value per variable of the model, which drawing writes.
     pub(crate) solution: &'a mut [u64],
+    /// What choosing the items of the component may take: narrowing for them, and
+    /// the copies and passes over its narrowing that this takes.
+    pub(crate) choosing: Budget,
     /// Set to a list once a group is drawn by the fallback: the constraints of such
-    /// groups.
+    /// groups, and those of distributions whose weights are only roughly met.
     pub(crate) approximate: Option<Vec<ConstraintId>>,
     /// Made when the first group of the call runs out of work: what the groups from
     /// that one on share.
@@ -35,26 +94,53 @@ pub(crate) struct Drawing<'a, C> {
 impl<C: Choose> Drawing<'_, C> {
     /// Writes into the solution values for the variables of a prepared component,
     /// with the component's budget as `work`.
-    ///
-    /// A group whose tries run out of work is drawn by the [fallback](Stuck). From
-    /// then on the groups of the call take the work of their tries from what they
-    /// [share](Shared).
     pub(crate) fn component(
         &mut self,
         component: &Component,
         request: Request,
         open: &Ready,
     ) -> Result<(), NoSolution> {
+        let narrowed =
+            |scratch: &mut Vec<Value>| component.narrow_again(self.model, request, scratch);
+        match self.groups(component, open, narrowed, false) {
+            Attempt::Drawn => {}
+            Attempt::Refuted => return Err(NoSolution),
+            Attempt::Undecided => unreachable!("only a search for items is capped"),
+        }
+        self.choosing = Budget::new(DRAW_LIMIT);
+        // What splitting the groups of items that are tried takes.
+        let mut splitting = Budget::new(SPLIT_LIMIT);
+        for cluster in &open.clusters {
+            self.cluster(component, cluster, &mut splitting)?;
+        }
+        Ok(())
+    }
+
+    /// Draws the planned groups of a component, `narrowed` giving the sets that they
+    /// were planned from if one of them needs the [fallback](Stuck), which searches
+    /// without limit unless `capped`.
+    ///
+    /// A group whose tries run out of work is drawn by the fallback. From then on the
+    /// groups of the call take the work of their tries from what they
+    /// [share](Shared).
+    fn groups(
+        &mut self,
+        component: &Component,
+        open: &Ready,
+        narrowed: impl FnOnce(&mut Vec<Value>) -> Narrowed,
+        capped: bool,
+    ) -> Attempt {
         for &(number, value) in &open.decided {
             self.solution[number] = value;
         }
         // Made for the first group that needs them.
+        let mut narrowed = Some(narrowed);
         let mut sets = None;
         // The solutions are the combinations of one solution of each group, so
         // drawing each group on its own keeps the distribution.
-        for (number, (plan, &can_miss)) in open.groups.iter().zip(&open.can_miss).enumerate() {
-            let shares = self.waiting;
-            self.waiting -= u64::from(can_miss);
+        for (plan, &(first, can_miss)) in open.groups.iter().zip(&open.of_groups) {
+            let shares = self.waiting.max(1);
+            self.waiting = self.waiting.saturating_sub(u64::from(can_miss));
             let shared = self.shared.is_some();
             if let Some(shared) = &self.shared {
                 self.work = shared.budgets.exact.part(shares);
@@ -74,16 +160,16 @@ impl<C: Choose> Drawing<'_, C> {
                 .shared
                 .get_or_insert_with(|| Box::new(Shared::new(model)));
             let sets = sets.get_or_insert_with(|| {
-                let states = &mut shared.scratch.states;
-                let state = component.narrow_again(model, request, states);
+                let narrowed = narrowed.take().expect("the sets are made once");
+                let state = narrowed(&mut shared.scratch.states);
                 Sets::new(model, state, component, &mut shared.scratch)
             });
-            let mut stuck = Stuck::new(model, sets, number, &mut shared.scratch);
+            let mut stuck = Stuck::new(model, sets, first, &mut shared.scratch, capped);
             let outcome = stuck.draw(
                 plan,
                 shares,
                 &mut shared.budgets,
-                self.buffer,
+                &mut self.scratch.buffer,
                 &mut self.choose,
                 self.solution,
             );
@@ -92,16 +178,418 @@ impl<C: Choose> Drawing<'_, C> {
                 Fallback::Solved(constraints) => {
                     self.approximate.get_or_insert_default().extend(constraints);
                 }
-                Fallback::NoSolution => return Err(NoSolution),
+                Fallback::NoSolution => return Attempt::Refuted,
+                Fallback::Undecided => return Attempt::Undecided,
             }
         }
-        Ok(())
+        Attempt::Drawn
+    }
+
+    /// Draws the variables of a cluster in `narrowed`, `capped` if that has items
+    /// that may leave no solution.
+    fn attempt(
+        &mut self,
+        component: &Component,
+        cluster: &Cluster,
+        narrowed: &Narrowed,
+        splitting: &mut Budget,
+        capped: bool,
+    ) -> Attempt {
+        self.spend(narrowed.len() as u64);
+        let ready = Ready::of(
+            self.model,
+            narrowed,
+            &cluster.variables,
+            splitting,
+            self.scratch,
+        );
+        match ready {
+            Some(ready) => self.groups(component, &ready, |_| narrowed.clone(), capped),
+            None => Attempt::Refuted,
+        }
+    }
+
+    /// Chooses the items of the distributions of a cluster and draws its variables.
+    ///
+    /// An item is given up where there is proof that no solution has it with those
+    /// chosen before. Where neither that nor a solution is found within the limits,
+    /// the call chooses no further, and takes the last solution found, or else one
+    /// without the distributions' weights.
+    fn cluster(
+        &mut self,
+        component: &Component,
+        cluster: &Cluster,
+        splitting: &mut Budget,
+    ) -> Result<(), NoSolution> {
+        let start = &cluster.narrowed;
+        let mut narrowed = Cow::Borrowed(start);
+        // The values of the variables in the last solution found, which satisfies
+        // `narrowed`.
+        let mut known: Option<Values> = None;
+        if !cluster.crossed.is_empty() {
+            let crossed = cluster.crossed.iter().copied();
+            self.approximate.get_or_insert_default().extend(crossed);
+        }
+        for stage in &cluster.stages {
+            if known.is_some() && self.choosing.is_spent() {
+                return self.last(component, cluster, known, splitting);
+            }
+            if known.is_none() && !stage.cone.is_empty() {
+                self.require_items(cluster, narrowed.to_mut())?;
+                // Nothing is chosen yet, so a proof is one about the component.
+                match self.attempt(component, cluster, &narrowed, splitting, false) {
+                    Attempt::Drawn => known = Some(self.values(cluster)),
+                    Attempt::Refuted => return Err(NoSolution),
+                    Attempt::Undecided => unreachable!("only a search for items is capped"),
+                }
+            }
+            if let Some(values) = &known {
+                self.restore(cluster, values);
+                if !self.fix_inputs(stage, narrowed.to_mut()) {
+                    break;
+                }
+            }
+            let dists = self.weighs(&stage.dists);
+            if dists.is_empty() {
+                continue;
+            }
+            let ids: SmallVec<[ConstraintId; 4]> = dists.iter().map(|&(id, _)| id).collect();
+            match self.items(component, cluster, &narrowed, dists, splitting) {
+                Items::Drawn(next) => {
+                    narrowed = Cow::Owned(next);
+                    known = Some(self.values(cluster));
+                }
+                // Without an earlier choice, that no item is left is a proof.
+                Items::Refuted if known.is_none() => return Err(NoSolution),
+                Items::Refuted | Items::Undecided => {
+                    return self.last(component, cluster, known, splitting);
+                }
+            }
+            if stage.circular {
+                self.approximate.get_or_insert_default().extend(ids);
+            }
+        }
+        match known {
+            Some(values) => {
+                self.restore(cluster, &values);
+                Ok(())
+            }
+            None => self.last(component, cluster, None, splitting),
+        }
+    }
+
+    /// The call chooses no further. The last solution found stays; without one the
+    /// values are drawn with each distribution as membership only.
+    fn last(
+        &mut self,
+        component: &Component,
+        cluster: &Cluster,
+        known: Option<Values>,
+        splitting: &mut Budget,
+    ) -> Result<(), NoSolution> {
+        let constraints = cluster.stages.iter().flat_map(|stage| &stage.dists);
+        let constraints = constraints.copied();
+        self.approximate.get_or_insert_default().extend(constraints);
+        if let Some(values) = known {
+            self.restore(cluster, &values);
+            return Ok(());
+        }
+        let mut narrowed = cluster.narrowed.clone();
+        self.require_items(cluster, &mut narrowed)?;
+        match self.attempt(component, cluster, &narrowed, splitting, false) {
+            Attempt::Drawn => Ok(()),
+            Attempt::Refuted => Err(NoSolution),
+            Attempt::Undecided => unreachable!("only a search for items is capped"),
+        }
+    }
+
+    /// Narrows the expression of each distribution of the cluster to what some item
+    /// allows, for a draw with the distributions as membership only.
+    fn require_items(
+        &mut self,
+        cluster: &Cluster,
+        narrowed: &mut Narrowed,
+    ) -> Result<(), NoSolution> {
+        let dists = cluster.stages.iter().flat_map(|stage| &stage.dists);
+        let states = &self.scratch.states;
+        let mut work = Budget::default();
+        let found =
+            dist::require_some_item(self.model, dists.copied(), states, narrowed, &mut work);
+        self.charge(&work);
+        found.ok_or(NoSolution)
+    }
+
+    /// Counts what narrowing for items and inputs took toward the component's work.
+    fn charge(&mut self, work: &Budget) {
+        self.spend(work.used());
+        self.work.spend(work.used());
+        if let Some(shared) = &mut self.shared {
+            shared.budgets.exact.spend(work.used());
+        }
+    }
+
+    /// Counts `units` toward what choosing items may take. Copies and passes count
+    /// only here: toward the component's draw limit they would send the draws after
+    /// them to the fallback, which costs more.
+    fn spend(&mut self, units: u64) {
+        self.choosing.spend(units);
+    }
+
+    /// The values that the solution has for the variables of a cluster, and those of
+    /// the ones that are not drawn.
+    fn values(&self, cluster: &Cluster) -> Values {
+        let numbers = cluster.variables.iter().map(|&v| number(self.model, v));
+        numbers.map(|number| self.solution[number]).collect()
+    }
+
+    fn restore(&mut self, cluster: &Cluster, values: &[u64]) {
+        for (&variable, &value) in cluster.variables.iter().zip(values) {
+            self.solution[number(self.model, variable)] = value;
+        }
+    }
+
+    /// Requires what the conditions, weights and bounds of a stage are computed from
+    /// to be as they come to in the solution. `false`: narrowing ran out of work.
+    fn fix_inputs(&mut self, stage: &Stage, narrowed: &mut Narrowed) -> bool {
+        let model = self.model;
+        let states = &self.scratch.states;
+        let buffer = &mut self.scratch.buffer;
+        for &expr in &stage.cone {
+            if let Node::Variable(_) = model.node(expr) {
+                buffer[expr.index()] = Some(self.solution[number(model, expr)]);
+                continue;
+            }
+            let operand = |operand: Expr| {
+                let value = match states[operand.index()] {
+                    Value::Known(value) => Some(value),
+                    Value::Error => None,
+                    Value::Random => buffer[operand.index()],
+                };
+                (model.width(operand), value)
+            };
+            let (node, width) = (model.node(expr), model.width(expr));
+            buffer[expr.index()] = evaluate(node, width, self.solution, operand);
+        }
+        let dists = stage.dists.iter().filter_map(|&id| model.dist(id));
+        let inputs = dists.flat_map(|dist| dist.inputs());
+        let required: Vec<(Expr, Domain)> = inputs
+            .filter(|&input| dist::random(model, states, input))
+            .map(|input| {
+                let only = Domain::only(model.width(input), buffer[input.index()]);
+                (input, only)
+            })
+            .collect();
+        let required = required.iter().map(|(expr, only)| (*expr, only));
+        self.spend(narrowed.len() as u64);
+        let mut work = Budget::default();
+        let fixed = narrowed.require_each(model, required, &mut work);
+        self.charge(&work);
+        fixed.is_some()
+    }
+
+    /// The value that settling gave an expression that a distribution reads, or else
+    /// the one that [`fix_inputs`](Self::fix_inputs) has evaluated; `None` where it
+    /// is undefined.
+    fn value(&self, expr: Expr) -> Option<u64> {
+        match (self.model.node(expr), self.scratch.states[expr.index()]) {
+            (&Node::Constant(value), _) | (_, Value::Known(value)) => Some(value),
+            _ => self.scratch.buffer[expr.index()],
+        }
+    }
+
+    /// Those of `dists` that apply, each with the items that have a weight. To be
+    /// called before anything else is drawn, as it reads what
+    /// [`fix_inputs`](Self::fix_inputs) has evaluated.
+    fn weighs(&self, dists: &[ConstraintId]) -> Vec<Weighed> {
+        let value = |expr: Expr| self.value(expr).expect("a solution defines it");
+        let applies = dists.iter().filter_map(|&id| {
+            let dist = self.model.dist(id).expect("a distribution");
+            if dist.applies(|guard| Some(value(guard))) != Some(true) {
+                return None;
+            }
+            let items = dist::weighted(self.model, dist, value).into();
+            Some((id, items))
+        });
+        applies.collect()
+    }
+
+    /// Chooses an item of each of `dists`, independently by their weights, and draws
+    /// the cluster with them.
+    fn items(
+        &mut self,
+        component: &Component,
+        cluster: &Cluster,
+        narrowed: &Narrowed,
+        mut dists: Vec<Weighed>,
+        splitting: &mut Budget,
+    ) -> Items {
+        // An item that narrowing has ruled out needs no draw to be refuted.
+        for (id, items) in &mut dists {
+            self.drop_ruled_out(*id, items, narrowed);
+        }
+        // The weights are only roughly met where two choices can depend on each
+        // other.
+        let product = dists.iter().filter(|(_, items)| items.len() > 1).count() > 1;
+        let mut picked = Picks::new();
+        let mut tries = 0;
+        let mut first = true;
+        loop {
+            // The first try is made whatever it costs, so that what a small cluster
+            // takes does not depend on what was spent before.
+            if !std::mem::take(&mut first) && self.choosing.is_spent() {
+                return Items::Undecided;
+            }
+            // After as many tuples without a solution, one distribution after
+            // another, among the items that are left with those before.
+            let one_by_one = tries == TUPLES;
+            tries += 1;
+            picked.clear();
+            // A copy of the domains, and a pass over them as the items are required.
+            self.spend(2 * narrowed.len() as u64);
+            let mut next = narrowed.clone();
+            let mut work = Budget::default();
+            let found = if one_by_one {
+                self.one_by_one(&mut dists, &mut next, &mut picked, &mut work)
+            } else {
+                self.together(&dists, &mut next, &mut picked, &mut work)
+            };
+            self.charge(&work);
+            match found {
+                Picked::All => {}
+                // Proved: no solution has this item.
+                Picked::Refuted if dists.len() == 1 && !picked.is_empty() => {
+                    dists[0].1.retain(|&mut (other, _)| other != picked[0]);
+                    tries = 0;
+                    continue;
+                }
+                Picked::Refuted => continue,
+                // None is left of the first one, or of a later one beside those
+                // picked.
+                Picked::NoneLeft if picked.is_empty() => return Items::Refuted,
+                Picked::NoneLeft => return Items::Undecided,
+            }
+            match self.attempt(component, cluster, &next, splitting, true) {
+                Attempt::Drawn => {
+                    if product {
+                        let ids = dists.iter().map(|&(id, _)| id);
+                        self.approximate.get_or_insert_default().extend(ids);
+                    }
+                    return Items::Drawn(next);
+                }
+                Attempt::Refuted => {
+                    // With one distribution the proof is about its item.
+                    if let [(_, items)] = &mut dists[..] {
+                        items.retain(|&mut (other, _)| other != picked[0]);
+                        tries = 0;
+                        continue;
+                    }
+                }
+                Attempt::Undecided => return Items::Undecided,
+            }
+            if one_by_one {
+                return Items::Undecided;
+            }
+        }
+    }
+
+    /// Leaves out of `items`, those of the distribution `id`, the ones whose match
+    /// `narrowed` has decided to be other than 1.
+    fn drop_ruled_out(
+        &self,
+        id: ConstraintId,
+        items: &mut SmallVec<[(usize, Weight); 8]>,
+        narrowed: &Narrowed,
+    ) {
+        let dist = self.model.dist(id).expect("a distribution");
+        let states = &self.scratch.states;
+        items.retain(|&mut (item, _)| {
+            let matches = dist.matches[item];
+            !dist::random(self.model, states, matches)
+                || narrowed
+                    .decided(matches)
+                    .is_none_or(|value| value == Some(1))
+        });
+    }
+
+    /// Draws an item of each of `dists` into `picked`, and requires all of them of
+    /// `narrowed` together.
+    fn together(
+        &mut self,
+        dists: &[Weighed],
+        narrowed: &mut Narrowed,
+        picked: &mut Picks,
+        work: &mut Budget,
+    ) -> Picked {
+        let mut matches = Vec::with_capacity(dists.len());
+        for (id, items) in dists {
+            let (branches, _) = branches(items.iter().copied());
+            if branches.is_empty() {
+                return Picked::NoneLeft;
+            }
+            let item = draw(&branches, &mut self.choose);
+            picked.push(item);
+            matches.push(self.model.dist(*id).expect("a distribution").matches[item]);
+        }
+        let holds = Domain::only(Width::BOOLEAN, Some(1));
+        let required = matches.iter().map(|&matches| (matches, &holds));
+        match narrowed.require_each(self.model, required, work) {
+            Some(()) => Picked::All,
+            None => Picked::Refuted,
+        }
+    }
+
+    /// [`together`](Self::together) one distribution after another, each among the
+    /// items that are left with those before, so that each step narrows the whole
+    /// cluster.
+    fn one_by_one(
+        &mut self,
+        dists: &mut [Weighed],
+        narrowed: &mut Narrowed,
+        picked: &mut Picks,
+        work: &mut Budget,
+    ) -> Picked {
+        let holds = Domain::only(Width::BOOLEAN, Some(1));
+        for (at, (id, items)) in dists.iter_mut().enumerate() {
+            if at > 0 && self.choosing.is_spent() {
+                return Picked::Refuted;
+            }
+            // The items of the first are removed for good, those of a later one only
+            // beside those picked.
+            let mut own;
+            let items = if at == 0 {
+                items
+            } else {
+                own = items.clone();
+                &mut own
+            };
+            self.drop_ruled_out(*id, items, narrowed);
+            let dist = self.model.dist(*id).expect("a distribution");
+            loop {
+                let (branches, _) = branches(items.iter().copied());
+                if branches.is_empty() {
+                    return Picked::NoneLeft;
+                }
+                let item = draw(&branches, &mut self.choose);
+                self.spend(2 * narrowed.len() as u64);
+                let mut next = narrowed.clone();
+                if next
+                    .require(self.model, dist.matches[item], &holds, work)
+                    .is_some()
+                {
+                    *narrowed = next;
+                    picked.push(item);
+                    break;
+                }
+                items.retain(|&mut (other, _)| other != item);
+            }
+        }
+        Picked::All
     }
 
     /// The draw of one group in one step, with its plan. `false`: the work ran out.
     fn planned(&mut self, plan: &Plan) -> bool {
         loop {
-            let found = plan.attempt(self.model, self.buffer, &mut self.choose);
+            let found = plan.attempt(self.model, &mut self.scratch.buffer, &mut self.choose);
             self.work.spend(plan.cost());
             if found.is_ok() {
                 break;
@@ -111,7 +599,7 @@ impl<C: Choose> Drawing<'_, C> {
                 return false;
             }
         }
-        plan.write(self.model, self.buffer, self.solution);
+        plan.write(self.model, &self.scratch.buffer, self.solution);
         true
     }
 
@@ -120,7 +608,7 @@ impl<C: Choose> Drawing<'_, C> {
         loop {
             let found = split.attempt(
                 self.model,
-                self.buffer,
+                &mut self.scratch.buffer,
                 &mut self.choose,
                 self.solution,
                 &mut self.work,

@@ -56,7 +56,13 @@ impl OneGroup {
     }
 
     fn stuck<'a>(&'a self, scratch: &'a mut Scratch) -> Stuck<'a> {
-        Stuck::new(&self.model, &self.sets, 0, scratch)
+        Stuck::new(
+            &self.model,
+            &self.sets,
+            self.sets.groups[0].variables[0],
+            scratch,
+            false,
+        )
     }
 
     /// The total variation distance from all solutions equally likely of guided draws
@@ -248,7 +254,10 @@ fn the_final_search_finds_what_guided_draws_miss() {
     assert!(!found, "guided draws find {solution:?}");
     let mut values = std::collections::BTreeSet::new();
     for _ in 0..20 {
-        assert!(search::search(&mut stuck, &mut choose, &mut solution));
+        assert_eq!(
+            search::search(&mut stuck, None, &mut choose, &mut solution),
+            Some(true)
+        );
         assert!(problem.model.accepts(&solution), "{solution:?}");
         values.insert(solution[0]);
     }
@@ -276,7 +285,10 @@ fn the_final_search_leaves_a_value_that_leads_nowhere() {
         let mut stream = SplitMix64(seed);
         let mut choose = Uniform::new(&mut stream);
         let spent = units_spent(|| {
-            assert!(search::search(&mut stuck, &mut choose, &mut solution));
+            assert_eq!(
+                search::search(&mut stuck, None, &mut choose, &mut solution),
+                Some(true)
+            );
         });
         assert!(problem.model.accepts(&solution), "{solution:?}");
         assert!(spent < 1_000_000, "seed {seed}: {spent} units");
@@ -574,7 +586,10 @@ fn an_attempt_and_a_first_way_down_are_not_cut() {
     };
     let mut choose = Uniform::new(&mut counted);
     let spent = units_spent(|| {
-        assert!(search::search(&mut stuck, &mut choose, &mut solution));
+        assert_eq!(
+            search::search(&mut stuck, None, &mut choose, &mut solution),
+            Some(true)
+        );
     });
     assert!(problem.model.accepts(&solution), "{solution:?}");
     assert!(spent > SEARCH_RUN, "{spent} units");
@@ -607,7 +622,10 @@ fn a_final_search_that_gets_deeper_is_not_cut() {
         let mut stream = SplitMix64(seed);
         let mut choose = Uniform::new(&mut stream);
         let spent = units_spent(|| {
-            assert!(search::search(&mut stuck, &mut choose, &mut solution));
+            assert_eq!(
+                search::search(&mut stuck, None, &mut choose, &mut solution),
+                Some(true)
+            );
         });
         assert!(problem.model.accepts(&solution), "{solution:?}");
         let expected = 10 * SEARCH_RUN..4_000_000;

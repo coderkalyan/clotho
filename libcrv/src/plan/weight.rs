@@ -120,14 +120,8 @@ pub(crate) fn branches(
     let top = exponents.max().unwrap_or(0);
     let mut end = 0;
     let mut branches = SmallVec::new();
-    for (node, Weight { exponent, mantissa }) in live {
-        let shift = top - exponent;
-        let units = if shift < 64 {
-            (mantissa >> shift) + u64::from(mantissa & ((1 << shift) - 1) != 0)
-        } else {
-            1
-        };
-        end += u128::from(units);
+    for (node, weight) in live {
+        end += u128::from(weight.units(top));
         branches.push(Branch { node, end });
     }
     let total = match end {

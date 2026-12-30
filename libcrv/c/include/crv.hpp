@@ -38,6 +38,26 @@ struct ConstraintId {
 using Range = crv_range;
 using SignedRange = crv_signed_range;
 
+// One item of a distribution; see crv_builder_dist. `value := weight` is
+// value_item(), a range with `:/` range_item() and one with `:=` each_item().
+using DistItem = crv_dist_item;
+constexpr DistItem value_item(Expr left, Expr value, Expr weight) {
+  return {CRV_DIST_KIND_VALUE, left, value, value, weight};
+}
+constexpr DistItem range_item(Expr left, Expr low, Expr high, Expr weight,
+                              bool is_signed = false) {
+  return {is_signed ? CRV_DIST_KIND_SIGNED_RANGE : CRV_DIST_KIND_RANGE, left, low, high,
+          weight};
+}
+constexpr DistItem each_item(Expr left, Expr low, Expr high, Expr weight,
+                             bool is_signed = false) {
+  return {is_signed ? CRV_DIST_KIND_SIGNED_RANGE_EACH : CRV_DIST_KIND_RANGE_EACH, left,
+          low, high, weight};
+}
+constexpr DistItem default_item(Expr weight) {
+  return {CRV_DIST_KIND_DEFAULT, {}, {}, {}, weight};
+}
+
 // What a call says about one variable.
 using Value = crv_value;
 inline constexpr Value random_value{CRV_VALUE_KIND_RANDOM, 0};
@@ -118,6 +138,28 @@ inline Status status(crv_status status) {
   return Status::InternalError;
 }
 
+inline SolveResult solve_result(const crv_result &result) {
+  std::span<const std::uint64_t> solution;
+  if (result.values != nullptr) {
+    solution = {result.values, result.value_count};
+  }
+  std::span<const PartConstraint> constraints;
+  if (result.constraints != nullptr) {
+    constraints = {result.constraints, result.constraint_count};
+  }
+  return {status(result.status), result.part, {result.constraint}, solution,
+          result.approximate, constraints};
+}
+
+// A function object or function pointer `random` as the library calls it. `noexcept`:
+// an exception must not unwind through the library.
+template <class Random> std::uint64_t next(void *state) noexcept {
+  return (*static_cast<std::remove_reference_t<Random> *>(state))();
+}
+template <class Random> void *state(Random &random) {
+  return const_cast<void *>(static_cast<const void *>(std::addressof(random)));
+}
+
 } // namespace detail
 
 // Makes a model. A wrong argument breaks the builder: later calls do nothing, finish
@@ -139,6 +181,12 @@ public:
   // `condition` has to hold while the block is enabled.
   ConstraintId constraint(BlockId block, Expr condition) {
     return {crv_builder_constraint(get(), block.index, condition)};
+  }
+  // `value dist { items }` while the block is enabled and `guard`, if given, holds.
+  ConstraintId dist(BlockId block, std::optional<Expr> guard, Expr value,
+                    std::span<const DistItem> items) {
+    return {crv_builder_dist(get(), block.index, guard ? &*guard : nullptr, value,
+                             items.data(), items.size())};
   }
 
   Expr not_(Expr value) { return unary(CRV_UNARY_NOT, value); }
@@ -267,18 +315,9 @@ public:
   template <class Random>
   SolveResult solve(std::span<const Part> parts, Random &&random) {
     crv_result result;
-    crv_solver_solve(handle_.get(), parts.data(), parts.size(), next<Random>, state(random),
-                     &result);
-    std::span<const std::uint64_t> solution;
-    if (result.values != nullptr) {
-      solution = {result.values, result.value_count};
-    }
-    std::span<const PartConstraint> constraints;
-    if (result.constraints != nullptr) {
-      constraints = {result.constraints, result.constraint_count};
-    }
-    return {detail::status(result.status), result.part, {result.constraint}, solution,
-            result.approximate, constraints};
+    crv_solver_solve(handle_.get(), parts.data(), parts.size(), detail::next<Random>,
+                     detail::state(random), &result);
+    return detail::solve_result(result);
   }
 
   // Calls `visit(block, variable)` for each variable that a constraint of an enabled block of
@@ -301,13 +340,6 @@ public:
   const char *error() const { return crv_solver_error(handle_.get()); }
 
 private:
-  // `noexcept`: an exception must not unwind through the library.
-  template <class Random> static std::uint64_t next(void *state) noexcept {
-    return (*static_cast<std::remove_reference_t<Random> *>(state))();
-  }
-  template <class Random> static void *state(Random &random) {
-    return const_cast<void *>(static_cast<const void *>(std::addressof(random)));
-  }
   std::unique_ptr<crv_solver, detail::Free> handle_;
 };
 

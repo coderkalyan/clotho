@@ -7,7 +7,7 @@ use std::mem;
 use std::ops::RangeInclusive;
 use std::ptr;
 
-use crv::{BlockId, Expr, ModelBuilder, Width};
+use crv::{BlockId, DistItem, Expr, ModelBuilder, Width};
 
 use crate::{CrvBytes, Handle, array, enter, free, give};
 
@@ -65,6 +65,40 @@ pub struct CrvSignedRange {
     pub first: i64,
     /// The largest value.
     pub last: i64,
+}
+
+/// What the items of a distribution are.
+#[repr(u32)]
+#[derive(Clone, Copy)]
+pub enum CrvDistKind {
+    /// `value := weight` or `value :/ weight`: `left` equals `low`.
+    Value,
+    /// `[low:high] :/ weight`, compared as unsigned numbers.
+    Range,
+    /// `[low:high] := weight`, compared as unsigned numbers.
+    RangeEach,
+    /// Range, compared as signed numbers.
+    SignedRange,
+    /// RangeEach, compared as signed numbers.
+    SignedRangeEach,
+    /// `default :/ weight`; only `weight` is read.
+    Default,
+}
+
+/// One item of a distribution, as crv_builder_dist takes it.
+#[repr(C)]
+pub struct CrvDistItem {
+    /// A crv_dist_kind.
+    pub kind: u32,
+    /// The expression that the weights are on, converted to the type in which this
+    /// item compares it, as `inside` converts it.
+    pub left: CrvExpr,
+    /// The value, or the smallest value of the range, of the width of `left`.
+    pub low: CrvExpr,
+    /// The largest value of the range, of the width of `left`.
+    pub high: CrvExpr,
+    /// The weight, of any width, read as unsigned.
+    pub weight: CrvExpr,
 }
 
 /// An operator with one operand.
@@ -250,6 +284,38 @@ fn made_block(block: BlockId) -> u32 {
     u32::try_from(block.index()).expect("too many blocks")
 }
 
+fn dist_item(model: &ModelBuilder, position: usize, item: &CrvDistItem) -> DistItem {
+    const VALUE: u32 = CrvDistKind::Value as u32;
+    const RANGE: u32 = CrvDistKind::Range as u32;
+    const RANGE_EACH: u32 = CrvDistKind::RangeEach as u32;
+    const SIGNED_RANGE: u32 = CrvDistKind::SignedRange as u32;
+    const SIGNED_RANGE_EACH: u32 = CrvDistKind::SignedRangeEach as u32;
+    const DEFAULT: u32 = CrvDistKind::Default as u32;
+    let read = |number: CrvExpr| expr(model, "dist", position, number);
+    let weight = read(item.weight);
+    let range = |signed, each| DistItem::Range {
+        left: read(item.left),
+        low: read(item.low),
+        high: read(item.high),
+        weight,
+        signed,
+        each,
+    };
+    match item.kind {
+        VALUE => DistItem::Value {
+            left: read(item.left),
+            value: read(item.low),
+            weight,
+        },
+        RANGE => range(false, false),
+        RANGE_EACH => range(false, true),
+        SIGNED_RANGE => range(true, false),
+        SIGNED_RANGE_EACH => range(true, true),
+        DEFAULT => DistItem::Default { weight },
+        other => panic!("`dist`: no item has the kind {other}"),
+    }
+}
+
 fn unsigned_ranges(ranges: &[CrvRange]) -> Vec<RangeInclusive<u64>> {
     ranges
         .iter()
@@ -386,6 +452,47 @@ pub unsafe extern "C" fn crv_builder_constraint(
                 .block_id(block)
                 .unwrap_or_else(|| panic!("`constraint`: no block has the number {block}"));
             let constraint = m.constraint(block, condition).index();
+            u32::try_from(constraint).expect("too many constraints")
+        })
+    }
+}
+
+/// Requires, while `block` is enabled and `guard`, unless null, is 1, that `value`
+/// matches one of the items with a weight that is not 0, and weighs its values as
+/// `value dist { items }` does. Returns the number of the constraint. For nested
+/// conditions, `if (g1) if (g2)`, the guard is crv_builder_select of `g1`, `g2` and 0:
+/// a logical and would hide an error in `g1` where `g2` is 0. The guard, weights and
+/// bounds may depend on random variables. Distributions whose variables
+/// constraints connect have their items chosen by the product of their weights, and
+/// the result is then approximate.
+///
+/// # Safety
+///
+/// `builder` is null or from crv_builder_new, not yet freed and not in use. `guard`
+/// is null or points to an expression, and `items` points to `count` items.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_dist(
+    builder: *mut CrvBuilder,
+    block: u32,
+    guard: *const CrvExpr,
+    value: CrvExpr,
+    items: *const CrvDistItem,
+    count: usize,
+) -> u32 {
+    // SAFETY: the caller's guarantee about the builder, the guard and the array.
+    unsafe {
+        let guard = guard.as_ref().copied();
+        build(builder, |m| {
+            let items = array(items, count).iter().enumerate();
+            let items: Vec<DistItem> = items
+                .map(|(position, item)| dist_item(m, position, item))
+                .collect();
+            let guard = guard.map(|guard| expr(m, "dist", 0, guard));
+            let value = expr(m, "dist", 0, value);
+            let block = m
+                .block_id(block)
+                .unwrap_or_else(|| panic!("`dist`: no block has the number {block}"));
+            let constraint = m.dist(block, guard, value, &items).index();
             u32::try_from(constraint).expect("too many constraints")
         })
     }

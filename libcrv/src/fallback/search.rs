@@ -33,19 +33,34 @@ struct Level {
 }
 
 /// Writes into `solution` a solution of the step, random though with no particular
-/// distribution. `false`: proved, there is none.
-pub(super) fn search(stuck: &mut Stuck, choose: &mut impl Choose, solution: &mut [u64]) -> bool {
+/// distribution. `Some(false)`: proved, there is none. `None`: the `cap`, which the
+/// search spends from, is used up without either.
+pub(super) fn search(
+    stuck: &mut Stuck,
+    mut cap: Option<&mut Budget>,
+    choose: &mut impl Choose,
+    solution: &mut [u64],
+) -> Option<bool> {
     // At least one unit, however far the limits of a test divide it.
     let mut length = Budget::new(SEARCH_RUN).left().max(1);
     loop {
-        if let Some(found) = run(stuck, length, choose, solution) {
+        let limit = cap.as_ref().map_or(u64::MAX, |cap| cap.left());
+        let mut work = Budget::default();
+        let found = run(stuck, &mut work, length, limit, choose, solution);
+        if let Some(cap) = &mut cap {
+            cap.spend(work.used());
+            if found.is_none() && cap.is_spent() {
+                return None;
+            }
+        }
+        if found.is_some() {
             return found;
         }
         length = length.saturating_mul(2);
     }
 }
 
-/// One search from the top. `None`: it was cut.
+/// One search from the top. `None`: it was cut, or has used `limit` units.
 ///
 /// A run is cut only when it has got no deeper for as long as it had taken to get
 /// there, and for `length` units at least, so that progress is not cut; the search still
@@ -53,23 +68,27 @@ pub(super) fn search(stuck: &mut Stuck, choose: &mut impl Choose, solution: &mut
 /// through everything takes.
 fn run(
     stuck: &mut Stuck,
+    work: &mut Budget,
     length: u64,
+    limit: u64,
     choose: &mut impl Choose,
     solution: &mut [u64],
 ) -> Option<bool> {
-    let mut work = Budget::default();
     work.allow(length);
     let mut state = stuck.state.clone();
     let mut levels: Vec<Level> = Vec::new();
     let mut deepest = 0;
     loop {
+        if work.used() >= limit {
+            return None;
+        }
         if levels.len() > deepest {
             deepest = levels.len();
             work.allow(length);
         } else if work.is_spent() {
             return None;
         }
-        if let Some(variable) = stuck.most_constrained(&state, &mut work) {
+        if let Some(variable) = stuck.most_constrained(&state, work) {
             let set = &state.domain(variable).values;
             let width = stuck.model.width(variable);
             let half = set.count() / 2;
@@ -87,9 +106,9 @@ fn run(
                 variable,
                 &first,
                 Some(second.clone()),
-                &mut work,
+                work,
             )
-            .or_else(|| enter(stuck, &mut state, variable, &second, None, &mut work));
+            .or_else(|| enter(stuck, &mut state, variable, &second, None, work));
             if let Some(level) = entered {
                 levels.push(level);
                 continue;
@@ -105,7 +124,7 @@ fn run(
             state.revert(level.changes);
             let next = level
                 .other
-                .and_then(|half| enter(stuck, &mut state, level.variable, &half, None, &mut work));
+                .and_then(|half| enter(stuck, &mut state, level.variable, &half, None, work));
             if let Some(next) = next {
                 levels.push(next);
                 break;

@@ -308,6 +308,135 @@ impl Node {
     }
 }
 
+/// One item of a distribution (18.5.3). `left` is the expression that the weights are
+/// on, converted to the type in which this item compares it, as `inside` converts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DistItem {
+    /// `value := weight` or `value :/ weight`: matched where `left` equals `value`.
+    Value {
+        /// The expression, as compared.
+        left: Expr,
+        /// What it is compared with, of the width of `left`.
+        value: Expr,
+        /// The weight, of any width, read as unsigned.
+        weight: Expr,
+    },
+    /// `[low:high] := weight` or `:/ weight`: matched where `left` is from `low` to
+    /// `high`, which may be none.
+    Range {
+        /// The expression, as compared.
+        left: Expr,
+        /// The smallest value, of the width of `left`.
+        low: Expr,
+        /// The largest value, of the width of `left`.
+        high: Expr,
+        /// The weight, of any width, read as unsigned.
+        weight: Expr,
+        /// Whether the three are compared as signed numbers.
+        signed: bool,
+        /// Whether `weight` is that of each value of the range (`:=`), and not of all
+        /// of them together (`:/`).
+        each: bool,
+    },
+    /// `default :/ weight`: the values that no other item matches.
+    Default {
+        /// The weight of all these values together, read as unsigned.
+        weight: Expr,
+    },
+}
+
+/// What a model keeps of a distribution, beside the constraint that says an item of
+/// it with a weight above 0 matches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Distribution {
+    /// The condition under which the distribution applies.
+    pub(crate) guard: Option<Expr>,
+    /// What the weights are on.
+    pub(crate) expr: Expr,
+    pub(crate) items: Box<[DistItem]>,
+    /// Whether the expression matches each item, the default's included.
+    pub(crate) matches: Box<[Expr]>,
+}
+
+impl Distribution {
+    /// Whether it applies, given what `known` says of its condition; `None` where
+    /// that does not tell.
+    pub(crate) fn applies(&self, known: impl Fn(Expr) -> Option<u64>) -> Option<bool> {
+        match self.guard {
+            None => Some(true),
+            Some(guard) => known(guard).map(|value| value != 0),
+        }
+    }
+
+    /// What a call has to have a value for before the distribution can weigh: the
+    /// condition, and the weights and bounds of the items.
+    pub(crate) fn inputs(&self) -> impl Iterator<Item = Expr> {
+        let numbers = self.items.iter().flat_map(DistItem::numbers);
+        self.guard.into_iter().chain(numbers)
+    }
+}
+
+impl DistItem {
+    /// The weight.
+    pub(crate) fn weight(&self) -> Expr {
+        match *self {
+            DistItem::Value { weight, .. }
+            | DistItem::Range { weight, .. }
+            | DistItem::Default { weight } => weight,
+        }
+    }
+
+    /// The weight and what the item compares with.
+    fn numbers(&self) -> impl Iterator<Item = Expr> + use<> {
+        let bounds = match *self {
+            DistItem::Value { value, .. } => [Some(value), None],
+            DistItem::Range { low, high, .. } => [Some(low), Some(high)],
+            DistItem::Default { .. } => [None, None],
+        };
+        std::iter::once(self.weight()).chain(bounds.into_iter().flatten())
+    }
+
+    /// The item with each of its expressions replaced.
+    pub(crate) fn map(&self, map: impl Fn(Expr) -> Expr) -> DistItem {
+        match *self {
+            DistItem::Value {
+                left,
+                value,
+                weight,
+            } => DistItem::Value {
+                left: map(left),
+                value: map(value),
+                weight: map(weight),
+            },
+            DistItem::Range {
+                left,
+                low,
+                high,
+                weight,
+                signed,
+                each,
+            } => DistItem::Range {
+                left: map(left),
+                low: map(low),
+                high: map(high),
+                weight: map(weight),
+                signed,
+                each,
+            },
+            DistItem::Default { weight } => DistItem::Default {
+                weight: map(weight),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Constraint {
+    expr: Expr,
+    block: BlockId,
+    dist: Option<Box<Distribution>>,
+}
+
 /// The variables and constraints of a problem. It does not change and says nothing
 /// about how values are drawn.
 #[derive(Clone, Debug, Default)]
@@ -318,7 +447,7 @@ pub struct Model {
     /// The number of each variable made with [`ModelBuilder::variable_in`] and the
     /// Boolean that says whether it has one of its values, ascending.
     pub(crate) declared: Vec<(usize, Expr)>,
-    constraints: Vec<(Expr, BlockId)>,
+    constraints: Vec<Constraint>,
     /// The number of blocks.
     blocks: usize,
 }
@@ -362,7 +491,7 @@ impl Model {
     /// The constraints, in the order they were made.
     pub(crate) fn constraints(&self) -> impl Iterator<Item = (ConstraintId, Expr)> {
         let constraints = self.constraints.iter().enumerate();
-        constraints.map(|(number, &(expr, _))| (ConstraintId(number), expr))
+        constraints.map(|(number, constraint)| (ConstraintId(number), constraint.expr))
     }
 
     /// The number of constraints.
@@ -372,7 +501,12 @@ impl Model {
 
     /// The block of a constraint.
     pub(crate) fn block(&self, constraint: ConstraintId) -> BlockId {
-        self.constraints[constraint.0].1
+        self.constraints[constraint.0].block
+    }
+
+    /// The distribution of a constraint that [`ModelBuilder::dist`] made.
+    pub(crate) fn dist(&self, constraint: ConstraintId) -> Option<&Distribution> {
+        self.constraints[constraint.0].dist.as_deref()
     }
 
     /// The number of blocks.
@@ -403,7 +537,7 @@ impl Model {
         }
         self.constraints
             .iter()
-            .all(|(expr, _)| results[expr.index()] == Some(1))
+            .all(|constraint| results[constraint.expr.index()] == Some(1))
     }
 }
 
@@ -583,8 +717,143 @@ impl ModelBuilder {
     pub fn constraint(&mut self, block: BlockId, expr: Expr) -> ConstraintId {
         assert!(block.0 < self.model.blocks, "a block of another builder");
         self.require("constraint", 0, expr, Width::BOOLEAN);
-        self.model.constraints.push((expr, block));
+        self.model.constraints.push(Constraint {
+            expr,
+            block,
+            dist: None,
+        });
         ConstraintId(self.model.constraints.len() - 1)
+    }
+
+    /// Whether `value` is from `low` to `high`, compared as signed numbers if
+    /// `signed`: a member of a set that is a range. Strict, so that an undefined
+    /// operand or an error in one is one of the result (18.3, 18.5.12).
+    ///
+    /// Panics unless the three have one width.
+    #[track_caller]
+    pub fn in_range(&mut self, value: Expr, low: Expr, high: Expr, signed: bool) -> Expr {
+        let (above, below) = if signed {
+            (
+                self.less_equal_signed(low, value),
+                self.less_equal_signed(value, high),
+            )
+        } else {
+            (self.less_equal(low, value), self.less_equal(value, high))
+        };
+        self.and(above, below)
+    }
+
+    /// Whether any of the Booleans `members` holds, one for each member of a set:
+    /// their bit-wise or, which is strict, so that an error in one member is one of
+    /// the set also where another matches (18.3, 18.5.12). `None` without members.
+    #[track_caller]
+    pub fn any_of(&mut self, members: impl IntoIterator<Item = Expr>) -> Option<Expr> {
+        let mut members = members.into_iter();
+        let first = members.next()?;
+        Some(members.fold(first, |any, member| self.or(any, member)))
+    }
+
+    /// Requires, while `block` is enabled and `guard`, if there is one, is 1, that
+    /// `expr` matches one of the `items` with a weight that is not 0, and weighs its
+    /// values as `expr dist { items }` does (18.5.3): an item is chosen in proportion
+    /// to its weight among those that some solution matches, then a solution that
+    /// matches it, all equally likely.
+    ///
+    /// An undefined value or an error in any item, bound or weight is one of the
+    /// constraint, also where another item matches; a guard that is 0 hides it all.
+    /// Several conditions are one `guard` as nested `if`s are one: for `if (g1) if
+    /// (g2)` it is `select(g1, g2, 0)`, and not `logical_and`, which hides an error in
+    /// `g1` where `g2` is 0.
+    ///
+    /// The guard, weights and bounds may depend on random variables. The distribution
+    /// then weighs with the values that these have in a solution drawn without its
+    /// weights. Distributions whose variables constraints connect have their items
+    /// chosen by the product of their weights, and the result is then
+    /// [approximate](crate::Solution::approximate).
+    ///
+    /// Panics if the builder does not have the block, there is no item or more than
+    /// one default, the guard is not a Boolean, or what an item compares differs in
+    /// width.
+    #[track_caller]
+    pub fn dist(
+        &mut self,
+        block: BlockId,
+        guard: Option<Expr>,
+        expr: Expr,
+        items: &[DistItem],
+    ) -> ConstraintId {
+        assert!(!items.is_empty(), "`dist`: the list of items is empty");
+        let defaults = |item: &&DistItem| matches!(item, DistItem::Default { .. });
+        assert!(
+            items.iter().filter(defaults).count() <= 1,
+            "`dist`: there is more than one default"
+        );
+        // What each item is matched by; none for the default.
+        let matched: Vec<Option<Expr>> = (items.iter().enumerate())
+            .map(|(position, item)| match *item {
+                DistItem::Value { left, value, .. } => {
+                    self.require("dist", position, value, self.width(left));
+                    Some(self.equal(left, value))
+                }
+                DistItem::Range {
+                    left,
+                    low,
+                    high,
+                    signed,
+                    ..
+                } => {
+                    let width = self.width(left);
+                    self.require("dist", position, low, width);
+                    self.require("dist", position, high, width);
+                    Some(self.in_range(left, low, high, signed))
+                }
+                DistItem::Default { .. } => None,
+            })
+            .collect();
+        let unlisted = matched.contains(&None).then(|| {
+            let listed = self.any_of(matched.iter().flatten().copied());
+            let listed = listed.unwrap_or_else(|| self.constant(Width::BOOLEAN, 0));
+            self.logical_not(listed)
+        });
+        let matched: Box<[Expr]> = (matched.into_iter())
+            .map(|matches| matches.or(unlisted).expect("there is a default"))
+            .collect();
+        let weighed: Vec<Expr> = (items.iter().zip(&matched))
+            .map(|(item, &matches)| {
+                let weight = item.weight();
+                match *self.model.node(weight) {
+                    Node::Constant(0) => {
+                        let never = self.constant(Width::BOOLEAN, 0);
+                        self.and(matches, never)
+                    }
+                    // Nothing to test.
+                    Node::Constant(_) => matches,
+                    _ => {
+                        let zero = self.constant(self.width(weight), 0);
+                        let weighs = self.not_equal(weight, zero);
+                        self.and(matches, weighs)
+                    }
+                }
+            })
+            .collect();
+        // Strict throughout, so that an undefined value or an error anywhere in the
+        // distribution is one of the constraint.
+        let member = self.any_of(weighed);
+        let member = member.expect("an item");
+        // Also where no item reads the expression.
+        let defined = self.equal(expr, expr);
+        let mut member = self.and(member, defined);
+        if let Some(guard) = guard {
+            member = self.implies(guard, member);
+        }
+        let constraint = self.constraint(block, member);
+        self.model.constraints[constraint.0].dist = Some(Box::new(Distribution {
+            guard,
+            expr,
+            items: items.into(),
+            matches: matched,
+        }));
+        constraint
     }
 
     /// The model of the variables and constraints made.
