@@ -42,9 +42,8 @@ jobs:
         run: |
           set -eux
           .github/scripts/install-zstd.sh
-          tar -C /mnt -cf - clotho-llvm | zstd -T0 -19 > clotho-llvm-${{ matrix.name }}.tar.zst
+          toolchain/pack.sh /mnt/clotho-llvm /mnt/pack clotho-llvm-${{ matrix.name }}.tar.zst
           sha256sum clotho-llvm-${{ matrix.name }}.tar.zst
-          du -sh /mnt/clotho-llvm clotho-llvm-${{ matrix.name }}.tar.zst
       - uses: actions/upload-artifact@v4
         with:
           name: clotho-llvm-${{ matrix.name }}
@@ -83,9 +82,8 @@ jobs:
       - name: Pack
         run: |
           set -eux
-          tar -C "$RUNNER_TEMP" -cf - clotho-llvm | zstd -T0 -19 > clotho-llvm-macos-arm64.tar.zst
+          toolchain/pack.sh "$RUNNER_TEMP/clotho-llvm" "$RUNNER_TEMP/pack" clotho-llvm-macos-arm64.tar.zst
           shasum -a 256 clotho-llvm-macos-arm64.tar.zst
-          du -sh "$RUNNER_TEMP/clotho-llvm" clotho-llvm-macos-arm64.tar.zst
       - uses: actions/upload-artifact@v4
         with:
           name: clotho-llvm-macos-arm64
@@ -129,9 +127,9 @@ jobs:
         run: |
           set -eux
           command -v zstd || choco install -y --no-progress zstandard
-          tar --force-local -C "$(cygpath -u "$RUNNER_TEMP")" -cf - clotho-llvm | zstd -T0 -19 > clotho-llvm-windows-x64.tar.zst
+          temp=$(cygpath -u "$RUNNER_TEMP")
+          toolchain/pack.sh "$temp/clotho-llvm" "$temp/pack" clotho-llvm-windows-x64.tar.zst
           sha256sum clotho-llvm-windows-x64.tar.zst
-          du -sh "$RUNNER_TEMP/clotho-llvm" clotho-llvm-windows-x64.tar.zst
       - uses: actions/upload-artifact@v4
         with:
           name: clotho-llvm-windows-x64
