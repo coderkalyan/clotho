@@ -41,16 +41,19 @@ bool reads_type(const CallExpression& call, const Expression& argument) {
            (Lowerer::is_query_sysfn(name) || (name == "num" && argument.type->isEnum()));
 }
 
-// Walks an expression for the variables, or parts of one, that it uses itself:
+// Walks an expression or the body of a function for the variables, or parts of one, that it uses itself:
 // the largest part that has storage. What an index in a place reads is a use of its own. A `$` reads the
 // queue it is in, `array` outside any other.
-struct PlaceUses : slang::ast::ASTVisitor<PlaceUses, slang::ast::VisitFlags::AllGood> {
+struct PlaceUses : BodyVisitor<PlaceUses> {
     using Use = ArgumentUse;
 
     const Expression*                           array = nullptr;
     bool                                        size  = false; // only the size of what is read matters
     std::function<void(const Expression&, Use)> use;
+    std::function<void(const CallExpression&)>  called; // for a user subroutine
     bool                                        in_select = false;
+
+    using BodyVisitor<PlaceUses>::handle;
 
     void handle(const slang::ast::NamedValueExpression& e) {
         place(e, Use::Read);
@@ -72,6 +75,12 @@ struct PlaceUses : slang::ast::ASTVisitor<PlaceUses, slang::ast::VisitFlags::All
             const bool outer = std::exchange(size, true);
             use(*array, Use::Read);
             size = outer;
+        }
+    }
+    void handle(const slang::ast::VariableDeclStatement& s) {
+        const Expression* init = s.symbol.getInitializer();
+        if (init != nullptr && s.symbol.lifetime == slang::ast::VariableLifetime::Automatic) {
+            init->visit(*this); // a static one is initialized before the run
         }
     }
     void handle(const AssignmentExpression& e) {
@@ -108,6 +117,9 @@ struct PlaceUses : slang::ast::ASTVisitor<PlaceUses, slang::ast::VisitFlags::All
         }
         if (e.thisClass() != nullptr) {
             e.thisClass()->visit(*this);
+        }
+        if (called) {
+            called(e);
         }
     }
 
@@ -231,6 +243,120 @@ void Lowerer::find_range_uses(std::span<StreamItem> before, StreamItem& item) {
         scan(rs.right(), placed || !item.const_count);
     }
     item.uses.changes |= has_user_call(*item.range);
+}
+
+// The object or the interface instance that `path`, used by code in `scope`, belongs to, if it is one of several.
+std::optional<HandleRef> Lowerer::owner_of(const PlacePath& path, const CalleeScope& scope) {
+    if (path.handle != nullptr && (path.property() || path.interface)) {
+        return scope.resolve(*path.handle);
+    }
+    if (path.property()) {
+        return scope.in_callee ? scope.self : HandleRef{ .from_this = true };
+    }
+    const auto* value = path.symbol->as_if<ValueSymbol>();
+    return value != nullptr && scope.bare_member(*value) ? std::optional(scope.handle) : std::nullopt;
+}
+
+// Warns of the functions in the ranges of `items` that read the old value of an operand before the range, or
+// write a value to an operand that the unpacked one replaces.
+void Lowerer::warn_range_calls(std::span<const StreamItem> items) {
+    using Use = PlaceUses::Use;
+    struct Operand {
+        size_t                   item;
+        PlacePath                path;
+        std::optional<HandleRef> owner;
+    };
+    std::vector<Operand> operands;
+    for (size_t i = 0; i < items.size(); ++i) {
+        for_each_target(
+          items[i].written(),
+          [&](const Expression& e) {
+              if (PlacePath path = place_path(e); path.symbol != nullptr) {
+                  std::optional<HandleRef> owner = owner_of(path, {});
+                  operands.push_back({ i, std::move(path), std::move(owner) });
+              }
+          },
+          [](const Expression&) {});
+    }
+    for (size_t k = 0; k < items.size(); ++k) {
+        if (!items[k].checked || !has_user_call(*items[k].range)) {
+            continue;
+        }
+        CalleeScope           scope;
+        EnteredBodies         entered;
+        const CallExpression* outermost = nullptr;
+        PlaceUses             uses;
+        const auto            check = [&](const Expression& place, Use how) {
+            const PlacePath path = place_path(place);
+            if (path.symbol == nullptr) {
+                return;
+            }
+            const auto* variable = path.symbol->as_if<slang::ast::VariableSymbol>();
+            if (scope.in_callee && variable != nullptr && !path.property() &&
+                variable->lifetime == slang::ast::VariableLifetime::Automatic) {
+                return; // of another activation, if the statement is in the same function
+            }
+            std::optional<std::optional<HandleRef>> owner; // resolved for the first operand it can be
+            for (const Operand& operand : operands) {
+                const bool one = path.symbol == operand.path.symbol;
+                if (!one && path.symbol->getSyntax() != operand.path.symbol->getSyntax()) {
+                    continue;
+                }
+                if (!owner) {
+                    owner = owner_of(path, scope);
+                }
+                const bool same = owner->has_value() && operand.owner ? same_handle(**owner, *operand.owner)
+                                                                      : one && !owner->has_value() && !operand.owner;
+                if (!same || common_part(path, operand.path) != Common::Part) {
+                    continue;
+                }
+                const std::string function = "'" + std::string(called_subroutine(*outermost).name) + "'";
+                const std::string name     = "'" + std::string(operand.path.symbol->name) + "'";
+                std::string       text;
+                if (operand.item < k && how == Use::Pass) {
+                    text = function + " uses " + name +
+                           " by reference, which has its old value, and what it writes is " +
+                           "lost: the range of this `with` sees what is unpacked into " + name + ". Pass " + name +
+                           " by value (LRM 11.4.14.4)";
+                } else if (operand.item < k && how != Use::Write) {
+                    text = function + (how == Use::Change ? " changes" : " reads") + " the old value of " + name +
+                           ": the range of this `with` sees what is unpacked into " + name +
+                           ", but a function called in it does not. Pass " + name +
+                           " to the function by value (LRM 11.4.14.4)";
+                } else if (how == Use::Write || how == Use::Change) {
+                    text = "this assignment unpacks " + name + " after " + function +
+                           ", called in the range of a `with`, has written to it, and replaces what it has written" +
+                           (operand.item < k ? ". The rest of that range does not see it either" : "") +
+                           " (LRM 11.4.14.4)";
+                } else {
+                    continue;
+                }
+                report_once(Severity::Warning, W(11), text, to_source_span(outermost->sourceRange));
+            }
+        };
+        uses.use = [&](const Expression& place, Use how) {
+            if (scope.in_callee) {
+                check(place, how);
+            }
+        };
+        uses.called = [&](const CallExpression& call) {
+            const SubroutineSymbol&              sub = called_subroutine(call);
+            const Restore<const CallExpression*> top(outermost, outermost != nullptr ? outermost : &call);
+            if (!scope.in_callee) {
+                for (size_t i = 0; i < sub.getArguments().size(); ++i) {
+                    if (argument_use(call, i) == Use::Pass) {
+                        check(unwrap_lvalue_elem(*call.arguments()[i]), Use::Pass);
+                    }
+                }
+            }
+            enter_bodies(
+              entered, sub, scope.enter(call, sub), &method_overrides(), [&](const auto& body, const auto& inner) {
+                  const Restore<CalleeScope> outer(scope, inner);
+                  body.getBody().visit(uses);
+              });
+        };
+        items[k].range->visit(uses);
+    }
 }
 
 // Starts the evaluation of the range of `item`, which has written nothing yet.
