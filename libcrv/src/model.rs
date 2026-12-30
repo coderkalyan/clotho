@@ -155,6 +155,7 @@ operators! {
         SignExtend,
         Truncate,
         CountOnes,
+        HasValue,
     }
 }
 
@@ -168,6 +169,7 @@ impl UnaryOperator {
             SignExtend => "sign_extend",
             Truncate => "truncate",
             CountOnes => "count_ones",
+            HasValue => "has_value",
         }
     }
 }
@@ -860,6 +862,7 @@ impl ModelBuilder {
             Node::Unary { operator, operand } => match operator {
                 Not => self.not(operand),
                 CountOnes => self.count_ones(operand, width),
+                HasValue => self.has_value(operand),
                 ZeroExtend | SignExtend | Truncate => self.resize(operator, operand, width),
             },
             Node::Binary {
@@ -907,9 +910,9 @@ impl ModelBuilder {
     /// result.
     ///
     /// `Element` is the member at the unsigned position that the one operand gives,
-    /// from 0. A member has two outputs, its value of `width` bits and a Boolean that
-    /// says whether it may be selected. The result is undefined at a position past the
-    /// last member and at a member that may not be selected, whose value is not read.
+    /// from 0, each with one output of `width` bits. A member whose value is an error
+    /// ([`has_value`](Self::has_value)) cannot be selected. The result is undefined at a
+    /// position past the last member and at a member that cannot be selected.
     ///
     /// Panics if `width` is not as the operation requires, `present` is not a Boolean
     /// or the operation has another number of operands.
@@ -927,11 +930,9 @@ impl ModelBuilder {
 
     /// [`list`](Self::list) on the members of `other`: each part that is a member of
     /// `other` is one of this list too, so that several constraints over one array take
-    /// its members once. The members have to have the outputs that both operations take,
-    /// so `Element` is only over `Element`.
+    /// its members once.
     ///
-    /// Panics as [`list`](Self::list) does, if `other` is a list of another builder or if
-    /// one of the two operations is `Element` and the other is not.
+    /// Panics as [`list`](Self::list) does, or if `other` is a list of another builder.
     #[track_caller]
     pub fn list_over(
         &mut self,
@@ -981,13 +982,6 @@ impl ModelBuilder {
             self.require_all("list", operands, width);
         }
         let number = self.model.lists.len();
-        if members != number {
-            let (other, ..) = self.model.list(members);
-            assert!(
-                (operation == Element) == (other == Element),
-                "`list_over`: {operation:?} over the members of {other:?}"
-            );
-        }
         let operands = [&[present], operands].concat().into();
         let node = Node::List {
             operation,
@@ -1707,6 +1701,13 @@ impl ModelBuilder {
     /// The number of ones in `value`, modulo 2^width.
     pub fn count_ones(&mut self, value: Expr, width: Width) -> Expr {
         self.unary(UnaryOperator::CountOnes, value, width)
+    }
+
+    /// 0 if `value` is an error that the values of the call alone make, as a read of an x
+    /// bit or through a null handle, and 1 otherwise. A value that random values leave
+    /// undefined makes this undefined too, as for any other operator.
+    pub fn has_value(&mut self, value: Expr) -> Expr {
+        self.unary(UnaryOperator::HasValue, value, Width::BOOLEAN)
     }
 
     /// The Boolean that says whether the operands, all of one width, are pairwise

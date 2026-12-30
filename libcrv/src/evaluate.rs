@@ -29,6 +29,14 @@ pub(crate) fn evaluate_state(
         (width, Value::Known(value)) => (width, Some(value)),
         (width, Value::Random | Value::Error(_)) => (width, None),
     };
+    if let Node::Unary {
+        operator: UnaryOperator::HasValue,
+        operand: of,
+    } = *node
+        && let Value::Error(_) = operand(of).1
+    {
+        return Value::Known(0);
+    }
     // `evaluate` has a result without all operands only where the known ones decide
     // it. The caller gives the values of variables, so it needs none here.
     if let Some(value) = evaluate(node, width, &[], known) {
@@ -132,6 +140,7 @@ fn unary(operator: UnaryOperator, (width, value): (Width, Option<u64>)) -> Optio
         UnaryOperator::ZeroExtend | UnaryOperator::Truncate => value,
         UnaryOperator::SignExtend => signed(value, width) as u64,
         UnaryOperator::CountOnes => u64::from(value.count_ones()),
+        UnaryOperator::HasValue => 1,
     })
 }
 
