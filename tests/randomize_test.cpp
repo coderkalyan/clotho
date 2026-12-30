@@ -1071,8 +1071,8 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("disable soft x;", "disable soft is not supported", "E0405");
     refused("x == 1 -> soft y == 2;", "soft constraints are not supported", "E0405");
     refused("x inside {[(kk ? 5 : 9) +/- 1.5]};",
-            "a tolerance range with `?:` or a logical operator in A or B needs an integral tolerance, and a relative "
-            "one operands of at most 53 bits",
+            "a tolerance range with `?:`, a logical operator or a reduction in A or B needs an integral tolerance, "
+            "and a relative one operands of at most 53 bits",
             "E0405");
     refused("if (rv) y == 2;", "a constraint over a value that is not integral is not supported", "E0413");
     const std::string_view takes_reals = "a tolerance range with a random operand needs an integral tolerance, and "
@@ -1085,11 +1085,6 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("$clog2(x) == 2;", "a function call in a constraint is not supported", "E0407");
     refused("$isunknown(x) == 0;", "a function call in a constraint is not supported", "E0407");
     refused("$countbits(x, 1'b1) == 2;", "a function call in a constraint is not supported", "E0407");
-    refused("x == st[kk ? 0 : 1];", "this expression is not supported in a constraint", "E0415");
-    refused("a[kk inside {1'b1}] == 1;", "this expression is not supported in a constraint", "E0415");
-    refused("foreach (a[i]) a[(i inside {0, kk}) ? 1 : 0] == 1;",
-            "this expression is not supported in a constraint",
-            "E0415");
     refused("y == (x matches 1 ? 1 : 2);", "a pattern in a constraint is not supported", "E0408");
     refused("y == (kk matches 1 ? 1 : 2);", "a pattern in a constraint is not supported", "E0408");
     refused("r < 3;", "a randc variable in a constraint is not supported", "E0410");
@@ -1108,7 +1103,19 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("m[0] == m[1];", "a whole random array in a constraint is not supported", "E0412");
     refused("wa[0] == 1;", "a constraint over a vector wider than 64 bits is not supported", "E0416");
     refused("unique {x, sa[0]};", "a static rand variable in a constraint is not supported", "E0411");
-    refused("unique {a[x +: 1], y};", "a random bound of a slice in a constraint is not supported", "E0412");
+    const std::string_view bound = "a random bound of a slice in a constraint, or one with `?:`, a logical operator "
+                                   "or a reduction, is not supported";
+    refused("unique {a[x +: 1], y};", bound, "E0412");
+    refused("x inside {q[0:(kk || y == 1)]};", bound, "E0412");
+    refused("x inside {q[0:(kk ? 0 : 1)]};", bound, "E0412");
+    const std::string_view in_unique = "a random index in a unique constraint is not supported";
+    refused("unique {x, a[y]};", in_unique, "E0412");
+    refused("unique {a[y], a[x]};", in_unique, "E0412");
+    refused("unique {m[x], y};", in_unique, "E0412");
+    const std::string_view wide = "a constraint over a vector wider than 64 bits is not supported";
+    refused("wa.sum() == 1;", wide, "E0416");
+    refused("x inside {wa};", wide, "E0416");
+    refused("unique {wa};", wide, "E0416");
     refused("sa[0] == x;", "a static rand variable in a constraint is not supported", "E0411");
     refused("foreach (sa[i]) x != i;", "a static rand variable in a constraint is not supported", "E0411");
     refused("foreach (hs[i]) hs[i].v < 4;",
@@ -1354,13 +1361,16 @@ TEST_CASE("the size method of a rand array reached through a handle is refused i
     CHECK(clotho::test::check_error(r, ErrorReason::Unsupported, "through a handle").code == "E0409");
 }
 
-// What a constraint may not do with a rand dynamic array or queue: reduce it, take it as a set, read
-// one of another object, or use the size of one of class handles.
+// What a constraint may not do with a rand dynamic array or queue: read one of another object, or
+// use the size of one of class handles.
 TEST_CASE("a use of a rand dynamic array or queue that nothing solves is refused in a constraint") {
     const std::pair<std::string_view, std::string_view> cases[] = {
         { "h.d.size() == 3;", "E0409" },
         { "h.d[0] == 3;", "E0409" },
         { "foreach (h.d[i]) y != i;", "E0409" },
+        { "rh.d.sum() == 3;", "E0409" },
+        { "y inside {rh.d};", "E0409" },
+        { "unique {y, rh.d};", "E0409" },
         // The size of an array of handles is random too.
         { "hd.size() == 1;", "E0412" },
         // Through a rand handle the array is a random variable of another object, whose size

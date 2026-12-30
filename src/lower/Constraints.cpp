@@ -1044,12 +1044,13 @@ private:
         return { list.expr, 1 };
     }
 
-    // `unique` over arrays and slices and whatever else its list has (LRM 18.5.4): the
-    // group is the variables listed and the leaf elements of the arrays.
-    crv::Expr unique_list(const slang::ast::UniquenessConstraint& c) {
-        // A group of one member has no effect, whatever the member is (docs/lrm/991.md).
-        if (c.items.size() == 1 && one_element(*c.items.front()->type)) {
-            return model_.constant(1, 1);
+    // `unique` over its group (LRM 18.5.4): the variables listed and the leaf elements of the
+    // arrays and slices.
+    crv::Expr unique_group(const slang::ast::UniquenessConstraint& c) {
+        for (const Expression* item : c.items) {
+            if (selects_by_random_index(*item)) {
+                refuse(E(412), *item, "a random index in a unique constraint is not supported");
+            }
         }
         std::vector<crv::Expr>         scalars;
         std::vector<crv::Expr>         covered; // evaluated, but in the group through their array
@@ -1080,13 +1081,21 @@ private:
                 scalars.push_back(term(*item).expr);
             }
         }
-        crv::Expr all = there.front().expr;
-        for (size_t k = 1; k < there.size(); ++k) {
-            all = model_.and_(all, there[k].expr);
+        // Which of the members are one variable is the solver's to say, and a group of fewer
+        // than two has no effect (docs/lrm/990.md, 991.md).
+        crv::Expr all{};
+        if (arrays.empty()) {
+            all = model_.unique(scalars);
+        } else {
+            all = there.front().expr;
+            for (size_t k = 1; k < there.size(); ++k) {
+                all = model_.and_(all, there[k].expr);
+            }
         }
-        const crv::List list = model_.list(CRV_LIST_OPERATION_UNIQUE, 1, all, scalars);
+        const std::optional<crv::List> list =
+          arrays.empty() ? std::nullopt : std::optional(model_.list(CRV_LIST_OPERATION_UNIQUE, 1, all, scalars));
         for (size_t k = 0; k < arrays.size(); ++k) {
-            lists.emplace_back([this, from = context(), of = arrays[k], at = there[k], number = list.index](
+            lists.emplace_back([this, from = context(), of = arrays[k], at = there[k], number = list->index](
                                  ir::Index owner, const Member& member) {
                 const ir::SourceLoc l = l_.loc(*of.array);
                 emit_members(of, at, [&](const Element& walked) {
@@ -1098,18 +1107,22 @@ private:
                 });
             });
         }
-        crv::Expr holds = list.expr;
+        crv::Expr holds = list ? list->expr : all;
         for (const crv::Expr& read : covered) {
             holds = model_.and_(holds, read);
         }
         return holds;
     }
 
-    // Whether `type` is a fixed array of one singular element.
-    static bool one_element(const slang::ast::Type& type) {
-        const auto* array = type.getCanonicalType().as_if<slang::ast::FixedSizeUnpackedArrayType>();
-        return array != nullptr && array->range.width() == 1 &&
-               (!array->elementType.isUnpackedArray() || one_element(array->elementType));
+    // Whether `e` selects an element of an array by a random index.
+    bool selects_by_random_index(const Expression& e) {
+        bool found = false;
+        auto scan  = slang::ast::makeVisitor([&](auto& v, const slang::ast::ElementSelectExpression& n) {
+            found |= n.value().type->isUnpackedArray() && index_reads_random(n.selector());
+            v.visitDefault(n);
+        });
+        e.visit(scan);
+        return found;
     }
 
     // Whether `e` selects an element of an array that is itself an item of `c`.
@@ -3127,26 +3140,6 @@ private:
         }
     }
 
-    // The members of a `unique` constraint (LRM 18.5.4). Each is a singular operand: arrays and
-    // slices are refused. A random variable listed or reached twice is one member, which the
-    // model's builder sees to. A state operand is only a value: one that is written the same way
-    // twice counts once, and every other pair is compared (docs/lrm/990.md).
-    std::vector<crv::Expr> unique_members(const slang::ast::UniquenessConstraint& c) {
-        std::vector<crv::Expr>         members;
-        std::vector<const Expression*> states;
-        for (const Expression* item : c.items) {
-            if (!reads_random(*item)) {
-                if (std::ranges::any_of(states, [&](const Expression* s) { return s->isEquivalentTo(*item); })) {
-                    continue;
-                }
-                states.push_back(item);
-            }
-            check(*item);
-            members.push_back(term(*item).expr);
-        }
-        return members;
-    }
-
     // Whether `c` has parts, and none of them is of the kind being translated: nothing of it
     // is translated then, its guards neither.
     bool other_kind(const slang::ast::Constraint& c) const {
@@ -3260,26 +3253,8 @@ private:
                 return item.elseBody != nullptr ? model_.select(when, then, under(item.predicate, true, *item.elseBody))
                                                 : model_.implies(when, then);
             }
-            case ConstraintKind::Uniqueness: {
-                const auto& item = c.as<slang::ast::UniquenessConstraint>();
-                // With a random index in an item, the group is taken for each element the
-                // index can select, which is then the variable itself: one that the group
-                // reaches twice counts once (docs/lrm/990.md).
-                for (const Expression* e : item.items) {
-                    if (const slang::ast::ElementSelectExpression* select = random_select(*e)) {
-                        return over_index(*select,
-                                          1,
-                                          nullptr,
-                                          [&](ConstraintBuilder& sheet) { return Term{ sheet.holds(c), 1 }; })
-                          .expr;
-                    }
-                }
-                if (std::ranges::any_of(item.items, [](const Expression* e) { return e->type->isUnpackedArray(); })) {
-                    return unique_list(item);
-                }
-                // Fewer than two members constrain nothing (LRM 18.5.4).
-                return model_.unique(unique_members(item));
-            }
+            case ConstraintKind::Uniqueness:
+                return unique_group(c.as<slang::ast::UniquenessConstraint>());
             case ConstraintKind::Foreach: {
                 const auto& item = c.as<slang::ast::ForeachConstraint>();
                 // The loop reads no element of a whole random array: its body does.

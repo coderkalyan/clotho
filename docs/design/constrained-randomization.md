@@ -181,7 +181,6 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   array (11.4.13) and a select with a random index (18.5.7.1). The model has a *list* for each,
   and after the model's part the generated code runs a loop that gives one *member part* per
   element, a small model whose output is what the element gives: the `with` expression of a
-  reduction, or for a random index the selected value and whether the element can be selected.
   Joining the parts replaces each list with operators on the members' outputs, so random and
   state arrays take one path and the solver has no case of its own for them. The value of
   `x inside {a}` is translated once, and `unique` counts a variable once however often the
