@@ -1619,7 +1619,9 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 add_continuous_process(std::move(sens), l, b, child_is_program);
                 continue;
             }
-            if (is_aggregate(*a.left().type) || is_unpacked_array_type(*a.left().type)) {
+            if (a.left().kind == ExpressionKind::Streaming) {
+                write_target_from(bind_target(a.left(), b), port_lvalue(Access::Read), ptype, b, l);
+            } else if (is_aggregate(*a.left().type) || is_unpacked_array_type(*a.left().type)) {
                 // A whole unpacked-struct / unpacked-array / aggregate port: the
                 // copy is a whole-object copy, not a scalar store. Port types are
                 // equivalent (LRM 23.3.3).
@@ -1703,10 +1705,12 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 // continuous copy exactly like a value-typed call argument,
                 // so the same staging is correct here, not just reused for
                 // convenience.
-                const Expression& src = unwrap_conversion(*expr);
-                const ir::Place   av =
-                  is_struct_lvalue_shape(src) ? lower_lvalue(src, b, Access::Read) : agg_input_actual(src, ty, b, l);
-                emit_agg_copy(port_lvalue(Access::Write), av, ty, b, l);
+                const Expression&        src = unwrap_conversion(*expr);
+                const Checked<ir::Place> av  = is_struct_lvalue_shape(src)
+                                                 ? Checked<ir::Place>{ lower_lvalue(src, b, Access::Read), {} }
+                                                 : agg_input_actual(src, ty, b, l);
+                // A value that does not fit leaves the port as it is (LRM 7.6, 23.3.3).
+                emit_where_fits(av.fits, b, l, [&] { emit_agg_copy(port_lvalue(Access::Write), av.value, ty, b, l); });
             } else {
                 const ir::Place dst = port_lvalue(Access::Write);
                 const ir::Index val = coerce(lower_expr(*expr, b), *expr->type, ty, b, l);

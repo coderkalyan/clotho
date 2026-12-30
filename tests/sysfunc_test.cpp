@@ -470,6 +470,47 @@ endmodule
     CHECK(out == "4 6 3 0\n4 12 16\n0 1 1\n0 1 1\n1 4 0\n6 10\n3 129 7\n");
 }
 
+// LRM 20.9, 6.24.3: the operand can be any bit-stream type at any depth, and a cast, a call or a
+// slice that gives one. A block that reads it wakes when an element changes (LRM 9.2.2.2.1).
+TEST_CASE("bit queries count nested and computed operands and wake on their elements") {
+    const std::string out = run_capture(R"(
+module top;
+  typedef bit [7:0] Q [$];
+  typedef logic [7:0] L [$];
+  typedef struct { logic [3:0] a; string s; byte q [$]; int aa [string]; } S;
+  S st;
+  string names [$];
+  byte jagged [][$];
+  logic [15:0] v = 16'b10xz_0000_1111_0001;
+  int n;
+  bit one;
+  always_comb n = $countones(jagged) + $countones(st);
+  assign one = $onehot(jagged);
+  function automatic Q two(); return {8'd7, 8'd1}; endfunction
+  initial begin
+    #1 $display("%0d %b %b", n, one, $isunknown(st));
+    jagged = new[2];
+    jagged[1] = '{8'h10};
+    st = '{a: 4'b01xz, s: "a", q: '{1}, aa: '{"k": -1}};
+    #1 $display("%0d %b %b", n, one, $isunknown(st));
+    jagged[1].push_back(3);
+    st.aa["j"] = 1;
+    #1 $display("%0d %b", n, one);
+    names = '{"a", "", "ab"};
+    $display("%0d %0d", $countones(names), $countbits(st, 'x, 'z));
+    $display("%0d %0d %0d %0d", $countones(two()), $countones(jagged[1][0:0]), $countones(Q'(v)),
+             $countbits(L'(v), 'x, 'z));
+  end
+endmodule
+)");
+    // "a" and "b" are 8'h61 and 8'h62, with 3 ones each.
+    CHECK(out == "0 0 1\n"
+                 "38 1 1\n"
+                 "41 0\n"
+                 "9 2\n"
+                 "4 1 6 2\n");
+}
+
 // LRM 20.6.3: $isunbounded accepts a hierarchical_parameter_identifier.
 TEST_CASE("$isunbounded accepts hierarchical parameter references") {
     constexpr std::string_view src = R"(

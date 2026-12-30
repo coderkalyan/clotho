@@ -103,7 +103,10 @@ Code: `src/lower/Containers.cpp` (`lower_array_iter_method`). Tests: `tests/arra
 A delayed continuous assignment updates its net in the Active region, not in the
 NBA region where a procedural `<= #d` commits. Clotho commits the delayed value
 when the timing wheel reaches that time step, before any Active-region process
-runs, so every process in that time step reads the new value.
+runs, so every process in that time step reads the new value of a whole signal. A
+target that a process writes from the committed value (a resolved net, a select, a
+concatenation, a stream, or a value that is not packed bits) takes it in the Active
+region, in no order with the other processes of the time step.
 
 - The "current left-hand side value" of 10.3.3 is what this assignment last drove, not the resolved
   net: with `assign #5 w = a;` beside a stronger driver, a change of `a` that the other driver hides
@@ -120,7 +123,7 @@ runs, so every process in that time step reads the new value.
 
 Ruled by the LRM judges (Inferred).
 
-Code: `src/ir/llvm/DesignEmitter.h` (`inertial_sigs_`), `src/ir/llvm/Scheduler.cpp` (`emit_active_run`). Tests: `tests/lrm/continuous_assignments` (`delay_after_cancel`, `delay_same_value`).
+Code: `src/ir/llvm/DesignEmitter.h` (`inertial_sigs_`), `src/ir/llvm/Scheduler.cpp` (`emit_active_run`), `src/lower/Nets.cpp` (`add_delayed_assign`). Tests: `tests/lrm/continuous_assignments` (`delay_after_cancel`, `delay_same_value`), `tests/continuous_assign_delay_test.cpp`.
 
 ## 10. Re-forcing a forced variable (10.6.2)
 
@@ -1679,6 +1682,13 @@ Ruled by the LRM judges (Inferred).
   what a variable of the type "would hold after being assigned the expression". Against it, 11.4.14
   calls this a "bit-stream cast", and 6.24.3 makes unequal fixed sizes an error when a type is
   unpacked.
+- A stream may be the target of `force`, `release` and procedural `assign` and `deassign` where every
+  operand is a whole singular variable, which could be a target by itself. A select, an array and a
+  class handle are errors. The syntax of 10.6 takes any `variable_lvalue`, a stream included. Against
+  it, 10.6.1 and 10.6.2 name "a concatenation" and no stream.
+- `q <= {>>{x}}` and `{>>{q}} <= x` are legal for a queue that is not automatic. 10.4.2 bans
+  "elements of dynamically sized array variables", and the whole queue is none. Against it, 7.6
+  assigns an array "by assigning each element".
 - Streaming a base-class handle streams the whole object, derived members included, and unpack
   writes them. 11.4.14.1 streams "each data member of the referenced object", and 8.12 uses that
   term for the whole derived object. Against it, the first branch of 11.4.14.1 casts anything "of
@@ -3670,7 +3680,7 @@ illegal, and so is `$bits` of either. 11.2.2 lists only structures and arrays as
 aggregates, an untagged union has "no required representation", and 20.6.2 sends `$bits` to 6.24.3
 "for a definition of legal types", which has no union. A tagged union is compared with `matches`.
 Against it, 6.24.1 prints `$bits` and a cast of a structure with a union member. Deviation: Clotho
-accepts both (#504).
+accepts `==` (#504).
 
 Ruled by the LRM judges (Inferred).
 
@@ -4368,10 +4378,10 @@ Ruled by the LRM judges (Inferred).
 
 `$bits` gives the width that a bit-stream cast of its operand would have; note 59 has classes.
 
-- `$bits` of a `real`, a `shortreal` or an unpacked union is an error: 20.6.2 refers to 6.24.3
-"for a definition of legal types", which has none of them. A packed or `soft` union gives its
-largest member, plus its tag. Against it, the example of 6.24.1 takes `$bits` of a structure with
-such members. Deviation: accepted (#504).
+- `$bits` of a `real`, a `shortreal`, an `event`, a `chandle` or an unpacked union, or of an array
+or structure that holds one, is an error: 20.6.2 refers to 6.24.3 "for a definition of legal
+types", which has none of them. A packed or `soft` union gives its largest member, plus its tag.
+Against it, the example of 6.24.1 takes `$bits` of a structure with such members.
 - For `$bits` (note 981 has the array queries), strings, resizable arrays, class handles and
 anything that contains one are dynamically sized:
 `$bits` of such a type name is an error and of a variable is legal. Annex P includes "data types

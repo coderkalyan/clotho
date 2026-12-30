@@ -2,7 +2,8 @@
 
 Scope: `force`/`release` (10.6.2) on variables and nets, `assign`/`deassign`
 (10.6.1) on variables. Normative. Status: landed for whole-scalar variables
-(writes of any shape gated) and for nets (whole, plus constant bit/part-select).
+(writes of any shape gated), for nets (whole, plus constant bit/part-select), and
+for concatenations and streaming concatenations of these.
 
 ## Semantics
 
@@ -22,6 +23,18 @@ Scope: `force`/`release` (10.6.2) on variables and nets, `assign`/`deassign`
 - LRM 10.6.2 suppresses the *update* only: the RHS, the lvalue's selectors and
   a read-modify-write's read still run, so side effects stand and `x++` still
   yields the forced value.
+
+## Targets with several operands
+
+`override_targets` flattens a concatenation, or a streaming concatenation of whole
+variables, into its operands. Each operand is then a target of its own, with its
+own site, so it is forced, released and reassigned apart from the others. The
+right-hand side belongs to the statement: it is evaluated once when the statement
+executes, before any operand is written, and once for each later change, by one
+re-eval process that gives every operand still held its part. For an `assign`,
+a change of any operand's `force_site` re-runs that process, so the right-hand
+side of the others is evaluated again too. A streaming target takes its operands'
+bits as an unpacking assignment does (11.4.14.3).
 
 ## Why not Verilator/Antmicro's `VlForceVec`
 

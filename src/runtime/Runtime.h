@@ -1417,7 +1417,7 @@ typedef struct rt_nba_rec {
 enum {
     RT_NBA_NO_ROOTS  = 0,
     RT_NBA_WORDS     = 1, // a class handle may be in any aligned word
-    RT_NBA_CONTAINER = 2, // a container is at `offset`
+    RT_NBA_CONTAINER = 2, // the owned value is a container, of `container_kind`
     RT_NBA_EVENT     = 3, // the owner is an event object
 };
 
@@ -1430,6 +1430,9 @@ typedef struct rt_nba_kind {
     uint32_t                  roots;
     uint32_t                  offset;
     uint32_t                  container_kind;
+    // Non-null if a record owns a string or a container: the value at `offset`, one element of
+    // this descriptor. Performing the update moves it out, and the runtime destroys that of an
+    // update it never performs.
     const struct rt_elem_ops* ops;
 } rt_nba_kind;
 
@@ -1794,6 +1797,9 @@ void rt_queue_move(rt_queue* dst, rt_queue* src, const rt_elem_ops* ops);
 // the slice or concatenation for an allocation-failure report.
 void rt_queue_append_range(rt_queue* dst, const rt_queue* src, const rt_elem_ops* ops,
                            uint64_t bound, int64_t lo, int64_t hi, const rt_alloc_site* site);
+// The same from a dynamic array.
+void rt_queue_append_dynarr(rt_queue* dst, const rt_dynarr* src, const rt_elem_ops* ops,
+                            uint64_t bound, int64_t lo, int64_t hi, const rt_alloc_site* site);
 
 // The same for a queue, whose positions are those of the ring's logical order.
 void rt_queue_reverse(rt_queue* h, const rt_elem_ops* ops);
