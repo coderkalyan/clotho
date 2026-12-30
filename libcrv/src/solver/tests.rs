@@ -1024,17 +1024,20 @@ fn reach_stops_at_what_known_values_decide() {
     let mut enabled = vec![true; cases.len()];
     enabled[cases.len() - 1] = false;
     let mut found = Vec::new();
-    solver.reach(id, &values, &enabled, true, |block, variable| {
-        found.push((block, variable))
-    });
+    let part = [Part {
+        model: id,
+        values: &values,
+        enabled: &enabled,
+        links: &[],
+        priority: &[],
+    }];
+    solver.reach(&part, true, |at| found.push((at.block, at.variable)));
     found.sort_unstable();
     assert_eq!(found, [(1, 3), (2, 2), (5, 1), (5, 2)]);
     // As a solve takes them, a logical and with a known 0 is still decided, while a bit-wise
     // one and arms that agree are not.
     found.clear();
-    solver.reach(id, &values, &enabled, false, |block, variable| {
-        found.push((block, variable))
-    });
+    solver.reach(&part, false, |at| found.push((at.block, at.variable)));
     found.sort_unstable();
     assert_eq!(found, [(1, 3), (2, 2), (3, 1), (4, 1), (5, 1), (5, 2)]);
 }

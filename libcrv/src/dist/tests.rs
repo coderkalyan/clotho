@@ -1389,16 +1389,19 @@ fn reach_reports_what_only_a_distribution_reads() {
         };
         let mut reached = Vec::new();
         let values = [x_value, Value::Random];
-        solver.reach(id, &values, &[true], false, |_, variable| {
-            reached.push(variable)
-        });
+        let part = [Part {
+            model: id,
+            values: &values,
+            enabled: &[true],
+            links: &[],
+            priority: &[],
+        }];
+        solver.reach(&part, false, |at| reached.push(at.variable));
         assert!(reached.contains(&1), "on_mode {on_mode}: {reached:?}");
         // Neither an item of weight 0 nor one beside an item that `mode` matches can
         // change whether the constraint holds.
         reached.clear();
-        solver.reach(id, &values, &[true], true, |_, variable| {
-            reached.push(variable)
-        });
+        solver.reach(&part, true, |at| reached.push(at.variable));
         assert!(
             !reached.contains(&1),
             "absorb, on_mode {on_mode}: {reached:?}"
@@ -1426,9 +1429,14 @@ fn reach_reports_every_variable_whose_error_fails_a_call() {
             let mut solver = Solver::new();
             let id = solver.add(model.clone());
             let mut reached = false;
-            solver.reach(id, &failing, &enabled, false, |_, variable| {
-                reached |= variable == at;
-            });
+            let part = [Part {
+                model: id,
+                values: &failing,
+                enabled: &enabled,
+                links: &[],
+                priority: &[],
+            }];
+            solver.reach(&part, false, |found| reached |= found.variable == at);
             assert!(reached, "seed {seed}, variable {at}: {text}");
         }
     }

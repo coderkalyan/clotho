@@ -387,18 +387,17 @@ public:
     return detail::solve_result(result);
   }
 
-  // Calls `visit(block, variable)` for each variable that a constraint of an enabled block of
-  // `model` can depend on in a call that gives its variables `values` (crv_solver_reach).
-  // `enabled` has a flag for each block. `visit` must not throw. False if the solver cannot be
-  // used.
+  // Calls `visit(part, block, variable_part, variable)` for each variable that a constraint
+  // of an enabled block can depend on in a call that gives the parts these values
+  // (crv_solver_reach). The parts have no links. `visit` must not throw. False if the solver
+  // cannot be used.
   template <class Visit>
-  bool reach(ModelId model, std::span<const Value> values, std::span<const std::uint8_t> enabled,
-             bool absorb, Visit visit) {
+  bool reach(std::span<const Part> parts, bool absorb, Visit visit) {
     return crv_solver_reach(
-        handle_.get(), model.index, values.data(), values.size(), enabled.data(), enabled.size(),
-        absorb,
-        [](void *context, std::uint32_t block, std::uint32_t variable) noexcept {
-          (*static_cast<Visit *>(context))(block, variable);
+        handle_.get(), parts.data(), parts.size(), absorb,
+        [](void *context, std::uint32_t part, std::uint32_t block, std::uint32_t variable_part,
+           std::uint32_t variable) noexcept {
+          (*static_cast<Visit *>(context))(part, block, variable_part, variable);
         },
         &visit);
   }

@@ -117,5 +117,5 @@ pub use model::{BlockId, ConstraintId, DistItem, Expr, Model, ModelBuilder, Vari
 pub use random::RandomSource;
 pub use request::{Cause, Link, ModelId, Part, Value};
 pub use soft::SoftOutcome;
-pub use solver::{PartConstraint, SoftResult, Solution, SolveError, Solver};
+pub use solver::{PartConstraint, Reached, SoftResult, Solution, SolveError, Solver};
 pub use width::Width;
