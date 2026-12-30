@@ -2,13 +2,13 @@
 
 Thank you for your interest in contributing to Clotho, maintained by Kalyan Sriram ("We" or "Us").
 
-This contributor agreement ("Agreement") documents the rights granted by contributors to Us. To make this document effective, please sign it and send it to Us by mail, email, fax, or electronic submission, following the instructions at https://github.com/coderkalyan/clotho/blob/main/CONTRIBUTING.md#contributor-license-agreement. This is a legally binding document, so please read it carefully before agreeing to it. The Agreement may cover more than one software project managed by Us.
+This contributor agreement ("Agreement") documents the rights granted by contributors to Us. To make this document effective, please sign it and send it to Us by mail, email, fax, or electronic submission, following the instructions at https://github.com/clotho-sim/clotho/blob/main/CONTRIBUTING.md#contributor-license-agreement. This is a legally binding document, so please read it carefully before agreeing to it. The Agreement may cover more than one software project managed by Us.
 
 ## 1. Definitions
 
 "You" means any Legal Entity on behalf of whom a Contribution has been received by Us. "Legal Entity" means an entity which is not a natural person. "Affiliates" means other Legal Entities that control, are controlled by, or under common control with that Legal Entity. For the purposes of this definition, "control" means (i) the power, direct or indirect, to cause the direction or management of such Legal Entity, whether by contract or otherwise, (ii) ownership of fifty percent (50%) or more of the outstanding shares or securities which vote to elect the management or other persons who direct such Legal Entity or (iii) beneficial ownership of such entity.
 
-"Contribution" means any work of authorship that is Submitted by You to Us in which You own or assert ownership of the Copyright. If You do not own the Copyright in the entire work of authorship, please follow the instructions in https://github.com/coderkalyan/clotho/blob/main/CONTRIBUTING.md#code-you-did-not-write.
+"Contribution" means any work of authorship that is Submitted by You to Us in which You own or assert ownership of the Copyright. If You do not own the Copyright in the entire work of authorship, please follow the instructions in https://github.com/clotho-sim/clotho/blob/main/CONTRIBUTING.md#code-you-did-not-write.
 
 "Copyright" means all rights protecting works of authorship owned or controlled by You or Your Affiliates, including copyright, moral and neighboring rights, as appropriate, for the full term of their existence including any extensions by You.
 
@@ -62,7 +62,7 @@ You confirm that:
 
 (c) The grant of rights under Section 2 does not violate any grant of rights which You or Your Affiliates have made to third parties.
 
-(d) You have followed the instructions in https://github.com/coderkalyan/clotho/blob/main/CONTRIBUTING.md#code-you-did-not-write, if You do not own the Copyright in the entire work of authorship Submitted.
+(d) You have followed the instructions in https://github.com/clotho-sim/clotho/blob/main/CONTRIBUTING.md#code-you-did-not-write, if You do not own the Copyright in the entire work of authorship Submitted.
 
 ## 4. Disclaimer
 

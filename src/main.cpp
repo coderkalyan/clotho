@@ -104,7 +104,7 @@ constexpr std::string_view kVersion = CLOTHO_VERSION " (" CLOTHO_GIT_HASH ")";
 constexpr std::string_view kInternalError =
   "\nclotho " CLOTHO_VERSION " (" CLOTHO_GIT_HASH "): internal error.\n"
   "This is a bug in Clotho, not in your design. Please report it, with the\n"
-  "design that triggered it, at https://github.com/coderkalyan/clotho/issues\n";
+  "design that triggered it, at https://github.com/clotho-sim/clotho/issues\n";
 
 // Runs in signal context, so it only finishes an open VCD dump and writes a fixed
 // string. The handler is installed one-shot, so re-raising ends the process with
