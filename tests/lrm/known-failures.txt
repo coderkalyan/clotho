@@ -1049,6 +1049,7 @@ refused "constraint_array_operations/reduce_arguments" TODO: randomize(x) naming
 refused "constraint_array_operations/reduce_inactive" TODO: `rand_mode()` on a subelement
 refused "constraint_array_operations/reduce_nested_sizes" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
 refused "constraint_array_operations/unique_inactive_element" TODO: `rand_mode()` on a subelement
+refused "constraint_array_operations/unique_random_index" #1426 a random index in a unique constraint
 refused "constraint_arrays/contained_objects" TODO: Random variables in constraints
 refused "constraint_arrays/nonrand_handle_array" TODO: Random variables in constraints
 refused "constraint_arrays/same_object_twice" TODO: Random variables in constraints
