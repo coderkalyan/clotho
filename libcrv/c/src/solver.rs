@@ -6,8 +6,8 @@ use std::ffi::{CString, c_char, c_void};
 use std::ptr;
 
 use crv::{
-    Call, CallPart, Cause, Link, Model, Part, PartConstraint, SoftOutcome, Solution, SolveError,
-    Solver, Value,
+    Call, CallPart, Cause, Link, Model, ModelId, Part, PartConstraint, SoftOutcome, SolveError,
+    Solver, Step, Value,
 };
 
 use crate::{Handle, array, enter, free, give};
@@ -114,7 +114,15 @@ pub enum CrvStatus {
     /// The arguments do not fit the model, or the library failed. The solver can then
     /// only be freed; crv_solver_error says what happened.
     InternalError,
+    /// Of crv_call_solve only: the call starts over. Forget the sizes, and solve as
+    /// from the first solve, asking crv_call_reach what the constraints use, which
+    /// the soft constraints that are left out no longer do.
+    Restart,
 }
+
+/// The most times that a call answers CRV_STATUS_RESTART.
+pub const CRV_CALL_MAX_RESTARTS: u32 = 256;
+const _: () = assert!(CRV_CALL_MAX_RESTARTS == crv::MAX_RESTARTS);
 
 /// What became of a soft constraint in a call.
 #[repr(u32)]
@@ -200,7 +208,7 @@ impl CrvResult {
     /// The result of a call that ended as `solved`, which keeps the constraints that
     /// it names in `named`.
     fn from(
-        solved: Result<Option<Solution>, SolveError>,
+        solved: Result<Step, SolveError>,
         named: &mut Vec<CrvConstraint>,
         soft: &mut Vec<CrvSoft>,
     ) -> CrvResult {
@@ -219,7 +227,7 @@ impl CrvResult {
             (first, named.len())
         };
         match solved {
-            Ok(Some(solution)) => {
+            Ok(Step::Solved(solution)) => {
                 soft.clear();
                 soft.extend(solution.soft.iter().map(|each| CrvSoft {
                     part: each.constraint.part as u32,
@@ -250,7 +258,8 @@ impl CrvResult {
                     ..CrvResult::of(CrvStatus::Solved)
                 }
             }
-            Ok(None) => CrvResult::of(CrvStatus::NoSolution),
+            Ok(Step::NoSolution) => CrvResult::of(CrvStatus::NoSolution),
+            Ok(Step::Restart) => CrvResult::of(CrvStatus::Restart),
             Err(SolveError::InvalidConstraint { part, constraint }) => CrvResult {
                 part: part as u32,
                 constraint: constraint.index() as u32,
@@ -397,18 +406,11 @@ pub unsafe extern "C" fn crv_solver_reach(
     let reached = unsafe {
         enter(solver, |handle| {
             let visit = visit.expect("there is nothing to call");
-            let id = handle
-                .solver
-                .model_id(model)
-                .expect("no model has this number");
-            handle.values.clear();
-            handle
-                .values
-                .extend(array(values, value_count).iter().map(value_of));
-            handle.enabled.clear();
-            handle
-                .enabled
-                .extend(array(enabled, block_count).iter().map(|&flag| flag != 0));
+            let id = handle.walk(
+                model,
+                array(values, value_count),
+                array(enabled, block_count),
+            );
             handle.solver.reach(
                 id,
                 &handle.values,
@@ -525,11 +527,22 @@ impl CrvSolver {
             &self.links,
             &self.priorities,
         );
-        CrvResult::from(
-            self.solver.solve(&parts, random),
-            &mut self.constraints,
-            &mut self.soft,
-        )
+        let solved = self.solver.solve(&parts, random);
+        let solved = solved.map(|found| found.map_or(Step::NoSolution, Step::Solved));
+        CrvResult::from(solved, &mut self.constraints, &mut self.soft)
+    }
+
+    /// Loads what a walk of the model numbered `model` takes, and returns its id.
+    fn walk(&mut self, model: u32, values: &[CrvValue], enabled: &[u8]) -> ModelId {
+        let id = self
+            .solver
+            .model_id(model)
+            .expect("no model has this number");
+        self.values.clear();
+        self.values.extend(values.iter().map(value_of));
+        self.enabled.clear();
+        self.enabled.extend(enabled.iter().map(|&flag| flag != 0));
+        id
     }
 
     /// The same for a solve of `call`.
@@ -557,6 +570,52 @@ impl CrvSolver {
         let solved = call.solve(&mut self.solver, &parts, random);
         CrvResult::from(solved, &mut self.constraints, &mut self.soft)
     }
+}
+
+/// As crv_solver_reach, for the part with this `key` in the solves of `call`: without
+/// the soft constraints that the call leaves out. To be asked for each part again
+/// after CRV_STATUS_RESTART.
+///
+/// # Safety
+///
+/// `call` is null or from crv_call_new, not yet freed and not in use, and the rest is
+/// as for crv_solver_reach.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_call_reach(
+    call: *const CrvCall,
+    solver: *mut CrvSolver,
+    model: u32,
+    key: u64,
+    values: *const CrvValue,
+    value_count: usize,
+    enabled: *const u8,
+    block_count: usize,
+    absorb: bool,
+    visit: Option<unsafe extern "C" fn(*mut c_void, u32, u32)>,
+    context: *mut c_void,
+) -> bool {
+    // SAFETY: the caller's guarantee about the handles, the arrays and `visit`.
+    let reached = unsafe {
+        enter(solver, |handle| {
+            let call = call.as_ref().expect("there is no call");
+            let visit = visit.expect("there is nothing to call");
+            let id = handle.walk(
+                model,
+                array(values, value_count),
+                array(enabled, block_count),
+            );
+            call.call.reach(
+                &mut handle.solver,
+                id,
+                key,
+                &handle.values,
+                &handle.enabled,
+                absorb,
+                |block, variable| visit(context, block as u32, variable as u32),
+            );
+        })
+    };
+    reached.is_some()
 }
 
 /// What the solves of one group of parts share, those of a randomize() call that are
@@ -591,11 +650,10 @@ pub unsafe extern "C" fn crv_call_free(call: *mut CrvCall) {
 /// The items of the distributions that constraints connect with a size are chosen
 /// with it; the later solves take them, and the values that the conditions, weights
 /// and bounds had then. The result is approximate also where a solve has had to give
-/// these up. A call whose result is not solved is over.
-///
-/// The status is CRV_STATUS_INTERNAL_ERROR for a soft constraint over an array size
-/// that a solve with sizes discards, or that a later solve cannot keep: what holds at
-/// some size is not probed yet.
+/// these up. A soft constraint that a size solve cannot keep, or that holds at no
+/// size, sizes nothing: the call then answers CRV_STATUS_RESTART, at most
+/// CRV_CALL_MAX_RESTARTS times. A call whose result is neither solved nor that is
+/// over.
 ///
 /// # Safety
 ///

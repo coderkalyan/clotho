@@ -186,6 +186,19 @@ impl Solver {
         values: &[Value],
         enabled: &[bool],
         absorb: bool,
+        visit: impl FnMut(usize, usize),
+    ) {
+        self.reach_without(model, &[], values, enabled, absorb, visit);
+    }
+
+    /// [`reach`](Self::reach) without the constraints numbered `out`.
+    pub(crate) fn reach_without(
+        &mut self,
+        model: ModelId,
+        out: &[usize],
+        values: &[Value],
+        enabled: &[bool],
+        absorb: bool,
         mut visit: impl FnMut(usize, usize),
     ) {
         self.evaluate(model, values, absorb);
@@ -201,7 +214,7 @@ impl Solver {
         self.seen.resize(values.len(), 0);
         for (constraint, root) in model.constraints() {
             let block = model.block(constraint).0;
-            if !enabled[block] {
+            if !enabled[block] || out.contains(&constraint.index()) {
                 continue;
             }
             self.stack.push(root);
@@ -295,6 +308,7 @@ impl Solver {
         if let [part] = parts
             && part.links.is_empty()
             && !self.models[part.model.0].disables()
+            && choices.forbidden.is_empty()
         {
             let model = &self.models[part.model.0];
             let request = Request {
@@ -312,17 +326,21 @@ impl Solver {
             sort_by_strength(model, &mut choices.outcomes, |&(id, _)| id);
             return self.outcome(found, &choices.outcomes);
         }
-        let joined = join(&self.models, parts);
+        let mut joined = join(&self.models, parts);
         merge(&joined, parts, &mut self.values, &mut self.enabled);
-        let request = Request {
-            values: &self.values,
-            enabled: &self.enabled,
-        };
         // The sizes, given by their positions among the values of the parts, are
         // variables of the joined model.
         for size in &mut choices.sizes {
             *size = joined.variables[*size];
         }
+        if !choices.forbidden.is_empty() {
+            joined.forbid(&choices.sizes, &choices.forbidden);
+            self.enabled.push(true);
+        }
+        let request = Request {
+            values: &self.values,
+            enabled: &self.enabled,
+        };
         let found = solve_model(
             &joined.model,
             request,
@@ -347,6 +365,30 @@ impl Solver {
             approximate: approximate.then_some(self.approximate.as_slice()),
             soft: &self.soft,
         }
+    }
+
+    /// What became of the soft constraints of the last [`run`](Self::run).
+    pub(crate) fn soft_results(&self) -> &[SoftResult] {
+        &self.soft
+    }
+
+    /// The values that the last [`run`](Self::run) drew for the variables named for
+    /// each part, `parts` giving those and the number of variables of each.
+    pub(crate) fn values_of<'a>(
+        &self,
+        parts: impl Iterator<Item = (&'a [usize], usize)>,
+    ) -> Vec<u64> {
+        let mut start = 0;
+        let mut values = Vec::new();
+        for (named, count) in parts {
+            values.extend(
+                named
+                    .iter()
+                    .map(|&variable| self.solution[start + variable]),
+            );
+            start += count;
+        }
+        values
     }
 
     /// [`in_parts`] for the parts of the last [`run`](Self::run).

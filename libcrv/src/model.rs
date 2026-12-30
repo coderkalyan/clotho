@@ -1122,6 +1122,14 @@ impl ModelBuilder {
         Some(Variable { number, expr })
     }
 
+    /// A builder that adds to `model`.
+    pub(crate) fn over(model: Model) -> ModelBuilder {
+        ModelBuilder {
+            model,
+            ..ModelBuilder::new()
+        }
+    }
+
     /// The model of the variables and constraints made.
     pub fn finish(self) -> Model {
         self.model

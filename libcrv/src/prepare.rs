@@ -475,12 +475,16 @@ pub(crate) fn prepare(
     if scratch.states.len() < model.nodes().len() {
         scratch.states.resize(model.nodes().len(), Value::Random);
     }
-    match settle_within(
+    let mut settled = settle_within(
         model,
         request.values,
         &component.within(),
         &mut scratch.states,
-    ) {
+    );
+    if let Ok(Some(open)) = &mut settled {
+        open.leave_out(&choices.gone);
+    }
+    match settled {
         Err(failed) => Prepared::Failed(failed),
         Ok(None) => Prepared::Unsatisfiable,
         Ok(Some(open)) if !open.softs.is_empty() => Prepared::Soft(Box::new(open)),

@@ -10,6 +10,7 @@ use crate::model::{
     BlockId, ConstraintId, DistItem, Distribution, Expr, Model, ModelBuilder, Node, SoftKind,
 };
 use crate::request::{Link, Part};
+use crate::width::Width;
 
 /// What joining the parts of a call gives. It depends only on the models and the links
 /// of the parts.
@@ -23,6 +24,27 @@ pub(crate) struct Joined {
 }
 
 /// Joins the `models` of the `parts`. Panics if a link is not as [`Link`] requires.
+impl Joined {
+    /// Adds a block, after those of the parts, with a constraint for each of `tried`
+    /// that the variables numbered `sizes` do not have these values together.
+    pub(crate) fn forbid(&mut self, sizes: &[usize], tried: &[Vec<u64>]) {
+        let mut builder = ModelBuilder::over(std::mem::take(&mut self.model));
+        let block = builder.block();
+        for values in tried {
+            let mut same = builder.constant(Width::BOOLEAN, 1);
+            for (&size, &value) in sizes.iter().zip(values) {
+                let variable = builder.model().variables()[size];
+                let value = builder.constant(builder.model().width(variable), value);
+                let equal = builder.equal(variable, value);
+                same = builder.and(same, equal);
+            }
+            let other = builder.logical_not(same);
+            builder.constraint(block, other);
+        }
+        self.model = builder.finish();
+    }
+}
+
 pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
     let mut builder = ModelBuilder::new();
     let mut variables = Vec::new();
