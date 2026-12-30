@@ -59,6 +59,17 @@
 //! runs: the slot is the timeline's path through its graph. A design has a
 //! single timeline when [`Schedule::dynamic`] is empty.
 //!
+//! # Run-time state
+//!
+//! A schedule may keep scheduling state at run time, such as a queue, a pending
+//! bit or a table, only where one of these stops it from being static:
+//!
+//! - a delay the facts do not fix ([`sched_model::Delay::Dynamic`]);
+//! - a number of live instances that the analysis cannot bound;
+//! - a wait list known only at run time;
+//! - an exploration that reached a limit of [`Settings`];
+//! - a fact that depends on a value and that compute does not declare.
+//!
 //! # Events and liveness
 //!
 //! An event is a node made pending, for an instance of the node's template or,

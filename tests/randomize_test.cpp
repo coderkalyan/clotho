@@ -919,8 +919,7 @@ TEST_CASE("a remainder by a random zero is not a solution and does not fail the 
 // -- 7. The refusal surface --------------------------------------------------
 
 // Each construct that the solver does not support is a compile error at its own line,
-// whether or not the class is randomized, so that no constraint is dropped silently
-// (PRINCIPLES.md).
+// whether or not the class is randomized, so that no constraint is dropped silently.
 TEST_CASE("unsupported constraint forms are compile errors at their line") {
     const auto refused = [](std::string_view item, std::string_view message, std::string_view code) {
         const LowerResult r = lower_text(
@@ -1019,16 +1018,6 @@ endmodule
         endmodule
     )")
             .find("inline constraints on randomize() are not supported") != std::string::npos);
-
-    CHECK(reject(R"(
-        module m;
-            class C;
-                rand bit [3:0] x;
-            endclass
-            initial begin automatic C c = new(); c.constraint_mode(0); end
-        endmodule
-    )")
-            .find("constraint_mode is not supported") != std::string::npos);
 }
 
 // LRM 18.6.1 and 18.6.3: a randomize() call assigns the variables, also when a

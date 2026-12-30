@@ -168,6 +168,9 @@ void Lowerer::collect_inferred_sensitivity(const Statement&            body,
     const auto           declare_static = [this](const ValueSymbol& v) { return signal_of(v); };
     SensitivityCollector c(sigmap_, mode, declare_static);
     body.visit(c);
+    if (c.mode_read != nullptr) {
+        refuse_mode_read(*c.mode_read);
+    }
     if (handles != nullptr) {
         c.mark_stable_handles();
         *handles = std::move(c.handles);
@@ -1899,14 +1902,32 @@ Lowerer::ExprWaitDeps Lowerer::expr_wait_deps(const Expression& e) {
     return deps;
 }
 
+// A constraint_mode() that a process is sensitive to is refused, not lowered: its mode is not a change
+// event, so the process would never wake (LRM 9.4.2, 18.9). rand_mode() has the same gap and is not
+// refused (#1253).
+void Lowerer::refuse_mode_read(const CallExpression& call) {
+    cur_range_ = call.sourceRange;
+    unsupported(E(85),
+                "constraint_mode() in a wait, @, always_comb, always @*, or continuous assignment, or in a "
+                "function one of these calls, is not supported: a change of the mode does not wake the process "
+                "(#1253)");
+}
+
+const MethodOverrides& Lowerer::method_overrides() const {
+    static const MethodOverrides none;
+    return waited_props_ != nullptr ? waited_props_->overrides : none;
+}
+
 // Append to `reads` what the subroutines `e` calls depend on: the design-wide
 // notifier of each instance property and built-in class a callee reads, and each
 // signal a callee names (expr_wait_deps says why).
 void Lowerer::add_callee_wait_events(const Expression&           e,
                                      std::vector<ir::WaitEvent>& reads,
                                      std::vector<VifRead>*       vif) {
-    static const MethodOverrides no_overrides;
-    const CalleeReads called = callee_reads(e, waited_props_ != nullptr ? waited_props_->overrides : no_overrides);
+    const CalleeReads called = callee_reads(e, method_overrides());
+    if (!called.mode_calls.empty()) {
+        refuse_mode_read(*called.mode_calls.front());
+    }
     for (const VifRead& read : called.vif) {
         if (vif != nullptr) {
             add_vif_read(*vif, read);

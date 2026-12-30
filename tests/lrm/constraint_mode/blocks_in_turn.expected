@@ -1,0 +1,3 @@
+c2 only: ok=1 x=2
+c1 only: ok=1 x=1
+both: ok=0 x=1

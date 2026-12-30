@@ -855,6 +855,14 @@ LowerResult lower_design(slang::ast::Compilation&                            com
             cls->visit(rng_scan);
             cls->visit(dumpvars_scan);
         }
+        // A `super` or class-scope constraint_mode call the design makes illegal (LRM 8.15, 8.23, 18.5.2) refuses the
+        // design before anything lowers. Only a design that calls constraint_mode can make one.
+        if (rng_classes.constraint_modes) {
+            if (std::optional<LowerError> bad = check_super_block_calls(root, comp, all_classes, rng_classes)) {
+                result.diagnostics.push_back(bad->diagnostic());
+                return result;
+            }
+        }
     }
     UnitOwners unit_owners;
     ForeignCalls foreign_calls;

@@ -1728,8 +1728,7 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
         return lower_rand_mode_call(call, b, l);
     }
     if (name == "constraint_mode") {
-        // TODO: constraint_mode (LRM 18.9).
-        unsupported(E(85), "constraint_mode is not supported");
+        return lower_constraint_mode_call(call, b, l);
     }
 
     // String built-in methods (s.len(), s.substr(i,j), ...) arrive as system

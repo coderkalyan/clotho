@@ -1,39 +1,48 @@
 # Contributing to Clotho
 
-Issues and pull requests are welcome. Clotho is alpha software; expect rough
-edges, and expect review to be strict about correctness.
+Issues and pull requests are welcome. The
+[issue tracker](https://github.com/coderkalyan/clotho/issues) and
+[`docs/TODO.md`](docs/TODO.md) list what is wrong or missing.
 
-A few things worth knowing before you start: the IEEE 1800-2023 LRM is the
-source of truth for every semantic question, and `docs/PRINCIPLES.md`
-describes what the codebase holds itself to. `docs/TODO.md` lists the mechanisms
-not built yet and the issue tracker the smaller gaps; a change closes a whole
-entry or issue, never the easy part of one.
+Clotho strictly follows the IEEE 1800-2023 LRM, even when it may contradict precedent
+set by other simulators. See [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) for general design methodology.
+
+## Building and testing
+
+[The README](README.md#building-from-source) lists what you need. To build
+Clotho in debug mode and run its tests:
+
+```sh
+cmake --preset dev
+cmake --build --preset dev
+ctest --preset dev
+```
+
+To format the lines you changed, before committing them:
+
+```sh
+cmake --build --preset dev --target format
+```
 
 ## Tests
 
-Tests are SystemVerilog designs checked by what they print. The expected output
-comes from the LRM, worked out before the implementation, and never from
-Clotho's own output. A test is worth adding if it fails for a plausible mistake
-that no other test catches.
+Tests are primarily behavioral: SystemVerilog designs checked by what they
+print. The expected output comes from the LRM, worked out before the
+implementation. A test is worth adding if it fails for a plausible mistake that
+no other test catches. [`tests/lrm/README.md`](tests/lrm/README.md) describes
+the files that make up a test.
 
 A bug fix starts with the test that should have caught the bug: repair it, or add
 one if the rule had none, and check that it fails without the fix.
 
-## Adding a command-line option
+## Pull requests
 
-Decide first which kind of knob it is:
+A pull request should make one logical change. Please include:
 
-- A switch that leaves results unchanged, used to compare two code paths, is a
-  `SimulationConfig` field, not a flag.
-- A counter or report is a `--stat` value, never its own flag or an environment
-  variable.
-- A runtime check is a `--sanitize` value and must leave results identical.
-- A mode that changes results is an option with a value, never a `--no-` flag.
-
-An option that only affects a run belongs to `run`; one compiled into the
-executable belongs to both `build` and `run`. Every option is registered in
-`register_options` (`src/main.cpp`), and an option slang already has is
-slang's.
+- what was wrong or missing, with a small example;
+- what Clotho does now, and why that is correct, citing the LRM clause and what it
+  requires;
+- how you verified it, beyond the test suite passing.
 
 ## Contributor License Agreement
 

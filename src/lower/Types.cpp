@@ -2072,6 +2072,31 @@ ir::Signal Lowerer::declare_static_local(const ValueSymbol& vs) {
     return sig;
 }
 
+// The signal of the `static` member `leaf` declared in `scope` (LRM 8.9, 18.5.10): one for all its
+// instances. Its name is the path of the class (unit_path, which carries a specialization's arguments
+// and the classes it is nested in: each specialization has its own statics, LRM 8.25), and a name is
+// all another unit imports one by. A class a module declares keeps its statics in that instance. The
+// caller declares a member of a package or `$unit` class once, through the globals Lowerer.
+ir::Signal Lowerer::register_static_member(const slang::ast::Scope*       scope,
+                                           std::string_view               leaf,
+                                           ir::Ref                        type,
+                                           ir::SourceLoc                  loc,
+                                           const slang::ast::ValueSymbol* described) {
+    const slang::ast::Symbol& owner = scope->asSymbol();
+    const std::string         cls =
+      (owner.kind == SymbolKind::ClassType ? unit_path(owner, unit_frame(scope)) : std::string(owner.name)) + "::";
+    const std::optional<Home> home = home_of(scope);
+    ir::SignalInfo            info;
+    info.name = (home ? home->instance_prefix : prefix_) + cls + std::string(leaf);
+    info.loc  = loc;
+    info.type = type;
+    info.dir  = ir::SignalInfo::Direction::Internal;
+    if (described != nullptr) {
+        describe_declaration(info, *described, scope);
+    }
+    return register_declared_signal(home, std::move(info));
+}
+
 // A static class property (LRM 8.9): ONE slot shared across every instance of
 // the class (and its derived classes), not part of the per-object body. Like a
 // static function local — persistent module-signal storage, keyed by the
@@ -2104,31 +2129,16 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
         sigmap_.emplace(&prop, sig);
         return sig;
     }
-    // The class's own path, which carries a specialization's arguments and the
-    // classes it is nested in (unit_path): each specialization has its own
-    // statics (LRM 8.25), and a name is all another unit imports one by. A class a
-    // module declares keeps its statics in that instance, whoever reaches them
-    // first.
-    std::string cls;
-    if (const slang::ast::Scope* sc = prop.getParentScope()) {
-        const slang::ast::Symbol& owner = sc->asSymbol();
-        cls = (owner.kind == SymbolKind::ClassType ? unit_path(owner, unit_frame(sc)) : std::string(owner.name)) + "::";
-    }
-    const std::optional<Home> home = home_of(prop.getParentScope());
-    const ir::Ref             pty  = lower_type(prop.getType());
+    const ir::Ref pty = lower_type(prop.getType());
     // Lowering the type can lay out a class whose method bodies name this very
     // property, which then has declared it.
     if (const auto again = sigmap_.find(&prop); again != sigmap_.end()) {
         return again->second;
     }
-    ir::SignalInfo info;
-    info.name            = (home ? home->instance_prefix : prefix_) + cls + std::string(prop.name);
-    info.loc             = to_source_loc(prop.location);
-    info.type            = pty;
-    info.dir             = ir::SignalInfo::Direction::Internal;
-    describe_declaration(info, prop, prop.getParentScope());
-    const ir::Signal sig = register_declared_signal(home, std::move(info));
+    const ir::Signal sig =
+      register_static_member(prop.getParentScope(), prop.name, pty, to_source_loc(prop.location), &prop);
     sigmap_[&prop]       = sig;
+    const std::optional<Home> home = home_of(prop.getParentScope());
 
     // Queue the initializer once (this is the first-access path). LRM 8.9's own
     // example initializes a static property with `$fopen("data", "r")`, so this
