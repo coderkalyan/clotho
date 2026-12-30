@@ -3,6 +3,7 @@
 #include "lower/ForEachTarget.h"
 #include "lower/Lowerer.h"
 
+#include <slang/ast/SystemSubroutine.h>
 #include <slang/syntax/SyntaxVisitor.h>
 #include <slang/text/CharInfo.h>
 
@@ -337,18 +338,27 @@ static bool is_variable(const Expression& e) {
     return e.kind == ExpressionKind::NamedValue || e.kind == ExpressionKind::HierarchicalValue;
 }
 
+bool same_handle(const HandleRef& a, const HandleRef& b) {
+    const auto symbol = [](const Expression* e) -> const slang::ast::Symbol* {
+        const auto* value = e != nullptr ? e->as_if<ValueExpressionBase>() : nullptr;
+        return value != nullptr ? &value->symbol : nullptr;
+    };
+    const auto own = [&](const HandleRef& h) {
+        const slang::ast::Symbol* base = symbol(h.base);
+        return h.from_this || (base != nullptr && base->name == "this");
+    };
+    return a.known() && b.known() && a.path == b.path && own(a) == own(b) &&
+           (own(a) || (symbol(a.base) != nullptr && symbol(a.base) == symbol(b.base)));
+}
+
 // The same member through the same handle variable is one place whatever the variable
 // holds. Any other pair of handle expressions (`vifs[i].a`, `get().a`) counts as two,
 // which costs at most a second park; counting `v0.a` and `v1.a` as one parked on one
 // instance only.
 static bool same_place(const VifRead& a, const VifRead& b) {
-    if (a.member != b.member || a.handle.from_this != b.handle.from_this || a.handle.path != b.handle.path) {
-        return false;
-    }
-    const Expression* x = a.handle.base;
-    const Expression* y = b.handle.base;
-    return x == y || (x != nullptr && y != nullptr && is_variable(*x) && is_variable(*y) &&
-                      &x->as<ValueExpressionBase>().symbol == &y->as<ValueExpressionBase>().symbol);
+    return a.member == b.member &&
+           (same_handle(a.handle, b.handle) || (a.handle.base == b.handle.base && a.handle.path == b.handle.path &&
+                                                a.handle.from_this == b.handle.from_this));
 }
 
 // The member a modport port stands for, else `m` itself.
@@ -751,27 +761,12 @@ void CalleeReadScan::take(const slang::ast::Symbol& sym) {
 }
 
 void CalleeReadScan::enter(const SubroutineSymbol& sub, const CalleeScope& called) {
-    CalleeScope inner = called;
-    if (!enter_body(entered, sub, inner)) {
-        return;
-    }
-    // A DPI import and a pure virtual prototype have no body here. What a DPI import
-    // reads is not SystemVerilog state.
-    if (sub.subroutineKind == SubroutineKind::Function &&
-        !sub.flags.has(slang::ast::MethodFlags::DPIImport | slang::ast::MethodFlags::Pure)) {
+    enter_bodies(entered, sub, called, overrides, [&](const SubroutineSymbol& body, const CalleeScope& inner) {
         const CalleeScope outer = scope;
         scope                   = inner;
-        sub.getBody().visit(*this);
+        body.getBody().visit(*this);
         scope = outer;
-    }
-    if (overrides == nullptr) {
-        return;
-    }
-    if (const auto it = overrides->of.find(&sub); it != overrides->of.end()) {
-        for (const SubroutineSymbol* impl : it->second) {
-            enter(*impl, inner);
-        }
-    }
+    });
 }
 
 void CalleeReadScan::handle(const CallExpression& call) {
@@ -1854,18 +1849,13 @@ void SensitivityCollector::note_call_writes(const CallExpression& c) {
             call_written.insert(sym);
         }
     };
-    if (c.isSystemCall()) {
-        if (!c.arguments().empty() && method_access(c.getSubroutineName()) == Access::Write) {
-            note(*c.arguments()[0]);
-        }
-        return;
+    if (!c.isSystemCall()) {
+        calls_task = calls_task || called_subroutine(c).subroutineKind == SubroutineKind::Task;
     }
-    const SubroutineSymbol& sub = called_subroutine(c);
-    calls_task                  = calls_task || sub.subroutineKind == SubroutineKind::Task;
-    const auto formals          = sub.getArguments();
-    for (size_t i = 0; i < formals.size() && i < c.arguments().size(); ++i) {
-        if (formals[i]->direction == slang::ast::ArgumentDirection::Ref) {
-            note(*c.arguments()[i]);
+    for (size_t i = 0; i < c.arguments().size(); ++i) {
+        const ArgumentUse use = argument_use(c, i);
+        if (use == ArgumentUse::Change || use == ArgumentUse::Pass) {
+            note(unwrap_lvalue_elem(*c.arguments()[i]));
         }
     }
 }
@@ -2099,6 +2089,58 @@ bool enter_body(EnteredBodies& entered, const SubroutineSymbol& sub, CalleeScope
     }
     entered.emplace_back(&sub, scope);
     return true;
+}
+
+void enter_bodies(EnteredBodies&                                                          entered,
+                  const SubroutineSymbol&                                                 sub,
+                  const CalleeScope&                                                      scope,
+                  const MethodOverrides*                                                  overrides,
+                  const std::function<void(const SubroutineSymbol&, const CalleeScope&)>& visit) {
+    using slang::ast::MethodFlags;
+    CalleeScope inner = scope;
+    if (!enter_body(entered, sub, inner)) {
+        return;
+    }
+    // What a DPI import reads is not SystemVerilog state.
+    if (sub.subroutineKind == SubroutineKind::Function &&
+        !sub.flags.has(MethodFlags::DPIImport | MethodFlags::Pure | MethodFlags::BuiltIn)) {
+        visit(sub, inner);
+    }
+    if (overrides == nullptr) {
+        return;
+    }
+    if (const auto it = overrides->of.find(&sub); it != overrides->of.end()) {
+        for (const SubroutineSymbol* impl : it->second) {
+            enter_bodies(entered, *impl, inner, overrides, visit);
+        }
+    }
+}
+
+ArgumentUse argument_use(const CallExpression& call, size_t index) {
+    using slang::ast::ArgumentDirection;
+    if (call.isSystemCall()) {
+        // A method that changes its receiver has that as the first argument.
+        const bool changes = (index == 0 && method_access(call.getSubroutineName()) == Access::Write) ||
+                             std::get<1>(call.subroutine).subroutine->isArgByRef(index);
+        if (changes) {
+            return ArgumentUse::Change;
+        }
+        // slang binds an output as an assignment to it.
+        return call.arguments()[index]->kind == ExpressionKind::Assignment ? ArgumentUse::Write : ArgumentUse::Read;
+    }
+    const SubroutineSymbol& sub = called_subroutine(call);
+    switch (sub.getArguments()[index]->direction) {
+        case ArgumentDirection::In:
+            return ArgumentUse::Read;
+        case ArgumentDirection::Out:
+            return ArgumentUse::Write;
+        case ArgumentDirection::InOut:
+            return ArgumentUse::Change;
+        case ArgumentDirection::Ref:
+            // A built-in method stores its result when it is called.
+            return sub.flags.has(slang::ast::MethodFlags::BuiltIn) ? ArgumentUse::Change : ArgumentUse::Pass;
+    }
+    SLANG_UNREACHABLE;
 }
 
 std::optional<VifRead> CalleeScope::member(const MemberAccessExpression& ma) const {
