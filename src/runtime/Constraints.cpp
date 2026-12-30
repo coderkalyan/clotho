@@ -241,6 +241,15 @@ void set_value(uint32_t variable, crv::Value value) {
     g_values[at] = value;
 }
 
+// What a report calls the owner of a model's constraints, and the call that solves them. A
+// std::randomize() call has no class.
+std::string owner_of(const char* class_name) {
+    return *class_name != '\0' ? fmt::format("class {}", class_name) : "std::randomize()";
+}
+std::string call_of(const char* class_name) {
+    return *class_name != '\0' ? fmt::format("randomize() of class {}", class_name) : "std::randomize()";
+}
+
 crv::ModelId model_of(const rt_crv_model* model) {
     const auto it = g_models.find(model);
     if (it != g_models.end()) {
@@ -253,8 +262,8 @@ crv::ModelId model_of(const rt_crv_model* model) {
     const std::optional<crv::ModelId> id = g_solver->add({ model->bytes, static_cast<size_t>(model->length) });
     if (!id) {
         fatal_report({ .kind     = ReportKind::Internal,
-                       .headline = fmt::format("the constraints of class {} cannot be read: {}",
-                                               model->class_name,
+                       .headline = fmt::format("the constraints of {} cannot be read: {}",
+                                               owner_of(model->class_name),
                                                g_solver->error() != nullptr ? g_solver->error() : "") });
     }
     g_models.emplace(model, *id);
@@ -344,11 +353,12 @@ void report_invalid(uint32_t part, size_t constraint) {
               "the size of '{}' waits for that of '{}' (LRM 18.5.7.1)", array_name(wait.sets), array_name(wait.needs)));
         }
     }
-    print_report({ .kind     = ReportKind::Error,
-                   .headline = fmt::format(
-                     "a constraint of block '{}' of class {} cannot be evaluated{}", c.block, model->class_name, where),
-                   .loc   = c.at,
-                   .notes = std::move(notes) });
+    print_report(
+      { .kind     = ReportKind::Error,
+        .headline = fmt::format(
+          "a constraint of block '{}' of {} cannot be evaluated{}", c.block, owner_of(model->class_name), where),
+        .loc   = c.at,
+        .notes = std::move(notes) });
 }
 
 // The constraints that miss most, each once however many parts have it: the first five
@@ -394,9 +404,9 @@ void warn_approximate(uint64_t session, const crv::SolveResult& result) {
     // One for the class is enough, however many of its objects the call solves.
     rand_warn(session, key, [&] {
         Report report{ .kind     = ReportKind::Warning,
-                       .headline = fmt::format("randomize() of class {}: the values meet the constraints but are not "
+                       .headline = fmt::format("{}: the values meet the constraints but are not "
                                                "equally likely",
-                                               model->class_name) };
+                                               call_of(model->class_name)) };
         if (!result.constraints.empty()) {
             report.notes.push_back(missed_note(result.constraints));
         }
@@ -480,10 +490,10 @@ uint64_t failed(const crv::SolveResult& result) {
         case crv::Status::NoSolution:
             // The choice of sizes can leave the constraints without one (LRM 18.5.7.1).
             if (chose_any()) {
-                print_report({ .kind     = ReportKind::Warning,
-                               .headline = fmt::format("randomize() of class {} found no solution and returns 0",
-                                                       model->class_name),
-                               .notes    = { chosen_note() } });
+                print_report(
+                  { .kind     = ReportKind::Warning,
+                    .headline = fmt::format("{} found no solution and returns 0", call_of(model->class_name)),
+                    .notes    = { chosen_note() } });
             }
             return 0;
         case crv::Status::InvalidConstraint:
@@ -494,8 +504,8 @@ uint64_t failed(const crv::SolveResult& result) {
             break;
     }
     fatal_report({ .kind     = ReportKind::Internal,
-                   .headline = fmt::format("randomize() of class {}: the constraint solver failed: {}",
-                                           model->class_name,
+                   .headline = fmt::format("{}: the constraint solver failed: {}",
+                                           call_of(model->class_name),
                                            g_solver->error() != nullptr ? g_solver->error() : "") });
 }
 
@@ -558,8 +568,8 @@ void walk_part(size_t part, const std::vector<uint32_t>& open) {
         const bool walked = g_solver->reach({ &walked_part, 1 }, absorb, visit);
         if (!walked) {
             fatal_report({ .kind     = ReportKind::Internal,
-                           .headline = fmt::format("the constraint solver failed on class {}: {}",
-                                                   p.model->class_name,
+                           .headline = fmt::format("the constraint solver failed on {}: {}",
+                                                   owner_of(p.model->class_name),
                                                    g_solver->error() != nullptr ? g_solver->error() : "") });
         }
     }
@@ -650,10 +660,10 @@ void report_cycle(const std::vector<uint32_t>& blocked) {
     }
     notes.emplace_back("randomize() returns 0");
     print_report({ .kind     = ReportKind::Error,
-                   .headline = fmt::format("randomize() of class {}: array sizes that wait for each other are not "
+                   .headline = fmt::format("{}: array sizes that wait for each other are not "
                                            "supported: a constraint on elements of '{}' sets the size of '{}', which "
                                            "they depend on in turn",
-                                           class_model()->class_name,
+                                           call_of(class_model()->class_name),
                                            array_name(path.front()->needs),
                                            array_name(path.front()->sets)),
                    .loc      = at(*path.front()),
@@ -787,9 +797,9 @@ uint64_t solve_sized(uint64_t session, uint64_t* rng) {
         if (size > kSizeLimit) {
             const Use& set = *std::ranges::find(g_sets, key, &Use::key);
             fatal_report({ .kind     = ReportKind::Fatal,
-                           .headline = fmt::format("randomize() of class {}: the size {} chosen for the rand array "
+                           .headline = fmt::format("{}: the size {} chosen for the rand array "
                                                    "'{}' is above the limit of {} elements",
-                                                   model->class_name,
+                                                   call_of(model->class_name),
                                                    size,
                                                    array_name(key),
                                                    kSizeLimit),
@@ -906,8 +916,8 @@ extern "C" uint64_t rt_crv_holds(const rt_crv_model* model) {
             break;
     }
     fatal_report({ .kind     = ReportKind::Internal,
-                   .headline = fmt::format("the constraint solver failed on a guard of class {}: {}",
-                                           model->class_name,
+                   .headline = fmt::format("the constraint solver failed on a guard of {}: {}",
+                                           owner_of(model->class_name),
                                            g_solver->error() != nullptr ? g_solver->error() : "") });
 }
 

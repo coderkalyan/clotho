@@ -1,0 +1,15 @@
+`local::` is legal in the constraint block of std::randomize as in that of a class (IEEE
+1800-2023 18.7.1, 18.12.1): the call has no object, so the name is looked up in the scope of
+the call. Nowhere else, the arguments of randomize() included, may it appear (A.10 footnote 48).
+
+--- a/source/ast/Lookup.cpp
++++ b/source/ast/Lookup.cpp
+@@ -2284,7 +2284,7 @@
+     auto& compilation = context.getCompilation();
+ 
+     if (firstKind == SyntaxKind::LocalScope) {
+-        if (!context.randomizeDetails || !context.randomizeDetails->classType) {
++        if (!context.randomizeDetails || !context.flags.has(ASTFlags::InConstraint)) {
+             result.addDiag(scope, diag::LocalNotAllowed, first.range);
+             return;
+         }

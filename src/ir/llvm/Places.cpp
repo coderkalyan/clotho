@@ -10,14 +10,23 @@ namespace clotho::ir::backend {
 // elements, and only the operation knows whether an absent entry is to be allocated.
 Guarded BodyEmitter::place(Index i, Access access) {
     const Inst::Payload& p = ir_->payload(i);
+    // The verdict of a select from a packed value is in its mask, not in `valid()`.
+    const auto whole = [this, access] {
+        if (access == Access::Probe) {
+            internal_error("internal: a probe of a select from a packed value");
+        }
+    };
     switch (ir_->tag(i)) {
         case Inst::Tag::BitSelect:
+            whole();
             return packed_place(place(p.binary.l, access), i, p.binary.r, 1, BoundsWhat::Bit);
         case Inst::Tag::DynPartSelect: {
+            whole();
             const auto dps = ir_->extra_data<DynPartSelect>(p.op_extra.extra);
             return packed_place(place(p.op_extra.op, access), i, dps.offset, dps.width, BoundsWhat::Part);
         }
         case Inst::Tag::PartSelect:
+            whole();
             return const_part_place(place(p.op_extra.op, access), ir_->extra_data<PartSelect>(p.op_extra.extra));
         case Inst::Tag::ElemSelect: {
             const auto es   = ir_->extra_data<ElemSelect>(p.op_extra.extra);
@@ -151,7 +160,8 @@ Guarded BodyEmitter::slice_place(Guarded lv, const ArrSlice& as) {
 Guarded BodyEmitter::container_elem_place(const Guarded& box, Index at, const ElemSelect& es, Access access) {
     const DynElem e = design_.dynarr_elem(box.type);
     // A write to an element is a change of the container (LRM 9.4.3).
-    llvm::Value* const handle = lv_handle_ptr(box, access == Access::Read ? HandleUse::Read : HandleUse::Mutate);
+    const bool           writes = access == Access::Create || access == Access::Existing;
+    llvm::Value* const   handle = lv_handle_ptr(box, writes ? HandleUse::Mutate : HandleUse::Read);
     const SequenceFields seq    = load_sequence(handle, box.type);
 
     const ElemBelow    ei      = elem_index_below(value_of(es.index), type_of(es.index), seq.len);
@@ -202,10 +212,12 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
         k = normalize_assoc_key_value(*key, assoc_type);
         // The runtime finds out itself whether a raw key is valid, and the null slot it returns
         // for an invalid one says so, except where a null slot is replaced below.
-        if (k.raw && k.fallible && (makes_default || checks_bounds())) {
+        if (k.raw && k.fallible && (makes_default || checks_bounds() || access == Access::Probe)) {
             k.valid = raw_key_valid(k);
         }
-        emit_assoc_key_bounds_check(k.valid, map, *key, access != Access::Read);
+        if (access != Access::Probe) {
+            emit_assoc_key_bounds_check(k.valid, map, *key, access != Access::Read);
+        }
     }
 
     // An enclosing entry has told the array's waiters already.
@@ -281,6 +293,22 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
               return engine_call(RUNTIME_FN(rt_assoc_put_ptr), { handle, ops, k.ptr, k.desc, site() });
           },
           null);
+    } else if (access == Access::Probe) {
+        // A write makes an absent entry (LRM 7.8.7), as a copy of the user's default where
+        // there is one, which `find` returns, and else of the type's. Only an element that
+        // later selects read from needs that stand-in.
+        slot = find();
+        if (e.is_agg || e.is_handle) {
+            slot = pointer_if(
+              b_.CreateIsNull(slot),
+              [&]() -> llvm::Value* {
+                  llvm::Value* const sink = e.is_agg ? static_cast<llvm::Value*>(design_.agg_sink_global(elem))
+                                                     : design_.handle_sink_global(elem);
+                  reset_value(elem, sink);
+                  return sink;
+              },
+              slot);
+        }
     } else {
         slot = find();
         // LRM 7.8.6, 7.9.11. The access of an entry that is not there, with no default of the
@@ -348,6 +376,11 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
         el.width       = e.width;
     }
     Guarded g(el);
+    // Other accesses find no entry in the empty array that stands for one that is not there.
+    // A probe looks for none, as a write makes it, so it takes the verdict of the array.
+    if (access == Access::Probe) {
+        g.require(b_, map.valid());
+    }
     g.require(b_, k.valid);
     g.require(b_, found);
     return g;

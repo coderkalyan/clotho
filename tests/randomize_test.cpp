@@ -363,6 +363,18 @@ TEST_CASE("a range of a set whose value is not random is one term of any width")
 }
 
 #if !defined(_WIN32)
+TEST_CASE("an invalid constraint of std::randomize is reported as of the call") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            bit [3:0] x;
+            logic [3:0] u;
+            initial $display("%0d", std::randomize(x) with { x == u; });
+        endmodule
+    )");
+    CHECK(run.out == "0\n");
+    CHECK(run.err.find("block 'with' of std::randomize() cannot be evaluated") != std::string::npos);
+}
+
 // What Clotho says when a constraint cannot be evaluated (LRM 18.5.12): the block and the
 // source line of the item. A call without a solution says nothing.
 TEST_CASE("an invalid constraint is reported with its block and item") {
@@ -1130,7 +1142,10 @@ TEST_CASE("an index that is not shown to be the receiver's is accepted") {
 }
 
 TEST_CASE("unsupported constraint forms are compile errors at their line") {
-    const auto refused = [](std::string_view item, std::string_view message, std::string_view code) {
+    const auto refused = [](std::string_view item,
+                            std::string_view message,
+                            std::string_view code,
+                            ErrorReason      reason = ErrorReason::Unsupported) {
         const LowerResult r = lower_text(
           std::string(
             "module m;\n"
@@ -1146,7 +1161,7 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
           " }\n    function bit f(); return 1; endfunction\n  endclass\n"
           "  initial begin automatic C c = new(); end\nendmodule\n");
         CAPTURE(item);
-        const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Unsupported, message);
+        const Diagnostic& d = clotho::test::check_error(r, reason, message);
         CHECK(d.code == code);
         CHECK(d.rendered.find(":7:") != std::string::npos);
     };
@@ -1256,12 +1271,24 @@ endmodule
         CHECK(d.code == "E0220");
     }
 
-    CHECK(reject(R"(
-        module m;
-            initial begin automatic int x; void'(std::randomize(x) with { x > 4; }); end
-        endmodule
-    )")
-            .find("inline constraints on std::randomize() are not supported") != std::string::npos);
+    // The block of std::randomize() (LRM 18.12.1) gets the verdicts a class block gets.
+    const auto in_scope = [](std::string_view item, ErrorReason reason, std::string_view message) {
+        const std::string r = std::string("module m;\n"
+                                          "  int k, st[2]; bit [3:0] a[2], b[2];\n"
+                                          "  initial void'(std::randomize(k, a, b) with { ") +
+                              std::string(item) + " });\nendmodule\n";
+        CAPTURE(item);
+        CHECK(clotho::test::check_error(lower_text(r), reason, message).rendered.find(":3:") != std::string::npos);
+    };
+    in_scope("st[k] == 1;", ErrorReason::Unsupported, "a random index in a constraint is not supported");
+    in_scope("st[m.k] == 1;", ErrorReason::Unsupported, "a random index in a constraint is not supported");
+    in_scope("a[k] == 1;", ErrorReason::Unsupported, "a random index in a constraint is not supported");
+    in_scope("a == b;",
+             ErrorReason::Illegal,
+             "a comparison of a whole array or struct that holds a random variable is illegal");
+    in_scope("m.a == b;",
+             ErrorReason::Illegal,
+             "a comparison of a whole array or struct that holds a random variable is illegal");
 }
 
 // LRM 18.6.1 and 18.6.3: a randomize() call assigns the variables, also when a
@@ -2312,6 +2339,100 @@ endmodule
 
 // The remaining legal-but-unimplemented rand surface, each loud and each carrying
 // a TODO at its guard.
+TEST_CASE("a query of a later dimension of a rand queue reads no size (LRM 20.7)") {
+    const LowerResult r = lower_text(R"(module m;
+  class C; rand int q[$]; rand int x;
+    constraint c { q.size() == 2; x == $size(q, 2) + $high(q, 2) + $right(q, 2); }
+  endclass
+  initial begin automatic C c = new(); void'(c.randomize()); end
+endmodule
+)");
+    CHECK(r.diagnostic_text().find("error:") == std::string::npos);
+}
+
+TEST_CASE("std::randomize with a block refuses a part of a union or packed value and a query of part of an array") {
+    const auto lower = [](std::string_view call) {
+        return lower_text("module m;\n"
+                          "  typedef union { int a; int b; } u_t;\n"
+                          "  typedef struct { u_t u; int k; } s_t;\n"
+                          "  typedef struct { int d[]; int k; } h_t;\n"
+                          "  class C; int x; endclass\n"
+                          "  s_t s; h_t h; u_t us[2]; int q[$], aq[2][$], ok; C c, o;\n"
+                          "  initial begin ok = std::randomize(" +
+                          std::string(call) + "; end\nendmodule\n");
+    };
+    const auto refused = [&](std::string_view call, std::string_view message, std::string_view code) {
+        CAPTURE(call);
+        const LowerResult r = lower(call);
+        const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Unsupported, message);
+        CHECK(d.code == code);
+    };
+    constexpr std::string_view part  = "a part of a packed value or a member of a union as argument";
+    constexpr std::string_view query = "a query of part of a random dynamic array or queue";
+    refused("s.u.b) with { s.u.b == 1; }", part, "E0222");
+    refused("us[1].a) with { 1; }", part, "E0222");
+    refused("q) with { q.size() == 6; $size(q[1:$]) == 1; }", query, "E0412");
+    refused("h.d) with { h.d.size() == 6; $bits(h) > 0; }", query, "E0412");
+    refused("aq[0]) with { aq[0].size() == 6; $bits(aq) > 0; }", query, "E0412");
+
+    for (const std::string_view call : { "q) with { $size(q[1:$]) == 1; }",
+                                         "q) with { q.size() == 6; $size(q) == 6; }",
+                                         "q) with { q.size() == 6; $size(q, 2) == 32; }",
+                                         "s.k) with { c != null -> s.k == c.x; }" }) {
+        CAPTURE(call);
+        CHECK(lower(call).diagnostic_text().find("error:") == std::string::npos);
+    }
+}
+
+// A whole array or struct that holds an argument is random in part. It is refused however it
+// is reached: by name, by a select, or in an index on the way to another value.
+TEST_CASE("std::randomize with a block refuses a whole array or struct that holds an argument") {
+    const auto lower = [](std::string_view call) {
+        return lower_text("module m;\n"
+                          "  typedef struct { bit [3:0] a; int d[]; } s_t;\n"
+                          "  s_t s[2], t; bit [3:0] m[2][2], b[2], x; int ok;\n"
+                          "  function int f(bit [3:0] v[2]); return v[0]; endfunction\n"
+                          "  initial begin ok = std::randomize(" +
+                          std::string(call) + "; end\nendmodule\n");
+    };
+    constexpr std::string_view whole = "a constraint that reads as a whole an array or struct that holds an argument";
+    for (const std::string_view call : {
+           "m[1][0]) with { $countones(m) == 3; }",
+           "m[1][0]) with { $countones(m[1]) == 3; }",
+           "m[1][0]) with { m[1] == b; }",
+           "m[1][0]) with { x == f(m[1]); }",
+           "m[1][0]) with { x == 0; int'({<<{m[1]}}) == 0; }",
+           "m[1][0]) with { if ($countones(m[1]) == 8) x == 1; }",
+           "s[1].a) with { $countones(s[1]) == 3; }",
+           "s[1].a) with { s[1] == t; }",
+           "m[1][0], x) with { s[$countones(m[1]) > 4].a == 0; }",
+           "m[1][0], x) with { x == s[$countones(m[1]) > 4].d[0]; }",
+           "m[1][0], x) with { x == $size(s[$countones(m[1]) > 4].d); }",
+         }) {
+        CAPTURE(call);
+        const LowerResult r = lower(call);
+        CHECK(clotho::test::check_error(r, ErrorReason::Unsupported, whole).code == "E0412");
+    }
+    CHECK(lower("m[1][0]) with { {m[1], 1'b0} == 0; }").diagnostic_text().find("in concatenation") !=
+          std::string::npos);
+    // A query of the whole reads none of its values.
+    CHECK(lower("m[1][0]) with { m[1][0] < $bits(m[1]) + $size(m); }").diagnostic_text().find("error:") ==
+          std::string::npos);
+}
+
+TEST_CASE("a class constraint may query a fixed dimension of a slice of a rand queue") {
+    const LowerResult r = lower_text(R"(
+        module m;
+            class C;
+                rand int q[$];
+                constraint c { q.size() == 3; $size(q[1:$], 2) == 32; }
+            endclass
+            initial begin automatic C c = new(); void'(c.randomize()); end
+        endmodule
+    )");
+    CHECK(r.diagnostic_text().find("error:") == std::string::npos);
+}
+
 TEST_CASE("unimplemented rand forms are refused, each by its own message") {
     CHECK(reject(R"(
         module m;
@@ -2663,3 +2784,56 @@ TEST_CASE("the messages about the names of an inline block say which lookup the 
     const std::string fallback = call("x == a.y");
     CHECK_MESSAGE(fallback.find("randomize-var-shadow") == std::string::npos, fallback);
 }
+
+#if !defined(_WIN32)
+// With a `with` block, a call with an argument that a write would not reach returns 0, says
+// so and assigns nothing (LRM 18.12, 7.4.5; LRM_NOTES 162). A write to a new key of an
+// associative array makes the entry (LRM 7.8.7), so such an argument is one the call sets.
+TEST_CASE("std::randomize with a block sets only what a write reaches") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module top;
+          typedef struct { logic [3:0] f; } key_t;
+          int a[4], k, v, ok;
+          logic [3:0] u;
+          int one[string], rows[string][2], fixed_of_maps[2][string];
+          int by_struct[key_t];
+          int q[$:2];
+          key_t key;
+
+          initial begin
+            k = 9;
+            v = 5;
+            ok = std::randomize(a[k], v) with { v == 3; };
+            $display("fixed index %0d %0d", ok, v);
+            ok = std::randomize(a[u], v) with { v == 3; };
+            $display("unknown index %0d %0d", ok, v);
+            ok = std::randomize(q[3], v) with { v == 3; };
+            $display("queue index %0d %0d %0d", ok, v, q.size());
+            ok = std::randomize(fixed_of_maps[k]["n"], v) with { v == 3; };
+            $display("key below an index %0d %0d", ok, v);
+            key.f = 4'bx;
+            ok = std::randomize(by_struct[key], v) with { v == 3; };
+            $display("unknown key %0d %0d %0d", ok, v, by_struct.num());
+            ok = std::randomize(one["n"]) with { one["n"] > 3; one["n"] < 6; };
+            $display("new key %0d %0d %0d", ok, one.num(), one["n"] inside {4, 5});
+            ok = std::randomize(rows["n"][1]) with { rows["n"][1] == 5; };
+            $display("element of a new key %0d %0d %0d", ok, rows.num(), rows["n"][1]);
+            ok = std::randomize(rows["w"]) with { foreach (rows["w"][i]) rows["w"][i] == i + 1; };
+            $display("array of a new key %0d %0d %0d", ok, rows["w"][0], rows["w"][1]);
+            ok = std::randomize(fixed_of_maps[1]["n"]) with { fixed_of_maps[1]["n"] == 8; };
+            $display("new key in an element %0d %0d", ok, fixed_of_maps[1]["n"]);
+          end
+        endmodule
+    )");
+    CHECK(run.out == "fixed index 0 5\n"
+                     "unknown index 0 5\n"
+                     "queue index 0 5 0\n"
+                     "key below an index 0 5\n"
+                     "unknown key 0 5 0\n"
+                     "new key 1 1 1\n"
+                     "element of a new key 1 1 5\n"
+                     "array of a new key 1 1 2\n"
+                     "new key in an element 1 8\n");
+    CHECK(occurrences(run.err, "std::randomize() returns 0: an argument cannot be set") == 5);
+}
+#endif

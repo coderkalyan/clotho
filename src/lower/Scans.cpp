@@ -1175,7 +1175,9 @@ void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
         scope_randomize = is_scope_randomize(call);
         const auto* info =
           std::get_if<slang::ast::CallExpression::RandomizeCallInfo>(&std::get<1>(call.subroutine).extraInfo);
-        if (!scope_randomize && info != nullptr && info->inlineConstraints != nullptr) {
+        if (scope_randomize && info != nullptr && info->inlineConstraints != nullptr) {
+            out->constraints = true;
+        } else if (info != nullptr && info->inlineConstraints != nullptr) {
             inlined          = info;
             out->constraints = true;
         }

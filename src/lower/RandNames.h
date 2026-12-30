@@ -1,11 +1,15 @@
 #pragma once
 
+#include <cstddef>
 #include <optional>
+#include <span>
+#include <vector>
 
 namespace slang::ast {
 class CallExpression;
 class ClassPropertySymbol;
 class ClassType;
+class ElementSelectExpression;
 class Expression;
 class Symbol;
 } // namespace slang::ast
@@ -24,6 +28,10 @@ struct RandScope {
     // the call, null for the caller's own object.
     const slang::ast::ClassType*  cls      = nullptr;
     const slang::ast::Expression* receiver = nullptr;
+    // Of the block of a std::randomize call (18.12.1), which has no object: its arguments,
+    // and a symbol of the scope of the call, to evaluate constant indexes in.
+    const slang::ast::Symbol*                      call = nullptr;
+    std::span<const slang::ast::Expression* const> arguments{};
 };
 
 enum class NameReach {
@@ -64,5 +72,26 @@ std::optional<PropertyName> property_name(const slang::ast::Expression& e, const
 // that stands for it. What the block reads through it is read of that object, also where
 // the receiver has changed since the call began.
 bool is_block_object(const slang::ast::Expression& e, const RandScope& scope);
+
+// The argument of std::randomize that `e` is, or selects an element of: the outermost such,
+// so that two arguments of which one is in the other are one variable. A name is one of an
+// argument only where the code shows it, also where the two turn out to be one variable
+// when the call runs.
+struct ArgumentName {
+    size_t argument;
+    // The selects of `e` below the argument, the outermost dimension's first.
+    std::vector<const slang::ast::ElementSelectExpression*> selects;
+};
+std::optional<ArgumentName> argument_named(const slang::ast::Expression& e, const RandScope& scope);
+
+// Whether `e` as a whole is a name of a variable or of a part of one, by itself or with
+// selects, and no other expression.
+bool names_variable(const slang::ast::Expression& e);
+
+// The arguments of std::randomize that are `e` as a whole or are in it, by their numbers.
+std::vector<size_t> arguments_in(const slang::ast::Expression& e, const RandScope& scope);
+
+// Whether `e` is an array or struct with an argument of std::randomize in it.
+bool holds_argument(const slang::ast::Expression& e, const RandScope& scope);
 
 } // namespace clotho::lower

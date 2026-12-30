@@ -105,6 +105,29 @@ public:
         return type_of(p.i_);
     }
 
+    // Whether a select on the way to `p` is from a packed value, as also a member of an
+    // unpacked union is.
+    [[nodiscard]] bool selects_packed(Place p) const {
+        for (Index i = place_as_value(p);;) {
+            switch (tag(i)) {
+                case Tag::BitSelect:
+                case Tag::PartSelect:
+                case Tag::DynPartSelect:
+                    return true;
+                case Tag::ElemSelect:
+                case Tag::ArrSlice:
+                case Tag::MemberSelect:
+                case Tag::AssocSelect:
+                    i = payload(i).op_extra.op;
+                    break;
+                case Tag::AssocDefault:
+                    i = payload(i).op_type.op;
+                    break;
+                default:
+                    return false;
+            }
+        }
+    }
     // The tag, the payload and a record of the extra table of what has been emitted.
     [[nodiscard]] Tag tag(Index i) const {
         return tags_[static_cast<uint32_t>(i)];

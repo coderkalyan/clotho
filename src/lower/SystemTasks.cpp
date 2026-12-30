@@ -955,6 +955,14 @@ std::optional<uint32_t> Lowerer::count_control_class(const Expression& ctrl) {
     return bit.value != 0 ? ir::CountOne : ir::CountZero;
 }
 
+bool Lowerer::queries_later_dimension(const CallExpression& call) {
+    if (call.arguments().size() <= 1) {
+        return false;
+    }
+    const slang::ConstantValue* dim = call.arguments()[1]->getConstant();
+    return dim != nullptr && dim->isInteger() && dim->integer().as<int32_t>() != 1;
+}
+
 std::optional<Lowerer::ElementCount> Lowerer::element_count_of(const CallExpression& call) {
     if (!call.isSystemCall() || call.arguments().empty()) {
         return std::nullopt;
@@ -971,11 +979,8 @@ std::optional<Lowerer::ElementCount> Lowerer::element_count_of(const CallExpress
     if (name != "$size" && name != "$high" && name != "$right") {
         return std::nullopt;
     }
-    if (call.arguments().size() > 1) {
-        const slang::ConstantValue* dim = call.arguments()[1]->getConstant();
-        if (dim != nullptr && dim->isInteger() && dim->integer().as<int32_t>() != 1) {
-            return std::nullopt;
-        }
+    if (queries_later_dimension(call)) {
+        return std::nullopt;
     }
     return ElementCount{ &array, false };
 }

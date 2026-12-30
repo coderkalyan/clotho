@@ -5484,6 +5484,9 @@ private:
         const Expression* array;
         bool              method;
     };
+    // Whether the array query `call` asks about another dimension than the first, by a
+    // constant (LRM 20.7).
+    static bool                        queries_later_dimension(const CallExpression& call);
     static std::optional<ElementCount> element_count_of(const CallExpression& call);
     ir::Index bits_of_expr(const Expression& e, hir::Builder& b, ir::SourceLoc l);
 
@@ -8167,16 +8170,17 @@ private:
     struct RandElement {
         ir::Index number; // as rand_element counts the elements, in 64 bits, where `valid`
         ir::Index valid;  // every index is known and in range
-        ir::Index held;   // what the element holds, 0 where the variable does not hold it
+        ir::Index held;   // what the element holds, 0 where the variable does not hold it or it is not read
     };
 
     // The element of `lv`, of type `shape`, that `indexes` select, one for each dimension,
     // outermost first. A dynamic array or queue has `count` elements in this solve, in 64
-    // bits, which need not be those it holds.
+    // bits, which need not be those it holds. What the element holds is read where `hold`.
     RandElement rand_element_at(ir::Place                  lv,
                                 const RandShape&           shape,
                                 std::span<const ir::Index> indexes,
                                 std::optional<ir::Index>   count,
+                                bool                       hold,
                                 hir::Builder&              b,
                                 ir::SourceLoc              l);
 
@@ -8367,7 +8371,25 @@ private:
                                      hir::Builder&                                        b,
                                      ir::SourceLoc                                        l);
 
-    ir::Index lower_scope_randomize(const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
+    ir::Index lower_scope_randomize(const CallExpression&         call,
+                                    const slang::ast::Constraint* block,
+                                    hir::Builder&                 b,
+                                    ir::SourceLoc                 l);
+    // Solves `block` over the arguments of a std::randomize call (LRM 18.12.1), bound to
+    // `places`, drawing from the generator at `rng`.
+    ConstraintSolve emit_scope_solve(const slang::ast::Constraint&      block,
+                                     std::span<const Expression* const> arguments,
+                                     std::span<const ir::Place>         places,
+                                     ir::Index                          session,
+                                     ir::Place                          rng,
+                                     hir::Builder&                      b,
+                                     ir::SourceLoc                      l);
+    ir::Index       emit_scope_block(std::span<const std::pair<const Expression*, AssignTarget>>       values,
+                                     const slang::ast::Constraint&                                     block,
+                                     ir::Index                                                         session,
+                                     slang::function_ref<void(const Expression&, const AssignTarget&)> draw,
+                                     hir::Builder&                                                     b,
+                                     ir::SourceLoc                                                     l);
 
     ir::Index lower_rand_mode_call(const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 

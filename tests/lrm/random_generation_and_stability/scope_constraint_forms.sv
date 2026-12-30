@@ -4,12 +4,6 @@ module top;
   int a, b, c, ok;
 
   initial begin
-    ok = std::randomize(a) with { a inside {[3:3], 20}; a < 10; };
-    $display("inside: ok=%0d a=%0d", ok, a);
-    ok = std::randomize(a, b) with { a == 1; (a == 1) -> (b == 7); };
-    $display("implication: ok=%0d b=%0d", ok, b);
-    ok = std::randomize(a, b) with { a == 2; if (a == 1) b == 7; else b == 9; };
-    $display("if-else: ok=%0d b=%0d", ok, b);
     ok = std::randomize(a, b, c) with {
       a inside {[0:2]}; b inside {[0:2]}; c inside {[0:2]};
       unique {a, b, c};

@@ -1989,12 +1989,18 @@ ir::Index Lowerer::emit_rand_call(ir::Ref                                       
                                   hir::Builder&                                   b,
                                   ir::SourceLoc                                   l) {
     const std::array<ir::Operand, 1> token{ session };
-    b.call(rand_gather(any_ref), token, l);
+    // A call with no objects, a std::randomize of variables alone, has no hooks to run.
+    const bool objects = any_ref != ir::Ref::Invalid;
+    if (objects) {
+        b.call(rand_gather(any_ref), token, l);
+    }
     const std::optional<ir::Index> solved = solve();
     const ir::Ref                  i32    = make_int_type(32, false);
     const auto                     store  = [&] {
         assign();
-        b.call(rand_finish(any_ref), token, l);
+        if (objects) {
+            b.call(rand_finish(any_ref), token, l);
+        }
     };
     if (solved) {
         const ir::Index none = b.constant(module_.pool.put_int(i32, 0), l);
@@ -2721,6 +2727,7 @@ Lowerer::RandElement Lowerer::rand_element_at(ir::Place                  lv,
                                               const RandShape&           shape,
                                               std::span<const ir::Index> indexes,
                                               std::optional<ir::Index>   count,
+                                              bool                       hold,
                                               hir::Builder&              b,
                                               ir::SourceLoc              l) {
     assert(indexes.size() == shape.dims.size() && "an index for each dimension");
@@ -2759,6 +2766,9 @@ Lowerer::RandElement Lowerer::rand_element_at(ir::Place                  lv,
     const ir::Ref  type = lower_type(*shape.leaf);
     const TempCell held = make_temp_cell(type, "rand_held");
     b.assign(held.lv(b, l), b.constant(module_.pool.put_int(type, 0), l), l);
+    if (!hold) {
+        return { number, valid, b.load(held.lv(b, l), l) };
+    }
     ir::Index has = valid;
     if (count) {
         has = b.binary(hir::Inst::Tag::Band,
@@ -3104,11 +3114,7 @@ ir::Index Lowerer::lower_randomize_call(const CallExpression& call, hir::Builder
     const bool  inlined = info != nullptr && info->inlineConstraints != nullptr;
     const auto  args    = call.arguments();
     if (is_scope_randomize(call)) {
-        if (inlined) {
-            // TODO: inline constraints of std::randomize (LRM 18.12.1).
-            unsupported(E(222), "inline constraints on std::randomize() are not supported");
-        }
-        return lower_scope_randomize(call, b, l);
+        return lower_scope_randomize(call, inlined ? info->inlineConstraints : nullptr, b, l);
     }
     ir::Index                    self{};
     const slang::ast::ClassType* clt = nullptr;
@@ -3316,6 +3322,100 @@ ir::Index Lowerer::emit_call_record(std::vector<ir::Operand> names, hir::Builder
     return b.rand_query(ir::RandOp::Call, names, u64, l);
 }
 
+// The arguments of a std::randomize call with a block (LRM 18.12.1) in the session of the
+// call: the block is solved over them, and only where it can be met are they assigned, one
+// that the block does not name by `draw` as without a block. Returns as RandOp::CrvSolve
+// does.
+ir::Index Lowerer::emit_scope_block(std::span<const std::pair<const Expression*, AssignTarget>>       values,
+                                    const slang::ast::Constraint&                                     block,
+                                    ir::Index                                                         session,
+                                    slang::function_ref<void(const Expression&, const AssignTarget&)> draw,
+                                    hir::Builder&                                                     b,
+                                    ir::SourceLoc                                                     l) {
+    const ir::Ref u64   = make_int_type(64, false);
+    const auto    word  = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
+    const auto    where = [&](ir::Index cond, slang::function_ref<void()> then, slang::function_ref<void()> other) {
+        b.open_region();
+        then();
+        const ir::ExtraSlice then_region = b.close_region();
+        b.open_region();
+        other();
+        const ir::ExtraSlice else_region = b.close_region();
+        b.cond(cond, then_region, else_region, l);
+    };
+    std::vector<const Expression*> arguments;
+    std::vector<ir::Place>         places;
+    for (const auto& [target, bound] : values) {
+        // A name of the block finds a variable, an element or a member of it, which a part
+        // of a packed value is not (LRM_NOTES 162). Members of an unpacked union share one.
+        const ir::Place place = std::get<ir::Place>(bound.storage);
+        if (b.selects_packed(place)) {
+            unsupported(E(222),
+                        "inline constraints on std::randomize() with a part of a packed value or a member of a "
+                        "union as argument are not supported");
+        }
+        arguments.push_back(target);
+        places.push_back(place);
+    }
+    // An argument that a store would not reach, as at an invalid index, is no variable to
+    // set: the call assigns nothing and returns 0 (LRM 18.12; docs/lrm/1007.md).
+    ir::Index reached = word(1);
+    for (const ir::Place& place : places) {
+        const std::array<ir::Operand, 1> args{ place };
+        reached = b.binary(hir::Inst::Tag::Band, reached, b.rand_query(ir::RandOp::Writable, args, u64, l), l);
+    }
+    const TempCell rng = make_temp_cell(rng_state_type(), "rand_scope_rng");
+    b.obj_rand_seed(rng.lv(b, l), b.urandom(l), l);
+    ConstraintSolve solved;
+    solved.variables.resize(values.size()); // none of which a solve that does not run has
+    const auto solve = [&]() -> std::optional<ir::Index> {
+        const TempCell ok = make_temp_cell(u64, "rand_ok");
+        b.assign(ok.lv(b, l), word(0), l);
+        where(
+          b.binary(hir::Inst::Tag::Ne, reached, word(0), l),
+          [&] {
+              solved = emit_scope_solve(block, arguments, places, session, rng.lv(b, l), b, l);
+              b.assign(ok.lv(b, l), solved.ok, l);
+          },
+          [&] {
+              if (!places.empty()) {
+                  emit_report(b,
+                              static_cast<uint32_t>(ir::Severity::Warning),
+                              banner_at(arguments.front()->sourceRange.start()),
+                              "std::randomize() returns 0: an argument cannot be set, as at an invalid index",
+                              {},
+                              l);
+              }
+          });
+        return b.convert(b.load(ok.lv(b, l), l), make_int_type(32, false), false, l);
+    };
+    const RandScope names{ .call = &scope_->asSymbol(), .arguments = arguments };
+    const RandDraw  drawer = [&] { return b.urandom(l); };
+    const auto      assign = [&] {
+        for (uint32_t k = 0; k < values.size(); ++k) {
+            const auto& [target, bound] = values[k];
+            // One that is another argument, or in one, is assigned with that.
+            const std::optional<ArgumentName> in = argument_named(*target, names);
+            if (in && in->argument != k) {
+                continue;
+            }
+            const SolvedVariable var{
+                .session = [&] { return session; },
+                .object = word(0),
+                .key    = k,
+                .type   = &target->type->getCanonicalType(),
+                .place  = [&, k] { return places[k]; },
+                .solved = solved.variables[k],
+            };
+            emit_assign_solved(var, drawer, [&] { draw(*target, bound); }, b, l);
+        }
+    };
+    const ir::Index                  ok = emit_rand_call(ir::Ref::Invalid, session, solve, assign, b, l);
+    const std::array<ir::Operand, 2> done{ session, ok };
+    b.rand_ctl(ir::RandOp::End, done, l);
+    return ok;
+}
+
 // `std::randomize(a, b, ...)` (LRM 18.12). With no argument it changes nothing and
 // only checks its constraints, of which there are none. It "behaves exactly the same
 // as a class randomize method", on variables of the scope: no object is called, and
@@ -3325,7 +3425,10 @@ ir::Index Lowerer::emit_call_record(std::vector<ir::Operand> names, hir::Builder
 // The objects that class handle arguments refer to are randomized as the rand members
 // of an object are (LRM 18.5.8), in a session: its pre_randomize hooks run before any
 // variable is assigned, and its post_randomize hooks after (LRM 18.6.2).
-ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::lower_scope_randomize(const CallExpression&         call,
+                                         const slang::ast::Constraint* block,
+                                         hir::Builder&                 b,
+                                         ir::SourceLoc                 l) {
     const auto                       draw   = [&] { return b.urandom(l); };
     const std::function<ir::Index()> drawer = draw;
     const auto                       assign = [&](const Expression& target, const AssignTarget& bound) {
@@ -3367,7 +3470,12 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
             roots.push_back({ .handle = std::get<ir::Place>(bind_place(target, b).storage), .type = &ty });
         }
     }
-    if (roots.empty()) {
+    if (block != nullptr && !roots.empty()) {
+        // TODO: inline constraints of std::randomize (LRM 18.12.1): the variables of the
+        // block and of the handles' objects are solved together.
+        unsupported(E(222), "inline constraints on std::randomize() with a class handle argument are not supported");
+    }
+    if (block == nullptr && roots.empty()) {
         for (const auto& [target, bound] : values) {
             assign(*target, bound);
         }
@@ -3375,6 +3483,10 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
     }
     const std::array<ir::Operand, 2> begin{ emit_call_record({}, b, l), b.convert(draw(), u64, false, l) };
     const ir::Index                  session = b.rand_query(ir::RandOp::BeginScope, begin, u64, l);
+    if (block != nullptr) {
+        return b.convert(
+          emit_scope_block(values, *block, session, assign, b, l), lower_type(*call.type), call.type->isSigned(), l);
+    }
     for (const Roots& given : roots) {
         const auto add = [&](ir::Index object) {
             const std::array<ir::Operand, 2> args{ session, object };

@@ -285,6 +285,9 @@ std::optional<const Expression*> block_object(const Symbol& symbol) {
 PropertyName property_name(const ClassPropertySymbol& symbol, const RandScope& scope) {
     // A static property is one variable under whatever name. A bare name of the caller's
     // is the object's only where the object is the caller's own.
+    if (scope.call != nullptr) {
+        return { &symbol, NameReach::Other };
+    }
     bool own = !scope.inlined;
     if (!own && class_has(*scope.cls, symbol)) {
         const std::optional<Path> object = receiver_path(scope);
@@ -302,6 +305,9 @@ std::optional<PropertyName> property_name(const Expression& e, const RandScope& 
     const auto* prop   = access != nullptr ? access->member.as_if<ClassPropertySymbol>() : nullptr;
     if (prop == nullptr) {
         return std::nullopt;
+    }
+    if (scope.call != nullptr) {
+        return PropertyName{ prop, NameReach::Other };
     }
     if (!scope.inlined) {
         const auto* value = access->value().as_if<slang::ast::NamedValueExpression>();
@@ -330,6 +336,111 @@ bool is_block_object(const Expression& e, const RandScope& scope) {
         return true;
     }
     return scope.receiver != nullptr && under_object(e, scope) == Under::Itself;
+}
+
+namespace {
+
+std::optional<size_t> argument_at(const Expression& e, const RandScope& scope);
+
+// Whether an index on the path reads an argument, which no index of an argument may (18.4).
+bool indexed_by_argument(const Path& path, const RandScope& scope) {
+    for (const Step& step : path.steps) {
+        const auto* index = std::get_if<const Expression*>(&step);
+        if (index == nullptr) {
+            continue;
+        }
+        bool reads = false;
+        auto scan  = slang::ast::makeVisitor([&](auto& v, const std::derived_from<Expression> auto& n) {
+            reads |= argument_at(n, scope).has_value();
+            v.visitDefault(n);
+        });
+        (*index)->visit(scan);
+        if (reads) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+namespace {
+
+// The argument that `e` is written as.
+std::optional<size_t> argument_at(const Expression& e, const RandScope& scope) {
+    // A converted argument is a value of its own, though an index spelled with one selects
+    // what the argument does.
+    if (e.kind == ExpressionKind::Conversion) {
+        return std::nullopt;
+    }
+    const std::optional<Path> path = path_of(e);
+    if (!path) {
+        return std::nullopt;
+    }
+    for (size_t k = 0; k < scope.arguments.size(); ++k) {
+        const std::optional<Path> argument = path_of(*scope.arguments[k]);
+        if (argument && path->steps.size() == argument->steps.size() && starts_with(*path, *argument, *scope.call)) {
+            return indexed_by_argument(*path, scope) ? std::nullopt : std::optional(k);
+        }
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+std::optional<ArgumentName> argument_named(const Expression& e, const RandScope& scope) {
+    std::vector<const Expression*>                          chain{ &e };
+    std::vector<const slang::ast::ElementSelectExpression*> selects;
+    while (const auto* select = chain.back()->as_if<slang::ast::ElementSelectExpression>()) {
+        if (!select->value().type->isUnpackedArray()) {
+            break;
+        }
+        selects.push_back(select);
+        chain.push_back(&select->value());
+    }
+    std::ranges::reverse(selects);
+    std::ranges::reverse(chain);
+    for (size_t k = 0; k < chain.size(); ++k) {
+        if (const std::optional<size_t> argument = argument_at(*chain[k], scope)) {
+            return ArgumentName{ *argument, { selects.begin() + static_cast<std::ptrdiff_t>(k), selects.end() } };
+        }
+    }
+    return std::nullopt;
+}
+
+bool names_variable(const Expression& e) {
+    return path_of(e).has_value();
+}
+
+namespace {
+
+// Whether a value of `e` has its parts in it: a handle, as `this`, only refers to them.
+bool holds_parts(const Expression& e) {
+    return e.type->isUnpackedArray() || e.type->isUnpackedStruct() || e.type->isUnpackedUnion();
+}
+
+} // namespace
+
+bool holds_argument(const Expression& e, const RandScope& scope) {
+    const std::optional<Path> path = path_of(e);
+    return path && holds_parts(e) && std::ranges::any_of(scope.arguments, [&](const Expression* a) {
+               const std::optional<Path> argument = path_of(*a);
+               return argument && argument->steps.size() > path->steps.size() &&
+                      starts_with(*argument, *path, *scope.call);
+           });
+}
+
+std::vector<size_t> arguments_in(const Expression& e, const RandScope& scope) {
+    std::vector<size_t>       found;
+    const std::optional<Path> path = path_of(e);
+    for (size_t k = 0; path && k < scope.arguments.size(); ++k) {
+        const std::optional<Path> argument = path_of(*scope.arguments[k]);
+        if (argument && (argument->steps.size() == path->steps.size() || holds_parts(e)) &&
+            starts_with(*argument, *path, *scope.call)) {
+            found.push_back(k);
+        }
+    }
+    return found;
 }
 
 } // namespace clotho::lower

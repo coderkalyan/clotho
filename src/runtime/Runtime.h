@@ -1312,7 +1312,7 @@ enum rt_crv_dep_kind {
 struct rt_crv_model {
     const uint8_t*                   bytes; // crv::Builder::finish
     uint64_t                         length;
-    const char*                      class_name;
+    const char*                      class_name;  // empty for a std::randomize() call
     const struct rt_crv_constraint*  constraints; // one per constraint of the model
     uint32_t                         constraint_count;
     uint32_t                         variable_count;

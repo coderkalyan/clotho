@@ -326,6 +326,20 @@ every way out.
   the scope's own variables are assigned between the gather and the finish. Discriminated from class randomize (they
   share a name and carry no class pointer) by slang binding scope-randomize
   arguments inside a throwaway `AssignmentExpression`.
+- A `with` block (18.12.1) is solved over the arguments, in a session of the call with no
+  objects, by the code that solves the constraints of an object. A name is a random variable
+  where it is written as an argument or as an element of one (`lower/RandNames.cpp`), and every
+  other name is state, and the behavior is undefined where it is an argument after all
+  (`docs/lrm/995.md`).
+  Where two arguments are one by name, as `(b, b[1])`, they are one variable. An argument's old
+  value is not read. Whether an argument can be set is asked of the backend, which walks its
+  place as a store does but changes nothing (`RandOp::Writable`). A call that cannot be met, or
+  one with an argument that cannot be set, assigns nothing and returns 0. `size()` of a dynamic
+  array or queue argument is solved as for a `rand` array, and the array resized before its
+  elements are stored. With a block, a handle argument, and one that is a part of a packed value
+  or a member of a union, are not supported. Nor is reading as a whole an array or struct of
+  which only a part is an argument, or a query that reads the number of elements the solve
+  chooses otherwise than as that of the array, as `$size(q[1:$])` beside `q.size()`.
 
 ## Refusal surface
 
@@ -335,8 +349,7 @@ A constraint form that the solver does not support is refused at its construct b
 range with a random operand that takes real arithmetic, `inside` over an array, a queue or a string, a real value in a constraint such as
 `if (r)` with a real `r`, array reductions, random indexes, a `rand` array or sub-array read
 as a whole, the size of a `rand` dynamic array or queue of class handles (E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
-through a handle that is not the object's own, and the
-`with` constraints of `std::randomize`. A function call is refused too, except a cast (LRM 6.24.1)
+through a handle that is not the object's own. A function call is refused too, except a cast (LRM 6.24.1)
 and `$countones`, `$onehot` and `$onehot0` (LRM 20.9), which are translated also
 over random variables; a bit-vector or size system function, and the size method of
 an array, that reads no random variable is an input, and a user function is refused.
