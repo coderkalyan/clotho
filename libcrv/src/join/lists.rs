@@ -59,29 +59,26 @@ impl ModelBuilder {
         let position = self.zero_extend(position, wide);
         let limit = self.constant(wide, count);
         let within = self.less(position, limit);
-        let mut conditions = vec![within];
-        let ok: Vec<Expr> = members.iter().map(|outputs| outputs[1]).collect();
-        // A member that may not be selected is not read, so that an error in its value
-        // is none.
-        let none = self.constant(width, 0);
-        let values: Vec<Expr> = (members.iter())
-            .map(|outputs| match self.model.node(outputs[1]) {
-                Node::Constant(1) => outputs[0],
-                _ => self.select(outputs[1], outputs[0], none),
-            })
+        // A member that cannot be selected is not read, so that the error of its value is
+        // none.
+        let ok: Vec<Expr> = (members.iter())
+            .map(|outputs| self.has_value(outputs[0]))
             .collect();
-        let one = |ok: &Expr| matches!(self.model.node(*ok), Node::Constant(1));
-        if !ok.iter().all(one) {
-            let chosen = self.at(position, ok).expect("there are members");
-            // A position past the members has no flag: the limit alone decides it.
-            // `chosen` is then another member's flag, which may be random, and the
-            // strict `and` of the conditions would be random with it: a position
-            // that state puts past the end would only be excluded, not be an error.
-            // The implication is a known 1 there.
+        let none = self.constant(width, 0);
+        let values: Vec<Expr> = (members.iter().zip(&ok))
+            .map(|(outputs, &ok)| self.select(ok, outputs[0], none))
+            .collect();
+        let mut conditions = vec![within];
+        if let Some(chosen) = self.at(position, ok) {
+            // A position past the members has none: the limit alone decides it.
+            // `chosen` is then another member's, which may be random, and the strict
+            // `and` of the conditions would be random with it: a position that state
+            // puts past the end would only be excluded, not be an error. The
+            // implication is a known 1 there.
             conditions.push(self.implies(within, chosen));
         }
         // One choice between the values and one undefined value for all, so that a
-        // member that may not be selected is only an error where its position is.
+        // member that cannot be selected is only an error where its position is.
         let value = self.at(position, values).unwrap_or(none);
         self.defined_where(&conditions, value)
     }

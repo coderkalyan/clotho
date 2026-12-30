@@ -1011,7 +1011,7 @@ pub unsafe extern "C" fn crv_builder_list(
 
 /// crv_builder_list on the members of list `other`, a crv_list::index: each part that is
 /// a member of that list is one of this list too, so that several constraints over one
-/// array take its members once. CRV_LIST_OPERATION_ELEMENT is only over a list of it.
+/// array take its members once.
 ///
 /// # Safety
 ///
