@@ -16,6 +16,9 @@ the object is read without the caller having one: a non-static property named by
 the caller from a static method is an error (8.10). An operand of `==` in a block is not tried as an interface name, which
 crashed on `super.x`.
 
+The receiver of a class randomize call is recorded as its `thisClass()`, as for any
+method, with or without a block: the arguments of the call are only those written.
+
 diff --git a/include/slang/ast/ASTContext.h b/include/slang/ast/ASTContext.h
 index aacfdfdde..375590710 100644
 --- a/include/slang/ast/ASTContext.h
@@ -435,7 +438,7 @@ index f01fb3103..f51543019 100644
              ct = Lookup::getContainingClass(*context.scope).first;
  
 diff --git a/source/ast/expressions/CallExpression.cpp b/source/ast/expressions/CallExpression.cpp
-index 857fc4dfe..3189fa6c4 100644
+index 857fc4dfe..724c14bdc 100644
 --- a/source/ast/expressions/CallExpression.cpp
 +++ b/source/ast/expressions/CallExpression.cpp
 @@ -16,6 +16,7 @@
@@ -475,7 +478,7 @@ index 857fc4dfe..3189fa6c4 100644
                  callInfo.extraInfo = randInfo;
              }
              else {
-@@ -698,11 +705,35 @@ Expression& CallExpression::createSystemCall(
+@@ -698,14 +705,46 @@ Expression& CallExpression::createSystemCall(
  
              auto& randInfo = std::get<2>(callInfo.extraInfo);
              randomizeDetails.nameRestrictions = randInfo.constraintRestrictions;
@@ -499,6 +502,9 @@ index 857fc4dfe..3189fa6c4 100644
      }
  
 -    const Type& type = subroutine.checkArguments(context, buffer, range, iterOrThis);
+-    auto expr = compilation.emplace<CallExpression>(callInfo, type, nullptr,
+-                                                    buffer.copy(compilation), context.getLocation(),
+-                                                    range);
 +    // The arguments of a randomize call without an object are properties of the class whose
 +    // method was found, which is the base class for `super.randomize()`.
 +    ASTContext checkContext = context;
@@ -509,9 +515,20 @@ index 857fc4dfe..3189fa6c4 100644
 +    }
 +
 +    const Type& type = subroutine.checkArguments(checkContext, buffer, range, iterOrThis);
-     auto expr = compilation.emplace<CallExpression>(callInfo, type, nullptr,
-                                                     buffer.copy(compilation), context.getLocation(),
-                                                     range);
++    // The receiver of a class randomize call is the handle it is called on, as for any
++    // method: the arguments are only those written, which name properties (18.11).
++    std::span<const Expression*> actuals = buffer.copy(compilation);
++    const Expression* receiver = nullptr;
++    if (subroutine.withClauseMode == WithClauseMode::Randomize && firstArg &&
++        firstArg->type->isClass()) {
++        receiver = firstArg;
++        actuals = actuals.subspan(1);
++    }
++    auto expr = compilation.emplace<CallExpression>(callInfo, type, receiver, actuals,
++                                                    context.getLocation(), range);
+ 
+     if (type.isError())
+         return badExpr(compilation, expr);
 diff --git a/source/ast/expressions/SelectExpressions.cpp b/source/ast/expressions/SelectExpressions.cpp
 index f58ae92fa..ec981c046 100644
 --- a/source/ast/expressions/SelectExpressions.cpp

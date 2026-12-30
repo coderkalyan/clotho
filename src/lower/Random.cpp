@@ -3013,7 +3013,7 @@ bool uses_implicit_object(const slang::ast::CallExpression& call) {
     // an object for randomize. A bare block name reads the object when there is one (LRM 18.5.2).
     const std::string_view name = call.getSubroutineName();
     if (name == "randomize") {
-        return !is_scope_randomize(call) && (args.empty() || !args[0]->type->isClass());
+        return !is_scope_randomize(call);
     }
     if (name == "constraint_mode") {
         return args.empty() || args[0]->kind != ExpressionKind::MemberAccess;
@@ -3038,10 +3038,9 @@ ir::Index Lowerer::lower_randomize_call(const CallExpression& call, hir::Builder
     ir::Index                    self{};
     const slang::ast::ClassType* clt = nullptr;
     size_t                       k   = 0;
-    if (!args.empty() && args[0]->type->isClass()) {
-        self = lower_expr(*args[0], b);
-        clt  = &args[0]->type->getCanonicalType().as<slang::ast::ClassType>();
-        k    = 1;
+    if (const Expression* receiver = call.thisClass()) {
+        self = lower_expr(*receiver, b);
+        clt  = &receiver->type->getCanonicalType().as<slang::ast::ClassType>();
     } else {
         std::tie(self, clt) = implicit_this(b, l);
     }
@@ -3106,7 +3105,7 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
                                           ir::Index                                            record,
                                           hir::Builder&                                        b,
                                           ir::SourceLoc                                        l) {
-    const Expression* const receiver = inline_call_receiver(call);
+    const Expression* const receiver = call.thisClass();
     const RandScope         scope{ .object = info.objectVar, .inlined = true, .cls = &clt, .receiver = receiver };
     ankerl::unordered_dense::set<const slang::ast::Symbol*> block_named;
     ankerl::unordered_dense::set<const slang::ast::Symbol*> block_sized;

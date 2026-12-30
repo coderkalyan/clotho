@@ -171,11 +171,6 @@ bool declared_in_class(const ClassPropertySymbol& prop, const RandScope& scope) 
 
 } // namespace
 
-const Expression* inline_call_receiver(const slang::ast::CallExpression& call) {
-    const auto args = call.arguments();
-    return !args.empty() && args[0]->type->isClass() ? args[0] : nullptr;
-}
-
 PropertyName property_name(const ClassPropertySymbol& symbol, const RandScope& scope) {
     // A static property is one variable under whatever name. A bare name of the caller's
     // is the object's only where the object is the caller's own.

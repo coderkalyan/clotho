@@ -1144,16 +1144,13 @@ void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
         if (!scope_randomize && info != nullptr && info->inlineConstraints != nullptr) {
             inlined          = info;
             out->constraints = true;
-            out->inline_objects.emplace(info->objectVar, inline_call_receiver(call));
+            out->inline_objects.emplace(info->objectVar, call.thisClass());
         }
     }
     if (!scope_randomize) {
         const ClassType* cls = nullptr;
         if (const Expression* t = call.thisClass()) {
             cls = t->type->getCanonicalType().as_if<ClassType>();
-        } else if (call.getSubroutineName() == "randomize" && !call.arguments().empty() &&
-                   call.arguments()[0]->type->getCanonicalType().isClass()) {
-            cls = call.arguments()[0]->type->getCanonicalType().as_if<ClassType>();
         } else if (!in_class.empty()) {
             cls = in_class.back();
         }
@@ -1162,10 +1159,9 @@ void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
             if (inlined != nullptr) {
                 out->inline_receivers.insert(cls);
                 if (!inlined->inlineConstraints->bad()) {
-                    const RandScope scope{ .object   = inlined->objectVar,
-                                           .inlined  = true,
-                                           .cls      = cls,
-                                           .receiver = inline_call_receiver(call) };
+                    const RandScope scope{
+                        .object = inlined->objectVar, .inlined = true, .cls = cls, .receiver = call.thisClass()
+                    };
                     collect_constraint_props(*inlined->inlineConstraints, scope, out->inline_named, out->sized);
                 }
             }
@@ -1839,7 +1835,9 @@ void SensitivityCollector::handle(const CallExpression& c) {
     // A virtual interface is no class object: a method called through one is a
     // hierarchical call, analyzed as a normal function (9.2.2.2.1).
     const bool object_call = receiver != nullptr && receiver->type->getCanonicalType().isClass();
-    if (object_call) {
+    // The handle that randomize() is called on is read as its arguments are: which object
+    // the call writes changes with it.
+    if (object_call && !(c.isSystemCall() && c.getSubroutineName() == "randomize")) {
         read_object(*receiver);
     } else if (receiver != nullptr) {
         receiver->visit(*this);
@@ -1865,7 +1863,7 @@ void SensitivityCollector::handle(const CallExpression& c) {
         const auto* info =
           std::get_if<slang::ast::CallExpression::RandomizeCallInfo>(&std::get<1>(c.subroutine).extraInfo);
         if (info != nullptr && info->inlineConstraints != nullptr) {
-            inline_objects.emplace(info->objectVar, inline_call_receiver(c));
+            inline_objects.emplace(info->objectVar, c.thisClass());
             in_inner_expression = false;
             info->inlineConstraints->visit(*this);
         }

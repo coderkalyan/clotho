@@ -4,7 +4,6 @@
 
 namespace slang::ast {
 class ClassPropertySymbol;
-class CallExpression;
 class ClassType;
 class Expression;
 class Symbol;
@@ -36,9 +35,6 @@ struct PropertyName {
     const slang::ast::ClassPropertySymbol* prop;
     NameReach                              reach;
 };
-
-// The receiver of a randomize call with an inline block, null for the caller's `this`.
-const slang::ast::Expression* inline_call_receiver(const slang::ast::CallExpression& call);
 
 // The class property that `symbol`, written bare, names in a block of `scope`.
 PropertyName property_name(const slang::ast::ClassPropertySymbol& symbol, const RandScope& scope);
