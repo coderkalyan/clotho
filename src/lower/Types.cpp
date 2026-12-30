@@ -746,7 +746,7 @@ void Lowerer::emit_const_seed(ir::Place                   lhs,
             unsupported(E(371), "a constant queue of aggregate or container elements is not supported");
         }
         // A literal longer than a bounded queue holds is built whole in an unbounded temp and
-        // assigned once, so it reports one overflow with its full count (LRM_NOTES 6) rather
+        // assigned once, so it reports one overflow with its full count (LRM 7.10.5) rather
         // than one per element past the bound.
         const bool overflows = t.left != 0 && cv.queue()->size() > static_cast<size_t>(t.left) + 1;
         ir::Ref    build_ty  = ty;

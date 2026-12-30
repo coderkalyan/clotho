@@ -84,7 +84,7 @@ TEST_CASE("priority case: Observed-region report is stamped with the settled ins
         endmodule
     )";
     const std::string          err = run_capture_stderr(src);
-    // One report per violating activation, each in its own time step (docs/LRM_NOTES.md, note 18).
+    // One report per violating activation, each in its own time step (LRM 12.4.2.1).
     CHECK(count_occ(err, "no condition is true") == 2);
     // Each report carries the time of its own instant, proving the deferral
     // fires at the settled instant (drain-loop Observed flush), not at t=0.
@@ -721,7 +721,7 @@ TEST_CASE("a call in a case selector keeps the one-hot form from being chosen") 
 }
 
 // A real selector has a path of its own (`Lowerer::lower_case_real`). It matches by IEEE-754
-// equality (docs/LRM_NOTES.md, note 19).
+// equality (docs/lrm/19.md).
 
 // An integral label against a real selector converts to real (11.8.1), so `2`
 // matches 2.0; -0.0 and 0.0 are the same IEEE-754 value; a multi-label item ORs

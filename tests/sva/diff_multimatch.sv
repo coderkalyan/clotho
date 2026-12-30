@@ -11,7 +11,7 @@ module t;
     $display("[%0t] cyc=%0d a=%b b=%b ok=%b", $time, cyc, a, b, ok);
   end
 
-  // The repro for the per-attempt rule (docs/LRM_NOTES.md, note 23):
+  // The repro for the per-attempt rule (LRM 16.12.7):
   // `diff_firstmatch.sv`'s trace with `first_match` dropped, so the later match of
   // each window seeds an obligation of its own instead of being suppressed.
   //

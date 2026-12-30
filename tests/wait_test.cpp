@@ -26,9 +26,9 @@ std::string run_capture_finish(std::string_view source) {
 
 } // namespace
 
-// A string condition is true when the string is not empty, and a store that changes
-// its characters re-tests it (tests/string_test.cpp has the rest). It was refused:
-// a string store serviced no wait queue.
+// A string condition is illegal (docs/lrm/17.md). Until Clotho rejects it (#504), it is true
+// when the string is not empty, and a store that changes its characters re-tests it
+// (tests/string_test.cpp has the rest). It was refused: a string store serviced no wait queue.
 TEST_CASE("wait on a string condition resumes when the string becomes non-empty") {
     constexpr std::string_view src = R"(
         module m;

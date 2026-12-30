@@ -810,8 +810,8 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
     if (!is_red) {
         return *res;
     }
-    // An empty array reduces to 0 -- LRM 7.12.3 does not say, and Verilator answers
-    // 0 for all five, including `product` and `and` (docs/LRM_NOTES.md, note 8).
+    // An empty array gives the identity of the operation, such as 1 for a product (docs/lrm/8.md).
+    // Until #737 is fixed, every reduction of an empty array returns 0.
     const ir::Index n     = b.load(w.bound.lv(b, l), l);
     const ir::Index empty = b.binary(T::Eq, n, b.constant(module_.pool.put_int(i32, 0), l), l);
     const ir::Index zero  = b.constant(module_.pool.put_int(rty, 0), l);
@@ -1028,7 +1028,7 @@ Lowerer::Checked<ir::Place> Lowerer::materialize_queue_rvalue(const Expression& 
     // The temp holds the expression's whole value, so its type is unbounded even where
     // slang types the expression with a bounded target's type: the consumer that stores
     // it applies its own bound, once, and reports an overflow once with the full count
-    // (docs/LRM_NOTES.md, note 6).
+    // (LRM 7.10.5).
     // A concatenation can be of a dynamic or fixed-size array type too.
     const ir::Ref   qty = expr.type->isQueue() ? without_bound(lower_type(*expr.type)) : element_queue_type(*expr.type);
     const ir::Place tmp = make_arg_temp(qty, b, l);

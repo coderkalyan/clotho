@@ -1705,13 +1705,13 @@ TEST_CASE("the runtime bitcode calls nothing but runtime functions left out of i
 }
 
 // A write that leaves a bounded queue `q[$:N]` with more than N+1 elements keeps the
-// first N+1, on every path (docs/LRM_NOTES.md, note 6), and says so on stderr once per
+// first N+1, on every path (LRM 7.10.5), and says so on stderr once per
 // overflowing operation. Oracle: iverilog 13 (`iverilog -g2012`, `vvp -n`) agrees on
 // whole assignment from a queue, a dynamic array, a slice and a function result, and on
 // push_back / push_front / insert (1 2 3, 9 1 2, 1 7 2) and an assignment pattern
 // (51 52 53). It cannot compile a fixed-array source, a nonblocking assignment, a task
 // output or a concatenation into a bounded queue (elab assertion / error); those rows
-// are the blocking rows' values by the decision of note 6 (the first N+1 kept).
+// are the blocking rows' values by the decision of LRM 7.10.5 (the first N+1 kept).
 TEST_CASE("a bounded queue keeps its first N+1 elements on every write path") {
     constexpr std::string_view src = R"(
         module m;

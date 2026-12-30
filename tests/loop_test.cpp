@@ -1072,7 +1072,7 @@ TEST_CASE("a disable flushes a deferred report only at the outermost scope, for 
 // block. It resumes, so 16.4.2's first flush point could be read to apply, but 16.4.4 says in
 // so many words that disabling a non-outermost scope does not flush, and the process is
 // leaving the block because of the disable, not because its event occurred: the report stays.
-// The outermost scope still drops it. (docs/LRM_NOTES.md, note 54.) LRM-derived.
+// The outermost scope still drops it. (docs/lrm/18.md.) LRM-derived.
 TEST_CASE("a disabled block's process parked on an event keeps its pending report unless it is the outermost") {
     SUBCASE("an event control in a nested block") {
         const test::DesignRun run = test::run_design_captured(R"(

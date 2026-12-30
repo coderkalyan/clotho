@@ -25,6 +25,9 @@ ir::Signal Lowerer::new_monitor_state(std::string name, ir::Ref type, ir::Source
 //
 // `active` already has the edge folded into it, so whenever the outer select
 // takes `value` the inner one is testing the enable alone.
+//
+// A cover's counts keep what they held across a disabled edge (docs/lrm/21.md).
+// Until #919 is fixed, the reset erases them.
 void Lowerer::store_gated(ir::Signal    sig,
                           ir::Index     value,
                           ir::Index     active,
@@ -1017,7 +1020,7 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
     }
 
     // Per-attempt grouping: an attempt gets one verdict
-    // (docs/LRM_NOTES.md, note 23). Width 0 switches it off and every `group`
+    // (LRM 16.12.7). Width 0 switches it off and every `group`
     // branch below folds away, leaving the per-obligation path.
     const uint32_t ring  = attempt_ring_size(mon);
     const bool     group = ring != 0;
@@ -1367,7 +1370,7 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
         }
     }
 
-    // Per-attempt resolution (docs/LRM_NOTES.md, note 23). An attempt is ONE verdict over
+    // Per-attempt resolution (LRM 16.12.7). An attempt is ONE verdict over
     // every obligation its antecedent matches seeded: it fails at the first of
     // them to fail, and passes only once all of them have passed and it can
     // match no more. Ungrouped, each obligation is an attempt of its own and
@@ -1551,7 +1554,10 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
         //
         // Per ATTEMPT, not per obligation, for `cover property`: a twice-matching
         // antecedent is one cover hit, and none at all when one of its obligations
-        // failed (docs/LRM_NOTES.md, note 23).
+        // failed (LRM 16.14.3).
+        //
+        // The successes of `cover property` include vacuous ones (docs/lrm/21.md).
+        // Until #706 is fixed, this count leaves them out.
         ir::Index count = load_signal(st.covered, b, l);
         for (const ir::Index bit : hits) {
             count = b.binary(hir::Inst::Tag::Add, count, b.convert(bit, mask_type(counter_bits), false, l), l);
@@ -1649,7 +1655,8 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
 
 // One attempt of a cover directive, counted on every clocking edge it can start on: not
 // disabled (LRM 16.15) and not turned off by $assertoff (LRM 20.12), which is the gate
-// bare_seed_gate gives a bare sequence's seed.
+// bare_seed_gate gives a bare sequence's seed. A disabled attempt counts as an
+// attempt (docs/lrm/21.md); until #919 is fixed, it is not counted here.
 void Lowerer::emit_cover_attempt(const MonitorState& st,
                                  ir::Index           active,
                                  ir::Index           edge,
@@ -2371,7 +2378,7 @@ void Lowerer::emit_monitor_finish(const ir::AssertionMonitor& mon,
     const ir::Index fail_ok =
       st.ctl != nullptr ? bit_not(load_signal(st.ctl->foff, b, l), b, l) : ir::Index{};
 
-    // One report per ATTEMPT here too (docs/LRM_NOTES.md, note 23) -- and per attempt is not
+    // One report per ATTEMPT here too (LRM 16.12.7) -- and per attempt is not
     // per slot in either direction. A strong attempt still pending at the end of
     // the trace owes ONE failure however many obligations of it are unresolved, and
     // a single slot may stand for SEVERAL attempts, because attempts whose

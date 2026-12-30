@@ -635,10 +635,10 @@ bool Lowerer::rows_intersect(std::span<const uint64_t> a, std::span<const uint64
 //
 //  - GROUPING. A ranged antecedent can match more than once within ONE attempt,
 //    each match seeding its own obligation, and that attempt gets a SINGLE
-//    verdict (docs/LRM_NOTES.md, note 23): it fails at its first failing
+//    verdict (LRM 16.12.7): it fails at its first failing
 //    obligation and passes only once every one of them has passed.
 //  - COUNTING. Attempts whose matches end in the SAME cycle raise one shared
-//    obligation and are still owed a verdict each (docs/LRM_NOTES.md, note 24).
+//    obligation and are still owed a verdict each (LRM 16.12.7).
 //
 // `mon.trigger_window` is libsva's answer to whether either can happen, and 0
 // means neither can -- so the whole mechanism folds away and the monitor keeps
@@ -658,7 +658,7 @@ bool Lowerer::rows_intersect(std::span<const uint64_t> a, std::span<const uint64
 // What a counted monitor does not get is the grouping -- that needs the id to
 // survive until the obligation resolves, and a counted obligation has no bounded
 // lifetime for a width to be derived from. So it still reports per obligation,
-// the residue of the one-verdict rule (docs/LRM_NOTES.md, note 23), and uses
+// the residue of the one-verdict rule (LRM 16.12.7; #131), and uses
 // the ids for the counting alone.
 uint32_t Lowerer::attempt_ring_size(const ir::AssertionMonitor& mon) {
     if (mon.trigger_window == 0) {

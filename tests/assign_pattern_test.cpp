@@ -111,7 +111,7 @@ TEST_CASE("nonblocking unpacked-array slice copy commits deferred") {
 // position is an ordinary element access and carries the clause's out-of-range
 // rule on its own. iverilog rejects unpacked-array slices outright; the two
 // deliberate choices Clotho makes here are judging each position on its own and
-// treating an x/z base as invalid (docs/LRM_NOTES.md, note 5).
+// treating an x/z base as invalid (docs/lrm/4.md, LRM 7.4.5).
 // ---------------------------------------------------------------------------
 
 TEST_CASE("indexed unpacked-array slice in every supported context") {
@@ -183,7 +183,8 @@ TEST_CASE("indexed unpacked-array slice in every supported context") {
 // verilator both reject the syntax outright. Clotho destructures *structurally*
 // (element-for-element against the right-hand type), not as a flat bit-slice —
 // the truncation test below pins that, since a flat-bit-concat reading would not
-// reproduce the plain per-element truncated values.
+// reproduce the plain per-element truncated values. A member of another width than its
+// source element is illegal (10.9, docs/lrm/12.md); Clotho accepts it and truncates or extends.
 // ---------------------------------------------------------------------------
 
 TEST_CASE("assignment-pattern lvalue: typed pattern destructure") {
@@ -220,7 +221,8 @@ TEST_CASE("assignment-pattern lvalue: per-element width truncates like an ordina
 }
 
 TEST_CASE("assignment-pattern lvalue: queue right-hand side is rejected") {
-    // slang rejects this at binding time ("lvalue assignment patterns cannot
+    // A queue with as many elements as the pattern is a legal source (docs/lrm/12.md); it is
+    // refused until #349 is fixed. slang rejects this at binding time ("lvalue assignment patterns cannot
     // be assigned from dynamic arrays"), ahead of lower/Assign.cpp's own guard (kept
     // as defense in depth).
     CHECK_FALSE(reject(R"(

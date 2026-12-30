@@ -15,7 +15,7 @@ namespace clotho::lower {
 // elaboration — which proves it cannot depend on any runtime input, since
 // plusargs / file contents / $random are not constant-evaluable; Full allows
 // a runtime-computed command. Default-off is a deliberate, security-motivated
-// deviation from LRM compliance (docs/LRM_NOTES.md, note 29).
+// deviation from LRM compliance (docs/lrm/29.md).
 ir::Index Lowerer::lower_system_call(const CallExpression& call, hir::Builder& b) {
     const ir::SourceLoc l    = loc(call);
     const auto          args = call.arguments();
@@ -1209,7 +1209,8 @@ static bool holds_class_handle(const slang::ast::Type& t) {
 // so every one arrives here.
 //
 // The data-type form `$bits(B)` is no operand: it folds in slang to the size of the class's
-// properties and stays (LRM_NOTES 59).
+// properties and stays, although `$bits` of a class name is illegal (docs/lrm/27.md;
+// accepted until #814 is fixed).
 ir::Index Lowerer::bits_of_expr(const Expression& e, hir::Builder& b, ir::SourceLoc l) {
     const slang::ast::Type& t = *e.type;
     if (holds_class_handle(t)) {
@@ -1956,8 +1957,8 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
         //
         // NOTE: `$bits(class_type)` folds here too, to slang's size: the bits of the class's
         // properties, base class first (32 for `class B; int a;`, 96 for `class D extends B;
-        // int b, c;`). LRM 20.6.2 and 6.24.3 give a class type no size, and keeping slang's
-        // value is LRM_NOTES 59. An operand that is, or holds, a class handle never folds
+        // int b, c;`). `$bits` of a class name is illegal (docs/lrm/27.md); until #814 is
+        // fixed, slang's value is kept. An operand that is, or holds, a class handle never folds
         // (patches/slang-bits-class-handle.patch) and is refused in bits_of_expr.
         const slang::ConstantValue cv = fold_const(call, name == "$bits" ? Fold::Required : Fold::Runtime);
         if (cv.isInteger()) {
@@ -2833,7 +2834,7 @@ void Lowerer::append_print_desc(std::string& desc, const slang::ast::Type& sty) 
         }
     } else if (ct.isUnpackedUnion()) {
         // "For unions, only the first declared elements shall be printed." Every member
-        // overlays the LSBs of the flat value (docs/LRM_NOTES.md, note 3).
+        // overlays the LSBs of the flat value.
         kind(PrintKind::PackedStruct);
         u32(1);
         const FieldSymbol& first = *union_scope(ct).membersOfType<FieldSymbol>().begin();

@@ -236,9 +236,15 @@ processes), and changes none of them.
   (`rt_defer_report`'s queue, LRM 16.4.2), so a transient true a later
   activation supersedes is not a hit. `cover property`/`sequence`: `attempts`
   and `matches` (a match is what the monitor tallied: one per attempt for
-  `property`, one per match for `sequence`, docs/LRM_NOTES.md 23; an attempt is
+  `property`, one per match for `sequence`, LRM 16.14.3; an attempt is
   a clocking edge on which the property was not disabled by `disable iff` or
-  `$assertkill` or turned off by `$assertoff`). Each site files its counts at
+  `$assertkill` or turned off by `$assertoff`). The successes of `cover
+  property` include vacuous ones, and a disabled attempt counts as an attempt
+  and keeps the earlier counts (docs/lrm/21.md). Until #706 is fixed, `matches`
+  leaves vacuous successes out, and neither they nor the evaluations of an
+  immediate cover are listed. Until #919 is fixed, a clock edge while `disable
+  iff` is true, or after `$assertkill`, erases the counts collected so far.
+  Each site files its counts at
   end of run with a Final process executing an `ir::Severity::Cover` report;
   the runtime keeps the record instead of printing (`cover_file`), and the model
   is published only when `--coverage` is given.

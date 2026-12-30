@@ -81,8 +81,9 @@ bit is definitely 0, and ambiguous otherwise. So `4'b010x` is true and `4'b000x`
 is ambiguous. This is a deliberate reading of LRM 12.4, which calls a condition
 true when it "has a nonzero known value": the reduction OR it uses (Table 11-17)
 gives a definite 1 as soon as one bit is a definite 1, whatever the other bits
-are. A string condition is true when the string is non-empty, and a real one when
-it is nonzero; neither can be ambiguous.
+are. A string is illegal as a condition (docs/lrm/17.md); until #504 is fixed,
+Clotho accepts it, true when the string is non-empty. A real condition is true when
+it is nonzero. Neither can be ambiguous.
 
 What happens next depends on the construct, as the LRM specifies:
 

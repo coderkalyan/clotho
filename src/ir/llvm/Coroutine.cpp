@@ -64,7 +64,8 @@ void BodyEmitter::suspend_ramp() {
     }
     if (owns_gen_cell_) {
         // The child ends: its pending reports can no longer be flushed and mature. That it ended by
-        // `kill`, `disable fork` or a `disable` around the fork is no flush point (LRM 16.4.2).
+        // `kill` or `disable fork` is no flush point (docs/lrm/18.md). A `disable` around the fork
+        // is one, but until #705 is fixed the reports are kept then too.
         b_.CreateCall(RUNTIME_FN(rt_gen_cell_free), { b_.CreateLoad(raw_ptr_ty(), gen_slot_) });
     }
     auto* freed = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_free), { coro().id, coro().handle });

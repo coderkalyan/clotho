@@ -276,7 +276,7 @@ TEST_CASE("$cast into a packed structure checks its enum parts (LRM 6.24.2, docs
            "4-state struct, not a member: 0 x11\n");
 }
 
-TEST_CASE("unpacked union overlays members at the LSB (flat value, LRM 7.3)") {
+TEST_CASE("unpacked union overlays members at the LSB (flat value, Clotho's choice)") {
     // An unpacked union lowers to a flat plane value sized to the widest member,
     // every member overlaying the low bits. A narrower member write leaves the
     // high bits untouched. Byte-identical to verilator (iverilog has no unpacked

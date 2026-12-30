@@ -120,9 +120,9 @@ TEST_CASE("$bits of an operand that holds a class handle is refused") {
 // What the refusal leaves alone: a class data type, whose size is slang's -- the bits of the
 // class's properties, the base class's first -- and an integral property read through a
 // handle. LRM 20.6.2 defines `$bits(data_type)` and 6.24.3 lists classes among the bit-stream
-// types, but neither says what the size of a class type is, so the decided reading
-// (LRM_NOTES 59) keeps slang's value: 32 for B and 96 for D, in a statement and as an
-// elaboration-time constant. iverilog 13 rejects the class data type ("Invalid data type for
+// types, but `$bits` of a class name is illegal (docs/lrm/27.md). Until #814 is fixed, Clotho
+// keeps slang's value: 32 for B and 96 for D, in a statement and as an elaboration-time
+// constant. iverilog 13 rejects the class data type ("Invalid data type for
 // $bits()"), so there is no oracle.
 TEST_CASE("$bits of a class data type is the bits of its properties, base class first") {
     SUBCASE("in a statement, and of an integral property") {
@@ -299,7 +299,7 @@ TEST_CASE("$typename prints parameterized class scope arguments in typename styl
 // (mandated verbatim), so the expected values below are byte-identical to
 // iverilog (cross-checked). $urandom is a per-process xoshiro256++ whose stream
 // is intentionally NOT iverilog-identical, since the LRM leaves it unspecified
-// (docs/LRM_NOTES.md, note 25); it is pinned to its own deterministic output and its
+// (docs/lrm/25.md); it is pinned to its own deterministic output and its
 // LRM-required properties (range bounds, per-process independence, reseed).
 
 TEST_CASE("$urandom_range stays within [min,max] and swaps min>max") {
