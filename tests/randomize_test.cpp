@@ -2137,6 +2137,46 @@ TEST_CASE("a refused constraint reached inside a virtual method is an error at t
     CHECK(r.diagnostic_text().find("fatal stub") == std::string::npos);
 }
 
+// A static rand property is a random variable of every object (LRM 18.6.3), so one that cannot be
+// randomized is refused at its declaration like one that is not static, in the class that declares it
+// or a derived one, whether or not an object is ever randomized.
+TEST_CASE("a static rand property that cannot be randomized is refused at its declaration") {
+    for (const std::string_view decl : { "static rand real v;",
+                                         "static rand int v[$][$];",
+                                         "static randc bit [8:0] v;",
+                                         "static randc bit [1:0] v[2];",
+                                         "rand real v;",
+                                         "randc bit [8:0] v;" }) {
+        for (const std::string_view cls : { "B", "D" }) {
+            CAPTURE(decl);
+            CAPTURE(cls);
+            const LowerResult r = lower_text(std::format("module m;\n  class B;\n    {}\n  endclass\n"
+                                                         "  class D extends B; endclass\n"
+                                                         "  initial begin automatic {} c = new(); end\nendmodule\n",
+                                                         decl,
+                                                         cls));
+            const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Unsupported, "rand property 'v'");
+            CHECK(r.sources->resolve(d.span.start).line == 3);
+        }
+    }
+}
+
+// The refusal of a property is one diagnostic, whether a rand_mode call or the layout of its class
+// reaches it.
+TEST_CASE("a static rand property refused by rand_mode and by its class is reported once") {
+    const LowerResult r = lower_text(R"(module m;
+  class C; static randc bit [8:0] v; endclass
+  initial C::v.rand_mode(0);
+  initial begin automatic C c = new(); void'(c.randomize()); end
+endmodule
+)");
+    const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Unsupported, "rand property 'v'");
+    CHECK(d.code == "E0220");
+    CHECK(std::ranges::count_if(r.diagnostics, [](const Diagnostic& e) {
+              return e.message.find("randc wider than 8 bits") != std::string::npos;
+          }) == 1);
+}
+
 // The remaining legal-but-unimplemented rand surface, each loud and each carrying
 // a TODO at its guard.
 TEST_CASE("unimplemented rand forms are refused, each by its own message") {
