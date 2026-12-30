@@ -1108,10 +1108,7 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("unique {a[x +: 1], y};", bound, "E0412");
     refused("x inside {q[0:(kk || y == 1)]};", bound, "E0412");
     refused("x inside {q[0:(kk ? 0 : 1)]};", bound, "E0412");
-    const std::string_view in_unique = "a random index in a unique constraint is not supported";
-    refused("unique {x, a[y]};", in_unique, "E0412");
-    refused("unique {a[y], a[x]};", in_unique, "E0412");
-    refused("unique {m[x], y};", in_unique, "E0412");
+    refused("unique {m[x], y};", "a row that a random index selects in a unique constraint is not supported", "E0412");
     const std::string_view wide = "a constraint over a vector wider than 64 bits is not supported";
     refused("wa.sum() == 1;", wide, "E0416");
     refused("x inside {wa};", wide, "E0416");

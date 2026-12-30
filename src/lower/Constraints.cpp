@@ -1045,32 +1045,28 @@ private:
     // `unique` over its group (LRM 18.5.4): the variables listed and the leaf elements of the
     // arrays and slices.
     crv::Expr unique_group(const slang::ast::UniquenessConstraint& c) {
-        for (const Expression* item : c.items) {
-            if (selects_by_random_index(*item)) {
-                refuse(E(412), *item, "a random index in a unique constraint is not supported");
-            }
-        }
         std::vector<crv::Expr>         scalars;
         std::vector<crv::Expr>         covered; // evaluated, but in the group through their array
         std::vector<Source>            arrays;
         std::vector<Present>           there;
         std::vector<const Expression*> states;
         for (const Expression* item : c.items) {
-            if (!reads_random(*item)) {
-                // A state operand written the same way twice counts once (docs/lrm/990.md).
-                if (std::ranges::any_of(states, [&](const Expression* s) { return s->isEquivalentTo(*item); })) {
-                    continue;
-                }
-                states.push_back(item);
-                // An element of a state array that the list has as a whole is one member with
-                // it (docs/lrm/990.md). It is still read, for the errors of its index.
-                if (!item->type->isUnpackedArray() && element_of_item(*item, c)) {
-                    const Term t = term(*item);
-                    covered.push_back(model_.equal(t.expr, t.expr));
-                    continue;
-                }
+            // An operand written the same way twice counts once (docs/lrm/990.md).
+            if (std::ranges::any_of(states, [&](const Expression* s) { return s->isEquivalentTo(*item); })) {
+                continue;
+            }
+            states.push_back(item);
+            // An element of an array that the list has as a whole is one member with it
+            // (docs/lrm/990.md). It is still read, for the errors of its index.
+            if (!item->type->isUnpackedArray() && element_of_item(*item, c)) {
+                const Term t = term(*item);
+                covered.push_back(model_.equal(t.expr, t.expr));
+                continue;
             }
             if (item->type->isUnpackedArray()) {
+                if (random_select(*item) != nullptr) {
+                    refuse(E(412), *item, "a row that a random index selects in a unique constraint is not supported");
+                }
                 check_array(*item);
                 arrays.push_back(source(*item));
                 there.push_back(present(arrays.back(), nullptr));
@@ -1110,17 +1106,6 @@ private:
             holds = model_.and_(holds, read);
         }
         return holds;
-    }
-
-    // Whether `e` selects an element of an array by a random index.
-    bool selects_by_random_index(const Expression& e) {
-        bool found = false;
-        auto scan  = slang::ast::makeVisitor([&](auto& v, const slang::ast::ElementSelectExpression& n) {
-            found |= n.value().type->isUnpackedArray() && index_reads_random(n.selector());
-            v.visitDefault(n);
-        });
-        e.visit(scan);
-        return found;
     }
 
     // Whether `e` selects an element of an array that is itself an item of `c`.

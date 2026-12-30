@@ -3,6 +3,7 @@
 //! What joining the parts of a call puts for a list: the operators of a model on the
 //! outputs of the list's members.
 
+use super::Chosen;
 use crate::model::{Expr, ListOperation, ModelBuilder, Node};
 use crate::width::Width;
 
@@ -16,19 +17,20 @@ impl ModelBuilder {
         present: Expr,
         operands: &[Expr],
         members: &[Vec<Expr>],
+        chosen: &mut Chosen,
     ) -> Expr {
         let values: Vec<Expr> = members.iter().map(|outputs| outputs[0]).collect();
         let value = match operation {
             ListOperation::Sum => self.sum(width, &values),
-            ListOperation::Product => self.fold(values, Self::multiply, width, 1),
-            ListOperation::And => self.fold(values, Self::and, width, width.max_value()),
-            ListOperation::Or => self.fold(values, Self::or, width, 0),
-            ListOperation::Xor => self.fold(values, Self::xor, width, 0),
+            ListOperation::Product => self.fold(values.clone(), Self::multiply, width, 1),
+            ListOperation::And => self.fold(values.clone(), Self::and, width, width.max_value()),
+            ListOperation::Or => self.fold(values.clone(), Self::or, width, 0),
+            ListOperation::Xor => self.fold(values.clone(), Self::xor, width, 0),
             // Fewer than two members are no constraint, whatever they are (18.5.4).
-            ListOperation::Unique => self.unique(&[operands, &values].concat()),
+            ListOperation::Unique => self.unique_of(&[operands, &values].concat(), chosen),
             ListOperation::Contains => {
                 let value = operands[0];
-                let equal: Vec<Expr> = (values.into_iter())
+                let equal: Vec<Expr> = (values.iter().copied())
                     .map(|member| self.equal(value, member))
                     .collect();
                 // The set of those comparisons (11.4.13), built as a balanced tree. Without
@@ -44,10 +46,74 @@ impl ModelBuilder {
             }
             ListOperation::Element => self.element(width, operands[0], members),
         };
-        if let Node::Constant(1) = self.model.node(present) {
-            return value;
+        let result = match self.model.node(present) {
+            Node::Constant(1) => value,
+            _ => self.defined_where(&[present], value),
+        };
+        if let ListOperation::Element = operation
+            && !members.is_empty()
+        {
+            chosen.insert(result, (operands[0], values));
         }
-        self.defined_where(&[present], value)
+        result
+    }
+
+    /// `unique` of `operands`, some of which may be members chosen by position. Such a
+    /// member is the variable at that position, so it is compared with another operand
+    /// only where the two are not one variable (18.5.4: a variable counts once).
+    pub(super) fn unique_of(&mut self, operands: &[Expr], chosen: &Chosen) -> Expr {
+        let (indexed, plain): (Vec<Expr>, Vec<Expr>) =
+            (operands.iter()).partition(|operand| chosen.contains_key(operand));
+        let among_plain = self.unique(&plain);
+        if indexed.is_empty() {
+            return among_plain;
+        }
+        let entries: Vec<(Expr, Option<Expr>)> = (indexed.iter().chain(&plain))
+            .map(|&value| (value, self.identity(value, chosen)))
+            .collect();
+        let mut all = vec![among_plain];
+        for at in 0..indexed.len() {
+            let (value, id) = entries[at];
+            for &(other, other_id) in &entries[at + 1..] {
+                let mut holds = self.not_equal(value, other);
+                if let (Some(id), Some(other_id)) = (id, other_id) {
+                    // 0 is no variable, which is not the same as anything.
+                    let none = self.constant(Width::new(32).expect("32 is a width"), 0);
+                    let variable = self.not_equal(id, none);
+                    let equal = self.equal(id, other_id);
+                    let same = self.and(variable, equal);
+                    holds = self.or(same, holds);
+                }
+                all.push(holds);
+            }
+        }
+        self.balanced(all, Self::and).expect("there is one")
+    }
+
+    /// A number that says which variable `value` is, 0 where it is none, or `None` if it
+    /// can never be one.
+    fn identity(&mut self, value: Expr, chosen: &Chosen) -> Option<Expr> {
+        let width = Width::new(32).expect("32 is a width");
+        if let Some((position, values)) = chosen.get(&value) {
+            let ids: Vec<Option<Expr>> = (values.iter())
+                .map(|&member| self.identity(member, chosen))
+                .collect();
+            if ids.iter().all(Option::is_none) {
+                return None;
+            }
+            let none = self.constant(width, 0);
+            let ids = ids.into_iter().map(|id| id.unwrap_or(none)).collect();
+            // The position is as wide as `element` made it.
+            let count = values.len() as u64;
+            let bits = self.width(*position).bits().max(64 - count.leading_zeros());
+            let wide = Width::new(bits.max(1)).expect("at most 64 bits");
+            let position = self.zero_extend(*position, wide);
+            return self.at(position, ids);
+        }
+        match *self.model.node(value) {
+            Node::Variable(number) => Some(self.constant(width, number as u64 + 1)),
+            _ => None,
+        }
     }
 
     /// The member at `position` as [`ModelBuilder::list`] says for `Element`.

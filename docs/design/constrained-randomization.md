@@ -186,7 +186,10 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   Joining the parts replaces each list with operators on the members' outputs, so random and
   state arrays take one path and the solver has no case of its own for them. The value of
   `x inside {a}` is translated once, and `unique` counts a variable once however often the
-  group reaches it, since its members are the joined variables. A list says whether its array
+  group reaches it, since its members are the joined variables. An element that a random index
+  selects is the variable at that position: joining keeps the position and the members of each
+  such selection, and `unique` compares it with another member only where the two are not one
+  variable. A list says whether its array
   can be reached, and where it cannot, as through a null handle, no member is described. A
   random index selects by position, which the model computes from the index and the declared
   range, so an index outside the array is excluded from the solutions (docs/lrm/1005.md).
@@ -306,7 +309,7 @@ A constraint form that the solver does not support is refused at its construct b
 `unsupported`: `dist`, `soft`, `disable soft`,
 `solve … before`, a tolerance
 range with a random operand that takes real arithmetic, a real value in a constraint such as
-`if (r)` with a real `r`, a random index in a `unique` constraint, a reduction, `unique` or `inside` over an associative array, a random
+`if (r)` with a real `r`, a row that a random index selects in a `unique` constraint, a reduction, `unique` or `inside` over an associative array, a random
 index of a packed value or an associative array, a slice bound that is random or holds `?:`,
 a logical operator or a reduction, a `rand` array or
 sub-array compared or otherwise read as a whole, the size of a `rand` dynamic array or queue of class handles (E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read

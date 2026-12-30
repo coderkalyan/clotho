@@ -892,6 +892,83 @@ fn a_member_with_an_error_cannot_be_selected() {
     call.check(1, "a state position at an error");
 }
 
+/// `unique {a[i], a[j]}`, `unique {a[i], a}` and `unique {a[i], x}` with `a` of two
+/// elements: an element that a position selects is that variable, which counts once.
+#[test]
+fn unique_compares_a_member_by_position_as_its_variable() {
+    let width = Width::new(1).unwrap();
+    // The owner's `a[0]`, `a[1]` or `x`, then its positions.
+    let specs = |listed: &'static [usize], positions: usize| {
+        let mut builder = ModelBuilder::new();
+        let variables: Vec<Expr> = (0..3).map(|_| builder.variable(width).expr()).collect();
+        let present = builder.constant(Width::BOOLEAN, 1);
+        let mut operands: Vec<Expr> = listed.iter().map(|&at| variables[at]).collect();
+        let mut lists = Vec::new();
+        for _ in 0..positions {
+            let index = builder.variable(width).expr();
+            let list = builder.list(ListOperation::Element, width, present, &[index]);
+            operands.push(list.expr());
+            lists.push(list);
+        }
+        let holds = builder.unique(&operands);
+        let block = builder.block();
+        builder.constraint(block, holds);
+        let mut specs = vec![Spec {
+            model: builder.finish(),
+            values: vec![Value::Random; 3 + positions],
+            enabled: vec![true],
+            links: Vec::new(),
+            member: None,
+        }];
+        for list in lists {
+            for element_at in 0..2 {
+                let member = Member {
+                    part: 0,
+                    list: list.index(),
+                };
+                specs.push(element(member, width, Some((0, element_at))));
+            }
+        }
+        specs
+    };
+    // Not by the reference, which compares values only. The values are `a`, `x` and the
+    // positions.
+    let found = |specs: Vec<Spec>| {
+        let call = Call::new(specs);
+        let (mut solver, ids) = call.solver();
+        let parts = call.parts(&ids);
+        let mut generator = SplitMix64(1);
+        let mut found = BTreeSet::new();
+        for _ in 0..2000 {
+            let solution = solver.solve(&parts, &mut || generator.next());
+            let values = solution
+                .expect("no invalid constraint")
+                .expect("a solution")
+                .values;
+            found.insert(values[..parts[0].values.len()].to_vec());
+        }
+        found
+    };
+    let want = |variables: usize, holds: fn(&[u64]) -> bool| -> BTreeSet<Vec<u64>> {
+        (0..1u64 << variables)
+            .map(|all| {
+                (0..variables)
+                    .map(|bit| all >> bit & 1)
+                    .collect::<Vec<u64>>()
+            })
+            .filter(|values| holds(values))
+            .collect()
+    };
+    assert_eq!(
+        found(specs(&[], 2)),
+        want(5, |v| v[3] == v[4] || v[0] != v[1])
+    );
+    assert_eq!(found(specs(&[0, 1], 1)), want(4, |v| v[0] != v[1]));
+    // `x != a[i]`.
+    let beside = want(4, |v| v[2] != v[v[3] as usize]);
+    assert_eq!(found(specs(&[2], 1)), beside);
+}
+
 /// Which variables a walk reaches into the members of a list.
 #[test]
 fn reach_walks_into_the_members() {

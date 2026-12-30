@@ -13,6 +13,10 @@ use crate::model::{
 use crate::request::{Link, Part};
 use crate::width::Width;
 
+/// Of each expression that is a member chosen by its position: the position, and the
+/// values of the members. Only looked up, so nothing depends on hash order.
+type Chosen = HashMap<Expr, (Expr, Vec<Expr>)>;
+
 /// What joining the parts of a call gives. It depends only on the models and the links
 /// of the parts.
 pub(crate) struct Joined {
@@ -44,6 +48,7 @@ pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
     }
     // What each expression of each part is in the joined model.
     let mut exprs: Vec<Vec<Expr>> = vec![Vec::new(); parts.len()];
+    let mut chosen = Chosen::new();
     // A list is made from its members' outputs, so these come first: a member is a
     // later part than its list's, so the parts are made from the last one. Their
     // variables are made before, to keep the numbers in the order of the parts.
@@ -78,7 +83,12 @@ pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
                     })
                     .collect()
             };
-            exprs[number] = builder.append(model, |variable, _| Some(own[variable]), outputs);
+            exprs[number] = builder.append(
+                model,
+                |variable, _| Some(own[variable]),
+                outputs,
+                &mut chosen,
+            );
         }
     }
     for (number, part) in parts.iter().enumerate() {
@@ -93,7 +103,7 @@ pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
                 })
             };
             // Without members, a list has none.
-            exprs[number] = builder.append(model, same, |_| Vec::new());
+            exprs[number] = builder.append(model, same, |_| Vec::new(), &mut chosen);
             let made = model.variables().iter().map(|expr| {
                 let expr = exprs[number][expr.index()];
                 let Node::Variable(made) = *builder.model.node(expr) else {
@@ -226,6 +236,7 @@ impl ModelBuilder {
         model: &Model,
         mut same: impl FnMut(usize, &[usize]) -> Option<usize>,
         members: impl Fn(usize) -> Vec<Vec<Expr>>,
+        chosen: &mut Chosen,
     ) -> Vec<Expr> {
         let mut variables = Vec::with_capacity(model.variables().len());
         let mut exprs: Vec<Expr> = Vec::with_capacity(model.nodes().len());
@@ -249,7 +260,18 @@ impl ModelBuilder {
                 let operands: Vec<Expr> =
                     operands.iter().map(|&each| exprs[each.index()]).collect();
                 let members = members(number as usize);
-                self.expand(operation, *width, operands[0], &operands[1..], &members)
+                self.expand(
+                    operation,
+                    *width,
+                    operands[0],
+                    &operands[1..],
+                    &members,
+                    chosen,
+                )
+            } else if let Node::Unique(ref operands) = *node {
+                let operands: Vec<Expr> =
+                    operands.iter().map(|&each| exprs[each.index()]).collect();
+                self.unique_of(&operands, chosen)
             } else if let Node::Sum(ref operands) = *node {
                 // The sum of a list's members is part of a sum that the list is in,
                 // which the solver draws operand by operand.
