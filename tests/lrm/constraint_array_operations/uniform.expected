@@ -1,0 +1,5 @@
+failed: 0
+inside, expected 2000, from 1500 to 2500: 1
+index, expected 500, from 250 to 750: 1
+sum, expected 250, from 100 to 400: 1
+bound, expected 1455, from 1000 to 1900: 1

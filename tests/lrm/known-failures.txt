@@ -1045,6 +1045,84 @@ refused "random_variables_and_randomize/rand_mode_array" TODO: `rand_mode()` on 
 refused "random_variables_and_randomize/rand_mode_element_in_constraint" TODO: `rand_mode()` on a subelement
 refused "random_variables_and_randomize/rand_mode_struct" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
 refused "random_variables_and_randomize/rand_mode_struct_in_constraint" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
+refused "constraint_array_operations/block_off" TODO: Random variables in constraints
+refused "constraint_array_operations/guard_false" TODO: Constraint blocks
+refused "constraint_array_operations/inactive_array_uses" TODO: Constraint blocks
+refused "constraint_array_operations/index_declared_range" #1404 a random index is refused
+refused "constraint_array_operations/index_false_guard" #1404 a random index is refused
+refused "constraint_array_operations/index_foreach_inverse" #1404 a random index is refused
+refused "constraint_array_operations/index_guarded" #1404 a random index is refused
+refused "constraint_array_operations/index_inactive" #1404 a random index is refused
+refused "constraint_array_operations/index_not_guarded" #1404 a random index is refused
+refused "constraint_array_operations/index_queue" #1404 a random index is refused
+refused "constraint_array_operations/index_random_array" #1404 a random index is refused
+refused "constraint_array_operations/index_random_size" #1404 a random index is refused
+refused "constraint_array_operations/index_row" TODO: Random variables in constraints
+refused "constraint_array_operations/index_size_infeasible" #1404 a random index is refused
+refused "constraint_array_operations/index_state_array" #1404 a random index is refused
+refused "constraint_array_operations/index_two_dimensions" #1404 a random index is refused
+refused "constraint_array_operations/index_x_element" #1404 a random index is refused
+refused "constraint_array_operations/inside_empty" TODO: Constraint blocks
+refused "constraint_array_operations/inside_foreach" TODO: Constraint blocks
+refused "constraint_array_operations/inside_in_with" TODO: Random variables in constraints
+refused "constraint_array_operations/inside_leaves" TODO: Constraint blocks
+refused "constraint_array_operations/inside_narrow_elements" TODO: Constraint blocks
+refused "constraint_array_operations/inside_queue" TODO: Constraint blocks
+refused "constraint_array_operations/inside_random_size" TODO: Constraint blocks
+refused "constraint_array_operations/inside_size_infeasible" TODO: Constraint blocks
+refused "constraint_array_operations/inside_unread_x" TODO: Constraint blocks
+refused "constraint_array_operations/reduce_and_x" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_arguments" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_empty" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_enum" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_foreach_count" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_foreach_prefix" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_foreach_rows" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_four_state_random" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_gives_size" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_guard_error" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_inactive" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_inactive_x" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_index" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_index_dimension_1" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_index_dimension_2" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_names" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_nested_scope" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_nested_sizes" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
+refused "constraint_array_operations/reduce_random" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_random_guard" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_random_guard_error" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_random_size" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_result_type" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_signed" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_size_infeasible" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_state" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_state_changes" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_state_x" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_unread_x" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_with_case_equality" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_with_guard" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_with_masked_x" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_with_random" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_with_random_x" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_with_state_error" TODO: Random variables in constraints
+refused "constraint_array_operations/reduce_with_x" TODO: Random variables in constraints
+refused "constraint_array_operations/state_dynamic_array" TODO: Random variables in constraints
+refused "constraint_array_operations/uniform" TODO: Random variables in constraints
+refused "constraint_array_operations/unique_equivalent_types" #1377 unique over an array or a slice
+refused "constraint_array_operations/unique_foreach_rows" #1377 unique over an array or a slice
+refused "constraint_array_operations/unique_inactive_element" TODO: `rand_mode()` on a subelement
+refused "constraint_array_operations/unique_queue_slice" #1377 unique over an array or a slice
+refused "constraint_array_operations/unique_random_array" #1377 unique over an array or a slice
+refused "constraint_array_operations/unique_random_guard" #1377 unique over an array or a slice
+refused "constraint_array_operations/unique_repeated_variable" #1377 unique over an array or a slice
+refused "constraint_array_operations/unique_row_slice" #1377 unique over an array or a slice
+refused "constraint_array_operations/unique_size_infeasible" #1377 unique over an array or a slice
+refused "constraint_array_operations/unique_slice_position" #1377 unique over an array or a slice
+refused "constraint_array_operations/unique_state_array" #1377 unique over an array or a slice
+refused "constraint_array_operations/unique_state_guard" #1377 unique over an array or a slice
+refused "constraint_array_operations/unique_state_repeated" #1377 unique over an array or a slice
+refused "constraint_array_operations/unique_state_z" #1377 unique over an array or a slice
 refused "constraint_arrays/contained_objects" TODO: Random variables in constraints
 refused "constraint_arrays/nonrand_handle_array" TODO: Random variables in constraints
 refused "constraint_arrays/same_object_twice" TODO: Random variables in constraints
