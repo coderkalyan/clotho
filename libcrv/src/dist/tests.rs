@@ -1583,3 +1583,51 @@ fn guards_count_as_nested_ifs_do() {
         assert_eq!(solved.is_err(), fails, "{order} {g}");
     }
 }
+
+/// Where 32 combinations in a row have no solution, the items are chosen one
+/// distribution after another, each among those left by the ones before: the first
+/// keeps its weights, and the call says so. Independent choices would give each of
+/// the two solutions half of the calls.
+#[test]
+fn items_without_a_solution_together_are_chosen_one_after_another() {
+    let mut m = ModelBuilder::new();
+    let [x, y] = [(); 2].map(|()| m.variable(width(8)).expr());
+    let differ = m.not_equal(x, y);
+    require(&mut m, differ);
+    for v in [x, y] {
+        dist(&mut m, v).value(0, 1_000_000).value(1, 1).require();
+    }
+    let model = m.finish();
+    let values = [Value::Random; 2];
+    assert!(approximate(model.clone(), &values));
+    assert_distribution("x != y", model, &values, &table(&[(&[0, 1], 1.0)]), 2000);
+}
+
+/// `a[i] dist {a[i-1] := 9, default :/ 1}` costs about the square of the length: past
+/// the work limit the weights are dropped, and the call says so.
+#[test]
+fn weights_dropped_at_the_work_limit_mark_the_call() {
+    let chain = |length: usize| {
+        let mut m = ModelBuilder::new();
+        let a: Vec<Expr> = (0..length).map(|_| m.variable(width(8)).expr()).collect();
+        for pair in a.windows(2) {
+            let nine = m.constant(width(32), 9);
+            let one = m.constant(width(32), 1);
+            let items = [
+                DistItem::Value {
+                    left: pair[1],
+                    value: pair[0],
+                    weight: nine,
+                },
+                DistItem::Default { weight: one },
+            ];
+            let block = m.block();
+            m.dist(block, &[], pair[1], &items);
+        }
+        (m.finish(), vec![Value::Random; length])
+    };
+    let (short, values) = chain(20);
+    assert!(!approximate(short, &values));
+    let (long, values) = chain(500);
+    assert!(approximate(long, &values));
+}
