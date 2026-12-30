@@ -2229,7 +2229,7 @@ private:
             if (item->type->isUnpackedArray()) {
                 refuse(E(412), *item, "a unique constraint over an array or a slice is not supported");
             }
-            if (!reads_random(*item) && !holds_call(*item)) {
+            if (!reads_random(*item)) {
                 if (std::ranges::any_of(states, [&](const Expression* s) { return s->isEquivalentTo(*item); })) {
                     continue;
                 }
@@ -2239,13 +2239,6 @@ private:
             members.push_back(term(*item).expr);
         }
         return members;
-    }
-
-    static bool holds_call(const Expression& e) {
-        bool found = false;
-        auto scan  = slang::ast::makeVisitor([&](auto&, const slang::ast::CallExpression&) { found = true; });
-        e.visit(scan);
-        return found;
     }
 
     // Whether `c` has parts, and none of them is of the kind being translated: nothing of it
