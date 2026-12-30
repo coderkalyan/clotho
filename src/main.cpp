@@ -396,6 +396,17 @@ constexpr std::string_view kSanitizeList =
   "bounds or divzero";
 #endif
 
+// Every option is registered here, except those slang already has. What a new one should be:
+//
+// - A switch that leaves results unchanged, used to compare two code paths, is a
+//   SimulationConfig field and not an option.
+// - A counter or report is a `--stat` value, not its own option or an environment variable.
+// - A runtime check is a `--sanitize` value, and must leave results identical.
+// - A mode that changes results is an option with a value, not a `--no-` flag.
+//
+// One that affects only a run belongs to `run`. One compiled into the executable belongs to
+// both `build` and `run`.
+//
 // Wording rule for everything a user reads: say what the option does for the
 // design being simulated, not how Clotho implements it. An option that exists
 // only for working on Clotho itself says so ("for working on clotho"), which is
