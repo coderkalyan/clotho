@@ -247,9 +247,6 @@ public:
         // else refers to, and that `variable` is variable `other` of the part `part`.
         std::function<void(uint32_t variable)>                                 random;
         std::function<void(uint32_t variable, ir::Index part, uint32_t other)> link;
-        // Emits the code that gives `variable` 1 if element of `prop` that holds `held` has a
-        // value in this call, being active or holding no x or z bit, and 0 else.
-        std::function<void(uint32_t prop, uint32_t variable, ir::Index held)> readable;
     };
 
     ConstraintBuilder(Lowerer&                              lowerer,
@@ -659,7 +656,6 @@ private:
         check_width(width, e);
         const Term t = select != nullptr ? over_index(*select,
                                                       width,
-                                                      call == nullptr ? &e : nullptr,
                                                       [&e](ConstraintBuilder& member) { return member.term(e); })
                                          : reduction(*call);
         lists_of_.emplace(std::pair{ &e, source_ }, t);
@@ -828,8 +824,9 @@ private:
             }
             body(array);
         };
+        // A list of a block that is off takes no members (18.9).
         if (!there.fault) {
-            emit();
+            when_on(l, emit);
             return;
         }
         out_.open_region();
@@ -923,10 +920,11 @@ private:
         const Sizes::Kind*                       kind   = nullptr;
         std::vector<uint32_t>                    over;
         Bound                                    bound;
+        std::optional<ir::Index>                 on;
     };
 
     Context context() const {
-        return { symbol_, this_, source_, kind_, over_, bound_ };
+        return { symbol_, this_, source_, kind_, over_, bound_, on_ };
     }
 
     // Emits the model of one member of list `list`, whose part follows that of `owner`.
@@ -943,6 +941,7 @@ private:
         sheet.kind_   = at.kind;
         sheet.over_   = at.over;
         sheet.bound_  = at.bound;
+        sheet.on_     = at.on;
         translate(sheet);
         member(sheet, owner, list);
     }
@@ -1017,8 +1016,7 @@ private:
     // being their comparison, which gives the types of both.
     Term contains(const slang::ast::BinaryExpression& compared, const Expression& member) {
         if (const slang::ast::ElementSelectExpression* select = random_select(member)) {
-            return over_index(
-              *select, 1, nullptr, [&](ConstraintBuilder& sheet) { return sheet.contains(compared, member); });
+            return over_index(*select, 1, [&](ConstraintBuilder& sheet) { return sheet.contains(compared, member); });
         }
         const slang::ast::Type& type      = *compared.right().type;
         const uint32_t          width     = type.getBitWidth();
@@ -1172,12 +1170,9 @@ private:
     }
 
     // What has the random index of `select`: the solver chooses among what `body` gives for
-    // each element of the array in its place (18.5.7.1). `leaf` is the expression where it
-    // is the element or part of it: a state element with an x or z bit then excludes the
-    // indexes that select it.
+    // each element of the array in its place (18.5.7.1).
     Term over_index(const slang::ast::ElementSelectExpression&     select,
                     uint32_t                                       width,
-                    const Expression*                              leaf,
                     const std::function<Term(ConstraintBuilder&)>& body) {
         const Expression& array     = select.value();
         const Term        at        = position_of(select);
@@ -1185,58 +1180,22 @@ private:
         const Present     there     = present(of, nullptr);
         const crv::Expr   operand[] = { at.expr };
         const crv::List   list      = model_.list(CRV_LIST_OPERATION_ELEMENT, width, there.expr, operand);
-        lists.emplace_back([this, from = context(), of, there, width, leaf, body, &select, number = list.index](
+        lists.emplace_back([this, from = context(), of, there, width, body, &select, number = list.index](
                              ir::Index owner, const Member& member) {
             const ir::SourceLoc l = l_.loc(select);
             emit_members(of, there, [&](const Element& walked) {
                 walk(walked, l, [&](const Element& element, const Lowerer::TempCell&) {
                     one_member(from, owner, member, number, [&](ConstraintBuilder& sheet) {
                         sheet.bound_.emplace_back(static_cast<const Expression*>(&select), element);
-                        if (leaf != nullptr && !sheet.reads_random(*leaf) && !holds_list(*leaf)) {
-                            sheet.optional_input(*leaf, width);
-                            return;
-                        }
-                        const Term     readable = sheet.new_variable(1);
-                        const uint32_t flag     = sheet.variables_ - 1;
-                        l_.give_value(out_,
-                                      word(flag, l),
-                                      out_.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 1), l),
-                                      l);
-                        // An inactive element with an x or z bit has no value to select.
-                        sheet.readable_ = flag;
-                        const Term v    = body(sheet);
+                        // Where the element has no value, the member has an error, and the solver
+                        // selects no such member (docs/lrm/1005.md).
+                        const Term v = body(sheet);
                         sheet.model_.output(sheet.resize(v, width, false).expr);
-                        sheet.model_.output(readable.expr);
                     });
                 });
             });
         });
         return { list.expr, width };
-    }
-
-    // The outputs of a member of an `Element` list that reads only state: the value of `e`,
-    // and whether it has one, as it has not where a read fails (an x or z bit, a null handle).
-    void optional_input(const Expression& e, uint32_t width) {
-        const ir::SourceLoc l        = l_.loc(e);
-        const Term          value    = new_variable(width);
-        const uint32_t      number   = variables_ - 1;
-        const Term          readable = new_variable(1);
-        const uint32_t      flag     = variables_ - 1;
-        const ir::Ref       i1       = l_.make_int_type(1, false);
-        const auto          bit      = [&](uint64_t v) { return out_.constant(l_.module_.pool.put_int(i1, v), l); };
-        l_.give_value(out_, word(flag, l), bit(0), l);
-        const ir::Index fault = attempt(l, [&] {
-            l_.give_value(out_, word(number, l), l_.lower_expr(e, out_), l);
-            l_.give_value(out_, word(flag, l), bit(1), l);
-        });
-        out_.open_region();
-        l_.give_value(out_, word(number, l), word(0, l), l);
-        const ir::ExtraSlice failed = out_.close_region();
-        out_.open_region();
-        const ir::ExtraSlice passed = out_.close_region();
-        out_.cond(out_.binary(hir::Inst::Tag::Ne, fault, none_fault(l), l), failed, passed, l);
-        model_.output(value.expr);
-        model_.output(readable.expr);
     }
 
     // The array or slice `e` of a reduction, `inside` or `unique`.
@@ -2841,9 +2800,6 @@ private:
                 }
             }
             naming_.name(ref.prop, variable, element.number, false, element.held);
-            if (readable_) {
-                naming_.readable(ref.prop, *readable_, element.held);
-            }
         });
         if (sizes_ != nullptr) {
             depends_on_counted({ variable });
@@ -3347,8 +3303,6 @@ private:
     const slang::ast::Symbol* this_ = nullptr;
     // What stands for elements that the walks around this sheet hold.
     Bound bound_;
-    // In a member of an `Element` list, the variable that says whether it may be selected.
-    std::optional<uint32_t> readable_;
     // By number, the variable of each shared guard in outer_.
     std::vector<std::optional<uint32_t>> shared_;
     // The list of each expression of each source block that is one.
@@ -3449,20 +3403,6 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
                                                    word(size),     on,   b.convert(value, u64, false, l) };
             b.rand_ctl(ir::RandOp::CrvRef, args, l);
         });
-    };
-    naming.readable = [&](uint32_t prop, uint32_t variable, ir::Index held) {
-        const ir::Index on    = active(rd.props[prop]);
-        const ir::Ref   i1    = make_int_type(1, false);
-        ir::Index       value = b.binary(hir::Inst::Tag::Ne, on, word(0), l);
-        if (b.type_of(held).four_state) {
-            value = b.binary(hir::Inst::Tag::Bor,
-                             value,
-                             b.unary(hir::Inst::Tag::Lnot, b.unary(hir::Inst::Tag::IsUnknown, held, l), l),
-                             l);
-        } else {
-            value = b.constant(module_.pool.put_int(i1, 1), l);
-        }
-        give_value(b, word(variable), value, l);
     };
     naming.random = [&](uint32_t variable) {
         const std::array<ir::Operand, 1> args{ word(variable) };
@@ -3568,10 +3508,6 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
                 ConstraintBuilder               guard(*this, rd.props, b, naming);
                 const Restore<ConstraintScope*> scope(constraint_scope_, &guard);
                 guard.only(condition);
-                if (guard.lists.empty()) {
-                    b.assign(cell.lv(b, l), b.rand_model(ir::RandOp::CrvHolds, {}, guard.finish(clt.name), u64, l), l);
-                    return;
-                }
                 // The guard and the members of its lists are parts, which this solves and drops.
                 const ir::Index own = part(guard, word(0), nullptr);
                 members(guard, own);

@@ -928,31 +928,6 @@ extern "C" void rt_crv_dep(uint32_t variable, uint32_t key, uint32_t kind) {
     g_deps.push_back({ variable, key, kind });
 }
 
-extern "C" uint64_t rt_crv_holds(const rt_crv_model* model) {
-    const crv::ModelId id    = model_of(model);
-    const size_t       start = g_parts.empty() ? 0 : g_parts.back().values;
-    g_values.resize(start + model->variable_count, crv::error_value);
-    assert(model->block_count == 1 && "a condition has one block, in force");
-    static constexpr uint8_t enabled[] = { 1 };
-    const crv::Part          part      = crv::part(id, std::span(g_values).subspan(start), enabled, {}, {});
-    // With no random variable the solver draws nothing.
-    const crv::SolveResult result = g_solver->solve({ &part, 1 }, [] { return uint64_t{ 0 }; });
-    g_values.resize(start);
-    switch (result.status) {
-        case crv::Status::Solved:
-            return 1;
-        case crv::Status::NoSolution:
-        case crv::Status::InvalidConstraint:
-            return 0;
-        case crv::Status::InternalError:
-            break;
-    }
-    fatal_report({ .kind     = ReportKind::Internal,
-                   .headline = fmt::format("the constraint solver failed on a guard of class {}: {}",
-                                           model->class_name,
-                                           g_solver->error() != nullptr ? g_solver->error() : "") });
-}
-
 extern "C" uint64_t rt_crv_size(uint32_t key, uint64_t current, uint32_t loop) {
     if (const uint32_t* const size = chosen(key)) {
         return *size;

@@ -1328,9 +1328,6 @@ struct rt_crv_model {
 // rt_crv_held: whether part `part` and those after it, which have no random variables, are
 // satisfied; it drops them. It reports nothing.
 //
-// rt_crv_holds: whether `model`, one without random variables, is satisfied by the values given
-// since the last part, which it drops. It reports nothing.
-//
 // rt_crv_size: with `loop`, the length of a foreach over the array, which is 0 where the solve
 // has yet to choose the size: what the loop reads waits for it.
 //
@@ -1361,7 +1358,6 @@ void     rt_crv_random(uint32_t variable);
 void     rt_crv_link(uint32_t variable, uint64_t part, uint32_t other);
 uint64_t rt_crv_held(uint64_t part);
 void     rt_crv_dep(uint32_t variable, uint32_t key, uint32_t kind);
-uint64_t rt_crv_holds(const struct rt_crv_model* model);
 uint64_t rt_crv_solve(uint64_t session, uint64_t* rng);
 uint64_t rt_crv_result(uint64_t session, uint64_t object, uint32_t key, uint64_t element, uint32_t size);
 uint64_t rt_crv_value(uint64_t found);

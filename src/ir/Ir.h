@@ -1328,7 +1328,6 @@ enum class RandOp : uint32_t {
                // of the model at RandInfo::model
     CrvHeld,   // (part) -> 1 if that part and those after it, all without a random variable, are
                // satisfied; it drops them
-    CrvHolds,  // () -> 1 if the values since the last part solve the model at RandInfo::model
     CrvSolve,  // (session, generator's lvalue) -> 1 if the parts are solved
     CrvResult, // (session, object, key, element, size) -> 1 if the solve had the random variable
     CrvValue,  // (found) -> the value of the CrvResult that returned found, which is 1
@@ -1355,7 +1354,7 @@ struct CrvConstraintInfo {
                   &CrvConstraintInfo::start_high, &CrvConstraintInfo::end_low,    &CrvConstraintInfo::end_high };
 };
 
-// A model of constraints, that a CrvPart or CrvHolds gives to the runtime.
+// A model of constraints, that a CrvPart gives to the runtime.
 struct CrvModelInfo {
     ExtraIndex                  model      = {}; // libcrv's serialized model
     uint32_t                    model_size = 0;
@@ -1401,7 +1400,7 @@ struct RandInfo {
     // Result type, for RandQuery only.
     Ref    type = Ref::Invalid;
     RandOp op   = RandOp::Begin;
-    // CrvPart and CrvHolds only: the CrvModelInfo of the model.
+    // CrvPart only: the CrvModelInfo of the model.
     ExtraIndex model = {};
 
     static constexpr auto fields = std::tuple{ &RandInfo::args, &RandInfo::type, &RandInfo::op, &RandInfo::model };
