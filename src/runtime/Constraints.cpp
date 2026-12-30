@@ -321,7 +321,13 @@ crv::SolveResult solve_parts(std::span<const uint8_t> flags, uint64_t* rng) {
                                      std::span(g_links).subspan(before.links, p.links - before.links)));
         before = p;
     }
-    return g_solver->solve(g_solved, [rng] { return xoshiro_next(rng); });
+    crv::SolveResult result = g_solver->solve(g_solved, [rng] { return xoshiro_next(rng); });
+    // A run that took an approximate result would have to say so (LRM 18.5.9 asks for equal
+    // probabilities), which it cannot yet: it ends as one without a result does.
+    if (result.status == crv::Status::Solved && result.approximate) {
+        result.status = crv::Status::LimitReached;
+    }
+    return result;
 }
 
 // Returns for a solve that did not succeed: 0, after its report, or a fatal one.

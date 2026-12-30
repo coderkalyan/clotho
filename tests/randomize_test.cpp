@@ -1395,6 +1395,23 @@ TEST_CASE("a size above the limit stops the run with the array and the constrain
     CHECK(run.err.find("data.size() > 20000000;") != std::string::npos);
 }
 
+// The solver also has results whose values are only roughly equally likely, which a run does not
+// take, as it could not say so.
+TEST_CASE("an approximate result of the solver stops the run") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class Band; rand bit [31:0] a, b; constraint c { a < b; b < a + 5; } endclass
+            initial begin
+                automatic Band band = new;
+                void'(band.randomize());
+                $display("not reached");
+            end
+        endmodule
+    )");
+    CHECK(run.out.empty());
+    CHECK(run.err.find("class Band: the solver reached its limit without a solution") != std::string::npos);
+}
+
 // Where a false guard lets a constraint through at compile time, sizes that wait for each other
 // are found when the call solves.
 TEST_CASE("array sizes that wait for each other in a call fail it with their constraints") {
