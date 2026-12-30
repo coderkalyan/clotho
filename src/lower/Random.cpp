@@ -3034,6 +3034,26 @@ bool uses_implicit_object(const slang::ast::CallExpression& call) {
     return name == "rand_mode" || name == "srandom" || name == "get_randstate" || name == "set_randstate";
 }
 
+// Whether `clt`, or a class it extends, is declared in the instance that slang makes up for a
+// virtual interface type. That has its own copy of the interface's classes, which is not the
+// class of the objects it names.
+static bool declared_in_vif_instance(const slang::ast::ClassType& clt) {
+    for (const slang::ast::Type* type = &clt; type != nullptr;) {
+        const auto& cls = type->getCanonicalType().as<slang::ast::ClassType>();
+        for (const slang::ast::Scope* scope = cls.getParentScope(); scope != nullptr;
+             scope                          = scope->asSymbol().getParentScope()) {
+            const auto* body = scope->asSymbol().as_if<slang::ast::InstanceBodySymbol>();
+            // Unlike an instance of the design, it is no member of its scope.
+            if (body != nullptr && body->parentInstance != nullptr &&
+                static_cast<uint32_t>(body->parentInstance->getIndex()) == 0) {
+                return true;
+            }
+        }
+        type = cls.getBaseClass();
+    }
+    return false;
+}
+
 // `obj.randomize()`, a bare `randomize()` in a class method, and
 // `std::randomize(...)` (LRM 18.4 / 18.12).
 ir::Index Lowerer::lower_randomize_call(const CallExpression& call, hir::Builder& b, ir::SourceLoc l) {
@@ -3056,6 +3076,11 @@ ir::Index Lowerer::lower_randomize_call(const CallExpression& call, hir::Builder
         clt  = &receiver->type->getCanonicalType().as<slang::ast::ClassType>();
     } else {
         std::tie(self, clt) = implicit_this(b, l);
+    }
+    if (inlined && declared_in_vif_instance(*clt)) {
+        unsupported(E(222),
+                    "inline constraints on an object whose class is declared in an interface, reached through a "
+                    "virtual interface, are not supported");
     }
     // The arguments, `null` naming nothing, are the random variables of this call
     // (LRM 18.11); the callee's session takes the names.
