@@ -6,6 +6,8 @@
 //!
 //! None of it takes the caller's random words.
 
+use smallvec::SmallVec;
+
 use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
 use crate::model::{ConstraintId, Expr, Model, Node};
 use crate::narrow::{DisjointSets, Group, Narrowed};
@@ -239,14 +241,20 @@ impl Component {
 
     /// The narrowed sets that preparing the component planned from, made once more:
     /// [`Ready`] keeps only the plans, as few calls need the sets. The component has
-    /// to have been prepared as ready for this call.
-    pub(crate) fn narrow_again(&self, model: &Model, request: Request) -> Narrowed {
-        let mut states = vec![Value::Random; model.nodes().len()];
-        let open = settle_within(model, request.values, &self.within(), &mut states);
+    /// to have been prepared as ready for this call. `states` is what settling works
+    /// in, kept by the caller so that each component takes time in proportion to it.
+    pub(crate) fn narrow_again(
+        &self,
+        model: &Model,
+        request: Request,
+        states: &mut Vec<Value>,
+    ) -> Narrowed {
+        states.resize(model.nodes().len(), Value::Random);
+        let open = settle_within(model, request.values, &self.within(), states);
         let Ok(Some(open)) = open else {
             unreachable!("the component is ready");
         };
-        let (narrowed, _) = self.narrowing(model, &states, &open.constraints);
+        let (narrowed, _) = self.narrowing(model, states, &open.constraints);
         narrowed.expect("the component is ready")
     }
 }
@@ -268,6 +276,9 @@ pub(crate) struct Ready {
     /// The number and value of each random variable with one possible value.
     pub(crate) decided: Vec<(usize, u64)>,
     pub(crate) groups: Vec<GroupPlan>,
+    /// For each group, the number of its variables and of the expressions that it
+    /// evaluates, or 0 if no try of it misses.
+    pub(crate) sizes: SmallVec<[u64; 2]>,
 }
 
 /// How a group is drawn.
@@ -324,6 +335,11 @@ impl Ready {
             })
             .collect();
         let groups = narrowed.groups(model);
+        let size = |group: &Group| match group.unsettled.is_empty() {
+            true => 0,
+            false => (group.variables.len() + group.evaluated.len()) as u64,
+        };
+        let sizes = groups.iter().map(size).collect();
         // Each group that may be split has an equal share of the work of splitting
         // that is left when its turn comes. Among many groups, a share can be too
         // small to split one as far as its draws need.
@@ -351,6 +367,7 @@ impl Ready {
             work,
             decided,
             groups,
+            sizes,
         }))
     }
 }

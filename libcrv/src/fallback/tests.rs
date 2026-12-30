@@ -7,9 +7,10 @@ use std::collections::BTreeMap;
 
 use super::search::Found;
 use super::*;
-use crate::budget::{FINAL_LIMIT, GUIDED_LIMIT, with_limits_divided};
+use crate::budget::{DRAW_LIMIT, FINAL_LIMIT, GUIDED_LIMIT, units_spent, with_limits_divided};
 use crate::model::{Model, ModelBuilder};
 use crate::plan::Plan;
+use crate::prepare::{Layout, prepare};
 use crate::random::Uniform;
 use crate::reference::{Answer, One, Problem, SplitMix64, answer, require, settle};
 use crate::request::{Part, Request, Value};
@@ -29,10 +30,7 @@ fn seeded(seed: u64) -> impl FnMut() -> u64 {
 /// group.
 struct OneGroup {
     model: Model,
-    state: Narrowed,
-    group: Group,
-    constraints: Vec<(ConstraintId, Expr)>,
-    expressions: Vec<Expr>,
+    sets: Sets,
 }
 
 impl OneGroup {
@@ -48,30 +46,18 @@ impl OneGroup {
         };
         let narrowed = Narrowed::new(&model, &values, &open.constraints, &mut Budget::default());
         let state = narrowed.expect("narrowing proves nothing");
-        let mut groups = state.groups(&model);
-        assert_eq!(groups.len(), 1, "one group");
-        let constraints = model.constraints().collect();
-        let expressions = (0..model.nodes().len())
+        let constraints: Vec<_> = model.constraints().collect();
+        let expressions: Vec<Expr> = (0..model.nodes().len())
             .map(|index| model.expression(index))
             .collect();
-        OneGroup {
-            expressions,
-            state,
-            group: groups.remove(0),
-            constraints,
-            model,
-        }
+        let mut scratch = Scratch::new(&model);
+        let sets = Sets::of(&model, state, &constraints, &expressions, &mut scratch);
+        assert_eq!(sets.groups.len(), 1, "one group");
+        OneGroup { model, sets }
     }
 
-    fn stuck(&self) -> Stuck<'_> {
-        let (constraints, expressions) = (&self.constraints, &self.expressions);
-        Stuck::new(
-            &self.model,
-            &self.state,
-            &self.group,
-            constraints,
-            expressions,
-        )
+    fn stuck<'a>(&'a self, scratch: &'a mut Scratch) -> Stuck<'a> {
+        Stuck::new(&self.model, &self.sets, 0, scratch)
     }
 
     /// The total variation distance from all solutions equally likely of guided draws
@@ -86,7 +72,8 @@ impl OneGroup {
         let Answer::Solutions(solutions) = answer(&self.model, request) else {
             panic!("a valid problem");
         };
-        let mut stuck = self.stuck();
+        let mut scratch = Scratch::new(&self.model);
+        let mut stuck = self.stuck(&mut scratch);
         let mut stream = SplitMix64(1);
         let mut choose = Uniform::new(&mut stream);
         let mut counts: BTreeMap<Vec<u64>, u32> = BTreeMap::new();
@@ -252,7 +239,8 @@ fn the_final_search_finds_what_guided_draws_miss() {
     let set = m.not_equal(x, zero);
     require(&mut m, set);
     let problem = OneGroup::new(m.finish());
-    let mut stuck = problem.stuck();
+    let mut scratch = Scratch::new(&problem.model);
+    let mut stuck = problem.stuck(&mut scratch);
     let mut stream = SplitMix64(1);
     let mut choose = Uniform::new(&mut stream);
     let mut solution = vec![0];
@@ -401,13 +389,15 @@ fn a_computed_value_outside_its_set_is_a_miss_of_its_equality() {
     let small = m.less(z, sixteen);
     require(&mut m, small);
     let problem = OneGroup::new(m.finish());
-    let plan = Plan::new(&problem.model, &problem.state, &problem.group);
+    let plan = Plan::new(&problem.model, &problem.sets.state, &problem.sets.groups[0]);
     let plan = GroupPlan::Plain(plan.expect("there are values"));
     let mut stream = SplitMix64(1);
     let mut choose = Uniform::new(&mut stream);
     let mut buffer = vec![None; problem.model.nodes().len()];
-    let mut stuck = problem.stuck();
+    let mut scratch = Scratch::new(&problem.model);
+    let mut stuck = problem.stuck(&mut scratch);
     let constraints = stuck.by_misses(&plan, &mut buffer, &mut choose, &mut [0, 0]);
+    let constraints = constraints.expect("no try hits");
     let numbers: Vec<usize> = constraints.iter().map(|id| id.index()).collect();
     assert_eq!(numbers, [0, 1]);
 }
@@ -433,20 +423,100 @@ fn groups_beside_a_group_that_falls_back_are_drawn_exactly() {
         let link = m.logical_or(small, zero);
         require(&mut m, link);
     }
-    let mut solver = One::new(m.finish());
-    let mut random = seeded(1);
-    let mut counts: BTreeMap<[u64; 2], [u32; 2]> = BTreeMap::new();
-    for _ in 0..600 {
-        let (values, constraints) = drawn(&mut solver, &mut random);
-        // The band first, then the two links, which read it and are never missed.
-        assert_eq!(constraints, Some(vec![1, 3, 4]));
-        counts.entry([values[0], values[1]]).or_default()[0] += 1;
-        counts.entry([values[4], values[5]]).or_default()[1] += 1;
+    let model = m.finish();
+    // Also with limits so small that the small groups get little from them.
+    for divisor in [1, 100] {
+        with_limits_divided(divisor, || {
+            let mut solver = One::new(model.clone());
+            let mut random = seeded(1);
+            let mut counts: BTreeMap<[u64; 2], [u32; 2]> = BTreeMap::new();
+            for _ in 0..600 {
+                let (values, constraints) = drawn(&mut solver, &mut random);
+                // The band first, then the two links, which read it and are never missed.
+                assert_eq!(constraints, Some(vec![1, 3, 4]), "limits / {divisor}");
+                counts.entry([values[0], values[1]]).or_default()[0] += 1;
+                counts.entry([values[4], values[5]]).or_default()[1] += 1;
+            }
+            // 100 each with a standard deviation of about 9.
+            assert_eq!(counts.len(), 6);
+            let near = |count: &u32| (60..=140).contains(count);
+            assert!(counts.values().flatten().all(near), "{counts:?}");
+        });
     }
-    // 100 each with a standard deviation of about 9.
-    assert_eq!(counts.len(), 6);
-    let near = |count: &u32| (60..=140).contains(count);
-    assert!(counts.values().flatten().all(near), "{counts:?}");
+}
+
+/// Hard pairs `a < b < a + 5`, each a group of its own, joined into one component by
+/// constraints that always hold, or each a component: beyond preparing, which splits
+/// each component with its own limit, a call spends the limits once and work in
+/// proportion to the pairs, and gives each a value.
+#[test]
+fn the_work_of_a_call_with_many_hard_groups_is_bounded() {
+    for linked in [true, false] {
+        let count = 300;
+        let mut m = ModelBuilder::new();
+        let mut last = None;
+        for _ in 0..count {
+            let [a, b] = band(&mut m);
+            if let Some(before) = last.filter(|_| linked) {
+                let none = m.constant(width(32), 0);
+                let always = m.less_equal(none, before);
+                let zero = m.equal(a, none);
+                let link = m.logical_or(always, zero);
+                require(&mut m, link);
+            }
+            last = Some(b);
+        }
+        let model = m.finish();
+        let values = vec![Value::Random; model.variables().len()];
+        let enabled = vec![true; model.blocks()];
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        let preparing = units_spent(|| {
+            for component in &Layout::new(&model, request).components {
+                prepare(&model, request, component, &mut Default::default());
+            }
+        });
+        let mut solver = One::new(model);
+        let mut random = seeded(1);
+        let spent = units_spent(|| {
+            let (_, constraints) = drawn(&mut solver, &mut random);
+            assert!(constraints.expect("the tries miss").len() >= count);
+        }) - preparing;
+        // Far above what the groups take by their sizes, far below a limit for each.
+        let limits = DRAW_LIMIT + GUIDED_LIMIT + FINAL_LIMIT;
+        let most = 2 * limits + 3000 * count as u64;
+        assert!(spent < most, "linked {linked}: {spent} units");
+        assert!(most < count as u64 * DRAW_LIMIT / 10);
+    }
+}
+
+/// Where the exact tries have used up their work and one of the further tries hits,
+/// that is the result, as exact as any: with limits that leave one try, a call never
+/// comes to a guided draw.
+#[test]
+fn a_hit_among_the_counted_tries_is_an_exact_result() {
+    let mut m = ModelBuilder::new();
+    let [a, b] = [(); 2].map(|()| m.variable(width(2)).expr());
+    let less = m.less(a, b);
+    require(&mut m, less);
+    let model = m.finish();
+    with_limits_divided(DRAW_LIMIT, || {
+        let mut solver = One::new(model.clone());
+        let mut random = seeded(1);
+        let mut counts: BTreeMap<Vec<u64>, u32> = BTreeMap::new();
+        for _ in 0..600 {
+            let (values, constraints) = drawn(&mut solver, &mut random);
+            assert_eq!(constraints, None);
+            *counts.entry(values).or_default() += 1;
+        }
+        assert_eq!(counts.len(), 6);
+        assert!(
+            counts.values().all(|&count| (60..=140).contains(&count)),
+            "{counts:?}"
+        );
+    });
 }
 
 /// With limits so small that draws often fall back, on random problems: every value

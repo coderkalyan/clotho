@@ -13,6 +13,7 @@
 
 use super::Stuck;
 use crate::budget::Budget;
+use crate::plan::number;
 use crate::plan::weight::Weight;
 use crate::random::Choose;
 use crate::rules::Domain;
@@ -33,7 +34,7 @@ pub(super) fn draw(
     while found.len() < results && !budget.is_spent() {
         if let Some(weight) = attempt(stuck, budget, choose, solution) {
             let variables = stuck.group.variables.iter();
-            let values = variables.map(|&variable| solution[stuck.number(variable)]);
+            let values = variables.map(|&variable| solution[number(stuck.model, variable)]);
             found.push((values.collect(), weight));
         }
     }
@@ -46,7 +47,7 @@ pub(super) fn draw(
     for (values, weight) in found {
         if unit < units(weight) {
             for (&variable, value) in stuck.group.variables.iter().zip(values) {
-                solution[stuck.number(variable)] = value;
+                solution[number(stuck.model, variable)] = value;
             }
             break;
         }

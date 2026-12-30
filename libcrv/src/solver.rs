@@ -2,6 +2,7 @@
 
 //! Solving a model for the values of one call.
 
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
 
@@ -237,9 +238,10 @@ impl Solver {
     ///
     /// A call of several parts solves the model that they make together.
     ///
-    /// Each set of random variables that constraints connect has its own limit of
-    /// work, so a call does not reach it for having many of them. The limits count
-    /// work, never time.
+    /// The limits count work, never time. Each set of random variables that
+    /// constraints connect has a limit of its own for exact draws, so a call does not
+    /// reach it for having many of them. Once one of them has, the whole call shares
+    /// further limits, so that its work is bounded by those and by its size.
     ///
     /// Panics if a part is not as described at [`Part`].
     pub fn solve(
@@ -301,14 +303,14 @@ impl Solver {
             Ok(None) => Ok(None),
             Ok(Some(constraints)) => {
                 let approximate = constraints.is_some();
+                // A constraint can be on two groups.
+                let mut named = BTreeSet::new();
+                let each = constraints.into_iter().flatten();
                 self.approximate.clear();
-                for constraint in constraints.into_iter().flatten() {
-                    // A constraint can be on two groups.
-                    let constraint = in_parts(constraint, models, parts);
-                    if !self.approximate.contains(&constraint) {
-                        self.approximate.push(constraint);
-                    }
-                }
+                self.approximate.extend(
+                    each.filter(|constraint| named.insert(constraint.index()))
+                        .map(|constraint| in_parts(constraint, models, parts)),
+                );
                 Ok(Some(Solution {
                     values: &self.solution,
                     approximate: approximate.then_some(self.approximate.as_slice()),
@@ -376,7 +378,7 @@ fn in_parts(constraint: ConstraintId, models: &[Model], parts: &[Part]) -> PartC
     let mut number = constraint.index();
     // Each part has its constraints in the joined model after those before it.
     for (part, each) in parts.iter().enumerate() {
-        let count = models[each.model.0].constraints().count();
+        let count = models[each.model.0].constraint_count();
         if number < count {
             let constraint = ConstraintId(number);
             return PartConstraint { part, constraint };
@@ -459,6 +461,13 @@ fn draw(
         buffer,
         solution,
         approximate: None,
+        shared: None,
+        waiting: (prepared.iter())
+            .filter_map(|prepared| match prepared {
+                Prepared::Ready(open) => Some(open.sizes.iter().filter(|&&size| size > 0).count()),
+                _ => None,
+            })
+            .sum::<usize>() as u64,
     };
     for (component, prepared) in layout.components.iter().zip(prepared) {
         let Prepared::Ready(open) = prepared else {
