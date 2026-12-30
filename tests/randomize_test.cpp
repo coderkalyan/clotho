@@ -332,6 +332,34 @@ TEST_CASE("an unselected operand inside a nonrandom part of a constraint does no
     )") == "1 0 1\n");
 }
 
+// The bounds of a member of a set compare in their own types, so constant ones can be wider than the solver's
+// vectors, and state ones as wide as these, beside a member that reads a random variable.
+TEST_CASE("a range of a set whose value is not random is one term of any width") {
+    CHECK(run_capture(R"(
+        module m;
+            localparam bit [99:0] P = 8, LO = 7, HI = 9;
+            class C;
+                rand bit x;
+                constraint c { (P inside {[LO:HI]}) -> x == 1; }
+            endclass
+            class D;
+                bit [63:0] w, lo = 64'h8000_0000_0000_0007, hi = 64'h8000_0000_0000_0009;
+                rand bit [63:0] x;
+                constraint c { w inside {[lo:hi], x}; x != 0; }
+            endclass
+            initial begin
+                automatic C c = new;
+                automatic D d = new;
+                $display("%0d %0d", c.randomize(), c.x);
+                d.w = 64'h8000_0000_0000_0008;
+                $display("%0d %0d", d.randomize(), d.x != d.w);
+                d.w = 100;
+                $display("%0d %0d", d.randomize(), d.x);
+            end
+        endmodule
+    )") == "1 1\n1 1\n1 100\n");
+}
+
 #if !defined(_WIN32)
 // What Clotho says when a constraint cannot be evaluated (LRM 18.5.12): the block and the
 // source line of the item. A call without a solution says nothing.
