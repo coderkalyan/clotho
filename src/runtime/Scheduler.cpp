@@ -1089,8 +1089,36 @@ void sim_teardown() {
     rt_cover_shutdown();
 }
 
+#if !defined(_WIN32)
+// A first Ctrl-C is acted on between two time steps, which a long solve keeps a run
+// from: this says at once which randomize() call it is in. It does only what a signal
+// handler may, on strings that are made already.
+void report_solving() {
+    const char* const   name = g_solving_class.load(std::memory_order_relaxed);
+    const rt_loc* const call = g_randomize_call.load(std::memory_order_relaxed);
+    if (name == nullptr || call == nullptr) {
+        return;
+    }
+    const int  saved = errno;
+    const auto put   = [](const char* text, size_t length) { [[maybe_unused]] auto n = write(2, text, length); };
+    const auto text  = [&](const char* s) { put(s, std::strlen(s)); };
+    // "<file>:<line>:<column>", of which the column is left out.
+    const char* const column = std::strrchr(call->where, ':');
+    text("clotho: still in randomize() of class ");
+    text(name);
+    text(" at ");
+    put(call->where, column != nullptr ? static_cast<size_t>(column - call->where) : std::strlen(call->where));
+    text("\n");
+    errno = saved;
+}
+#endif
+
 void on_sigint(int) {
     g_interrupt = 1;
+#if !defined(_WIN32)
+    // On Windows a handler runs on a thread of its own, beside the one that solves.
+    report_solving();
+#endif
 }
 
 } // namespace

@@ -684,6 +684,12 @@ void BodyEmitter::lower_rand(Index i) {
         case RandOp::CrvDep:
             call(RUNTIME_FN(rt_crv_dep), { u32(0), u32(1), u32(2) });
             return;
+        case RandOp::CrvEnter:
+            call(RUNTIME_FN(rt_crv_enter), { loc_global(loc_text(i)) });
+            return;
+        case RandOp::CrvLeave:
+            call(RUNTIME_FN(rt_crv_leave), { word(0) });
+            return;
         case RandOp::CrvSize:
             call(RUNTIME_FN(rt_crv_size), { u32(0), word(1), u32(2) });
             return;

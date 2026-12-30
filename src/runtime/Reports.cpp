@@ -484,21 +484,6 @@ std::string time_text(uint64_t now) {
     return when;
 }
 
-// Prints what `make` builds, unless `key` has already made `cap` reports; the
-// `cap`th carries `last` as a further note.
-template<class Make>
-void report_capped(uint64_t key, uint32_t cap, const char* last, Make make) {
-    uint32_t& hits = g_report_hits[key];
-    if (hits >= cap) {
-        return;
-    }
-    Report r = make();
-    if (++hits == cap) {
-        r.notes.emplace_back(last);
-    }
-    print_report(r);
-}
-
 } // namespace
 namespace rt_internal {
 

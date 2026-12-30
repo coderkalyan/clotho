@@ -300,6 +300,62 @@ void report_invalid(uint32_t part, size_t constraint) {
                    .notes = std::move(notes) });
 }
 
+// The constraints that miss most, each once however many parts have it: the first five
+// of those of the solver's list, with their blocks and places, and for one of a foreach
+// the iteration where the list first has it.
+std::string missed_note(std::span<const crv::PartConstraint> constraints) {
+    std::vector<const rt_crv_constraint*> found;
+    std::string                           note = "hardest to meet: ";
+    for (const crv::PartConstraint& each : constraints) {
+        const rt_crv_constraint* const c = &g_parts[each.part].model->constraints[each.constraint];
+        if (std::ranges::find(found, c) != found.end()) {
+            continue;
+        }
+        found.push_back(c);
+        if (found.size() <= 5) {
+            note += fmt::format("{}block '{}' at {}", found.size() == 1 ? "" : ", ", c->block, c->at->where);
+            // A part after the first is one iteration of a `foreach`.
+            if (each.part != 0) {
+                note += fmt::format(" in iteration {} of its foreach", g_parts[each.part].iteration);
+            }
+        }
+    }
+    if (found.size() > 5) {
+        note += fmt::format(", {} more", found.size() - 5);
+    }
+    return note;
+}
+
+// Says that the values of a solve are not uniformly distributed, as they are to be
+// (LRM 18.5.9), once for each randomize() call and class.
+void warn_approximate(const crv::SolveResult& result) {
+    if (!result.approximate) {
+        return;
+    }
+    const rt_crv_model* const model = g_parts.front().model;
+    const rt_loc* const       call  = g_randomize_call.load(std::memory_order_relaxed);
+    // A key of its own for each pair: an address takes 48 bits, and the classes of a
+    // design are numbered in the order in which the solver was given them.
+    const auto     number  = static_cast<uint64_t>(g_models.find(model) - g_models.begin());
+    const uint64_t address = reinterpret_cast<uint64_t>(call);
+    assert(number < (1u << 15) && (address >> 48) == 0);
+    const uint64_t key = (uint64_t{ 1 } << 63) | (number << 48) | address;
+    report_capped(key, 1, "further warnings of this class from this call are suppressed", [&] {
+        Report report{ .kind     = ReportKind::Warning,
+                       .headline = fmt::format("randomize() of class {}: the values meet the constraints but are not "
+                                               "equally likely",
+                                               model->class_name),
+                       .loc      = call };
+        if (!result.constraints.empty()) {
+            report.notes.push_back(missed_note(result.constraints));
+        }
+        if (!g_chosen.empty()) {
+            report.notes.push_back(chosen_note());
+        }
+        return report;
+    });
+}
+
 // Solves the parts with the block flags `flags`, one for each block of each part in turn, or
 // with those of rt_crv_part where that is empty.
 crv::SolveResult solve_parts(std::span<const uint8_t> flags, uint64_t* rng) {
@@ -321,16 +377,13 @@ crv::SolveResult solve_parts(std::span<const uint8_t> flags, uint64_t* rng) {
                                      std::span(g_links).subspan(before.links, p.links - before.links)));
         before = p;
     }
-    return g_solver->solve(g_solved, [rng] { return xoshiro_next(rng); });
+    g_solving_class.store(g_parts.front().model->class_name, std::memory_order_relaxed);
+    const crv::SolveResult result = g_solver->solve(g_solved, [rng] { return xoshiro_next(rng); });
+    g_solving_class.store(nullptr, std::memory_order_relaxed);
+    return result;
 }
 
-// A run that took an approximate result would have to say so (LRM 18.5.9 asks for equal
-// probabilities), which it cannot yet: it ends instead.
-bool exact(const crv::SolveResult& result) {
-    return result.status == crv::Status::Solved && !result.approximate;
-}
-
-// Returns for a solve without exact values: 0, after its report, or a fatal one.
+// Returns for a solve that did not succeed: 0, after its report, or a fatal one.
 uint64_t failed(const crv::SolveResult& result) {
     const rt_crv_model* const model = g_parts.front().model;
     switch (result.status) {
@@ -347,11 +400,6 @@ uint64_t failed(const crv::SolveResult& result) {
             report_invalid(result.part, result.constraint.index);
             return 0;
         case crv::Status::Solved:
-            assert(result.approximate && "exact values are no failure");
-            fatal_report({ .kind     = ReportKind::Fatal,
-                           .headline = fmt::format("randomize() of class {}: the solver reached its limit for exact "
-                                                   "random values",
-                                                   model->class_name) });
         case crv::Status::InternalError:
             break;
     }
@@ -554,9 +602,10 @@ uint64_t solve_sized(uint64_t session, uint64_t* rng) {
     }
     if (unfixed.empty()) {
         const crv::SolveResult result = solve_parts(flags, rng);
-        if (!exact(result)) {
+        if (result.status != crv::Status::Solved) {
             return failed(result);
         }
+        warn_approximate(result);
         g_names.solve(result.values);
         // A size chosen earlier that this solve did not name.
         for (const auto& [key, size] : g_chosen) {
@@ -628,7 +677,7 @@ uint64_t solve_sized(uint64_t session, uint64_t* rng) {
         return 0;
     }
     const crv::SolveResult result = solve_parts(flags, rng);
-    if (!exact(result)) {
+    if (result.status != crv::Status::Solved) {
         return failed(result);
     }
     for (const uint32_t key : ready) {
@@ -648,10 +697,19 @@ uint64_t solve_sized(uint64_t session, uint64_t* rng) {
         }
         g_chosen.emplace_back(key, static_cast<uint32_t>(size));
     }
+    warn_approximate(result);
     return 2;
 }
 
 } // namespace
+
+extern "C" uint64_t rt_crv_enter(const rt_loc* call) {
+    return reinterpret_cast<uint64_t>(g_randomize_call.exchange(call, std::memory_order_relaxed));
+}
+
+extern "C" void rt_crv_leave(uint64_t outer) {
+    g_randomize_call.store(reinterpret_cast<const rt_loc*>(outer), std::memory_order_relaxed);
+}
 
 extern "C" void rt_crv_begin(uint32_t first) {
     if (first != 0) {
@@ -783,9 +841,10 @@ extern "C" uint64_t rt_crv_solve(uint64_t session, uint64_t* rng) {
         return solve_sized(session, rng);
     }
     const crv::SolveResult result = solve_parts({}, rng);
-    if (!exact(result)) {
+    if (result.status != crv::Status::Solved) {
         return failed(result);
     }
+    warn_approximate(result);
     g_names.solve(result.values);
     std::swap(results_of(session), g_names); // cleared by the next rt_crv_begin
     return 1;
