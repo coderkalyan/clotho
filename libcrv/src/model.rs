@@ -902,18 +902,23 @@ impl ModelBuilder {
     }
 
     /// The Boolean that says whether the operands, all of one width, are pairwise
-    /// different. It is 1 for fewer than two operands, whatever they are (18.5.4:
-    /// no effect).
+    /// different. A variable that is several operands counts once: 18.5.4 constrains a
+    /// group of variables, and a join of parts can make two of them one. It is 1 where
+    /// fewer than two operands are left, whatever they are (18.5.4: no effect).
     #[track_caller]
     pub fn unique(&mut self, operands: &[Expr]) -> Expr {
         if let Some(&first) = operands.first() {
             let width = self.width(first);
             self.require_all("unique", operands, width);
         }
-        if operands.len() < 2 {
+        let mut members = sorted(operands).into_vec();
+        members.dedup_by(|one, other| {
+            one == other && matches!(self.model.nodes[one.index()].0, Node::Variable(_))
+        });
+        if members.len() < 2 {
             return self.constant(Width::BOOLEAN, 1);
         }
-        self.push(Node::Unique(sorted(operands)), Width::BOOLEAN)
+        self.push(Node::Unique(members.into()), Width::BOOLEAN)
     }
 
     /// The sum of the operands modulo 2^width, each of which has that width. The

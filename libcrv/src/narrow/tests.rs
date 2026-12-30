@@ -279,7 +279,7 @@ fn require_range(m: &mut ModelBuilder, expr: Expr, low: u64, high: u64) {
 #[test]
 fn an_expression_compared_with_itself_is_decided() {
     type Constrain = fn(&mut ModelBuilder, Expr, Expr) -> Expr;
-    let never: [Constrain; 6] = [
+    let never: [Constrain; 4] = [
         |m, x, _| m.not_equal(x, x),
         |m, x, _| m.less(x, x),
         |m, x, _| m.less_signed(x, x),
@@ -287,8 +287,6 @@ fn an_expression_compared_with_itself_is_decided() {
             let sum = m.add(x, y);
             m.not_equal(sum, sum)
         },
-        |m, x, _| m.unique(&[x, x]),
-        |m, x, y| m.unique(&[x, y, x]),
     ];
     let always: [Constrain; 3] = [
         |m, x, _| m.equal(x, x),
