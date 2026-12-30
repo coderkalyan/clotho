@@ -77,11 +77,18 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   every solve, then every variable, then every `post_randomize`. A solve that
   fails ends the call with 0: nothing is stored and no `post_randomize` runs.
   All draws come from the called object's generator
-  (18.14.3, 18.15), and a static variable is assigned once. For a class without
-  `rand` handles the set is the object itself and the body does all of it
-  inline. Otherwise the runtime keeps a **session** (`runtime/Randomize.cpp`)
-  with the objects and their order, and generated functions run the steps over
-  them in loops, so that no chain of handles recurses: `$rand.gather` finds the
+  (18.14.3, 18.15), and a static variable is assigned once.
+- The runtime keeps a **session** (`runtime/Randomize.cpp`) as the record of a
+  running call. The call site gives the start step a constant with the call's
+  location and the names of its arguments, and the session points to it (none
+  is made where nothing reads it: no arguments, in a design without constraints). It
+  holds the objects and their order, and the warnings of the solves, which are
+  printed only if the call returns 1. A call has a session if its class has
+  `rand` handles or constraint blocks, or if it has arguments and the class has
+  variables; `std::randomize` has one if it has class handle arguments. For a
+  class without `rand` handles the set is the object itself and the body does
+  all of it inline. Otherwise generated functions run the steps over the objects
+  in loops, so that no chain of handles recurses: `$rand.gather` finds the
   objects and runs `pre_randomize`, `$rand.finish` assigns and runs
   `post_randomize`, and `$rand.drive` is one after the other. The code that
   begins a session ends it, on every way out of its body: the backend also ends

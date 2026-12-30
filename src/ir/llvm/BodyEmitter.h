@@ -1516,7 +1516,7 @@ private:
     // The two randomize() session instructions (RandOp).
     void lower_rand(Index i);
 
-    void emit_rand_end(llvm::Value* session);
+    void emit_rand_end(llvm::Value* session, llvm::Value* succeeded);
 
     void lower_cover_query(Index i);
 

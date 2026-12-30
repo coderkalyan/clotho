@@ -1095,7 +1095,7 @@ void sim_teardown() {
 // handler may, on strings that are made already.
 void report_solving() {
     const char* const   name = g_solving_class.load(std::memory_order_relaxed);
-    const rt_loc* const call = g_randomize_call.load(std::memory_order_relaxed);
+    const rt_loc* const call = g_solving_call.load(std::memory_order_relaxed);
     if (name == nullptr || call == nullptr) {
         return;
     }

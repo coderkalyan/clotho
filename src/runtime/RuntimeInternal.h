@@ -28,6 +28,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <new>
 #include <optional>
@@ -679,10 +680,16 @@ void nba_visit(void (*visit)(rt_nba_rec* rec));
 void rand_reset();
 // Which object of the call `token` its driver is at (rt_rand_at).
 uint32_t rand_object_index(uint64_t token);
-// The innermost `randomize()` call that runs, in a design with constraints, and the class
-// whose constraints are being solved, null while none are. A handler of Ctrl-C reads
-// both, so they are lock-free atomics that point to constants of the design.
-inline std::atomic<const rt_loc*> g_randomize_call{ nullptr };
+// The record of the call of the session `token`.
+const rt_rand_call& rand_call(uint64_t token);
+// Holds the warning that `make` builds, at the call's location, about the values of the call
+// of the session `token` until the call has returned 1: a call that returns 0 stores none of them (LRM 18.6.3).
+// `key` is one for each call site and subject; a call holds one warning of a key.
+void rand_warn(uint64_t token, uint64_t key, const std::function<Report()>& make);
+// While constraints are solved, the `randomize()` call and the class whose constraints they
+// are; null otherwise. A handler of Ctrl-C reads both, so they are lock-free atomics that
+// point to constants of the design.
+inline std::atomic<const rt_loc*> g_solving_call{ nullptr };
 inline std::atomic<const char*>   g_solving_class{ nullptr };
 static_assert(std::atomic<const char*>::is_always_lock_free);
 
