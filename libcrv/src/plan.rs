@@ -294,7 +294,7 @@ impl Plan {
 }
 
 /// The number of a variable of the model.
-fn number(model: &Model, variable: Expr) -> usize {
+pub(crate) fn number(model: &Model, variable: Expr) -> usize {
     let Node::Variable(number) = *model.node(variable) else {
         unreachable!("a group holds variables");
     };

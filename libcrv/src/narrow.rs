@@ -331,6 +331,50 @@ impl Narrowed {
         Some(())
     }
 
+    /// What `group`, one of [`groups`](Self::groups), is made of: its variables, the
+    /// expressions that it evaluates and their operands, with their domains.
+    /// Requiring something of a variable there narrows these as it would here, in
+    /// time in proportion to the group.
+    pub(crate) fn part(&self, model: &Model, group: &Group) -> Narrowed {
+        let position = |expr: Expr| self.graph.position(expr).expect("of the group");
+        let evaluated: Vec<usize> = group.evaluated.iter().map(|&e| position(e)).collect();
+        let operands = evaluated.iter().flat_map(|&at| &self.graph.operands[at]);
+        let variables = group.variables.iter().map(|&v| position(v));
+        let mut kept: Vec<usize> = variables.chain(operands.copied()).collect();
+        kept.extend(&evaluated);
+        kept.sort_unstable();
+        kept.dedup();
+        let mut graph = Graph {
+            expressions: kept.iter().map(|&at| self.graph.expressions[at]).collect(),
+            operands: vec![SmallVec::new(); kept.len()],
+            users: vec![Vec::new(); kept.len()],
+        };
+        // An operand that is not evaluated has no rule.
+        for &old in &evaluated {
+            let new = |at: &usize| kept.binary_search(at).expect("kept");
+            let at = new(&old);
+            for operand in self.graph.operands[old].iter().map(new) {
+                graph.operands[at].push(operand);
+                if graph.users[operand].last() != Some(&at) {
+                    graph.users[operand].push(at);
+                }
+            }
+        }
+        let mut part = Narrowed {
+            domains: kept.iter().map(|&at| self.domains[at].clone()).collect(),
+            unsettled: kept.iter().map(|&at| self.unsettled[at]).collect(),
+            graph: Rc::new(graph),
+            size: 0,
+        };
+        let rules = (0..kept.len()).filter(|&at| !part.graph.operands[at].is_empty());
+        let costs = rules.map(|at| {
+            let node = model.node(part.graph.expressions[at]);
+            cost(node, &part.operand_domains(at))
+        });
+        part.size = costs.sum::<u64>().max(kept.len() as u64);
+        part
+    }
+
     /// The number of expressions.
     pub(crate) fn len(&self) -> usize {
         self.domains.len()

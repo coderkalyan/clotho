@@ -2,8 +2,8 @@
 
 //! Drawing the values of the groups of a component (18.5.9).
 
-use crate::budget::{Budget, DRAW_LIMIT};
-use crate::fallback::{Fallback, Stuck};
+use crate::budget::Budget;
+use crate::fallback::{FLOOR, Fallback, Sets, Shared, Stuck};
 use crate::model::{ConstraintId, Model};
 use crate::plan::Plan;
 use crate::plan::split::Split;
@@ -31,14 +31,20 @@ pub(crate) struct Drawing<'a, C> {
     /// Set to a list once a group is drawn by the fallback: the constraints of such
     /// groups.
     pub(crate) approximate: Option<Vec<ConstraintId>>,
+    /// Made when the first group of the call runs out of work: what the groups from
+    /// that one on share.
+    pub(crate) shared: Option<Box<Shared>>,
+    /// The groups of the call that can miss and are still to be drawn.
+    pub(crate) waiting: u64,
 }
 
 impl<C: Choose> Drawing<'_, C> {
-    /// Writes into the solution values for the variables of a prepared component.
+    /// Writes into the solution values for the variables of a prepared component,
+    /// with the component's budget as `work`.
     ///
-    /// A group whose tries run out of work is drawn by the [fallback](Stuck), and the
-    /// groups after it have the limit of a component again, so that one hard group
-    /// does not make others approximate.
+    /// A group whose tries run out of work is drawn by the [fallback](Stuck). From
+    /// then on the groups of the call take the work of their tries from what they
+    /// [share](Shared).
     pub(crate) fn component(
         &mut self,
         component: &Component,
@@ -52,27 +58,43 @@ impl<C: Choose> Drawing<'_, C> {
         let mut sets = None;
         // The solutions are the combinations of one solution of each group, so
         // drawing each group on its own keeps the distribution.
-        for (number, plan) in open.groups.iter().enumerate() {
+        for (number, (plan, &size)) in open.groups.iter().zip(&open.sizes).enumerate() {
+            let shares = self.waiting;
+            self.waiting -= u64::from(size > 0);
+            let shared = self.shared.is_some();
+            if let Some(shared) = &self.shared {
+                self.work = shared.budgets.exact.part(shares, FLOOR * size);
+            }
             let drawn = match plan {
                 GroupPlan::Plain(plan) => self.planned(plan),
                 GroupPlan::Split(split) => self.split_draw(split),
             };
+            if let Some(all) = self.shared.as_mut().filter(|_| shared) {
+                all.budgets.exact.spend(self.work.used());
+            }
             if drawn {
                 continue;
             }
-            let (state, groups) = sets.get_or_insert_with(|| {
-                let state = component.narrow_again(self.model, request);
-                let groups = state.groups(self.model);
-                (state, groups)
+            let model = self.model;
+            let shared = self
+                .shared
+                .get_or_insert_with(|| Box::new(Shared::new(model)));
+            let sets = sets.get_or_insert_with(|| {
+                let states = &mut shared.scratch.states;
+                let state = component.narrow_again(model, request, states);
+                Sets::new(model, state, component, &mut shared.scratch)
             });
-            let mut stuck = Stuck::new(
-                self.model,
-                state,
-                &groups[number],
-                component.constraints(),
-                component.expressions(),
+            let mut stuck = Stuck::new(model, sets, number, &mut shared.scratch);
+            let outcome = stuck.draw(
+                plan,
+                (shares, size),
+                &mut shared.budgets,
+                self.buffer,
+                &mut self.choose,
+                self.solution,
             );
-            match stuck.draw(plan, self.buffer, &mut self.choose, self.solution) {
+            match outcome {
+                Fallback::Exact => {}
                 Fallback::Solved(constraints) => {
                     self.approximate.get_or_insert_default().extend(constraints);
                 }
@@ -81,7 +103,6 @@ impl<C: Choose> Drawing<'_, C> {
                     return Err(Failed::LimitReached(constraints));
                 }
             }
-            self.work = Budget::new(DRAW_LIMIT);
         }
         Ok(())
     }
