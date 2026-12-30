@@ -1539,6 +1539,26 @@ TEST_CASE("array sizes that wait for each other are not supported") {
     }
 }
 
+// The class and an inline block are each checked alone when compiled, so a cycle of sizes with
+// a part in each is found when the call runs.
+TEST_CASE("array sizes that wait for each other through an inline block fail the call") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class C;
+                rand int a[], b[];
+                constraint k { a.size() == 2; b.size() == 2; foreach (a[i]) a[i] < b.size(); }
+            endclass
+            initial begin
+                automatic C c = new;
+                $display("%0d", c.randomize() with { foreach (b[i]) b[i] < a.size(); });
+            end
+        endmodule
+    )");
+    CHECK(run.out == "0\n");
+    CAPTURE(run.err);
+    CHECK(run.err.find("array sizes that wait for each other are not supported") != std::string::npos);
+}
+
 #if !defined(_WIN32)
 // The solver chooses among all the sizes the constraints allow, and stops the run on one above the limit.
 TEST_CASE("a size above the limit stops the run with the array and the constraint") {
