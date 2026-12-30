@@ -59,6 +59,19 @@ pub struct SoftResult {
     pub outcome: SoftOutcome,
 }
 
+/// A variable that [`Solver::reach`] has walked to from a constraint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reached {
+    /// The number of the part with the constraint.
+    pub part: usize,
+    /// The number of the constraint's block in that part's model.
+    pub block: usize,
+    /// The number of the part with the variable.
+    pub variable_part: usize,
+    /// The number of the variable in that part's model.
+    pub variable: usize,
+}
+
 /// Why [`Solver::solve`] has no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SolveError {
@@ -139,59 +152,27 @@ pub struct Solver {
     values: Vec<Value>,
     enabled: Vec<bool>,
     joint: Vec<u64>,
-    /// What [`reach`](Self::reach) has to visit, and has visited.
+    walk: Walk,
+}
+
+/// What [`Solver::reach`] has to visit, and has visited, kept to reuse its allocation.
+#[derive(Clone, Debug, Default)]
+struct Walk {
     stack: Vec<Expr>,
     seen: Vec<usize>,
 }
 
-impl Solver {
-    /// A solver without models.
-    pub fn new() -> Solver {
-        Solver::default()
-    }
-
-    /// Takes `model`, to be solved in later calls.
-    pub fn add(&mut self, model: Model) -> ModelId {
-        self.models.push(model);
-        ModelId(self.models.len() - 1)
-    }
-
-    /// The model with this id. Panics if the id is of another solver and out of range.
-    pub fn model(&self, id: ModelId) -> &Model {
-        &self.models[id.0]
-    }
-
-    /// The id with this [`ModelId::index`], or `None` if the solver has no such model.
-    pub fn model_id(&self, number: u32) -> Option<ModelId> {
-        let number = number as usize;
-        (number < self.models.len()).then_some(ModelId(number))
-    }
-
-    /// Calls `visit` with each variable that a constraint of an enabled block can depend
-    /// on, after that block, in a call that gives the model's variables `values`: one that
-    /// a walk from the constraint reaches through expressions that these values leave
-    /// random. A variable can come more than once.
-    ///
-    /// An expression is random as [`solve`](Self::solve) takes it (18.5.12), so that the
-    /// variables are those whose errors it can see. With `absorb`, the walk asks instead
-    /// whether an expression has one value whatever the random variables are: a known 0 then
-    /// also decides a bit-wise and, a known value of all ones a bit-wise or (Table 11-11),
-    /// and two arms that agree a `?:`. Of a `?:` with a known condition it takes the selected
-    /// operand.
-    ///
-    /// Panics unless there is one value per variable and one flag per block.
-    pub fn reach(
+impl Walk {
+    /// Calls `visit` with the block and variable of each constraint of an enabled block
+    /// and variable that a walk from it reaches through expressions that are random in
+    /// `values`, one per expression.
+    fn walk(
         &mut self,
-        model: ModelId,
+        model: &Model,
         values: &[Value],
         enabled: &[bool],
-        absorb: bool,
         mut visit: impl FnMut(usize, usize),
     ) {
-        self.evaluate(model, values, absorb);
-        let model = &self.models[model.0];
-        assert_eq!(enabled.len(), model.blocks(), "one flag per block");
-        let values = &self.values;
         let known = |expr: Expr| match values[expr.index()] {
             Value::Known(value) => Some(value),
             _ => None,
@@ -218,30 +199,25 @@ impl Solver {
             }
         }
     }
+}
 
-    /// Fills `values` with the value of every expression of the model, as
-    /// [`reach`](Self::reach) takes it.
-    fn evaluate(&mut self, model: ModelId, variables: &[Value], absorb: bool) {
-        let model = &self.models[model.0];
-        assert_eq!(
-            variables.len(),
-            model.variables().len(),
-            "one value per variable"
-        );
-        let count = model.nodes().len();
-        self.values.clear();
-        self.values.resize(count, Value::Random);
-        for index in 0..count {
-            let expr = model.expression(index);
-            evaluate_states(model, variables, std::iter::once(expr), &mut self.values);
-            if absorb
-                && self.values[index] == Value::Random
-                && let Some(decided) = absorbed(model, expr, &self.values)
-            {
-                self.values[index] = decided;
-            }
+/// Fills `values` with the value of every expression of the model, given those of its
+/// variables, as [`Solver::reach`] takes it.
+fn evaluate_for_reach(model: &Model, variables: &[Value], absorb: bool, values: &mut Vec<Value>) {
+    let count = model.nodes().len();
+    values.clear();
+    values.resize(count, Value::Random);
+    for index in 0..count {
+        let expr = model.expression(index);
+        evaluate_states(model, variables, std::iter::once(expr), values);
+        if absorb
+            && values[index] == Value::Random
+            && let Some(decided) = absorbed(model, expr, values)
+        {
+            values[index] = decided;
         }
     }
+}
 
     /// Values for every variable of the parts that satisfy the enabled constraints of
     /// all of them, all solutions equally likely (18.5.9) unless the result says it is

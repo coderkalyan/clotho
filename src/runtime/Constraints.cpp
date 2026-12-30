@@ -460,13 +460,15 @@ void walk_part(size_t part, const std::vector<uint32_t>& open) {
         if (std::ranges::none_of(deps, wanted)) {
             continue;
         }
-        const bool walked = g_solver->reach(p.id, values, flags, absorb, [&](uint32_t block, uint32_t variable) {
+        const crv::Part walked_part = crv::part(p.id, values, flags, {}, {});
+        const auto      visit       = [&](uint32_t, uint32_t block, uint32_t, uint32_t variable) {
             for (const Dep& dep : std::ranges::equal_range(deps, variable, {}, &Dep::variable)) {
                 if (wanted(dep)) {
                     found.push_back({ block, dep.key, dep.kind });
                 }
             }
-        });
+        };
+        const bool walked = g_solver->reach({ &walked_part, 1 }, absorb, visit);
         if (!walked) {
             fatal_report({ .kind     = ReportKind::Internal,
                            .headline = fmt::format("the constraint solver failed on class {}: {}",
