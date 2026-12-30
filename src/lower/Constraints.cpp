@@ -2221,7 +2221,7 @@ private:
     // The members of a `unique` constraint (LRM 18.5.4). Each is a singular operand: arrays and
     // slices are refused. A random variable listed or reached twice is one member, which the
     // model's builder sees to. A state operand is only a value: one that is written the same way
-    // twice counts once, and every other pair is compared (LRM_NOTES 987).
+    // twice counts once, and every other pair is compared (docs/lrm/990.md).
     std::vector<crv::Expr> unique_members(const slang::ast::UniquenessConstraint& c) {
         std::vector<crv::Expr>         members;
         std::vector<const Expression*> states;

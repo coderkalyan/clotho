@@ -1,5 +1,5 @@
 // A group of fewer than two members has no effect (18.5.4), also where its member has an x, is
-// an element outside its array (LRM_NOTES 268), or is a state member listed twice.
+// an element outside its array (docs/lrm/991.md), or is a state member listed twice.
 module t;
   class C;
     rand bit [1:0] y;

@@ -1,6 +1,6 @@
 // A slice that reaches outside its array names an element that is not there: an evaluation
 // error, whether the indexes are constants or not (18.5.12).
-// A group of one member has no effect, also where its member is outside the array (LRM_NOTES 268).
+// A group of one member has no effect, also where its member is outside the array (docs/lrm/991.md).
 module t;
   class C_rand_slice;
     rand bit [2:0] a[4];

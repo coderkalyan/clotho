@@ -4232,10 +4232,6 @@ Ruled by the LRM judges (Inferred). Code: `src/runtime/NumberText.h` (`RealReade
   `$countones` over an x operand does not discard it, and a zero divisor in a state expression is
   an error too. An input tests each 4-state state operand for x and each divisor for zero (11.3.5,
   11.4.3, 18.5.5, Inferred).
-- A `unique` group with fewer than two members has no effect, so an x in its only member is not an
-  error (18.5.4, Inferred). Nor is an index that selects no element, as in `unique { a[k] }` with
-  `k` outside `a` (18.5.4, Open). Against it, such an item denotes no variable, so no group is
-  specified, and 18.5.7.1 requires a guard for an invalid index.
 - The condition of `->` or `?:` must have a value: an error in it is an error of the whole
   construct, whatever the body is (18.5.12, 11.4.7). So `a -> b` differs from `!a || b` when `a`
   is an error.
@@ -4251,24 +4247,6 @@ Ruled by the LRM judges (Inferred). Code: `src/runtime/NumberText.h` (`RealReade
   of `r`, as `r -> f; r -> k.n == x;` does. A state guard that is false leaves the body out.
 Ruled by the LRM judges (Inferred). Code: `src/lower/Constraints.cpp`. Tests:
 `tests/lrm/constraint_blocks`, `tests/randomize_test.cpp`.
-
-## 987. A variable that a `unique` constraint lists twice (18.5.4)
-
-18.5.4 does not say what a variable is that the list of a `unique` constraint reaches twice, as
-in `unique {x, x}`, `unique {a[0], a}` or `unique {a[i], a[j]}` where `i == j`. It is one member
-of the group, which is never compared with itself: the clause constrains "a group of
-variables", and its members are variables, however often the list specifies one. Against it,
-each item of the list could be a member, so that any repetition makes the constraint
-unsatisfiable.
-
-Undefined in Clotho: two state operands that are one variable as the call runs, unless the list
-writes it twice in the same way without a call, as in `unique {x, s[i], s[j]}` with `i == j` or
-`unique {s[0], this.s[0]}`. The ruling above counts that variable once. Clotho compares a state
-operand by its value only, so `randomize()` returns 0 for these; it does not reject them at
-compile time, which would also reject valid code such as the same list with `i != j`.
-
-Code: `src/lower/Constraints.cpp` (`unique_members`), `libcrv/src/model.rs` (`unique`). Tests:
-`tests/lrm/constraint_forms` (`unique_repeated`, `unique_repeated_index`, `unique_repeated_state`).
 
 ## 269. When the actual of an output or inout argument is evaluated (13.3, 13.5, 4.9.3, 4.9.7, 9.6.3)
 
@@ -4500,17 +4478,3 @@ The LRM sets no limit on a size; Clotho stops the run with an error on one above
 
 Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`, `src/runtime/Constraints.cpp`. Tests:
 `tests/lrm/constraint_sizes`.
-
-## 988. The bounds of a tolerance range have the type of A (11.4.13)
-
-A tolerance range is `[A-type(A)'(B) : A+type(A)'(B)]`, and "the resulting type of the range is
-always the same type as A". Both bounds are computed in the type of an integral `A`, so they wrap
-there, are swapped where the first is the greater, and only then are compared with the value, also
-where the value is wider and also outside constraints. With `logic [7:0] a = 250`, the range
-`[a +/- 10]` is `[4:240]`, and `245 inside {[a +/- 10]}` is 0. Against it, the two bounds are
-written as expressions, which as the bounds of an ordinary range would be computed at the width of
-the comparison, giving `[240:260]`.
-
-Ruled by the LRM judges (Inferred). Code: `src/lower/Expr.cpp` (`tolerance_bounds`),
-`patches/slang-value-range-tolerance-width.patch`. Tests: `tests/inside_test.cpp`,
-`tests/lrm/constraint_forms` (`tolerance_wider_value`, `tolerance_wider_value_random`).
