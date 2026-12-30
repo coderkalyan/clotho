@@ -1066,7 +1066,7 @@ Lowerer::Fits Lowerer::emit_handle_literal_init(ir::Place                       
     const uint32_t count = n * reps;
     // Built apart: an element can read `lhs`, and where one does not fit, nothing is assigned. A
     // queue is built without its bound, so it reports one overflow with its full count
-    // (docs/LRM_NOTES.md, note 6).
+    // (LRM 7.10.5).
     const bool      dynamic  = t.kind == ir::Type::Kind::DynArray;
     const ir::Ref   build_ty = dynamic ? type : without_bound(type);
     const ir::Place build    = make_arg_temp(build_ty, b, l);
@@ -1373,7 +1373,7 @@ ir::Index Lowerer::lower_struct_eq(const Expression& lhs,
 
 // The one refusal of aggregate equality, at any nesting: logical `==` over an
 // associative array whose value has a 4-state leaf. The comparison is exact where
-// `===` wants it; the X-propagating answer across a key-set mismatch is not settled.
+// `===` wants it; `==` of different key sets is 0 (docs/lrm/13.md), not yet done.
 // TODO: #109.
 void Lowerer::guard_agg_eq_members(ir::Ref type, ir::AggEqMode mode) {
     const ir::Type t = std::get<ir::Type>(module_.pool.get(type));
@@ -2030,10 +2030,11 @@ ir::Index Lowerer::lower_compound_assign(const AssignmentExpression& a, hir::Bui
 // Entry point for an assignment-pattern lvalue, `'{a, b, c} = rhs` / typed
 // `U'{a, b, c} = rhs` (LRM 10.9): a positional, non-compound assignment
 // whose right-hand side is a fixed-size array, an unpacked struct, or a
-// packed (bit-stream) value. A queue / dynamic-array / associative-array
-// right-hand side is rejected outright — the pattern's positional
-// correspondence needs a statically-known element count, which those types
-// do not have.
+// packed (bit-stream) value. An associative-array right-hand side is illegal
+// (docs/lrm/12.md). A queue or dynamic array of the pattern's size is legal,
+// its size checked at run time, and so is a compound assignment with a type
+// prefix of an integral type; until #349 and #1340 (queues) and #1342
+// (compound) are fixed, Clotho refuses them.
 Lowerer::Checked<ir::Index> Lowerer::lower_pattern_assign(const Expression&    target,
                                                           const Expression&    rhs_expr,
                                                           hir::Builder&        b,

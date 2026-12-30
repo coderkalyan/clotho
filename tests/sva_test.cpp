@@ -1979,7 +1979,7 @@ TEST_CASE("goto and non-consecutive repetition in an antecedent are refused") {
     // give. LRM 16.14.1 owes an evaluation of the consequent per antecedent MATCH, so
     // a cycle several matches end in owes several verdicts -- and an unbounded
     // antecedent has unboundedly many attempts that could end a match there, so no
-    // fixed ring of attempt ids tells them apart (docs/LRM_NOTES.md, note 24).
+    // fixed ring of attempt ids tells them apart (LRM 16.9.2; #131).
     // Answering with the count of matching CYCLES instead is what one bit gives
     // and is short by however many attempts ended together.
     const std::string_view goto_left = R"(
@@ -3496,7 +3496,7 @@ TEST_CASE("many attempts resolving in one cycle are reported once each") {
     //
     // `a` samples 1 at t=5..35 and 0 at t=45, so five attempts of `always a` -- the
     // ones opened at 5, 15, 25, 35 and 45 -- are alive and all fail in that single
-    // cycle. Reporting is per attempt (docs/LRM_NOTES.md, note 23), so the answer is five
+    // cycle. Reporting is per attempt (LRM 16.12.11, 16.14.1), so the answer is five
     // reports at t=45 and not one.
     //
     // This is exactly what one merged state vector cannot do: it preserves the
@@ -3825,10 +3825,10 @@ TEST_CASE("an abort over a multi-cycle antecedent resolves every attempt in flig
     // The last residue of abort-above-an-implication support, and it is closed. With a
     // one-cycle antecedent the match ending this cycle IS this cycle's one attempt, so
     // one bit answered for the whole abort. With a longer one, several attempts can be
-    // part-way through the antecedent when the condition fires, and LRM 16.12.7 resolves
+    // part-way through the antecedent when the condition fires, and LRM 16.12.14 resolves
     // an attempt wherever it has got to -- so each of them owes its own verdict. The
     // attempt ids are what tells them apart, so this lowers only with the counting
-    // (docs/LRM_NOTES.md, note 24).
+    // (LRM 16.12.14).
     //
     // `a` is high at ticks 0 and 1, so attempt A starts at 5 and B at 15. `b` never
     // rises, so at tick 1 A is part-way through `a ##[1:2] b` and B has just started:
@@ -3934,7 +3934,7 @@ endmodule
     CHECK(reports("#22 x = 1; y = 1;") == "");
 }
 
-// -- One verdict per attempt (docs/LRM_NOTES.md, note 23) --------------------
+// -- One verdict per attempt (LRM 16.12.7) --------------------
 //
 // LRM 16.12.1 starts an attempt at every tick, and a ranged antecedent can match
 // more than once within ONE of them, each match seeding its own obligation.

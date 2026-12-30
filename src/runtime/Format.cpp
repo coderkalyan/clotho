@@ -298,7 +298,7 @@ static void append_s_text(std::string& field, size_t n, ByteAt byte_at) {
 // largest possible value (decimal space-padded, other radices zero-padded, %t
 // to $timeformat's min width); width 0 is the minimal form; an explicit width
 // pads on the left (spaces for d/s/c/t, zeros for h/o/b) and never truncates.
-// `-` left-justifies with trailing spaces, an extension (docs/LRM_NOTES.md, note 30).
+// `-` left-justifies with trailing spaces, an extension (docs/lrm/30.md).
 // `dyn` non-null when the format came from a runtime string, in which case an
 // undefined conversion is a design error and not a broken invariant.
 void render_arg(std::string& out, const rt_arg& a, const clotho::FormatSpec& spec,
@@ -375,7 +375,7 @@ void render_arg(std::string& out, const rt_arg& a, const clotho::FormatSpec& spe
                 // minimal digits, then zero-pad back out to the field width
                 // (LRM §21.2.1.2 examples: %3h of 32'h5 is "005"; %0h is "a").
                 // NOTE: iverilog deviates here (prints the full natural width);
-                // the LRM table is explicit, so LRM wins (docs/LRM_NOTES.md, note 31).
+                // the LRM table is explicit, so LRM wins (LRM 21.2.1.2).
                 size_t k = 0;
                 while (k + 1 < field.size() && field[k] == '0') {
                     ++k;

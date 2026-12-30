@@ -56,9 +56,8 @@ TEST_CASE("array locator min/max/unique (LRM 7.12.1)") {
                               "empty min=0 max=0\n");
 }
 
-// An empty array reduces to 0 for every method, including `product` and `and`
-// whose fold identities are 1 and all-ones. LRM 7.12.3 does not say; verilator
-// also answers 0 (docs/LRM_NOTES.md, note 8).
+// A reduction of an empty array gives the identity of the operation, such as 1 for a product
+// (docs/lrm/8.md). Until #737 is fixed, Clotho returns 0 for every method, and this pins that.
 TEST_CASE("array reduction of an empty array is zero") {
     constexpr std::string_view src = R"(
         module m;
@@ -111,10 +110,10 @@ TEST_CASE("array reduction of a one-element array is the element") {
                               "0000 1100 0010 1110 1100\n");
 }
 
-// min/max over 4-state elements: an unknown-bearing compare is not a definite 1,
-// so an unknown element never wins. LRM 7.12.1 does not define the placement of
-// unknowns, so this pins Clotho's rule (docs/LRM_NOTES.md, note 7).
-TEST_CASE("array min/max over 4-state elements skips unknowns") {
+// min and max return an unknown element only when there is no known one (docs/lrm/7.md). Until
+// #1332 is fixed, Clotho starts from the first element and replaces it only on a definite 1, so an
+// unknown first element stays and a later unknown one is skipped. Here the first element is known.
+TEST_CASE("array min/max over 4-state elements skips a later unknown") {
     constexpr std::string_view src = R"(
         module m;
             logic [7:0] lq[$];

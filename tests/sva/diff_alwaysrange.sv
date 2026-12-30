@@ -47,7 +47,7 @@
 // The two lows are three cycles apart, deliberately: with a window of width
 // three no single attempt can see both, so no attempt has two failures in it.
 // That keeps this fixture clear of the per-attempt reporting rule, under which an
-// attempt with two failures reports once (docs/LRM_NOTES.md, note 23).
+// attempt with two failures reports once (LRM 16.12.11, 16.14.1).
 //
 // Derived from the LRM:
 //

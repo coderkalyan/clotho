@@ -15,10 +15,10 @@ using test::run_capture;
 // casing, %m, empty arguments, radix task variants. Expectations are
 // cross-checked against Icarus Verilog except where noted. iverilog deviates
 // from the LRM's own examples on explicit widths for h/o/b; Clotho follows the
-// LRM (docs/LRM_NOTES.md, note 31).
+// LRM (21.2.1.2).
 
 // `-` left-justifies with trailing spaces, an extension beyond the LRM's format
-// list (docs/LRM_NOTES.md, note 30).
+// list (docs/lrm/30.md).
 TEST_CASE("left justification") {
     CHECK(run_capture(R"(
         module m;

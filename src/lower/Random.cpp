@@ -280,9 +280,8 @@ void Lowerer::lower_randcase(const slang::ast::RandCaseStatement& rc, hir::Build
         width = std::max(width, item.expr->type->getBitWidth());
     }
 
-    // The weight domain is 2-state: an x/z weight bit reads as 0, which is how
-    // $urandom_range already treats its own operands (18.16 does not define a
-    // 4-state weight).
+    // A weight with an x or z bit counts as zero (docs/lrm/26.md). Until #683 is fixed, the
+    // weight domain is 2-state: the unknown bits read as 0 and the others count.
     const ir::Ref          wty = make_int_type(width, false);
     std::vector<ir::Index> weights;
     weights.reserve(rc.items.size());
@@ -309,7 +308,7 @@ void Lowerer::lower_randcase(const slang::ast::RandCaseStatement& rc, hir::Build
 }
 
 // One draw uniform over [0, sum-1], for a randcase or a randsequence rule pick
-// (LRM 18.16, whose weight rules 18.17.1 shares); `sum` is nonzero and `width`
+// (LRM 18.16; 18.17.1 picks the same way); `sum` is nonzero and `width`
 // bits wide. A sum of at most 32 bits takes one $urandom_range(sum-1, 0).
 // "This can result in multiple calls to $urandom_range() to handle numbers
 // greater than 32 bits" (18.16): a wider sum stitches ceil(width/32) full-range

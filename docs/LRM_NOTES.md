@@ -1,385 +1,25 @@
 # LRM notes
 
-Where IEEE 1800-2023 is ambiguous, contradicts itself, or Clotho deliberately departs from it, the decision is listed here and recorded in full at the code that implements it. Each entry names the clause, states Clotho's reading, and points to where the reasoning lives.
+Readings of IEEE 1800-2023 that have no entry in [docs/lrm/](lrm/README.md) yet, and places where the text is clear and another simulator does otherwise. A point that needs interpretation, and a deliberate departure, belong in an entry there.
 
 Get a new note's number from `.github/scripts/reserve-lrm-note.py`, which needs write access to the
 repository (without it, ask a maintainer to run it). Put the note next to the notes on the same
 clause, not at the end, so that two pull requests do not edit the same lines.
 
-## 1. Integer-to-string conversion of a negative value (6.16.11-6.16.14)
-
-- `itoa(-5)` gives `-5`, while `hextoa`, `octtoa` and `bintoa` write the two's-complement bits:
-  `hextoa(-256)` is `ffffff00`. 6.16 calls `hextoa` the "inverse of atohex", and `atohex` of
-  `ffffff00` gives -256. Against it, `itoa` is then not the inverse of `atoi` for a negative value,
-  since `atoi` reads no sign.
-- x and z bits print as `$display` prints them, `1x0z` for `bintoa(4'b1x0z)`, and only leading
-  zeros are dropped: the argument is a 4-state `integer`. Against it, 6.16 never mentions x.
-
-Deviation: Clotho writes `-` and the magnitude, so `hextoa(-256)` is `-100`, and reads an x or z
-bit as 0 (#741).
-
-Ruled by the LRM judges (Inferred).
-
-Code: `src/runtime/Strings.cpp` (`str_toa_base`). Tests: `tests/string_test.cpp` ("itoa family formats sign + magnitude per LRM 6.16.11-6.16.14").
-
-## 2. `realtoa` precision (6.16.15)
-
-The clause names no precision or format. Clotho prints at full round-trip
-precision (`std::to_chars` with no precision argument) rather than at a fixed
-number of significant digits.
-
-Code: `src/runtime/Strings.cpp` (`rt_string_realtoa`). Tests: `tests/string_test.cpp` ("realtoa formats at full round-trip precision").
-
-## 3. Unpacked union layout (7.3)
-
-7.3 fixes a bit-level overlay only for packed unions. Clotho gives an unpacked
-union one flat value as wide as its widest member, with every member overlaying
-the least significant bits: a member select is a low part-select, and a write to
-a narrower member leaves the bits above it untouched. Members must be integral.
-
-Code: `src/lower/Types.cpp` (`lower_type`), `src/lower/SystemTasks.cpp` (`append_print_desc`). Tests: `tests/struct_test.cpp` ("unpacked union overlays members at the LSB (flat value, LRM 7.3)", "unpacked union: whole-union copy and nesting in an unpacked struct").
-
-## 4. Reading an element that does not exist (7.4.5, 7.10.2, Table 7-1)
-
-An out-of-range or x/z-indexed array read, and `pop_front` or `pop_back` on an
-empty queue, yield the value Table 7-1 gives the element type: 0 for a 2-state
-element and x for a 4-state one. A 2-state element never reads as x. In a constraint, an invalid
-index is an evaluation error for every element type (note 268).
-
-Code: `src/ir/llvm/StateLayout.cpp` (`store_slot_default`). Tests: `tests/lrm/packed_and_unpacked_arrays/invalid_constant_index`, `tests/lrm/packed_and_unpacked_arrays/invalid_write_out_of_bounds`, `tests/lrm/packed_and_unpacked_arrays/invalid_write_unknown_index`, `tests/lrm/queues/pop_empty_types`, `tests/lrm/queues/read_invalid_index`.
-
-## 5. Out-of-range positions of an indexed array slice (7.4.5)
-
-`a[i +: n]` and `a[i -: n]` expand position by position, and each position
-follows the invalid-index rule on its own, as 11.5.1 does for a packed
-part-select: a position outside the array reads the element default and drops
-its write, while in-range positions are unaffected. An x or z bit in `i` makes
-every position invalid, so the read is all default and the write does nothing.
-
-Code: `src/lower/Expr.cpp` (`emit_indexed_slice_copy`, `materialize_indexed_slice`). Tests: `tests/lrm/packed_and_unpacked_arrays/invalid_slice_read`, `tests/lrm/packed_and_unpacked_arrays/invalid_slice_write`.
-
-## 6. Overflowing a bounded queue (7.10.5)
-
-7.10.5 says a write to a bounded queue behaves "exactly as if the queue were unbounded
-except that if, after any operation that writes to a bounded queue variable, that
-variable has any elements beyond its bound, then all such out-of-bounds elements shall be
-discarded and a warning shall be issued", and 7.10.3 says `insert` or `push_front` on a
-bounded queue deletes "the highest-numbered element" when the new size exceeds the bound.
-Clotho keeps the first `bound + 1` elements, on every write: whole assignment (from a
-queue, a dynamic or fixed array, a slice, a concatenation or pattern, a function result,
-a task output copied back, a nonblocking assignment, an input formal's copy-in, an element
-of a container of bounded queues), `push_back`, `push_front` and `insert`. So `push_front`
-drops the old tail, `push_back` onto a full queue has no effect, and `insert` follows
-the same rule. Every overflowing operation prints one run-time warning on stderr, never
-suppressed, naming the queue (when it is a design variable) and giving the element count
-it could not hold; Icarus Verilog also warns on each.
-
-Code: `src/runtime/Sequence.h` (`apply_bound`), `src/runtime/Queue.cpp` (`rt_queue_drop_tail`), `src/runtime/Containers.cpp` (`rt_queue_append_range`, `rt_queue_assign`, `rt_queue_assign_dynarr`), `src/runtime/Reports.cpp` (`rt_queue_overflow_report`). Tests: `tests/queue_test.cpp` ("a bounded queue keeps its first N+1 elements on every write path"), `tests/lrm/queues/bounded_push_back_overflow`, `tests/lrm/queues/bounded_push_front_overflow`, `tests/lrm/array_locator_methods/find_all`.
-
-## 7. Unknown elements in `min` and `max` (7.12.1)
-
-7.12.1 does not say where an element with unknown bits ranks. The first element
-seeds the result and a later one replaces it only when its comparison with the
-result is a definite 1, so a later element with unknown bits never replaces the
-result, and a tie keeps the earlier element.
-
-Code: `src/lower/Containers.cpp` (`lower_array_iter_method`). Tests: `tests/array_locator_test.cpp` ("array min/max over 4-state elements skips unknowns").
-
-## 8. Reduction of an empty array (7.12.3)
-
-7.12.3 gives no result for an empty array. It is the operator's identity, in the type of the
-result: `sum`, `or` and `xor` give 0, `product` gives 1 and `and` all ones. That is what the
-standard gives elsewhere for combining nothing, as `x ** 0` is 1, and only these values let an
-array be split anywhere and the two results combined. Against it, Table 7-1 is the standard's value
-where there is nothing, though it is for reading a missing entry.
-
-Deviation: every reduction of an empty array returns 0 (#737).
-
-Ruled by the LRM judges (Inferred).
-
-Code: `src/lower/Containers.cpp` (`lower_array_iter_method`). Tests: `tests/array_locator_test.cpp` ("array reduction of an empty array is zero").
-
-## 9. Inertial delays of assignments, gates and nets (10.3.2, 10.3.3, 28.4, 28.16)
-
-A delayed continuous assignment updates its net in the Active region, not in the
-NBA region where a procedural `<= #d` commits. Clotho commits the delayed value
-when the timing wheel reaches that time step, before any Active-region process
-runs, so every process in that time step reads the new value of a whole signal. A
-target that a process writes from the committed value (a resolved net, a select, a
-concatenation, a stream, or a value that is not packed bits) takes it in the Active
-region, in no order with the other processes of the time step.
-
-- The "current left-hand side value" of 10.3.3 is what this assignment last drove, not the resolved
-  net: with `assign #5 w = a;` beside a stronger driver, a change of `a` that the other driver hides
-  still reaches this assignment's output and shows when that driver lets go. 10.3.2 says a new value
-  "shall be assigned". Against it, "left-hand side value" names the net.
-- Gates drop pulses shorter than their delay, as assignments do, comparing with the gate's own
-  output. 30.7 makes "the inertial delay model" the default for module paths. Against it, the steps
-  of 10.3.3 stand under continuous assignments, and 28.4 to 28.9 do not mention pulses.
-- Net delays drop them too, bit by bit: with `wire #(10,2) w;`, a 5-unit pulse from its driver
-  leaves `w` 0. Keeping every change would leave `w` at 1 while its driver is 0, against 6.6, and
-  6.6.7 has each element of a logic vector net "resolved and updated independently"; 10.3.3 denies
-  per-bit delays only to an assignment "included in the declaration". Against it, 10.3.3 has "any
-  value change" on the net delayed.
-
-Ruled by the LRM judges (Inferred).
-
-Code: `src/ir/llvm/DesignEmitter.h` (`inertial_sigs_`), `src/ir/llvm/Scheduler.cpp` (`emit_active_run`), `src/lower/Nets.cpp` (`add_delayed_assign`). Tests: `tests/lrm/continuous_assignments` (`delay_after_cancel`, `delay_same_value`), `tests/continuous_assign_delay_test.cpp`.
-
-## 10. Re-forcing a forced variable (10.6.2)
-
-A second `force` on a variable supersedes the first, so a later change to the
-first force's right-hand side does not reach the variable. Each textual force
-site has its own id, and only the site whose id is current drives the variable.
-
-Code: `src/lower/Lowerer.h` (`PcaSiteIds`). Tests: `tests/lrm/procedural_continuous_assignments/release_after_two_forces`. Design: `docs/design/force-release.md` (Model).
-
 ## 11. Keyed assignment pattern over a descending packed array (10.9, 7.4.1)
 
-In `logic [3:0][7:0]` key 0 names the least significant byte, so `'{0:x, 3:y}`
-puts `y` at the most significant end. An integer type with a predefined width is
-selected from as a packed array with a `[n-1:0]` dimension (7.4.1), so `'{31:1}`
-of an `integer` sets bit 31 (#748). slang orders a keyed pattern's elements by
+slang orders a keyed pattern's elements by
 ascending index and puts the lowest at the most significant end, which is wrong
 for a descending array, so Clotho reverses the element order there, and slang's
-constant evaluation reverses it the same way. Positional and replicated patterns
-stay in source order.
+constant evaluation reverses it the same way.
 
 Code: `src/lower/Assign.cpp` (`lower_packed_pattern`), `patches/slang-const-eval-keyed-pattern.patch`.
 Tests: `tests/lrm/assignment_patterns/packed_array_elements`, `tests/assign_pattern_test.cpp`
 ("keyed pattern over an integer type fills bits from the MSB (LRM 7.4.1)").
 
-## 12. Assignment-pattern lvalue member widths (10.9)
-
-10.9 requires each member of an assignment-pattern lvalue to have the same number
-of bits as its right-hand element. Deviation: Clotho does not enforce that, and a
-mismatched member truncates or extends exactly as the plain assignment the
-pattern stands for. Not gated.
-
-Code: `src/lower/AssignTarget.cpp` (`write_pattern_from`). Tests: `tests/assign_pattern_test.cpp` ("assignment-pattern lvalue: per-element width truncates like an ordinary assignment").
-
-## 13. Equality of unpacked aggregates with unknown members (11.2.2, 11.4.5)
-
-`==` and `!=` on unpacked structs, unpacked arrays and queues fold the
-per-member logical equality: a definite mismatch in any member gives 0,
-otherwise an unknown member gives x, otherwise 1. Queues and dynamic arrays of
-different sizes compare as a definite 0, as do nested arrays split differently: no
-value of an x bit makes the sizes equal, and 11.4.5 gives x only when "the relation
-is ambiguous". Against it, 11.4.5 also says the operators "compare operands bit for
-bit". So do associative arrays with different sets of keys,
-whatever their elements hold: `num` and `exists` can see a missing entry, and a
-key is never unknown (7.8.4). A default value is not an entry. Not implemented
-for associative arrays with 4-state elements, whose comparison is refused (#109).
-
-Elements of two arrays pair by position from the left, not by index: with `int a[0:2]` and
-`int b[2:0]`, `a == b` is 1 after `b = a`, and the element-by-element merge of 11.4.11 pairs the
-same way. 6.22.2 makes arrays with other bounds equivalent, and 7.6 determines correspondence "by
-the left-to-right order of elements". Against it, 7.6 says so of assignment, not of `==`.
-
-Ruled by the LRM judges (Inferred).
-
-Code: `src/ir/Ir.h` (`AggEq`), `src/ir/llvm/Ops.cpp` (`lower_agg_eq`). Tests: `tests/lrm/structures/compare_whole`, `tests/lrm/structures/compare_unknown`, `tests/lrm/packed_and_unpacked_arrays/equality_unknown`, `tests/lrm/packed_and_unpacked_arrays/equality_nested`, `tests/lrm/queues/equality_unknown`, `tests/lrm/queues/equality_value`, `tests/lrm/queues/equality_size`.
-
-## 14. Short-circuit of `->` (11.3.5)
-
-11.3.5 lists `->` with the short-circuit operators, so `a -> b` skips evaluating
-`b` when `a` is a definite 0. `<->` is not on that list and 11.4.7 evaluates each
-of its operands exactly once, so its right operand always runs.
-
-Code: `src/lower/Expr.cpp` (`lower_short_circuit`). Tests: `tests/function_test.cpp` ("-> short-circuits but <-> always evaluates its right operand").
-
-## 15. `0 ** <negative>` in a 2-state result (11.4.3, 6.3.1)
-
-Table 11-4 gives x for `0 ** n` with a negative `n`. A 2-state result converts
-that x to 0 as 6.3.1 does for any 4-state value, and a 4-state result keeps the
-x.
-
-Code: `src/ir/llvm/Ops.cpp` (`lower_pow`). Tests: `tests/lrm/arithmetic_operators/power_operand_kinds.sv`, `tests/lrm/arithmetic_operators/power_zero_base_negative_exponent.sv`.
-
-## 17. Strings in conditions and logical operators (12.4, Table 11-1)
-
-The LRM does not define the truth of a string. The condition of an `if`,
-`while`, `for` or `?:` is true when the string is non-empty. `!` on a string is
-rejected, because 6.16 and Table 6-9 give a string no Boolean test. Table 11-1 alone does not
-settle it: strings have relational operators that it does not give them.
-
-Code: `src/lower/Statements.cpp` (`lower_predicate`), `src/lower/Expr.cpp` (`lower_unary`). Tests: `tests/string_test.cpp` ("if on a string tests emptiness", "ternary with a string condition selects by emptiness"), `tests/lrm/logic_operators/illegal_string_negation`.
-
 ## 18. `unique` and `priority` violation reports (12.4.2, 12.5.3)
 
-12.4.2 and 12.5.3 defer a violation report to the Observed region, and 12.4.2.1
-(which 12.5.3.1 applies to `case`) discards a pending report when its process reaches
-a violation report flush point first: a resume after suspending on an event control or
-`wait`, or an `always_comb` / `always_latch` resumed by a dependent signal. These are
-the first two flush points of 16.4.2; its third, disabling the process's outermost
-scope, is not one for violation reports: a report whose process is disabled still
-matures in the Observed region, though a deferred assertion's report is dropped there
-(16.4.4). The two share one generation counter per process; a `disable` bumps its
-high half, which a violation report ignores. Clotho queues the report and issues it in the Observed region, and drops it if its thread
-reached a flush point meanwhile: an activation start, or a resume from an
-event control or `wait`, including one inside a task or function-called task the
-thread entered (the generation travels with the call). So a
-zero-delay glitch of the condition reports nothing, as a deferred assertion's does.
-A fork child is a thread of its own and flushes its own reports. Not gated. The
-resumes from `wait fork` and `wait_order` are flush points too when the process was
-suspended, as note 54 says.
-Deviation: Clotho keeps a `unique` or `priority` report across them (#704). A `unique` or `priority` case that takes its
-`default` matches, and has no no-match violation: 12.5.3 says of these checks that "it is
-not necessary to code a default case to trap unexpected case values".
-
-Code: `src/ir/llvm/SystemTasks.cpp` (`lower_case_viol`, `gen_global`), `src/runtime/Reports.cpp` (`rt_observed_case_violation`, `rt_observed_flush`, `rt_gen_cell_alloc`), `src/lower/Statements.cpp` (`DeferredAssertionScan`), `src/lower/Timing.cpp` (`flush_deferred_on_resume`). Tests: `tests/case_test.cpp` ("priority case: Observed-region report is stamped with the settled instant", "unique / priority report: ..."). Oracle: LRM-derived; iverilog ignores `unique` and cannot parse `unique if`.
-
-## 19. `case` with a real selector (12.5)
-
-12.5 words case matching as a bit-for-bit `===`, which Table 11-1 does not allow
-on a real operand. A real has no x or z bit to tell `===` from `==`, so Clotho
-matches a real selector with each label by IEEE-754 equality: `-0.0` matches
-`0.0` and a NaN matches no label. slang rejects `casez` and `casex` over a real
-selector, and Clotho keeps that rejection.
-
-Code: `src/lower/Statements.cpp` (`real_case_label_pred`). Tests: `tests/case_test.cpp` ("case with a real selector compares by value"), `tests/real_test.cpp` ("casez / casex over a real is rejected").
-
-## 20. Dynamic arrays, queues and associative arrays as inputs (13.5)
-
-These containers are values, so an `input` formal of one of their types gets a
-deep copy at the call, and the callee's writes, resizes and deletes never reach
-the caller's container.
-
-Code: `src/ir/llvm/Subroutines.cpp` (`emit_copyin`), `src/ir/llvm/Values.cpp` (`assign_value`). Tests: `tests/lrm/array_assignment_and_arguments/arg_value_callee`, `tests/lrm/array_assignment_and_arguments/arg_value_callee`, `tests/lrm/associative_arrays/arg_by_value`.
-
-## 21. Immediate `cover` (16.3)
-
-An immediate `cover` runs its pass action when its expression is true and does
-nothing when it is false. The LRM gives it no statistics format, so Clotho counts the
-hits (the expression found true) of each site, per instance, and lists them in the
-`--coverage` report; a deferred `cover #0` / `cover final` counts at maturation, so a
-hit a later activation of its process supersedes is not one. `cover property` and
-`cover sequence` list attempts and matches. 16.3 also requires an immediate cover's "Number of times
-evaluated", and 16.14.3 a property cover's "Number of times succeeded because of vacuity".
-Deviation: Clotho lists neither (#706). The report layout is Clotho's. Without
-`--coverage` nothing is printed.
-
-Code: `src/lower/Assertions.cpp` (`lower_immediate_assertion`, `lower_deferred_assertion`, `add_cover_report`), `src/lower/SvaMonitor.cpp` (`emit_cover_attempt`), `src/runtime/Reports.cpp` (`cover_file`, `cover_sites_write`). Tests: `tests/lrm/immediate_assertions/cover_action`, `tests/coverage_test.cpp` ("coverage: an immediate cover counts its hits ..."). Design: `docs/design/functional-coverage.md` (Cover statements).
-
-## 22. `disable` of a procedure's outermost block (16.4.4)
-
-Disabling the outermost scope of a procedure drops its pending deferred
-assertion reports, and they are never reported. The `disable` bumps the
-procedure's report generation exactly as an activation start does, which makes
-every queued report stale.
-
-Code: `src/ir/Ir.h` (`DeferFlush`). Tests: `tests/loop_test.cpp` ("a fork child's disable of the outermost block drops its deferred reports"), `tests/lrm/disable/deferred_outermost`.
-
-## 23. One verdict per assertion attempt (16.12.1)
-
-The LRM does not say whether an attempt whose antecedent matches more than once
-owes one verdict or one per obligation. Clotho gives the attempt one: it fails at
-its first failing obligation and passes when all of its obligations have passed,
-and `cover property` counts attempts, not obligations. A vacuously true attempt has one verdict too and runs the pass statement once. Deviation: a
-monitor on the counted discipline reports per obligation, because a counted obligation has no
-bounded lifetime to carry an attempt id through.
-
-Code: `src/lower/Lowerer.cpp` (`attempt_ring_size`). Tests: `tests/lrm/concurrent_statements/implication_one_result`, `tests/sva/diff_attemptverdict.sv`, `tests/sva/diff_multimatch.sv`. Design: `docs/design/concurrent-assertions.md` (What this document does not establish).
-
-## 24. Attempts that share an obligation (16.14.1)
-
-16.14.1 evaluates the consequent once per antecedent match, so attempts whose
-matches end in the same cycle share one obligation and are each still owed a
-verdict. Clotho tells them apart with attempt ids, or with per-state counts on
-the counted discipline, and reports each. An antecedent with no bounded longest
-match is refused rather than under-reported, and an abort over a multi-cycle
-antecedent resolves every attempt in flight.
-
-Code: `src/lower/Lowerer.cpp` (`attempt_ring_size`), `src/lower/SvaMonitor.cpp` (`emit_counted_step`), `src/Sva.cpp` (`abort_on`). Tests: `tests/sva_test.cpp` ("many attempts resolving in one cycle are reported once each", "goto and non-consecutive repetition in an antecedent are refused", "an abort over a multi-cycle antecedent resolves every attempt in flight"). Design: `docs/design/sva-property-layer.md` (Why Tier B needs a different discipline, and what it is).
-
-## 25. `$urandom` generator (18.13)
-
-18.13 requires a deterministic, per-thread stable generator but leaves the
-algorithm open. Each process and spawned child owns a xoshiro256++ state, seeded
-through splitmix64 from its process index, a draw of its parent's stream, or the
-`$urandom(seed)` argument. A function or task draws from its caller's state, and
-`shuffle` draws from the process's stream.
-
-Code: `src/runtime/Random.cpp` (`rt_urandom_seed`). Tests: `tests/sysfunc_test.cpp` ("$urandom is a deterministic per-process stream (pinned)", "two processes each get an independent $urandom stream"), `tests/array_ordering_test.cpp` ("dynamic array + queue shuffle is a stable permutation").
-
-## 26. `randcase` weight sum (18.16)
-
-18.16 forms the weight sum with unsigned addition at the widest weight's
-precision. Clotho applies that literally, so a sum that does not fit wraps
-(`8'd200 + 8'd100` is 44 in 8 bits, and the first branch always wins). "If all randcase_items
-specify zero weights, then no branch is taken" (18.16), so a sum that wraps to zero takes the first
-branch with a nonzero weight. Deviation: Clotho takes no branch for such a sum. The same holds past 32 bits: `64'hFFFF_FFFF_FFFF_FFFF
-+ 64'd2` is 1, and a negative `longint` weight is its unsigned value.
-
-The draw over a sum of at most 32 bits is one `$urandom_range(sum - 1, 0)`. A wider
-sum takes the multi-draw scheme 18.16 names ("multiple calls to `$urandom_range()`
-to handle numbers greater than 32 bits") without fixing it: `ceil(width / 32)`
-`$urandom` words are stitched, masked to the bit length of `sum - 1` and redrawn
-while the result is not below the sum, which keeps the split exactly uniform. The
-draw count is then data-dependent (under two attempts on average) but a function of
-the process stream alone, so it stays thread-stable. `randsequence` rule weights share the draw, but
-18.17.1 makes a probability "proportional to its specified weight" with no precision rule, so their
-sum does not wrap. Deviation: Clotho forms that sum as for `randcase`, so it wraps.
-
-Code: `src/lower/Random.cpp` (`lower_randcase`, `emit_weight_draw`). Tests: `tests/lrm/randcase_and_randsequence` (`rc_sum_precision`, `rc_weight_unsigned`, `rc_wide_weights`), `tests/randsequence_test.cpp` ("randsequence rule weights wider than 32 bits (LRM 18.17.1)").
-
-## 27. `$bits` of a string (20.6.2)
-
-`$bits` of a `string` is evaluated at run time as 8 bits per current character,
-so the empty string gives 0.
-
-Code: `src/lower/SystemTasks.cpp` (`lower_bit_query`). Tests: `tests/lrm/query_functions/bits_string.sv`.
-
-## 28. Severity report layout (20.10)
-
-The LRM requires a severity report to name the file and line of the call, the
-hierarchical name of the scope the call is made in, and the simulation time, but
-fixes neither their order nor the words around them. `$info`, `$warning`,
-`$error`, `$fatal` and the default failure report of an assertion (16.3, 16.14,
-16.17) each write a single line,
-`<LABEL>: <file>:<line>: <scope> at <time>[: <message>]`, to stderr after
-flushing stdout. `<scope>` is what `%m` prints at the same place: the instance
-path, then the enclosing task, function, named block or assertion label (23.6).
-`<time>` is written as the `$finish` banner writes it, and `: <message>` is left
-out when the call has none. The default failure of an assertion is a `$error`
-made in the assertion's own scope, so a labelled `ap: assert ...` reports
-`top.ap`; iverilog reports `top` for it. The instance's path is read from the
-instance and joined to the text around it only when the line is issued, so a
-call site that does not report builds no banner.
-
-`$fatal` "terminates the simulation with an error code" (20.10): the run ends
-with exit status 1, after its `final` blocks, whatever its finish number.
-`$finish` of any level, `$error`, `$warning` and a failed assertion leave the
-status 0.
-
-Code: `src/runtime/Reports.cpp` (`severity_line`, `rt_severity`), `src/lower/Lowerer.cpp` (`emit_report`). Tests: `tests/severity_test.cpp` ("severity tasks render label + formatted message to stderr", "a labelled immediate assertion's report names the label"), `tests/exit_status_test.cpp` ("exit status: $fatal ends the run with status 1, whatever its finish number").
-
-## 29. `$system` (20.17.1)
-
-Deviation: `$system` runs a shell command, so Clotho refuses it at compile time by
-default. `--allow-system const` admits a command that folds to a constant at
-elaboration and `--allow-system full` admits any command. The function form
-returns the `system()` value unchanged, so its encoding is the C library's.
-
-Code: `src/lower/SystemTasks.cpp` (`lower_system_call`). Tests: `tests/system_test.cpp` ("$system is refused at compile time without --allow-system", "$system const tier requires a constant command string", "$system function form returns the raw system() status").
-
-## 30. `-` flag and leading `0` in a format specification (21.2.1.2)
-
-Specifiers parse as `% [-] [width] [. precision] conv`. Deviation: `-`
-left-justifies the field with trailing spaces, although the LRM defines no such
-flag. Not gated. A leading `0` belongs to the width (`%0d` is the minimal form),
-so the integer conversions have no zero-pad flag, while the real conversions read
-it as C's zero-pad flag.
-
-Code: `src/runtime/Format.h` (`parse_format_spec`, `FormatSpec`), `src/runtime/Format.cpp` (`render_arg`). Tests: `tests/display_test.cpp` ("left justification").
-
-## 31. Explicit field width on `%h`, `%o` and `%b` (21.2.1.2)
-
-In the clause's examples, `%3h` of `32'h5` prints `005`. A width given in the
-format overrides the automatic sizing: Clotho reduces the value to its minimal digits, zero-pads it
-to the width, and never truncates.
-
-Code: `src/runtime/Format.cpp` (`render_arg`). Tests: `tests/lrm/display_formatting/field_width_numeric.sv`, `tests/lrm/display_formatting/field_width_string.sv`, `tests/lrm/display_formatting/wide_vectors.sv`.
+iverilog cannot parse `unique if`.
 
 ## 32. `%p` output (21.2.1.6)
 
@@ -767,39 +407,7 @@ Code: `patches/slang-clog2-unknown.patch` (slang's `Clog2Function::eval`), `src/
 
 ## 54. What flushes a deferred assertion's reports (16.4.2, 16.4.4, 9.4.3, 9.6.1, 14.11)
 
-16.4.2 lists three flush points, and for the first, a process "having been suspended earlier
-due to reaching an event control or wait statement" that "resumes execution", says neither
-which constructs those are nor when a wake is a resume. Clotho flushes when a process
-resumes from an event control (including one on an assignment, and `@(e iff g)` once the
-guard holds) and from a `wait (expr)` that suspended it. It does not flush for a `wait`
-whose condition is already true (the process never suspended), for a wake that finds the
-condition or the `iff` guard still false (the process stays suspended, and a report queued
-before it matures in the instant it is in), for a delay (`#n`, `#0`), or for a cycle delay
-`##n`: the clause names only event controls and wait statements, and its own a3 / a4
-example relies on a delay not flushing.
-
-`wait fork` and `wait_order` are wait statements too (9.4.3 gives "the wait statement" all the forms
-of Syntax 9-5), so they flush when they suspended the process. Deviation: a process that holds a
-deferred assertion is refused both. A task the
-process calls that waits on an event control flushes the process's reports where it
-resumes, as the process's own event control does: the generation of the calling thread is
-published through the call, for a virtual task and a task reached through other tasks too.
-
-16.4.4 says disabling "a non-outermost scope of a procedure does not cause flushing", so a
-`disable` of a block nested in the process, from the process or from another one, leaves the
-report to mature even though the process resumes from it. That holds whatever the process was
-parked on: one parked on an event control inside the block is also leaving it because of the
-disable and not because its event occurred, and 16.4.2's first bullet, read alone, would
-flush it. Clotho takes 16.4.4's explicit sentence. Disabling "a specific deferred assertion"
-by its label cancels its reports; that is refused (docs/TODO.md).
-
-A fork child is a process, and a `disable` of its own outermost block flushes its reports, as does a
-`disable` of a block or task that lies around the whole child (16.4.2, 9.6.2). `disable fork` and
-`process::kill` are not flush points. Against it, 16.4.4 says disabling a task or an inner scope
-does not flush "any pending reports". Deviation: Clotho lets the child's reports mature when a
-block around the fork is disabled (#705).
-
-Code: `src/lower/Timing.cpp` (`flush_deferred_on_resume`, `lower_event_wait`, `lower_wait_stmt`, `lower_wait_order`), `src/lower/Assertions.cpp` (`design_has_reports`, `task_flushes_reports`), `src/lower/Statements.cpp` (`lower_disable`, the `wait fork` case), `src/ir/llvm/Inst.cpp` (`DeferFlush` in a task). Tests: `tests/severity_test.cpp` ("deferred assertion: resuming from an event control or a wait statement flushes the report", "deferred assertion: what is not a resume from an event control keeps the pending report", "deferred assertion: wait fork and wait_order are refused", "deferred assertion: a wait inside a called task flushes the calling process's report"), `tests/loop_test.cpp` ("a disable flushes a deferred report only at the outermost scope, for every deferred statement", "a disabled block's process parked on an event keeps its pending report unless it is the outermost"). Oracle: none; iverilog rejects deferred assertions and Verilator reports at the point of execution.
+iverilog rejects deferred assertions and Verilator reports at the point of execution.
 
 ## 55. `$fread` start address outside the memory (21.3.4.4)
 
@@ -912,14 +520,7 @@ Code: `src/lower/Timing.cpp` (`classify_event_control`, `lower_sampled_event_wai
 
 ## 59. `$bits` of a class data type (20.6.2, 6.24.3)
 
-20.6.2 defines `$bits ( data_type )` and sizes a data type only by example: for a struct of
-`logic valid; bit [8:1] data;` it "shall return 9, the number of data bits needed by a
-variable of type MyType", and "The $bits function can be used as an elaboration-time constant
-when used on fixed-size data types". 6.24.3 lists "Unpacked arrays, structures, or classes of
-the preceding types" among the bit-stream types. Neither gives a class type a size: a handle
-of the type can refer to an object of any derived class. So a class name is a "dynamically sized
-data type identifier", and `$bits(B)` is an error. Against it, 6.24.3 lists classes beside
-fixed-size structures.
+A class name is a "dynamically sized data type identifier" (docs/lrm/27.md).
 
 On a handle, `$bits` is the size of the declared class's members, as a source of a bit-stream
 cast:
@@ -932,12 +533,9 @@ cast:
   through `this`, as in a cast.
 - A member handle adds the size of its object, and a cycle of handles is a run-time error.
 
-Deviation: a class name is accepted and gives the bits of its properties (#814), and `$bits` of a
-handle is refused until class-handle streaming exists.
-
 Ruled by the LRM judges (Inferred).
 
-Code: `src/lower/SystemTasks.cpp` (the `$bits` fold in `lower_sysfunc`, `bits_of_expr`). Tests: `tests/sysfunc_test.cpp` ("$bits of a class data type is the bits of its properties, base class first", "$bits of an operand that holds a class handle is refused"). iverilog 13 rejects the class data type ("Invalid data type for $bits()"), so no oracle covers it; the reading keeps slang's value.
+Code: `src/lower/SystemTasks.cpp` (the `$bits` fold in `lower_sysfunc`, `bits_of_expr`). Tests: `tests/sysfunc_test.cpp` ("$bits of a class data type is the bits of its properties, base class first", "$bits of an operand that holds a class handle is refused"). iverilog 13 rejects the class data type ("Invalid data type for $bits()").
 
 ## 60. A runtime width on an indexed queue slice (7.4.5, 7.10.1)
 
@@ -1266,7 +864,7 @@ Ruled by the LRM judges (Inferred):
   with an x or z bit, is a run-time error:
   nothing is written and an existing file is left as it was (notes 69 and 73 for a load).
 - A slice partly outside its array has a word for each of its addresses, x (0 if 2-state) where
-  there is no element, as a read gives it (7.4.5, note 5). No error.
+  there is no element, as a read gives it (7.4.5, docs/lrm/4.md). No error.
 - A row that does not exist (an invalid index, an absent entry) is written as a row of such words
   (Table 7-1), and creates no entry. A dynamic array, queue or associative array that does not
   exist or is empty leaves an empty file.
@@ -1418,25 +1016,6 @@ bit-select or part-select, so forcing it is legal. slang rejects it (#494).
 
 Ruled by the LRM judges (Inferred). Tests: `tests/force_release_test.cpp`.
 
-## 85. An assignment-pattern lvalue with a dynamically sized right-hand side (10.9, 7.6, 7.9.9)
-
-`'{a, b} = q` is legal for a queue or dynamic array `q`, and a count other than two is a run-time
-error that writes nothing, as for a fixed-size array target (7.6). With an associative array on the
-right it is illegal: 7.9.9 has associative arrays assigned "only to another associative array of a
-compatible type". slang rejects the untyped form (#349);
-the typed form `T'{a, b} = q` runs without the count check (#380).
-
-Ruled by the LRM judges (Inferred). Code: `src/lower/Lower.cpp` (`kGapErrors`). Tests:
-`tests/lower_test.cpp`.
-
-## 86. A compound assignment to an assignment pattern (11.4.1, 10.8, 10.9)
-
-`'{a, b} += x` is illegal: by 11.4.1 the pattern is also an operand of `+`, where it has no type. A
-type-prefixed pattern of an integral type, `T'{a, b} += x`, is legal; Clotho refuses it as
-unsupported.
-
-Ruled by the LRM judges (Inferred). Code: `src/lower/Assign.cpp`.
-
 ## 87. Coverage option values the standard gives no range (19.7, 19.10, 19.5.3)
 
 A negative `goal` or `at_least` is legal, and a negative `at_least` covers every bin from the
@@ -1546,18 +1125,6 @@ same, as 10.6 treats them "just as a continuous assignment". `always @*` waits o
 
 Decided by the project owner. Clotho does not follow it yet (#449). Tests:
 `tests/lrm/functions/continuous_assign_reads`, `force_reads_function`.
-
-## 95. Unknown bits under `**` and unary `+` (11.4.3)
-
-- `x ** 0` is x: a power with an integral result and an x or z bit in either operand is all x, so
-  `logic [3:0] a = 'x;` gives `a ** 0` = `xxxx`. 11.4.3 says of the arithmetic operators that for
-  such an operand "the entire result value shall be x". Against it, Table 11-5 says "Anything to the
-  zero exponent is 1".
-- `+m` is all x when any bit of `m` is x or z: `+4'b1x0z` is `xxxx`, as `0 + m` is. 11.4.3 and
-  Table 11-1 count unary `+` among the arithmetic operators, which have that rule. Against it,
-  Table 11-6 gives `+m` as "Unary plus m (same as m)".
-
-Ruled by the LRM judges (Inferred).
 
 ## 96. Real division by zero, and sign casts of a real (11.3.1, 11.4.3, 11.7)
 
@@ -2325,7 +1892,7 @@ Ruled by the LRM judges (Inferred; `genblk1.v` is Text).
 
 ## 140. How generate schemes are evaluated (27.3-27.5)
 
-- A case-generate matches as a `case` statement does (12.5, note 19 for reals): x and z compare
+- A case-generate matches as a `case` statement does (12.5, docs/lrm/19.md for reals): x and z compare
   exactly, the first match wins and a second `default` is an error. 27.3 gives it the syntax of the
   statement. Against it, 27.5 does not refer to 12.5.
 - A genvar declared in the loop header is local to that loop, so two loops may each declare `i`, and
@@ -2846,35 +2413,11 @@ Ruled by the LRM judges (Inferred).
   "used exclusively by its randomize() method" (18.15), and the inner method is not called; calls on
   one instance are also "independent of calls to randomize() in other instances" (18.14.3). Against
   it, 18.14.1 gives each object an RNG "for all randomization methods in the class".
-- A child thread's sequence may not be a shifted copy of its parent's or sibling's: 18.14.1 gives
-  each thread "an independent RNG", seeded "with a unique value". Against it, the algorithm is open,
-  and a shifted copy is unaffected by other threads.
 - A randomized 4-state variable never holds x or z, with `std::randomize` too: 18.3 says
   "Constraints support only 2-state values". Against it, 18.3 allows "any value in their declared
   range".
 
 Ruled by the LRM judges (Inferred).
-
-## 164. Weights of `randcase` and `randsequence` (18.16, 18.17.1)
-
-- A `randcase` sum that wraps to zero takes the first branch with a nonzero weight: 8'd128 and
-  8'd128 always run the first. 18.16 has "smaller random numbers correspond to the first (top)
-  weight statements", and takes no branch only if "all randcase_items specify zero weights". Against
-  it, a weight "divided by the sum" is undefined here.
-- A weight or repeat count with an x or z bit counts as zero, and so does a negative repeat count.
-  12.7.2 treats one that is "negative, unknown or high-impedance" as zero; a weight is unsigned.
-  Against it, weights must be "non-negative integral values", so an error could be argued.
-- A real weight is a compile-time error, `2.0` included: weights are "integral" (6.11.1), and a
-  weight is not an assignment that would convert it. `repeat (1.5)` of a production is an error too.
-  Against it, 6.12 lists where reals are prohibited without weights.
-- `randsequence` weights are exactly proportional, do not wrap, and are evaluated once per
-  selection: 8'd200 and 8'd100 give 2/3 and 1/3. 18.17.1 makes the probability "proportional to its
-  specified weight", with no precision rule. Against it, 18.16 is the closest relative and sets one.
-- A list without `|` is generated whatever its weight, `Q : A := 0;`, since 18.17.1 says "A weight
-  is only meaningful when assigned to alternative productions". If all alternatives weigh zero,
-  nothing is generated, as in 18.16. Against it, 18.17.1 does not cover that case.
-
-Ruled by the LRM judges (Inferred; the lone list is Text).
 
 ## 165. Jumps, `case`, `rand join` and values in `randsequence` (18.17)
 
@@ -2972,7 +2515,7 @@ fail action of an undecided attempt (#665).
 
 Ruled by the LRM judges (Inferred).
 
-## 170. Concurrent assertions in procedures and terminated processes (16.14.6, 9.2.2.2.1)
+## 170. Concurrent assertions in procedures (16.14.6, 9.2.2.2.1)
 
 - A plain static operand of a concurrent assertion in `always_comb` is in the sensitivity list; its
 clocking event and action block are not. 9.2.2.2.1 takes what is read in the block, with no
@@ -2982,14 +2525,6 @@ Deviation: `always_comb` is also sensitive to reads in the action block (#452).
 - A concurrent assertion is illegal in a task, function, class method or `final` procedure; a `fork`
 block in `initial` or `always` may hold one. 16.14 lists where one may stand. Against it, the
 grammar allows it and the list says "may".
-- Pending instances and deferred reports of a process ended by `disable fork` or `kill` still
-mature: neither is a flush point, and 9.6.3 separates them from `disable`. Against it, `disable`
-of the child's block flushes, so two ways of ending one process differ.
-- Disabling a forked child's outermost block, or a block or task around it, flushes the child's
-queue: 16.4.2 and 16.14.6.2 list "The outermost scope of the process is disabled". Against it,
-16.4.4 says
-disabling a task or an inner scope does not flush "any pending reports". Deviation: a `disable`
-leaves pending procedural concurrent assertions queued (#414).
 - A `const'(s)` cast in `disable iff` keeps the value saved when the instance was queued: 16.14.6.1
 saves const expressions and automatic variables. Against it, 16.12 takes the values "in the
 current simulation cycle".
@@ -3076,23 +2611,6 @@ beside three deferred constructs.
 
 Ruled by the LRM judges (Inferred).
 
-## 176. The pass action of a vacuous success (16.12.7, 16.14, 16.17, 20.11)
-
-- An attempt of `assert`, `assume` or `cover property` that succeeds vacuously runs the pass
-statement once, unless an assertion control has turned vacuous pass actions off. 20.11: "By
-default, the pass action is executed on vacuous success." Against it, 16.14.8 says such a success
-"is not considered a pass or a failure". Deviation: Clotho does not run it (#526).
-- `expect` runs its pass statement and then goes on: the implication "succeeds and returns true"
-(16.12.7), and the process unblocks "When the property succeeds or fails". With vacuous pass
-actions off the statement is skipped and the process still goes on. Against it, the same sentence
-of 16.14.8.
-- The operator that made the attempt vacuous does not matter: a true attempt runs the pass
-statement, a false one the fail statement, a disabled one neither. 16.14.1 runs the pass
-statements when the property "is evaluated to be true". Against it, 16.14.8 keeps vacuous
-successes apart in what it counts.
-
-Ruled by the LRM judges (Text).
-
 ## 177. Sampled values without a history, in action blocks and in aborts (16.5.1, 16.9)
 
 - Before the first tick, `$past` of an automatic variable or const cast is its current value:
@@ -3138,9 +2656,6 @@ Ruled by the LRM judges (Inferred).
 
 ## 179. Sequence and property declarations and their operands (16.6, 16.8, 16.10)
 
-- An array, structure or string may be a whole assertion expression, true if its packed bits are:
-16.6 asks only that the type be "cast compatible with an integral type". Class handles, chandles
-and unpacked unions have no such cast. Against it, 12.4 defines truth for numbers only.
 - A module-level assertion may read elements of dynamic arrays, queues and associative arrays: 16.6
 says how sampled elements stay alive and uses `q[0]` in a property. Against it, 6.21 limits such
 references "to procedural blocks".
@@ -3175,9 +2690,6 @@ derivation is the legal one.
 - An `else` in a property belongs to the nearest `if` that lacks one, as in 12.4 and in generate
 constructs, where it "always belongs to the nearest if construct". Against it, neither rule is
 stated for properties.
-- A real `case` expression in a property compares by value, so `-0.0` matches `0.0` and NaN nothing:
-16.12.16 takes the comparison from 12.5. Against it, F.3.4.3.5 defines it through `===`, which
-Table 11-1 forbids for a real.
 - `eventually [3:1]` and `eventually [-1:1]` are errors, like every other reversed or negative tick
 range, since F.3.4.3.9 defines `s_always` through `eventually`. Against it, the restriction stands
 in the clause on `always`.
@@ -3454,8 +2966,6 @@ saturates NaN and infinity (#754).
 - An integer beside a `shortreal` is rounded to `shortreal` first: with `int i = 16777217;` and a
 `shortreal f` of 1.0, `i + f` is 16777216. 11.4.11 says for `?:` that "the integral expression is
 cast to shortreal". Against it, 11.8.2 says "converted to real", which gives 16777218.
-- `case (r) inside 2.5: ...` is legal with a real selector: 11.4.13 compares nonintegral
-expressions with `==`. Against it, 12.5 words `case` matching as a comparison of bits.
 - `a dist {1.5 := 1, 2.5 := 3}` is legal for a `rand real`: 18.5.3 allows "integral or real
 expressions". Against it, the operator table lists `dist` with integral operands.
 - A `default:` value in an assignment pattern is evaluated as if assigned to each element:
@@ -3627,13 +3137,10 @@ accepts it (#504).
 
 Ruled by the LRM judges (Inferred).
 
-## 209. Member names, `===` on reals and members of a call result (7.2, 11.4.5, 13.4.1)
+## 209. Member names and members of a call result (7.2, 13.4.1)
 
 - Two members of one structure or union with one name are an error: members are "referenced by
 name". Against it, the clauses on name spaces do not list structures.
-- `===` is illegal on a structure or array that contains a real, while `==` is legal: the operation
-applies to each singular value, and `===` takes "Any except real and shortreal". Against it, the
-operand's type is a structure, not a real. Deviation: Clotho accepts it (#504).
 - `f().a` is legal for a function returning a structure: a call "may be used as an implicit
 variable". The parentheses are required. Against it, the call syntax allows only a range after a
 call. Deviation: Clotho refuses a select of a call result (#424).
@@ -3681,17 +3188,6 @@ members.
 to code for all the member names". Against it, 7.3.2 also calls the tag "additional bits".
 
 Ruled by the LRM judges (Inferred; a direct virtual interface member is Text).
-
-## 213. What can be done with a whole unpacked union (6.4, 6.24.3, 11.2.2, 20.6.2)
-
-An unpacked union can be assigned as a whole, but `==` on it or on a structure containing it is
-illegal, and so is `$bits` of either. 11.2.2 lists only structures and arrays as comparable
-aggregates, an untagged union has "no required representation", and 20.6.2 sends `$bits` to 6.24.3
-"for a definition of legal types", which has no union. A tagged union is compared with `matches`.
-Against it, 6.24.1 prints `$bits` and a cast of a structure with a union member. Deviation: Clotho
-accepts `==` (#504).
-
-Ruled by the LRM judges (Inferred).
 
 ## 214. Constant patterns and tagged values (11.9, 12.6, 12.6.1)
 
@@ -3761,15 +3257,9 @@ Against it, no clause states it. Deviation: Clotho refuses these (#383).
 - `'{0{1}}` is legal and gives an empty queue: a replication is "an entire single dimension", and a
 queue's may be empty. Against it, 10.9.1 refers to 11.4.12.1, which restricts a zero count.
 Deviation: Clotho rejects it (#383) and ignores a queue's replication count (#749).
-- `'{a, b} = q` with a queue `q` of the wrong size is a run-time error that writes nothing: 7.6 has
-"no operation shall be performed". Against it, 7.6 speaks of arrays, and a pattern is not one.
-Deviation: Clotho rejects the untyped form (#349) and does not check the typed one (#380).
 - An unpacked argument or port may not have a default: defaults are for "each singular" one, and an
 unpacked array is not singular. Against it, the syntax allows it. Deviation: Clotho accepts it on
 a port (#504).
-- Index keys for a slice target are the array's own indices: `a[1:2] = '{2:5, 1:6};` writes `a[1]`
-and `a[2]`. 21.4 keeps addresses within "the bounds of the slice's range". With a variable position,
-`a[i +: 2]`, index keys are illegal. Against it, numbering from 0 would need no exception.
 
 Ruled by the LRM judges (Inferred).
 
@@ -3952,9 +3442,6 @@ type. No passage speaks against it.
 - `unique` and `unique_index` compare bit for bit, x and z included; each NaN is its own entry and
 0.0 and -0.0 are one. The result has one entry "for each of the expression values found", and x is
 a value. Against it, 7.12.1 names `==`, not `===`.
-- `min` and `max` never return a known value when a smaller or larger known one exists, but may
-return an unknown one: an x comparison is not true. Against it, one could demand a known result
-whenever there is one.
 - The order of the results of `find` and `find_index` is not fixed: the array is traversed "in an
 unspecified order". Clotho returns array order. Against it, only `unique` is said to be unordered,
 a sentence needed only if the others are ordered.
@@ -3981,9 +3468,6 @@ Ruled by the LRM judges (Inferred).
 
 ## 230. Result of a reduction, and of `map` on a default (7.12.3, 7.12.5)
 
-- A reduction of one element returns it unchanged, x and z included: the elements are "joined by"
-the operator, and one has no join. Against it, an operator applied to z gives x elsewhere.
-Deviation: Clotho folds it with a start value (#740).
 - `sum` and `product` of a real array are legal, and `and`, `or` and `xor` are not: the operation
 must be defined for the element type. Against it, 7.12.3 says "unpacked array of integral values".
 Deviation: Clotho rejects a real reduction (#383).
@@ -4385,22 +3869,15 @@ Ruled by the LRM judges (Inferred).
 
 ## 250. What `$bits` accepts (6.24.3, 20.6.2)
 
-`$bits` gives the width that a bit-stream cast of its operand would have; note 59 has classes.
+Note 59 has classes.
 
-- `$bits` of a `real`, a `shortreal`, an `event`, a `chandle` or an unpacked union, or of an array
+- `$bits` of a `real`, a `shortreal`, an `event` or a `chandle`, or of an array
 or structure that holds one, is an error: 20.6.2 refers to 6.24.3 "for a definition of legal
-types", which has none of them. A packed or `soft` union gives its largest member, plus its tag.
+types", which has none of them. A `real` or `shortreal` that is a member of an unpacked union does
+not make `$bits` an error (docs/lrm/3.md). A packed or `soft` union gives its largest member, plus its tag.
 Against it, the example of 6.24.1 takes `$bits` of a structure with such members.
-- For `$bits` (note 981 has the array queries), strings, resizable arrays, class handles and
-anything that contains one are dynamically sized:
-`$bits` of such a type name is an error and of a variable is legal. Annex P includes "data types
-that include such data types". Against it, `typedef int T[3][];` has a fixed first dimension.
-Deviation: a call returning one is accepted (#333).
 - A constant `$bits` may not have a hierarchical operand, as the other query functions and
 parameters may not. Against it, 20.6.2 has no such sentence.
-- `$bits` of a `string` parameter is not constant: it is valid at elaboration "only if the
-expression contains fixed-size data types". An untyped parameter set to a literal is a vector.
-Against it, the value itself is constant. Deviation: accepted (#504).
 
 Ruled by the LRM judges (Inferred).
 
@@ -4743,15 +4220,14 @@ Ruled by the LRM judges (Inferred). Code: `src/runtime/NumberText.h` (`RealReade
 
 ## 268. Errors and names in constraint blocks (18.3, 18.5.12, 11.4.7, 11.4.13)
 
-- An operator that gives x, an index or handle that has no element or object, and an x or z
+- An operator that gives x, a handle that has no object, and an x or z
   value make an evaluation error in a constraint. A constant with x bits or a division by zero
   is one too. Only `&&`, `||`, a false left side of `->`, and the unselected arm of `?:` discard
   it. An error that follows from state alone fails `randomize()` with a run-time error; one that
-  depends on random values only excludes those values (18.3, 18.5.12, 11.3.5, 11.4.3, 7.4.5).
-- A read of an element with an invalid index is an error in a constraint, not the Table 7-1
-  value (7.4.5): 18.5.12 names out-of-bounds indices among the errors that guards avoid, and 18.3
-  rules out x. `&&` and `||` discard it in either operand order, as Figure 18-3 gives for an
-  error operand after a deciding one (Inferred).
+  depends on random values only excludes those values (18.3, 18.5.12, 11.3.5, 11.4.3; for an
+  invalid index, docs/lrm/4.md).
+- `&&` and `||` discard the error of an invalid index (docs/lrm/4.md) in either operand order, as
+  Figure 18-3 gives for an error operand after a deciding one (Inferred).
 - Only `&&`, `||`, `->` and the unselected arm of `?:` discard such an error. A cast, a mask or
   `$countones` over an x operand does not discard it, and a zero divisor in a state expression is
   an error too. An input tests each 4-state state operand for x and each divisor for zero (11.3.5,

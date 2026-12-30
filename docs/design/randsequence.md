@@ -97,10 +97,12 @@ algorithm. The RNG and random stability are `constrained-randomization.md`'s
 - A single-rule production draws nothing and evaluates no weight: draw counts are
   observable, so this is a contract, and a weight is meaningless without
   alternatives. A zero-total-weight production generates nothing and consumes
-  **no** draw (follows `randcase`, 18.16; 18.17 itself is silent).
+  **no** draw (follows `randcase`, 18.16; docs/lrm/26.md).
 - N rules: weights evaluated once, in source order, self-determined, on **every
-  activation** ("weights … change dynamically"), then `lower_randcase`'s ladder
-  verbatim (unsigned wrapping sum at the widest weight's precision, `sum != 0`
+  activation** ("weights … change dynamically"). Weights are exactly proportional,
+  so the sum does not wrap (docs/lrm/26.md); until #685 is fixed, what follows is
+  `lower_randcase`'s ladder verbatim (unsigned wrapping sum at the widest
+  weight's precision, `sum != 0`
   guard, one `urandom_range(sum-1, 0)`, cumulative ladder). A sum wider than 32
   bits uses the shared stitched draw: `⌈w/32⌉` words, masked to the bit length of
   `sum-1`, redrawn while not below the sum (rejection keeps it exactly uniform; a
@@ -201,9 +203,10 @@ algorithm. The RNG and random stability are `constrained-randomization.md`'s
 ## LRM decisions recorded
 
 - Single-rule production: no draw, no weight evaluation. Omitted weight is the
-  32-bit literal 1. Zero total: nothing generated, no draw. Weights unsigned,
-  wrapping at the widest weight's self-determined precision (18.16 "each summand
-  is unsigned" is the closest text).
+  32-bit literal 1. Zero total: nothing generated, no draw. Weights are exactly
+  proportional, so their sum does not wrap (docs/lrm/26.md); until #685 is fixed,
+  Clotho adds them unsigned, wrapping at the widest weight's self-determined
+  precision.
 - `repeat` production's loop is not a `break` target (18.17.4); a repeated
   production writes one result slot, not an array (18.17.7 Example 2).
 - Unwritten result slot reads the type default (Table 6-7), not "undefined".

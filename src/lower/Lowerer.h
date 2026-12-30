@@ -3937,7 +3937,7 @@ private:
         // into the next cycle -- see counted_carries.
         std::vector<ir::Signal> counts;
         // Per-attempt identity, which gives an attempt one verdict
-        // (docs/LRM_NOTES.md, note 23), `attempt_ring_size` bits wide and
+        // (LRM 16.12.7), `attempt_ring_size` bits wide and
         // all absent when that is 0. `tid[s]` is the set of attempts whose antecedent
         // threads sit in trigger state `s`, one bit per live attempt; `oid[k]` is the
         // set of attempts that seeded obligation slot `k`, which is a SET and not one
@@ -4984,10 +4984,13 @@ private:
     // must draw at the same point so an interleaved production's stream matches a
     // plain one's).
     //
-    // Same weight domain, sum precision, draw (emit_weight_draw) and zero-total rule
-    // as randcase (18.16): unsigned summands at the widest weight's self-determined
-    // precision, one draw over the total, and no draw at all when the total is zero
-    // -- there is then no rule to pick, and drawing would shift the stream.
+    // `randsequence` weights are exactly proportional, so their sum does not wrap
+    // (docs/lrm/26.md). Until #685 is fixed, the sum is formed as for randcase (18.16):
+    // unsigned summands at the widest weight's self-determined precision.
+    //
+    // Same weight domain, draw (emit_weight_draw) and zero-total rule as randcase: one draw
+    // over the total, and no draw at all when the total is zero -- there is then no rule to
+    // pick, and drawing would shift the stream.
     template<typename F>
     void gen_weighted_rules(const RsProd& p, std::span<const RsProd::Rule> rules, hir::Builder& b, F&& emit) {
         const ir::SourceLoc l = to_source_loc(p.location);

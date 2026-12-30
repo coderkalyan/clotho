@@ -45,7 +45,7 @@ TEST_CASE("randsequence result slots follow syntactic appearance (LRM 18.17.7)")
 }
 
 // A rule weight wider than 32 bits takes the same stitched draw as randcase's
-// (LRM 18.16, whose weight rules 18.17.1 shares). The weights 3 << 40 and 1 << 40
+// (LRM 18.16, 18.17.1). The weights 3 << 40 and 1 << 40
 // have no bit below bit 40, so a weight or draw truncated to 32 bits would take
 // neither rule; an omitted weight is the 32-bit literal 1 and folds into the
 // 64-bit sum without shifting it measurably. Oracle: 18.17.1's weight rule;

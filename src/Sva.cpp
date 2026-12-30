@@ -1469,7 +1469,7 @@ public:
     // consequent starts, so it misses the attempt's own cycle. libsva carries the
     // scope instead (sva_monitor_abort_covers_trigger), and a multi-cycle antecedent
     // under one lowers: the attempt ids count the attempts sitting part-way
-    // through it, and each owes its own verdict (docs/LRM_NOTES.md, note 24).
+    // through it, and each owes its own verdict (LRM 16.12.7).
     std::optional<sva_node> abort_on(const slang::ast::AbortAssertionExpr& node,
                                      sva_strength strength, const AssertionExpr& blame) {
         const bool accept = node.action == slang::ast::AbortAssertionExpr::Accept;
@@ -1987,7 +1987,7 @@ Result lower(const Request& request) {
                 // Two shapes share this code. An abort covering an implication whose
                 // antecedent takes more than one cycle to match is not one of them: a
                 // union-tracked trigger cannot count its part-matched attempts, but the
-                // attempt ids do, so it lowers (docs/LRM_NOTES.md, note 24).
+                // attempt ids do, so it lowers (LRM 16.12.7).
                 //
                 // The second is an abort under a `not`, and negation() pre-checks it so
                 // the message can name the operator. It is the ARMING that cannot
@@ -2037,7 +2037,7 @@ Result lower(const Request& request) {
                 // antecedent thread, which an unbounded antecedent has unboundedly
                 // many of. Answering with the number of matching CYCLES instead is
                 // what one bit gives, and it is short by however many attempts ended
-                // together (docs/LRM_NOTES.md, note 24). Refused in both tracking disciplines:
+                // together (LRM 16.7; #131). Refused in both tracking disciplines:
                 // the obligation's discipline has no bearing on the antecedent.
                 //
                 // The remedy is named because the shape is legal SystemVerilog that
