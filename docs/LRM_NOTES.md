@@ -2804,11 +2804,19 @@ Ruled by the LRM judges (Inferred).
   after all have theirs (18.6.2).
 - The indices and objects that select an argument are evaluated at the call too, and every
   argument is identified by them after the hooks.
-- An element of an unpacked array, or a member of an unpacked structure, is a legal argument:
-  6.24.3 passes members, and 18.8 has each as a random variable of its own. A part of a packed
-  value is not. Against it, Syntax 18-11 has identifiers only.
-- Extension: Clotho also accepts a property through a handle, `std::randomize(h.x)`, with a
-  warning. 18.12 works on "the variables of the current scope", and `h.x` is part of an object.
+- An element of an unpacked array, or a member of an unpacked structure or union, is a legal
+  argument: 6.24.3 passes members, 18.8 has elements and members as random variables of their
+  own, and naming a union member chooses the one to draw. A part of a packed value or of a string
+  is not. An unpacked union as a whole is not, nor are two of its members in one call (18.4).
+  Two members are refused only where constants alone show that they are of one union: the same
+  variable, the same members, and equal constant indices. A call with an index that is not a
+  constant is accepted, `std::randomize(us[i].a, us[i].b)` too, and the later write wins. Against
+  it, Syntax 18-11 has identifiers only, and 7.3 footnote 20 allows no
+  `rand` union member.
+- A hierarchical name, a property through a class handle, `std::randomize(h.x)`, and a signal
+  through a virtual interface are errors: 18.12 works on "the variables of the current scope".
+  `this.x` is the variable itself, and so is a static property however it is named, `h.s`
+  included. Against it, 23.7 calls `h.x` and a structure member both member selects.
 - An argument is drawn as a plain variable, also if it is a `randc` property of an object in the
   same call: the function assigns variables of the scope, and a property's `randc` belongs to
   its class's `randomize()`. Against it, 18.4.2 speaks of `randomize()` without saying which.

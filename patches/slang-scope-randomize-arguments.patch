@@ -1,0 +1,227 @@
+diff --git a/include/slang/ast/ValuePath.h b/include/slang/ast/ValuePath.h
+--- a/include/slang/ast/ValuePath.h
++++ b/include/slang/ast/ValuePath.h
+@@ -77,6 +77,14 @@
+     /// Returns true if this path overlaps @a other.
+     [[nodiscard]] bool overlaps(const ValuePath& other) const;
+ 
++    /// Returns true if this path and @a other lead into different members of one unpacked
++    /// union. `this.x` is `x`. Every index of both paths must be a constant.
++    [[nodiscard]] bool differsAtUnionMember(const ValuePath& other,
++                                            EvalContext& evalContext) const;
++
++    /// Returns true if @a expr is the implicit `this` handle.
++    [[nodiscard]] static bool isThisHandle(const Expression& expr);
++
+     /// Returns a humany-friendly string representation of the path.
+     [[nodiscard]] std::string toString(EvalContext& evalContext) const;
+ 
+diff --git a/scripts/diagnostics.txt b/scripts/diagnostics.txt
+--- a/scripts/diagnostics.txt
++++ b/scripts/diagnostics.txt
+@@ -1085,7 +1085,8 @@
+ error SysFuncHierarchicalNotAllowed "hierarchical references are not allowed in calls to '{}'"
+ error TypeIsNotAClass "{} is not a class type"
+ error ExpectedNetRef "expected a reference to a net"
+-warning nonstandard-randomize NonstandardScopeRandomize "element select or member access in std::randomize argument is non-standard"
++error ScopeRandomizeArgument "std::randomize() takes a variable of this scope or a whole element or member of one, not a hierarchical name or a property reached through a handle; randomize a local variable and assign it instead"
++error ScopeRandomizeUnion "std::randomize() takes one member of an unpacked union at most; randomize a local variable and assign it instead"
+ warning format-real FormatRealInt "real value provided for integer format specifier '%{}'"
+ warning finish-num BadFinishNum "finish argument must have value of 0, 1, or 2"
+ error BadFatalFinishNum "the finish number of $fatal must be the literal 0, 1, or 2"
+@@ -1343,7 +1344,7 @@
+                 bits-of-integer-constant }
+ 
+ group pedantic = { empty-pattern implicit-net-port nonstandard-escape-code nonstandard-generate format-multibit-strength
+-                   nonstandard-sys-func nonstandard-foreach nonstandard-dist nonstandard-randomize isunbounded-param-arg udp-coverage }
++                   nonstandard-sys-func nonstandard-foreach nonstandard-dist isunbounded-param-arg udp-coverage }
+ 
+ group conversion = { width-trunc width-expand port-width-trunc port-width-expand implicit-conv
+                      constant-conversion sign-conversion float-bool-conv int-bool-conv float-int-conv
+diff --git a/scripts/warning_docs.txt b/scripts/warning_docs.txt
+--- a/scripts/warning_docs.txt
++++ b/scripts/warning_docs.txt
+@@ -2396,20 +2396,6 @@
+ localparam p = $isunbounded(1 + 1);
+ ```
+ 
+--Wnonstandard-randomize
+-An argument to a scoped randomize call (`std::randomize`) contains accesses rather than simple variables.
+-```
+-module m;
+-    int x[2];
+-    struct { int y; } s;
+-
+-    function automatic void test;
+-        std::randomize(x[0]);
+-        std::randomize(s.y);
+-    endfunction
+-endmodule
+-```
+-
+ @category Unused Items
+ 
+ -Wunused-def
+diff --git a/source/ast/ValuePath.cpp b/source/ast/ValuePath.cpp
+--- a/source/ast/ValuePath.cpp
++++ b/source/ast/ValuePath.cpp
+@@ -385,6 +385,52 @@
+     return fullExpr->isEquivalentTo(*other.fullExpr);
+ }
+ 
++bool ValuePath::isThisHandle(const Expression& expr) {
++    if (expr.kind != ExpressionKind::NamedValue)
++        return false;
++
++    auto& symbol = expr.as<NamedValueExpression>().symbol;
++    return symbol.kind == SymbolKind::Variable && symbol.name == "this" &&
++           symbol.as<VariableSymbol>().flags.has(VariableFlags::CompilerGenerated);
++}
++
++bool ValuePath::differsAtUnionMember(const ValuePath& other, EvalContext& evalContext) const {
++    // The components of a path, outermost first, ending with the variable.
++    auto components = [](const ValuePath& path) {
++        SmallVector<const Expression*> result;
++        for (auto& elem : path) {
++            result.push_back(&elem);
++            if (elem.kind == ExpressionKind::MemberAccess &&
++                isThisHandle(elem.as<MemberAccessExpression>().value())) {
++                break;
++            }
++        }
++        return result;
++    };
++
++    auto left = components(*this);
++    auto right = components(other);
++    if (left.back()->getSymbolReference() != right.back()->getSymbolReference())
++        return false;
++
++    for (size_t i = 1; i < std::min(left.size(), right.size()); i++) {
++        auto& l = *left[left.size() - i - 1];
++        auto& r = *right[right.size() - i - 1];
++        if (l.kind == ExpressionKind::MemberAccess) {
++            auto& access = l.as<MemberAccessExpression>();
++            if (&access.member != &r.as<MemberAccessExpression>().member)
++                return access.value().type->getCanonicalType().isUnpackedUnion();
++        }
++        else if (l.kind != ExpressionKind::ElementSelect ||
++                 r.kind != ExpressionKind::ElementSelect ||
++                 l.as<ElementSelectExpression>().selector().eval(evalContext) !=
++                     r.as<ElementSelectExpression>().selector().eval(evalContext)) {
++            return false;
++        }
++    }
++    return false;
++}
++
+ static void doStringify(const Expression& expr, EvalContext& evalContext, FormatBuffer& buffer) {
+     switch (expr.kind) {
+         case ExpressionKind::ElementSelect: {
+diff --git a/source/ast/builtins/MiscSystemFuncs.cpp b/source/ast/builtins/MiscSystemFuncs.cpp
+--- a/source/ast/builtins/MiscSystemFuncs.cpp
++++ b/source/ast/builtins/MiscSystemFuncs.cpp
+@@ -10,7 +10,9 @@
+ 
+ #include "slang/ast/ASTVisitor.h"
+ #include "slang/ast/Compilation.h"
++#include "slang/ast/EvalContext.h"
+ #include "slang/ast/SystemSubroutine.h"
++#include "slang/ast/ValuePath.h"
+ #include "slang/ast/expressions/AssertionExpr.h"
+ #include "slang/ast/expressions/MiscExpressions.h"
+ #include "slang/ast/symbols/ClassSymbols.h"
+@@ -185,7 +187,8 @@
+     // Arguments to this function specify the variables that are to be assigned random values, i.e.,
+     // the random variables.
+     //
+-    // It's a common non-standard extension to allow element selects and member accesses
++    // An argument is a variable, or an element of an unpacked array or a member of an unpacked
++    // structure or union that is such an argument itself (6.24.3, 18.8).
+ public:
+     ScopeRandomizeFunction() :
+         SystemSubroutine(KnownSystemName::Randomize, SubroutineKind::Function) {
+@@ -203,44 +206,58 @@
+         if (!checkArgCount(context, false, args, range, 0, INT32_MAX))
+             return comp.getErrorType();
+ 
++        EvalContext evalContext(context);
++        SmallVector<ValuePath> inUnions;
+         for (auto arg : args) {
+             if (arg->kind != ExpressionKind::Assignment) {
+                 context.addDiag(diag::ExpectedVariableName, arg->sourceRange);
+                 return comp.getErrorType();
+             }
+ 
+-            // Allow element selects and member accesses to support randomizing
+-            // array elements and struct members (non-standard extension).
+-            auto left = &arg->as<AssignmentExpression>().left();
+-            bool isNonstandard = false;
+-            while (true) {
+-                if (left->kind == ExpressionKind::ElementSelect) {
+-                    isNonstandard = true;
+-                    left = &left->as<ElementSelectExpression>().value();
++            // Refuse what is part of a value, a slice, and what is named hierarchically or
++            // reached through a handle. A static property is a variable however it is named.
++            auto& left = arg->as<AssignmentExpression>().left();
++            const ValuePath path(left, evalContext);
++            bool isVariable = left.kind != ExpressionKind::RangeSelect &&
++                              left.getSymbolReference(/* allowPacked */ false) &&
++                              (path.rootExpr->kind == ExpressionKind::NamedValue ||
++                               path.rootExpr->kind == ExpressionKind::MemberAccess);
++            bool inUnion = false;
++            bool constantIndices = true;
++            for (auto& elem : path) {
++                if (elem.kind == ExpressionKind::ElementSelect) {
++                    auto& selector = elem.as<ElementSelectExpression>().selector();
++                    constantIndices &= bool(selector.eval(evalContext));
+                 }
+-                else if (left->kind == ExpressionKind::MemberAccess) {
+-                    isNonstandard = true;
+-                    left = &left->as<MemberAccessExpression>().value();
+-                }
+-                else {
+-                    break;
+-                }
++                if (elem.kind != ExpressionKind::MemberAccess || &elem == path.rootExpr)
++                    continue;
++
++                auto& value = elem.as<MemberAccessExpression>().value();
++                auto& type = value.type->getCanonicalType();
++                inUnion |= type.isUnpackedUnion();
++                isVariable &= type.isUnpackedStruct() || type.isUnpackedUnion() ||
++                              ValuePath::isThisHandle(value);
+             }
+ 
+-            if (left->kind != ExpressionKind::NamedValue) {
+-                context.addDiag(diag::ExpectedVariableName, arg->sourceRange);
++            if (!isVariable) {
++                context.addDiag(diag::ScopeRandomizeArgument, arg->sourceRange);
+                 return comp.getErrorType();
+             }
+ 
+-            if (isNonstandard)
+-                context.addDiag(diag::NonstandardScopeRandomize, arg->sourceRange);
+-
+-            // Use the type of the actual expression (which may be an element type)
+-            // rather than the declared type of the base symbol.
+-            auto& targetType = *arg->as<AssignmentExpression>().left().type;
+-            if (!targetType.isValidForRand(RandMode::Rand, comp.languageVersion())) {
+-                context.addDiag(diag::InvalidRandType, arg->sourceRange) << targetType << "rand"sv;
++            // Two members of one unpacked union cannot both be random (18.4). Only constants
++            // show at compile time that two indices select one element.
++            if (inUnion && constantIndices) {
++                if (std::ranges::any_of(inUnions, [&](const ValuePath& other) {
++                        return path.differsAtUnionMember(other, evalContext);
++                    })) {
++                    context.addDiag(diag::ScopeRandomizeUnion, arg->sourceRange);
++                    return comp.getErrorType();
++                }
++                inUnions.push_back(path);
+             }
++
++            if (!left.type->isValidForRand(RandMode::Rand, comp.languageVersion()))
++                context.addDiag(diag::InvalidRandType, arg->sourceRange) << *left.type << "rand"sv;
+         }
+ 
+         return comp.getIntType();
