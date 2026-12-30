@@ -1,0 +1,5 @@
+failed: 0
+on: sum 3 1, other sum 0
+off: sum 3 1, other sum 1
+sum 2: flag set 1, clear 0
+other sum: flag set 1, clear 1
