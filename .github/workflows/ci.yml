@@ -129,8 +129,33 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
-  libcrv:
+  # Whether the libcrv job has something new to test.
+  changes:
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      libcrv: ${{ steps.diff.outputs.libcrv }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      # A pull request is checked out merged into its base, which is the first parent. One into
+      # another branch can get `main` as its base later without a new run.
+      - id: diff
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$GITHUB_BASE_REF" = main ] &&
+            git diff --quiet HEAD^1 HEAD -- libcrv .github/workflows/ci.yml; then
+            echo "libcrv=unchanged" >> "$GITHUB_OUTPUT"
+          fi
+
+  # GitHub counts a skipped job as passed. If `changes` fails, this one runs.
+  libcrv:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.libcrv != 'unchanged' }}
+    runs-on:
+      - runs-on=${{ github.run_id }}-libcrv
+      - family=c8a.2xlarge
+      - image=ubuntu24-full-x64
     timeout-minutes: 30
     defaults:
       run:
