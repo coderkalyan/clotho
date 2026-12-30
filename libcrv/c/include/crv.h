@@ -293,6 +293,12 @@ typedef uint32_t crv_value_kind;
 struct crv_builder;
 
 /**
+ * What the solves of one group of parts share, those of a randomize() call that are
+ * solved together and have random array sizes. One thread at a time may use it.
+ */
+struct crv_call;
+
+/**
  * A solver of the models it has been given. One thread at a time may use it.
  */
 struct crv_solver;
@@ -465,6 +471,22 @@ struct crv_part {
    * The number of elements of `links`.
    */
   size_t link_count;
+  /**
+   * For crv_call_solve, a number that stands for this part in every solve of the
+   * call, as for one object's class or one iteration of one of its loops. Two parts
+   * of one solve differ in it, also parts of different objects; a repeated one is
+   * a mistake of the caller.
+   */
+  uint64_t key;
+  /**
+   * For crv_call_solve, the variables whose values this solve chooses for good,
+   * the sizes of arrays. A solve with none is the last one of its call.
+   */
+  const uint32_t *sizes;
+  /**
+   * The number of elements of `sizes`.
+   */
+  size_t size_count;
 };
 
 /**
@@ -860,6 +882,45 @@ void crv_solver_solve(struct crv_solver *solver,
                       uint64_t (*next_random)(void*),
                       void *random_state,
                       struct crv_result *result);
+
+/**
+ * A call that has not solved anything, or null if the library failed. Parts without
+ * random array sizes need none: crv_solver_solve solves them.
+ */
+struct crv_call *crv_call_new(void);
+
+/**
+ * Frees a call. Null is allowed.
+ *
+ * # Safety
+ *
+ * `call` is null or from crv_call_new, not yet freed and not in use.
+ */
+void crv_call_free(struct crv_call *call);
+
+/**
+ * One solve of a call, with one solver for all of its solves: as crv_solver_solve,
+ * and each part also says its `key` and `sizes`. A solve with sizes leaves out what
+ * the sizes are not chosen by, and the next one gives them as known values. The
+ * call keeps what it needs of the parts.
+ *
+ * The items of the distributions that constraints connect with a size are chosen
+ * with it; the later solves take them, and the values that the conditions, weights
+ * and bounds had then. The result is approximate also where a solve has had to give
+ * these up. A call whose result is not solved is over.
+ *
+ * # Safety
+ *
+ * `call` is null or from crv_call_new, not yet freed and not in use, and the rest is
+ * as for crv_solver_solve.
+ */
+void crv_call_solve(struct crv_call *call,
+                    struct crv_solver *solver,
+                    const struct crv_part *parts,
+                    size_t part_count,
+                    uint64_t (*next_random)(void*),
+                    void *random_state,
+                    struct crv_result *result);
 
 #ifdef __cplusplus
 }  // extern "C"

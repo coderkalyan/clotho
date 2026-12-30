@@ -371,8 +371,12 @@ impl Distribution {
     /// What a call has to have a value for before the distribution can weigh: the
     /// condition, and the weights and bounds of the items.
     pub(crate) fn inputs(&self) -> impl Iterator<Item = Expr> {
-        let numbers = self.items.iter().flat_map(DistItem::numbers);
-        self.guard.into_iter().chain(numbers)
+        self.guard.into_iter().chain(self.numbers())
+    }
+
+    /// The weights and bounds of the items.
+    pub(crate) fn numbers(&self) -> impl Iterator<Item = Expr> {
+        self.items.iter().flat_map(DistItem::numbers)
     }
 }
 

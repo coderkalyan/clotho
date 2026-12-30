@@ -33,6 +33,7 @@ CrvStatus = "crv_status"
 CrvConstraint = "crv_constraint"
 CrvResult = "crv_result"
 CrvSolver = "crv_solver"
+CrvCall = "crv_call"
 
 [enum]
 rename_variants = "QualifiedScreamingSnakeCase"
