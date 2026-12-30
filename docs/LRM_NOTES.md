@@ -2,8 +2,9 @@
 
 Where IEEE 1800-2023 is ambiguous, contradicts itself, or Clotho deliberately departs from it, the decision is listed here and recorded in full at the code that implements it. Each entry names the clause, states Clotho's reading, and points to where the reasoning lives.
 
-A new note takes the number of its pull request and goes next to the notes on the same clause, not
-at the end, so that two pull requests do not pick the same number or edit the same lines.
+Get a new note's number from `.github/scripts/reserve-lrm-note.py`, which needs write access to the
+repository (without it, ask a maintainer to run it). Put the note next to the notes on the same
+clause, not at the end, so that two pull requests do not edit the same lines.
 
 ## 1. Integer-to-string conversion of a negative value (6.16.11-6.16.14)
 
