@@ -86,3 +86,4 @@ browser. The install scripts avoid that.
 ccache does not notice when a file read by `#embed` changes, so it can return an object
 with old contents. A source file that embeds something the build produces must be
 generated through `cmake/StampEmbeds.cmake`.
+
