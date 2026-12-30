@@ -32,10 +32,10 @@ jobs:
   linux-x64:
     runs-on:
       - runs-on=${{ github.run_id }}
-      - family=c8a+c8i
+      - family=c8a
       - cpu=8+16
-      - ram=8+32
-      - spot=lowest-price
+      - ram=16+32
+      - volume=40gb:gp3:500mbs:4000iops
       - image=ubuntu26-minimal-x64
       - extras=s3-cache
     container: quay.io/pypa/manylinux_2_28_x86_64
