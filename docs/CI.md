@@ -5,10 +5,11 @@ its workflow, under `.github/workflows/`.
 
 ## What has to pass
 
-A pull request runs every job of `ci.yml`, whatever it changes, but builds only
-linux-x64. A ruleset on `main` requires those jobs by name. When you rename, add or
-remove one, change the ruleset too: GitHub waits forever for a required job that no
-longer exists, and does not require a new one.
+A pull request runs every job of `ci.yml`, but builds only linux-x64, and skips the
+`libcrv` job if it does not change libcrv. A ruleset on `main` requires those jobs by
+name. When you rename, add or remove one, change the ruleset too: GitHub waits forever
+for a required job that no longer exists, and does not require a new one. It counts a
+skipped job as passed.
 
 Every platform is built on `main` every night. The ruleset also requires a status
 named `platforms`, which `platforms.yml` sets on every open pull request from the last of
