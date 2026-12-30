@@ -1317,11 +1317,17 @@ enum class RandOp : uint32_t {
     // The constraint solve of one object (runtime/Constraints.cpp). The calls from
     // CrvBegin to CrvSolve describe it, one part after another; a variable that none
     // of those of its part names has no value (LRM 18.5.12). RandCtl.
-    CrvBegin, // (first): a solve; the first of a call forgets the sizes chosen before
-    CrvRef,   // (variable, object, key, element, size, active, value): a random variable
-    CrvPut,   // (variable, value): it has this value in the call
-    CrvPart,  // (iteration): the values since the last part are one of the model at RandInfo::model
+    CrvBegin,  // (first): a solve; the first of a call forgets the sizes chosen before
+    CrvRef,    // (variable, object, key, element, size, active, value): a random variable
+    CrvPut,    // (variable, value): it has this value in the call
+    CrvRandom, // (variable): it is chosen by the solver and nothing else refers to it
+    CrvLink,   // (variable, part, other): it is variable `other` of part `part`
+    CrvMember, // (part, list): the part described next is a member of that list of part `part`
     // RandQuery.
+    CrvPart,   // (iteration) -> the number of the part that the values since the last one are,
+               // of the model at RandInfo::model
+    CrvHeld,   // (part) -> 1 if that part and those after it, all without a random variable, are
+               // satisfied; it drops them
     CrvHolds,  // () -> 1 if the values since the last part solve the model at RandInfo::model
     CrvSolve,  // (session, generator's lvalue) -> 1 if the parts are solved
     CrvResult, // (session, object, key, element, size) -> 1 if the solve had the random variable

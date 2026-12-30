@@ -34,8 +34,12 @@ void Lowerer::guard_ordering_sort(std::string_view name, const CallExpression& c
 }
 
 Lowerer::DeclIndexMap Lowerer::decl_index_map(const Expression& recv) {
+    return decl_index_map(*recv.type);
+}
+
+Lowerer::DeclIndexMap Lowerer::decl_index_map(const slang::ast::Type& type) {
     DeclIndexMap m;
-    const auto*  arr = recv.type->getCanonicalType().as_if<slang::ast::FixedSizeUnpackedArrayType>();
+    const auto*  arr = type.getCanonicalType().as_if<slang::ast::FixedSizeUnpackedArrayType>();
     if (arr == nullptr) {
         return m;
     }

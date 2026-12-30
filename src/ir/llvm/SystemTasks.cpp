@@ -702,8 +702,20 @@ void BodyEmitter::lower_rand(Index i) {
         case RandOp::CrvBlock:
             call(RUNTIME_FN(rt_crv_block), { u32(0), word(1) });
             return;
+        case RandOp::CrvRandom:
+            call(RUNTIME_FN(rt_crv_random), { u32(0) });
+            return;
+        case RandOp::CrvLink:
+            call(RUNTIME_FN(rt_crv_link), { u32(0), word(1), u32(2) });
+            return;
+        case RandOp::CrvMember:
+            call(RUNTIME_FN(rt_crv_member), { word(0), u32(1) });
+            return;
         case RandOp::CrvPart:
             call(RUNTIME_FN(rt_crv_part), { crv_model_global(info), word(0) });
+            return;
+        case RandOp::CrvHeld:
+            call(RUNTIME_FN(rt_crv_held), { word(0) });
             return;
         case RandOp::CrvHolds:
             call(RUNTIME_FN(rt_crv_holds), { crv_model_global(info) });

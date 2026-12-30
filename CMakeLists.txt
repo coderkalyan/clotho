@@ -558,6 +558,10 @@ FetchContent_Declare(
   # `unique` constraint, `rand` or not. slang required `rand` ones, took selects of
   # packed values and asserted on a value range. Not upstream.
   #
+  # slang-set-member-of-array-comparisons: an array member of an `inside` in a constraint is
+  # compared element by element (LRM 11.4.13), in the types of the value and the element
+  # alone, as every other member. Not upstream.
+  #
   # slang-void-function-name: 13.4.1 forbids an object with the function's name inside
   # its scope. A nonvoid function's return variable catches that; a void one has none.
   # Not upstream.

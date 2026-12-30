@@ -176,6 +176,22 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   body's model. One that reads none is a model of its own, which the runtime solves once
   before the loop, and the loop runs only if it holds. So the guards before it in an `if` /
   `else if` chain are not evaluated again in the loop.
+- A constraint that takes an array as a whole has as many terms as the array has elements in
+  the call: a reduction (18.5.7.2), `unique` over arrays and slices (18.5.4), `inside` over an
+  array (11.4.13) and a select with a random index (18.5.7.1). The model has a *list* for each,
+  and after the model's part the generated code runs a loop that gives one *member part* per
+  element, a small model whose output is what the element gives: the `with` expression of a
+  reduction, or for a random index the selected value and whether the element can be selected.
+  Joining the parts replaces each list with operators on the members' outputs, so random and
+  state arrays take one path and the solver has no case of its own for them. The value of
+  `x inside {a}` is translated once, and `unique` counts a variable once however often the
+  group reaches it, since its members are the joined variables. A list says whether its array
+  can be reached, and where it cannot, as through a null handle, no member is described. A
+  random index selects by position, which the model computes from the index and the declared
+  range, so an index outside the array is excluded from the solutions (docs/lrm/1005.md).
+- A guard around a `foreach` that holds such an operation is described once, as a variable of
+  the model around the loop that equals the guard where the guards before it hold. Each
+  iteration refers to that variable, so the guard does not take a list per iteration.
 - A call identifies a random variable by its object, its property and its element, a scalar
   being element 0 and an array element its position in draw order. Each variable of a part
   says which one it stands for, and those that say the same one are one variable. The index
@@ -213,8 +229,8 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   since the solver handles the arms of one long `if`-`else` chain far better than a constraint
   for each. The generated code says what each variable has to do with the arrays (`rt_crv_dep`):
   it is a size, an element, a value that reads a count, or the marker of a loop. A solve walks
-  each constraint in force from its root through what the values of the call leave random
-  (`Solver::reach`, 18.5.12), twice. What a constraint reads is what a solve would evaluate,
+  each constraint in force from its root through what the values of the call leave random, and
+  into the members of its lists (`Solver::reach`, 18.5.12), twice. What a constraint reads is what a solve would evaluate,
   errors and all. The sizes it uses are those that can change it, so the second walk also takes
   what is the same whatever the random values are as decided: a size behind a false guard, a
   false term, an arm that is not taken or in a constraint that is true keeps its value. The walk
@@ -224,7 +240,9 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   keeps a size only when all blocks that use it take part and it shares none with a size that
   waits. A loop over an array whose size is still to be chosen does not run, since all it reads
   waits. The generated code then describes the parts again, iterating and indexing the arrays at
-  their chosen sizes (`rt_crv_size`), until a solve takes every block. Only the sizes are kept
+  their chosen sizes (`rt_crv_size`), until a solve takes every block. A size that a loop
+  waited for and that no constraint turns out to choose stays as it is, and the parts are
+  described again with it. Only the sizes are kept
   from one solve to the next, and the arrays are resized in the assign step, so a call that
   fails changes nothing. Sizes that wait for each other are not supported (E0419).
 - A variable that is not active in a call (rand_mode, or `randomize(x)` leaves it
@@ -287,10 +305,11 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 
 A constraint form that the solver does not support is refused at its construct by
 `unsupported`: `dist`, `soft`, `disable soft`,
-`solve … before`, `unique` over an array or a slice, a tolerance
-range with a random operand that takes real arithmetic, `inside` over an array, a queue or a string, a real value in a constraint such as
-`if (r)` with a real `r`, array reductions, random indexes, a `rand` array or sub-array read
-as a whole, the size of a `rand` dynamic array or queue of class handles (E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
+`solve … before`, a tolerance
+range with a random operand that takes real arithmetic, a real value in a constraint such as
+`if (r)` with a real `r`, a reduction, `unique` or `inside` over an associative array, a random
+index of a packed value or an associative array, a random bound of a slice, a `rand` array or
+sub-array compared or otherwise read as a whole, the size of a `rand` dynamic array or queue of class handles (E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
 through a handle that is not the object's own, and inline
 `with` constraints. A function call is refused too, except a cast (LRM 6.24.1)
 and `$countones`, `$onehot` and `$onehot0` (LRM 20.9), which are translated also

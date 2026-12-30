@@ -5561,6 +5561,7 @@ private:
     };
 
     static DeclIndexMap decl_index_map(const Expression& recv);
+    static DeclIndexMap decl_index_map(const slang::ast::Type& type);
 
     ir::Index decl_index_at(const DeclIndexMap& m, ir::Index pos, ir::Ref i32, hir::Builder& b, ir::SourceLoc l);
 
