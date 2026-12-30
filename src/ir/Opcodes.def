@@ -53,6 +53,10 @@ OPCODE(ClassIsA,              "class_is_a",               OpType,      fx::none,
 
 // -- State access --
 OPCODE(Load,                  "load",                     Unary,       fx::hw,      ty::first)
+// Where the whole place `op` is in another one (FindPlaceInfo), by address: 0 if it is that place, or the position of
+// the element of an array that has it in its storage, and all ones if it is not there. Neither is read, and a place
+// that an invalid index selects is nowhere.
+OPCODE(FindPlace,             "find_place",               OpExtra,     fx::none,    ty::word,      FindPlaceInfo)
 // `lhs <= #d rhs` (LRM 9.4.5): samples rhs now, does not block the process. This and the other
 // deferred stores block thunk elision: their record slot is anchored on the coroutine.
 OPCODE(StoreNbDelay,          "store_nb_delay",           OpExtra,     fx::blocks,  ty::none,      StoreNbDelayInfo)

@@ -815,6 +815,66 @@ llvm::Value* BodyEmitter::ref_actual_ptr(const Guarded& g, Ref type) {
     return g.pointer_or(b_, [&](const LValue& lv) { return slot_ptr(lv); }, sink);
 }
 
+void BodyEmitter::lower_find_place(Index i) {
+    const Inst::Payload& p    = ir_->payload(i);
+    const auto           info = ir_->extra_data<FindPlaceInfo>(p.op_extra.extra);
+    const auto           open = [&](Index at) {
+        Guarded g = place(at, Access::Read);
+        g.bounds_checks.clear(); // nothing is read
+        return g;
+    };
+    const Guarded part  = open(p.op_extra.op);
+    const Guarded array = open(info.in);
+    llvm::Value*  valid = b_.getTrue();
+    for (const Guarded* g : { &part, &array }) {
+        valid = g->valid() != nullptr ? b_.CreateAnd(valid, g->valid()) : valid;
+    }
+    llvm::Value* const address = [&] {
+        const CtxOverride ov(*this, part.vif_ctx, design_.lvalue_ctx_anchor(part));
+        return ref_actual_ptr(part, part.type);
+    }();
+    const CtxOverride ov(*this, array.vif_ctx, design_.lvalue_ctx_anchor(array));
+    auto* const       i64  = b_.getInt64Ty();
+    const auto        from = [&](llvm::Value* at, llvm::Value* base) {
+        return b_.CreateSub(b_.CreatePtrToInt(at, i64), b_.CreatePtrToInt(base, i64));
+    };
+    const Type&  type = std::get<Type>(mod_.pool.get(array.type));
+    llvm::Value* position;
+    llvm::Value* inside;
+    if (info.elements == 0) {
+        position = b_.getInt64(0);
+        inside   = b_.CreateICmpEQ(address, ref_actual_ptr(array, array.type));
+    } else if (type.kind == Type::Kind::UnpackedArray) {
+        const uint32_t count   = types::array_dim(type);
+        const auto     element = [&](uint32_t at) {
+            const Guarded e = agg_elem(array, b_.getInt32(at));
+            return ref_actual_ptr(e, e.type);
+        };
+        // Elements lie one after another from the left bound on, so two of them give the distance.
+        llvm::Value* const first  = element(0);
+        llvm::Value* const stride = count > 1 ? from(element(1), first) : llvm::ConstantInt::getAllOnesValue(i64);
+        position                  = b_.CreateUDiv(from(address, first), stride);
+        inside                    = b_.CreateICmpULT(position, b_.getInt64(count));
+    } else {
+        const DynElem        e    = design_.dynarr_elem(array.type);
+        const SequenceFields seq  = load_sequence(lv_handle_ptr(array, HandleUse::Read), array.type);
+        const uint64_t       size = e.is_agg || e.is_handle
+                                      ? dynarr_stride(e)
+                                      : env_->llmod.getDataLayout().getTypeAllocSize(e.slot_ty).getFixedValue();
+        llvm::Value* const   slot = b_.CreateUDiv(from(address, seq.data), b_.getInt64(size));
+        if (seq.ring) {
+            llvm::Value* const wraps = b_.CreateICmpULT(slot, seq.ring->head);
+            position = b_.CreateSub(b_.CreateSelect(wraps, b_.CreateAdd(slot, seq.ring->cap), slot), seq.ring->head);
+            inside   = b_.CreateAnd(b_.CreateICmpULT(slot, seq.ring->cap), b_.CreateICmpULT(position, seq.len));
+        } else {
+            position = slot;
+            inside   = b_.CreateICmpULT(slot, seq.len);
+        }
+    }
+    llvm::Value* const found = b_.CreateAnd(valid, inside);
+    set_value(i, two_val(b_.CreateSelect(found, position, llvm::ConstantInt::getAllOnesValue(i64))));
+}
+
 llvm::Value* BodyEmitter::lv_mm_ptr(const LValue& lv) {
     return lv_field_ptr(lv, 0);
 }

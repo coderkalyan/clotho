@@ -594,6 +594,14 @@ struct QueueSliceInfo {
 // Extra payload for the one-operand associative-array tags (AssocSelect,
 // AssocExists, AssocDeleteKey, AssocFirst/Last/Next/Prev). `arg` is the key value
 // (select/exists/delete-key) or the key cell's lvalue (first/last/next/prev). The handle lvalue is the op.
+struct FindPlaceInfo {
+    Index in;
+    // Whether `in` is a fixed-size array, queue or dynamic array to look for the element of.
+    uint32_t elements;
+
+    static constexpr auto fields = std::tuple{ &FindPlaceInfo::in, &FindPlaceInfo::elements };
+};
+
 struct AssocArg {
     // Key value / key cell lvalue, per the tag.
     Index arg;
