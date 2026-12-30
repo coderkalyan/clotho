@@ -89,8 +89,28 @@ using Part = crv_part;
 inline Part part(ModelId model, std::span<const Value> values,
                  std::span<const std::uint8_t> enabled,
                  std::span<const Link> links = {}) {
-  return {model.index,    values.data(),  values.size(), enabled.data(),
-          enabled.size(), links.data(),   links.size()};
+  Part made{};
+  made.model = model.index;
+  made.values = values.data();
+  made.value_count = values.size();
+  made.enabled = enabled.data();
+  made.enabled_count = enabled.size();
+  made.links = links.data();
+  made.link_count = links.size();
+  return made;
+}
+
+// A part of Call::solve, which also has a key and the variables that are sizes
+// (crv_part). The parts of one solve differ in their keys.
+inline Part call_part(ModelId model, std::span<const Value> values,
+                      std::span<const std::uint8_t> enabled, std::uint64_t key,
+                      std::span<const std::uint32_t> sizes = {},
+                      std::span<const Link> links = {}) {
+  Part made = part(model, values, enabled, links);
+  made.key = key;
+  made.sizes = sizes.data();
+  made.size_count = sizes.size();
+  return made;
 }
 
 struct SolveResult {
@@ -121,6 +141,7 @@ namespace detail {
 struct Free {
   void operator()(crv_builder *builder) const { crv_builder_free(builder); }
   void operator()(crv_solver *solver) const { crv_solver_free(solver); }
+  void operator()(crv_call *call) const { crv_call_free(call); }
 };
 
 // No `default`, so that a compiler reports a status that is missing here.
@@ -340,7 +361,28 @@ public:
   const char *error() const { return crv_solver_error(handle_.get()); }
 
 private:
+  friend class Call;
   std::unique_ptr<crv_solver, detail::Free> handle_;
+};
+
+// What the solves of one group of parts with random array sizes share
+// (crv_call_solve). One thread at a time. Parts without such sizes need none.
+class Call {
+public:
+  Call() : handle_(crv_call_new()) {}
+
+  // One solve of the call, always with the same solver. The parts have their `key`
+  // and `sizes`; otherwise as Solver::solve.
+  template <class Random>
+  SolveResult solve(Solver &solver, std::span<const Part> parts, Random &&random) {
+    crv_result result;
+    crv_call_solve(handle_.get(), solver.handle_.get(), parts.data(), parts.size(),
+                   detail::next<Random>, detail::state(random), &result);
+    return detail::solve_result(result);
+  }
+
+private:
+  std::unique_ptr<crv_call, detail::Free> handle_;
 };
 
 } // namespace crv

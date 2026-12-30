@@ -105,6 +105,7 @@ pub(crate) fn clusters(
     model: &Model,
     constraints: &[(ConstraintId, Expr)],
     dists: &[ConstraintId],
+    carried: &[ConstraintId],
     narrowed: &Narrowed,
     states: &[Value],
     variables: Vec<Expr>,
@@ -143,6 +144,7 @@ pub(crate) fn clusters(
         });
         members[at].push(id);
     }
+    let all = variables.clone();
     let mut own = vec![Vec::new(); members.len()];
     let mut roots: Vec<Vec<Expr>> = vec![Vec::new(); members.len()];
     let mut rest = Vec::new();
@@ -173,27 +175,26 @@ pub(crate) fn clusters(
         })
         .collect::<Vec<_>>();
     let mut clusters = clusters;
-    mark_crossed(model, constraints, states, &mut clusters);
+    mark_crossed(model, constraints, carried, states, &all, &mut clusters);
     (clusters, rest)
 }
 
-/// Fills in [`Cluster::crossed`]. What a distribution only reads does not connect it:
+/// Fills in [`Cluster::crossed`], the distributions `carried` from an earlier solve
+/// counting as a stage before all. What a distribution only reads does not connect it:
 /// that is what orders the stages.
 fn mark_crossed(
     model: &Model,
     constraints: &[(ConstraintId, Expr)],
+    carried: &[ConstraintId],
     states: &[Value],
+    variables: &[Expr],
     clusters: &mut [Cluster],
 ) {
-    if clusters.iter().all(|cluster| cluster.stages.len() < 2) {
+    if carried.is_empty() && clusters.iter().all(|cluster| cluster.stages.len() < 2) {
         return;
     }
     // The variables that constraints other than distributions connect, and those of
     // the expression of one distribution.
-    let mut variables: Vec<Expr> = (clusters.iter())
-        .flat_map(|cluster| cluster.variables.iter().copied())
-        .collect();
-    variables.sort_unstable_by_key(|variable| variable.index());
     let mut sets = DisjointSets::new(variables.len());
     let among = |expr: Expr| {
         let below = random_below(model, std::iter::once(expr), states);
@@ -211,6 +212,15 @@ fn mark_crossed(
                 .for_each(|pair| sets.join(pair[0], pair[1]));
         }
     }
+    let before: Vec<usize> = (carried.iter())
+        .filter_map(|&id| {
+            let weighed = among(model.dist(id)?.expr);
+            weighed
+                .windows(2)
+                .for_each(|pair| sets.join(pair[0], pair[1]));
+            weighed.first().copied()
+        })
+        .collect();
     for cluster in clusters {
         // Each distribution with several items, with its stage and first variable.
         let mut several = Vec::new();
@@ -230,6 +240,9 @@ fn mark_crossed(
         }
         // The stages of each set: the first, and whether there is another.
         let mut stages = vec![None; variables.len()];
+        for &first in &before {
+            stages[sets.find(first)] = Some((usize::MAX, false));
+        }
         for &(_, number, first) in &several {
             let (earliest, mixed) = stages[sets.find(first)].get_or_insert((number, false));
             *mixed |= *earliest != number;

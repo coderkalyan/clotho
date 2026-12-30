@@ -455,6 +455,43 @@ void distributions() {
     CHECK(wrong.error() != nullptr);
 }
 
+// The size of an array is chosen with `ack dist {0 := 1, 1 := 1}` beside
+// `if (ack) size == 2; else size == 3;`, and the next solve takes its item.
+static void sizes() {
+    Builder             m;
+    const Expr          ack     = m.variable(1).expr;
+    const Expr          size    = m.variable(4).expr;
+    const Expr          element = m.variable(4).expr;
+    const Expr          zero    = m.constant(1, 0);
+    const Expr          one     = m.constant(1, 1);
+    const Expr          weight  = m.constant(4, 1);
+    const crv::DistItem items[] = { crv::value_item(ack, zero, weight),
+                                    crv::value_item(ack, one, weight) };
+    const crv::BlockId  chosen  = m.block();
+    m.dist(chosen, std::nullopt, ack, items);
+    const Expr two   = m.equal(size, m.constant(4, 2));
+    const Expr three = m.equal(size, m.constant(4, 3));
+    m.constraint(chosen, m.select(ack, two, three));
+    m.constraint(m.block(), m.equal(element, size));
+    One    solver = solver_for(m);
+    Random random;
+    for (int k = 0; k < 20; ++k) {
+        crv::Call                          call;
+        std::array<crv::Value, 3>          values{ crv::random_value, crv::random_value, crv::random_value };
+        const std::array<std::uint8_t, 2>  first{ 1, 0 };
+        const std::array<std::uint8_t, 2>  all{ 1, 1 };
+        const std::array<std::uint32_t, 1> sized{ 1 };
+        const std::array<crv::Part, 1>     round{ crv::call_part(solver.model, values, first, 0, sized) };
+        const crv::SolveResult             chose = call.solve(solver.solver, round, random);
+        CHECK(chose.status == Status::Solved);
+        const std::uint64_t taken = chose.values[0];
+        values[1]                 = crv::known(chose.values[1]);
+        const std::array<crv::Part, 1> last{ crv::call_part(solver.model, values, all, 0) };
+        const crv::SolveResult         done = call.solve(solver.solver, last, random);
+        CHECK(done.status == Status::Solved && done.values[0] == taken);
+    }
+}
+
 int main() {
   model();
   example_and_statuses();
@@ -465,4 +502,5 @@ int main() {
   declared_values();
   errors();
   distributions();
+  sizes();
 }
