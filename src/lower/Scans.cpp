@@ -1091,8 +1091,8 @@ void collect_constraint_props(const slang::ast::Constraint&                     
     // block, only one of the object's own.
     const auto rand = [&](const Expression& e) -> const slang::ast::Symbol* {
         const std::optional<PropertyName> name = property_name(e, scope);
-        const bool                        can  = name && name->prop->randMode != slang::ast::RandMode::None &&
-                                                 (!scope.inlined || name->reach == NameReach::Own);
+        const bool                        can =
+          name && Lowerer::block_can_randomize(*name->prop) && (!scope.inlined || name->reach == NameReach::Own);
         return can ? name->prop : nullptr;
     };
     const auto take = [&](const Expression& e) {

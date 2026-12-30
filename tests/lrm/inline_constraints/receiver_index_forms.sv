@@ -12,6 +12,21 @@ module t;
   C aa[string], by_key[key_t], by_int[int], arr[2], q[$];
   string s = "a";
   int i = 1;
+  int idx[2] = '{0, 1};
+
+  class Holder;
+    int k = 1;
+    C ba[2];
+    int failed;
+    function void run(C c);
+      ba[1] = c;
+      void'(ba[this.k].randomize() with { x == local::ba[k].y; });
+      failed += c.x != c.y;
+      void'(ba[this.k + 0].randomize() with { x == local::ba[k + 0].y; });
+      failed += c.x != c.y;
+    endfunction
+  endclass
+  Holder h = new;
   int bad;
 
   initial begin
@@ -38,6 +53,15 @@ module t;
       bad += q[0].x != q[0].y;
       void'(arr[$unsigned(i)].randomize() with { x == local::arr[$unsigned(i)].y; });
       bad += arr[1].x != arr[1].y;
+      // One variable however it is spelled, also under operators and inside another index.
+      void'(arr[t.i].randomize() with { x == local::arr[i].y; });
+      bad += arr[1].x != arr[1].y;
+      void'(arr[i + 0].randomize() with { x == local::arr[t.i + 0].y; });
+      bad += arr[1].x != arr[1].y;
+      void'(arr[idx[t.i]].randomize() with { x == local::arr[idx[i]].y; });
+      bad += arr[1].x != arr[1].y;
+      h.run(arr[1]);
+      bad += h.failed;
       void'(arr[$signed(i)].randomize() with { x == local::arr[$signed(i)].y; });
       bad += arr[1].x != arr[1].y;
     end

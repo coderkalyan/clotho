@@ -2506,7 +2506,8 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
         if (receives_inline(clt)) {
             for (size_t k = 0; k < rd.props.size(); ++k) {
                 const bool some = rng_classes_->sized.contains(rd.props[k].sym);
-                if (sizes->set[k] && !some) {
+                // A static array is no block's to resize: the constraint on it is refused.
+                if (sizes->set[k] && !some && rd.props[k].fields) {
                     internal_error("internal: a size() that the scan of the design did not find");
                 }
                 sizes->set[k] = sizes->set[k] || (some && rand_shape(rd.props[k].sym->getType()).dynamic());

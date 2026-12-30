@@ -121,8 +121,10 @@ std::optional<Path> path_of(const Expression& e) {
     return path && !path->cut ? path : std::nullopt;
 }
 
-// Whether two indexes select one element: constants of one value, or expressions that are
-// written alike.
+bool starts_with(const Path& path, const Path& prefix, const Symbol& scope);
+
+// Whether two indexes select one element: constants of one value, one variable, or one
+// operator on such operands; anything else where the two are written alike.
 bool same_index(const Expression& a, const Expression& b, const Symbol& scope) {
     slang::ast::EvalContext    context(scope);
     const slang::ConstantValue x = a.eval(context);
@@ -131,7 +133,31 @@ bool same_index(const Expression& a, const Expression& b, const Symbol& scope) {
         // Constants of one value, whatever their type: integers of any width among them.
         return x && y && (x.isInteger() && y.isInteger() ? bool(x.integer() == y.integer()) : x == y);
     }
-    return a.isEquivalentTo(b);
+    // A variable is one however it is spelled, as `k` and `this.k` are.
+    if (const std::optional<Path> p = path_of(a), q = path_of(b); p && q) {
+        return p->steps.size() == q->steps.size() && starts_with(*p, *q, scope);
+    }
+    if (a.kind != b.kind) {
+        return false;
+    }
+    switch (a.kind) {
+        case ExpressionKind::Conversion:
+            return a.type->isMatching(*b.type) && same_index(a.as<slang::ast::ConversionExpression>().operand(),
+                                                             b.as<slang::ast::ConversionExpression>().operand(),
+                                                             scope);
+        case ExpressionKind::UnaryOp: {
+            const auto& u = a.as<slang::ast::UnaryExpression>();
+            const auto& v = b.as<slang::ast::UnaryExpression>();
+            return u.op == v.op && !slang::ast::OpInfo::isLValue(u.op) && same_index(u.operand(), v.operand(), scope);
+        }
+        case ExpressionKind::BinaryOp: {
+            const auto& u = a.as<slang::ast::BinaryExpression>();
+            const auto& v = b.as<slang::ast::BinaryExpression>();
+            return u.op == v.op && same_index(u.left(), v.left(), scope) && same_index(u.right(), v.right(), scope);
+        }
+        default:
+            return a.isEquivalentTo(b);
+    }
 }
 
 bool starts_with(const Path& path, const Path& prefix, const Symbol& scope) {

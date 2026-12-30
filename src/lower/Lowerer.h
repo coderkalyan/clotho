@@ -7478,6 +7478,10 @@ private:
     void build_randomize_body(const slang::ast::ClassType& clt, ir::Ref class_ref, ir::FunctionId id);
 
     static bool is_rand_handle(const RandProp& p);
+    // Whether the inline block of a call can make `prop` a random variable of its solve: the
+    // scan of the design, the body of randomize() and the call site all ask this. A block that
+    // names a randc or static variable is refused where it is translated.
+    static bool block_can_randomize(const slang::ast::ClassPropertySymbol& prop);
 
     // Whether randomize() of this design has constraints to solve.
     bool design_solves() const {

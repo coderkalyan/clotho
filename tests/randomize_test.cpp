@@ -1601,6 +1601,26 @@ TEST_CASE("an approximate result names the constraint of a foreach with an itera
     CHECK(run.err.find(" more") == std::string::npos);
 }
 
+TEST_CASE("a constraint of the class beside an inline block is not named as an iteration") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class C;
+                rand bit [31:0] x[32];
+                constraint order { )" + uneven_order() + R"( }
+            endclass
+            initial begin
+                automatic C c = new;
+                $display("%0d", c.randomize() with { 1; });
+            end
+        endmodule
+    )");
+    CHECK(run.out == "1\n");
+    CAPTURE(run.err);
+    CHECK(warnings(run.err, "C") == 1);
+    CHECK(run.err.find("hardest to meet: block 'order' at source:5:") != std::string::npos);
+    CHECK(run.err.find(" in iteration ") == std::string::npos);
+}
+
 // A call that returns 0 stores nothing (LRM 18.6.3), so it says nothing of its values, and the
 // call that succeeds later from the same place still warns. Here `l` has its values before `n`
 // is found to have none.

@@ -1771,6 +1771,12 @@ void Lowerer::emit_rand_hook(const slang::ast::ClassType& clt,
 
 // Whether the variable is a class handle, or an array of them: what randomize()
 // follows to further objects instead of assigning (LRM 18.4).
+bool Lowerer::block_can_randomize(const slang::ast::ClassPropertySymbol& prop) {
+    // Of an array of handles only the size is random (LRM 18.4), and nothing solves for it.
+    return prop.randMode == slang::ast::RandMode::Rand && prop.lifetime != slang::ast::VariableLifetime::Static &&
+           !rand_shape(prop.getType()).leaf->isClass();
+}
+
 bool Lowerer::is_rand_handle(const RandProp& p) {
     return rand_shape(p.sym->getType()).leaf->isClass();
 }
@@ -2393,7 +2399,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         const ir::Index describing = inlines ? step_is(hir::Inst::Tag::Eq, kRandStepDescribe) : ir::Index{};
         // Inline constraints can name a variable that the class's do not, or size one.
         const auto inline_named = [&](const RandProp& p) {
-            return inlines && p.fields && !p.cyclic && !is_rand_handle(p) && rng_classes_->inline_named.contains(p.sym);
+            return inlines && block_can_randomize(*p.sym) && rng_classes_->inline_named.contains(p.sym);
         };
         const ir::Index in_turn = step_is(hir::Inst::Tag::Eq, kRandStepSolve);
         ir::Index       here =
@@ -3162,14 +3168,10 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
         std::vector<uint64_t> asked;
         for (const slang::ast::Symbol* symbol : block_named) {
             const auto& prop = symbol->as<slang::ast::ClassPropertySymbol>();
-            // Of an array of handles only the size can be random (LRM 18.4).
-            const RandShape shape = rand_shape(prop.getType());
-            if (prop.lifetime != slang::ast::VariableLifetime::Static && (!shape.leaf->isClass() || shape.dynamic())) {
-                // Laying out its class gives the property its ordinal.
-                (void)lower_class_type(prop.getParentScope()->asSymbol().as<slang::ast::ClassType>());
-                if (rand_ordinal_.contains(&prop)) {
-                    asked.push_back(half_of(prop));
-                }
+            // Laying out its class gives the property its ordinal.
+            (void)lower_class_type(prop.getParentScope()->asSymbol().as<slang::ast::ClassType>());
+            if (rand_ordinal_.contains(&prop)) {
+                asked.push_back(half_of(prop));
             }
         }
         // In order, so that the code does not depend on the table's.

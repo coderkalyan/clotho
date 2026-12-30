@@ -5012,10 +5012,11 @@ Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`, `src/runtime/Constra
   as another handle to it or a `ref` formal can; such a constraint may be false of the values the
   call leaves (13.5.2, 18.3, 18.7.1). Against it, 18.3 makes being random a property of the
   variable, not of its name.
-- The receiver of the call is its variable only as written: `this.` or not, with indexes that
-  are equal constants or the same expression. Spelled another way, as `local::a[k]` for a
-  receiver `a[this.k]`, the name is state. Where a name begins as the receiver does and has an
-  index that cannot be compared, the block is refused (18.7.1).
+- The receiver of the call followed by a name is the object's variable where their indexes are
+  equal constants, or the same variables under the same operators: `this.k` and `k` are one
+  variable, so `local::a[k]` is the receiver `a[this.k]`. Indexes written otherwise name a
+  state variable, also where they select the same element. Where a name begins as the
+  receiver does and has an index that cannot be compared, the block is refused (18.7.1).
 - `super.randomize() with` is legal (A.8.2). Against it, 18.7 also writes the call as
   `class_variable_identifier . randomize`, and `super` is no object.
 - `super.randomize()` randomizes the whole object, with the derived class's variables and

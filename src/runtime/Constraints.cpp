@@ -340,8 +340,8 @@ std::string missed_note(std::span<const crv::PartConstraint> constraints) {
         found.push_back(c);
         if (found.size() <= 5) {
             note += fmt::format("{}block '{}' at {}", found.size() == 1 ? "" : ", ", c->block, c->at->where);
-            // A part after the first is one iteration of a `foreach`.
-            if (each.part != 0) {
+            // A part that is not one of the root ones is an iteration of a `foreach`.
+            if (g_parts[each.part].iteration != RT_CRV_ROOT) {
                 note += fmt::format(" in iteration {} of its foreach", g_parts[each.part].iteration);
             }
         }
