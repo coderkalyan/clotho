@@ -4961,8 +4961,8 @@ not name it. Code: `src/lower/Random.cpp`. Tests: `tests/lrm/constraint_mode`.
 - The query functions `$size`, `$high`, `$right` and `$bits` are state: they constrain no size and
   make none random (18.4 constrains a size "using the size method"; 18.5.11 makes function results
   state). They read the size the call has chosen, so a constraint with one waits for that size.
-  Against it, 7.5.2 and 20.7 call `$size` equivalent to `size()`. Inferred; the judges did not agree,
-  and the question is with the maintainer. Clotho refuses a query of part of such an array, or of
+  Against it, 7.5.2 and 20.7 call `$size` equivalent to `size()`. Inferred; the judges did not agree.
+  Clotho refuses a query of part of such an array, or of
   a value that holds one, such as `$size(q[1:$])` (E0412).
 - The number of elements of a `rand` dynamic array or queue of another object is not state to a
   call, which may choose it (18.5.8), through a handle that is not `rand` too. Clotho refuses it
