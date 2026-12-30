@@ -1029,8 +1029,6 @@ refused "constraint_blocks/foreach_state_guard" TODO: Random variables in constr
 refused "constraint_blocks/foreach_state_of_handles" TODO: Random variables in constraints
 refused "constraint_blocks/inside_array" TODO: Constraint blocks
 refused "constraint_blocks/inside_array_two_state" TODO: Constraint blocks
-refused "constraint_blocks/inside_absolute_tolerance" TODO: Constraint blocks
-refused "constraint_blocks/inside_relative_tolerance" TODO: Constraint blocks
 refused "constraint_blocks/inside_random_set" TODO: Random variables in constraints
 refused "constraint_blocks/inside_array_four_state" TODO: Constraint blocks
 refused "constraint_blocks/real_guard" TODO: Constraint blocks
@@ -1821,9 +1819,7 @@ refused "constraint_mode/unnamed_member_object" TODO: Random variables in constr
 refused "inline_constraints/caller_array" TODO: Constraint blocks: inside over an array
 refused "inline_constraints/child_by_receiver" TODO: Random variables in constraints: a rand variable read through a handle
 refused "inline_constraints/caller_string" TODO: Constraint blocks: a string operand
-bug "inline_constraints/unique_caller_variable" TODO: Constraint blocks: unique with a member that is not rand is rejected as illegal
 refused "inline_constraints/inline_solve_before" TODO: Constraint blocks
-refused "inline_constraints/inline_unique" TODO: Constraint blocks
 refused "inline_constraints/method_name_of_object" TODO: Constraint blocks
 refused "inline_constraints/unlisted_randc" TODO: Random variables in constraints: randc in a constraint
 refused "inline_constraints/caller_wide_variable" TODO: Random variables in constraints: a variable wider than 64 bits
@@ -1833,3 +1829,31 @@ bug "array_locator_methods/unknown_compared" #1332 an unknown first element is r
 bug "query_functions/bits_unpacked_union" #1335 legal code is refused
 bug "randcase_and_randsequence/rs_repeat_negative" #1351 no run-time error
 bug "randcase_and_randsequence/rs_repeat_unknown" #1351 no run-time error
+refused "constraint_forms/power_activity_argument" TODO: randomize(x) naming a non-rand property
+refused "constraint_forms/tolerance_activity_argument" TODO: randomize(x) naming a non-rand property
+refused "constraint_forms/unique_activity_argument" TODO: randomize(x) naming a non-rand property
+refused "constraint_forms/unique_inactive_element" TODO: `rand_mode()` on a subelement
+refused "constraint_forms/tolerance_real_amount_random_center" #1366 a real tolerance with a random operand
+refused "constraint_forms/legal_unique_array_types" #1377 unique over an array or a slice
+refused "constraint_forms/legal_unique_part_select" #1377 unique over an array or a slice
+refused "constraint_forms/legal_unique_randc_array" #1377 unique over an array or a slice
+refused "constraint_forms/legal_unique_range" #1377 unique over an array or a slice
+refused "constraint_forms/unique_all_state" #1377 unique over an array or a slice
+refused "constraint_forms/unique_foreach_rows" #1377 unique over an array or a slice
+refused "constraint_forms/unique_foreach_state_rows" #1377 unique over an array or a slice
+refused "constraint_forms/unique_group" #1377 unique over an array or a slice
+refused "constraint_forms/unique_infeasible" #1377 unique over an array or a slice
+refused "constraint_forms/unique_leaves" #1377 unique over an array or a slice
+refused "constraint_forms/unique_outside_the_array" #1377 unique over an array or a slice
+refused "constraint_forms/unique_overlapping_slices" #1377 unique over an array or a slice
+refused "constraint_forms/unique_repeated_element" #1377 unique over an array or a slice
+refused "constraint_forms/unique_repeated_state" #1377 unique over an array or a slice
+refused "constraint_forms/unique_single" #1377 unique over an array or a slice
+refused "constraint_forms/unique_slice_down" #1377 unique over an array or a slice
+refused "constraint_forms/unique_slice_outside" #1377 unique over an array or a slice
+refused "constraint_forms/unique_slice_position" #1377 unique over an array or a slice
+refused "constraint_forms/unique_sorted" #1377 unique over an array or a slice
+refused "constraint_forms/unique_state_members" #1377 unique over an array or a slice
+refused "constraint_forms/unique_state_slice_outside" #1377 unique over an array or a slice
+refused "constraint_forms/unique_state_slice_position" #1377 unique over an array or a slice
+refused "constraint_forms/unique_x_outside_slice" #1377 unique over an array or a slice

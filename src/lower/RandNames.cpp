@@ -2,6 +2,7 @@
 
 #include "lower/Lowerer.h"
 
+#include <slang/ast/ValuePath.h>
 #include <slang/ast/ASTVisitor.h>
 #include <slang/ast/EvalContext.h>
 #include <slang/ast/expressions/AssignmentExpressions.h>
@@ -43,15 +44,6 @@ bool is_shared(const ClassPropertySymbol& prop) {
     return prop.lifetime == slang::ast::VariableLifetime::Static;
 }
 
-bool is_this_variable(const Symbol& symbol) {
-    const slang::ast::Scope* scope = symbol.getParentScope();
-    if (scope == nullptr) {
-        return false;
-    }
-    const auto* sub = scope->asSymbol().as_if<slang::ast::SubroutineSymbol>();
-    return sub != nullptr && sub->thisVar == &symbol;
-}
-
 // The path of `e`, or nullopt where it is no variable: a call, or an index that may select
 // something else each time it is evaluated, as one with a call that a constraint does not
 // take or with an assignment.
@@ -67,7 +59,7 @@ std::optional<Path> path_of(const Expression& e) {
             if (const auto* prop = symbol->as_if<ClassPropertySymbol>(); prop != nullptr && !is_shared(*prop)) {
                 return Path{ nullptr, { symbol } };
             }
-            return Path{ is_this_variable(*symbol) ? nullptr : symbol, {} };
+            return Path{ slang::ast::ValuePath::isThisHandle(e) ? nullptr : symbol, {} };
         }
         case ExpressionKind::MemberAccess: {
             const auto& access = e.as<slang::ast::MemberAccessExpression>();

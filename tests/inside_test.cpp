@@ -78,9 +78,9 @@ TEST_CASE("inside: a container of strings as a set member") {
     CHECK(out == "1 1\n0\n1 0\n0 1\n1\n0\n1 0\n0\n1\n1\n1 0\n");
 }
 
-// LRM 11.4.13: a tolerance range truncates its tolerance in the type of A,
-// both at elaboration and at run time, while keeping the comparison width for
-// the bounds so narrow A does not wrap.
+// LRM 11.4.13: a tolerance range truncates its tolerance in the type of A, and
+// the range is of that type, so its bounds wrap there and are swapped, both at
+// elaboration and at run time. 8'd250 +/- 10 is [4:240].
 TEST_CASE("inside: tolerance range keeps the type of A") {
     const std::string out = run_capture(R"(
         module m;
@@ -112,7 +112,7 @@ TEST_CASE("inside: tolerance range keeps the type of A") {
               [7 +/- 1.75]: case_hit = 1;
               default:      case_hit = 0;
             endcase
-            $display("case %b nowrap %b %b %b %b",
+            $display("case %b wrap %b %b %b %b",
               case_hit,
               245 inside {[8'd250 +/- 8'd10]}, C_NOWRAP_LIT,
               v inside {[a8 +/- 10]}, C_NOWRAP_VAR);
@@ -126,7 +126,7 @@ TEST_CASE("inside: tolerance range keeps the type of A") {
     )");
     CHECK(out == "abs 0 0 rel 0 0 realA 1 1\n"
                  "abs_in 1 1\n"
-                 "case 0 nowrap 1 1 1 1\n"
+                 "case 0 wrap 0 0 0 0\n"
                  "tol_narrow 0 0 1 1\n"
                  "int_sel 0 0\n");
 }

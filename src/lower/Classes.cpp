@@ -283,23 +283,10 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
             // one is still a random variable of every instance (LRM 18.6.3).
             const bool shared = prop.lifetime == slang::ast::VariableLifetime::Static;
             // Object and static variables are numbered apart: a static one keeps its
-            // rand_mode in a flag of its own. A static one that cannot be randomized
-            // is left an ordinary variable.
-            if (prop.randMode != slang::ast::RandMode::None && shared) {
-                if (static_rand_unsupported(prop) == nullptr) {
-                    rand.props.push_back(admit_rand_prop(prop, std::nullopt, static_rands++));
-                }
-            } else if (prop.randMode != slang::ast::RandMode::None) {
-                // A type that cannot be drawn is refused at the property, with the reason (LRM 18.3, 18.4).
-                if (const char* why = rand_type_unsupported(prop.getType())) {
-                    throw LowerError{ ErrorReason::Unsupported,
-                                      E(87),
-                                      "rand property '" + std::string(prop.name) + "' of type " +
-                                        prop.getType().toString() + ": " + why,
-                                      to_source_span(
-                                        slang::SourceRange{ prop.location, prop.location + prop.name.size() }) };
-                }
-                rand.props.push_back(admit_rand_prop(prop, idx, object_rands++));
+            // rand_mode in a flag of its own.
+            if (prop.randMode != slang::ast::RandMode::None) {
+                rand.props.push_back(shared ? admit_rand_prop(prop, std::nullopt, static_rands++)
+                                            : admit_rand_prop(prop, idx, object_rands++));
             }
             if (shared) {
                 continue;

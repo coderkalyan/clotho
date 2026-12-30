@@ -1,0 +1,6 @@
+k=5 failed: 0
+k=5 members can be equal: 0
+k=5 b can equal a[3]: 1
+k=3 failed: 0
+k=3 members can be equal: 0
+k=3 b can equal a[4]: 1

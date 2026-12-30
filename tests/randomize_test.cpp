@@ -735,7 +735,7 @@ TEST_CASE("an unsupported constraint of a base class is refused when only a deri
 // body is not left without code.
 TEST_CASE("an unsupported constraint is an error at the constraint when a virtual method calls randomize()") {
     const LowerResult r = lower_text(R"(module t;
-  class P; rand bit [7:0] s, t; constraint c { unique { s, t }; } endclass
+  class P; rand bit [7:0] s, t; constraint c { solve s before t; } endclass
   class B; virtual function int f(); return 0; endfunction endclass
   class M extends B; P d; virtual function int f(); return d.randomize(); endfunction endclass
   M m = new;
@@ -743,7 +743,7 @@ TEST_CASE("an unsupported constraint is an error at the constraint when a virtua
 endmodule
 )");
     const Diagnostic& d =
-      clotho::test::check_error(r, ErrorReason::Unsupported, "unique constraints are not supported");
+      clotho::test::check_error(r, ErrorReason::Unsupported, "solve ... before is not supported");
     CHECK(d.code == "E0405");
     CHECK(d.rendered.find(":2:") != std::string::npos);
     CHECK(r.diagnostic_text().find("fatal stub") == std::string::npos);
@@ -753,7 +753,7 @@ endmodule
 // reported once, at the constraint.
 TEST_CASE("an unsupported constraint is reported once when two virtual methods call randomize()") {
     const LowerResult r = lower_text(R"(module t;
-  class P; rand bit [7:0] s, t; constraint c { unique { s, t }; } endclass
+  class P; rand bit [7:0] s, t; constraint c { solve s before t; } endclass
   class B;
     virtual function int f(); return 0; endfunction
     virtual function int g(); return 0; endfunction
@@ -767,9 +767,9 @@ TEST_CASE("an unsupported constraint is reported once when two virtual methods c
   initial $display("hi");
 endmodule
 )");
-    clotho::test::check_error(r, ErrorReason::Unsupported, "unique constraints are not supported");
+    clotho::test::check_error(r, ErrorReason::Unsupported, "solve ... before is not supported");
     CHECK(std::ranges::count_if(r.diagnostics, [](const Diagnostic& d) {
-              return d.message.find("unique constraints are not supported") != std::string::npos;
+              return d.message.find("solve ... before is not supported") != std::string::npos;
           }) == 1);
 }
 
@@ -794,15 +794,15 @@ endmodule
 // The same refused constraint of a package class, reached from two tops, is reported once.
 TEST_CASE("an unsupported constraint of a package class is reported once across two tops") {
     const LowerResult r = lower_text(R"(package k;
-  class P; rand bit [7:0] s, t; constraint c { unique { s, t }; } endclass
+  class P; rand bit [7:0] s, t; constraint c { solve s before t; } endclass
   class M; P d; virtual function int f(); return d.randomize(); endfunction endclass
 endpackage
 module t1; k::M m = new; initial $display("a"); endmodule
 module t2; k::M m = new; initial $display("b"); endmodule
 )");
-    clotho::test::check_error(r, ErrorReason::Unsupported, "unique constraints are not supported");
+    clotho::test::check_error(r, ErrorReason::Unsupported, "solve ... before is not supported");
     CHECK(std::ranges::count_if(r.diagnostics, [](const Diagnostic& d) {
-              return d.message.find("unique constraints are not supported") != std::string::npos;
+              return d.message.find("solve ... before is not supported") != std::string::npos;
           }) == 1);
 }
 
@@ -810,7 +810,7 @@ module t2; k::M m = new; initial $display("b"); endmodule
 TEST_CASE("refusals of different constraints in different classes are each reported once") {
     const LowerResult r = lower_text(R"(module t;
   class P; rand bit [7:0] s; constraint c { soft s == 1; } endclass
-  class Q; rand bit [7:0] s, t; constraint c { unique { s, t }; } endclass
+  class Q; rand bit [7:0] s, t; constraint c { solve s before t; } endclass
   class D extends P; endclass
   class E extends Q; endclass
   D d = new; E e = new;
@@ -818,7 +818,7 @@ TEST_CASE("refusals of different constraints in different classes are each repor
 endmodule
 )");
     for (const std::string_view needle : { std::string_view{ "soft constraints are not supported" },
-                                           std::string_view{ "unique constraints are not supported" } }) {
+                                           std::string_view{ "solve ... before is not supported" } }) {
         CAPTURE(needle);
         clotho::test::check_error(r, ErrorReason::Unsupported, needle);
         CHECK(std::ranges::count_if(
@@ -831,7 +831,7 @@ TEST_CASE("refusals of two constraint blocks of one class are each reported once
     const LowerResult r = lower_text(R"(module t;
   class P; rand bit [7:0] s, t;
     constraint a { soft s == 1; }
-    constraint b { unique { s, t }; }
+    constraint b { solve s before t; }
   endclass
   class D extends P; endclass
   D d = new;
@@ -839,7 +839,7 @@ TEST_CASE("refusals of two constraint blocks of one class are each reported once
 endmodule
 )");
     for (const std::string_view needle : { std::string_view{ "soft constraints are not supported" },
-                                           std::string_view{ "unique constraints are not supported" } }) {
+                                           std::string_view{ "solve ... before is not supported" } }) {
         CAPTURE(needle);
         clotho::test::check_error(r, ErrorReason::Unsupported, needle);
         CHECK(std::ranges::count_if(
@@ -1112,11 +1112,17 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused(
       "(x inside {la}) -> y == 3;", "inside over an array, queue or string is not supported in a constraint", "E0405");
     refused("y inside {lq};", "inside over an array, queue or string is not supported in a constraint", "E0405");
-    refused("(kk ? 4'd5 : 4'd9) inside {[4'd8 +/- 4'd1]};", "a tolerance range in a constraint is not supported", "E0405");
     refused(
       "(kk ? 5 : 9) inside {st};", "inside over an array, queue or string is not supported in a constraint", "E0405");
     refused("x == 1 -> soft y == 2;", "soft constraints are not supported", "E0405");
-    refused("if (x == 1) { unique {x, y}; }", "unique constraints are not supported", "E0405");
+    refused("x inside {[(kk ? 5 : 9) +/- 1.5]};",
+            "a tolerance range with `?:` or a logical operator in A or B needs an integral tolerance, and a relative "
+            "one operands of at most 53 bits",
+            "E0405");
+    refused("unique {dyn};", "a unique constraint over an array or a slice is not supported", "E0412");
+    refused("if (x == 1) { unique {st[0], dq[0:1]}; }",
+            "a unique constraint over an array or a slice is not supported",
+            "E0412");
     refused("if (x == 1) y == 2; else x inside {st};",
             "inside over an array, queue or string is not supported in a constraint",
             "E0405");
@@ -1133,14 +1139,12 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("if (x == 1) x inside {st}; else y == 2;",
             "inside over an array, queue or string is not supported in a constraint",
             "E0405");
-    refused("x inside {[4 +/- 1]};", "a tolerance range in a constraint is not supported", "E0405");
-    refused("(x inside {[4 +/- 1]}) == 1;", "a tolerance range in a constraint is not supported", "E0405");
-    refused("y inside {[0 : (x inside {[4 +/- 1]})]};", "a tolerance range in a constraint is not supported", "E0405");
-    refused(
-      "if (x == 1) x inside {[4 +/- 1]}; else y == 2;", "a tolerance range in a constraint is not supported", "E0405");
+    const std::string_view takes_reals = "a tolerance range with a random operand needs an integral tolerance, and "
+                                         "a relative one operands of at most 53 bits";
+    refused("x inside {[y +/- 1.5]};", takes_reals, "E0405");
+    refused("x inside {[y +%- 2.5]};", takes_reals, "E0405");
+    refused("us inside {[y +%- 64'd2]};", takes_reals, "E0405");
     refused("foreach (st[i]) soft x == 1;", "soft constraints are not supported", "E0405");
-    refused("unique { x, y };", "unique constraints are not supported", "E0405");
-    refused("x == (y ** 2);", "** in a constraint is not supported", "E0406");
     refused("x == f();", "a function call in a constraint is not supported", "E0407");
     refused("$clog2(x) == 2;", "a function call in a constraint is not supported", "E0407");
     refused("$isunknown(x) == 0;", "a function call in a constraint is not supported", "E0407");
@@ -1166,7 +1170,9 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("wa[0] == 1;", "a constraint over a vector wider than 64 bits is not supported", "E0416");
     refused("x inside {a};", "inside over an array, queue or string is not supported in a constraint", "E0405");
     refused("a.sum() == 4'd1;", "a function call in a constraint is not supported", "E0407");
-    refused("unique {a};", "unique constraints are not supported", "E0405");
+    refused("unique {x, sa[0]};", "a static rand variable in a constraint is not supported", "E0411");
+    refused("unique {x, a[y]};", "a random index in a constraint is not supported", "E0412");
+    refused("unique {a[x +: 1], y};", "a unique constraint over an array or a slice is not supported", "E0412");
     refused("sa[0] == x;", "a static rand variable in a constraint is not supported", "E0411");
     refused("foreach (sa[i]) x != i;", "a static rand variable in a constraint is not supported", "E0411");
     refused("foreach (hs[i]) hs[i].v < 4;",
@@ -2188,6 +2194,46 @@ TEST_CASE("a refused constraint reached inside a virtual method is an error at t
     CHECK(d.code == "E0405");
     CHECK(d.rendered.find(":5:") != std::string::npos);
     CHECK(r.diagnostic_text().find("fatal stub") == std::string::npos);
+}
+
+// A static rand property is a random variable of every object (LRM 18.6.3), so one that cannot be
+// randomized is refused at its declaration like one that is not static, in the class that declares it
+// or a derived one, whether or not an object is ever randomized.
+TEST_CASE("a static rand property that cannot be randomized is refused at its declaration") {
+    for (const std::string_view decl : { "static rand real v;",
+                                         "static rand int v[$][$];",
+                                         "static randc bit [8:0] v;",
+                                         "static randc bit [1:0] v[2];",
+                                         "rand real v;",
+                                         "randc bit [8:0] v;" }) {
+        for (const std::string_view cls : { "B", "D" }) {
+            CAPTURE(decl);
+            CAPTURE(cls);
+            const LowerResult r = lower_text(std::format("module m;\n  class B;\n    {}\n  endclass\n"
+                                                         "  class D extends B; endclass\n"
+                                                         "  initial begin automatic {} c = new(); end\nendmodule\n",
+                                                         decl,
+                                                         cls));
+            const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Unsupported, "rand property 'v'");
+            CHECK(r.sources->resolve(d.span.start).line == 3);
+        }
+    }
+}
+
+// The refusal of a property is one diagnostic, whether a rand_mode call or the layout of its class
+// reaches it.
+TEST_CASE("a static rand property refused by rand_mode and by its class is reported once") {
+    const LowerResult r = lower_text(R"(module m;
+  class C; static randc bit [8:0] v; endclass
+  initial C::v.rand_mode(0);
+  initial begin automatic C c = new(); void'(c.randomize()); end
+endmodule
+)");
+    const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Unsupported, "rand property 'v'");
+    CHECK(d.code == "E0220");
+    CHECK(std::ranges::count_if(r.diagnostics, [](const Diagnostic& e) {
+              return e.message.find("randc wider than 8 bits") != std::string::npos;
+          }) == 1);
 }
 
 // The remaining legal-but-unimplemented rand surface, each loud and each carrying

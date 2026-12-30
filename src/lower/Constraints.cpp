@@ -37,6 +37,7 @@
 
 #include "lower/Lowerer.h"
 #include "lower/RandNames.h"
+#include "runtime/PowerRules.h"
 
 #include <crv.hpp>
 
@@ -449,12 +450,14 @@ public:
         return naming_.extent(*prop, false);
     }
 
-    // Says that `variable` depends on the counts read since counted_ was cleared, those of the
+    // Says that `variables` depend on the counts read since counted_ was cleared, those of the
     // arrays a solve may resize.
-    void depends_on_counted(uint32_t variable) {
+    void depends_on_counted(std::initializer_list<uint32_t> variables) {
         for (const uint32_t prop : counted_) {
             if (sizes_->set[prop]) {
-                naming_.dep(variable, prop, ir::CrvDepKind::Read);
+                for (const uint32_t variable : variables) {
+                    naming_.dep(variable, prop, ir::CrvDepKind::Read);
+                }
             }
         }
         counted_.clear();
@@ -563,6 +566,15 @@ private:
         return out_.attempt(out_.close_region(), l);
     }
 
+    // Emits the code of a call that gives `variables` their values, each with give_value: where
+    // the block is in force, in an attempt, with the counts it reads recorded.
+    template<typename Code>
+    void give(ir::SourceLoc l, std::initializer_list<uint32_t> variables, Code&& code) {
+        counted_.clear();
+        when_on(l, [&] { attempt(l, code); });
+        depends_on_counted(variables);
+    }
+
     Term new_input(const Expression& e, uint32_t width) {
         check_width(width, e);
         // A part translated once for each kind reads the guards around it each time: one
@@ -574,14 +586,7 @@ private:
         const Term          t = at->second = new_variable(width);
         const uint32_t      number = variables_ - 1;
         const ir::SourceLoc l      = l_.loc(e);
-        counted_.clear();
-        when_on(l, [&] {
-            attempt(l, [&] {
-                const ir::Index v = l_.lower_expr(e, out_);
-                l_.give_value(out_, word(number, l), v, l);
-            });
-        });
-        depends_on_counted(number);
+        give(l, { number }, [&] { l_.give_value(out_, word(number, l), l_.lower_expr(e, out_), l); });
         return t;
     }
 
@@ -788,6 +793,14 @@ private:
                 found.bodies.emplace(&c, found.body);
                 // What a loop around this one uses includes it.
                 found.body.insert(found.body.end(), around.begin(), around.end());
+                return;
+            }
+            case ConstraintKind::Uniqueness: {
+                Around inner = around;
+                for (const Expression* item : c.as<slang::ast::UniquenessConstraint>().items) {
+                    read(*item, inner, found);
+                }
+                part(std::move(inner));
                 return;
             }
             default:
@@ -1378,9 +1391,6 @@ private:
                           "4-state operators are illegal in a constraint (LRM 18.3); write the mask form, such "
                           "as (x & 4'b1010) == 4'b1000");
               }
-              if (n.op == BinaryOperator::Power) {
-                  refuse(E(406), n, "** in a constraint is not supported");
-              }
               // A compare of whole aggregates reads each element, and only scalar reads are tested for x.
               if ((n.op == BinaryOperator::Equality || n.op == BinaryOperator::Inequality) &&
                   !n.left().type->isIntegral() &&
@@ -1394,22 +1404,16 @@ private:
           },
           [&](auto& v, const slang::ast::InsideExpression& n) {
               // Each member is compared with the value on its own (memberComparisons). A member with no comparison
-              // is an array, a queue, a string or a tolerance range, which a constraint does not support (LRM 11.4.13).
+              // is an array, a queue or a string, which a constraint does not support (LRM 11.4.13).
               const auto comparisons = n.memberComparisons();
               if (comparisons.size() != n.rangeList().size()) {
                   refuse(E(405), n, "inside without the comparisons of its members is not supported in a constraint");
                   return;
               }
               for (size_t k = 0; k < n.rangeList().size(); ++k) {
-                  if (!comparisons[k].empty()) {
-                      continue;
+                  if (comparisons[k].empty()) {
+                      refuse(E(405), n, "inside over an array, queue or string is not supported in a constraint");
                   }
-                  const Expression* m = n.rangeList()[k];
-                  if (m->kind == ExpressionKind::ValueRange &&
-                      m->as<slang::ast::ValueRangeExpression>().rangeKind != slang::ast::ValueRangeKind::Simple) {
-                      refuse(E(405), n, "a tolerance range in a constraint is not supported");
-                  }
-                  refuse(E(405), n, "inside over an array, queue or string is not supported in a constraint");
               }
               v.visitDefault(n);
           },
@@ -1635,6 +1639,8 @@ private:
             return make(x, y);
         };
         switch (tag) {
+            case T::Pow:
+                return power(payload.op_extra.op, scratch->extra_data<ir::PowInfo>(payload.op_extra.extra), at);
             case T::Constant: {
                 const std::span<const uint8_t> bytes = l_.module_.pool.bytes(payload.ref);
                 uint64_t                       value = 0;
@@ -1807,6 +1813,51 @@ private:
         refuse(E(415), at, "this expression is not supported in a constraint");
     }
 
+    // `base ** exp` in the width of the base (LRM 11.4.3, Table 11-4): the product of the squares of the
+    // base that the bits of the exponent name. A negative exponent gives 1 for a base of 1, 1 or -1 by
+    // the exponent's parity for -1, no value for 0 and 0 for any other base.
+    Term power(ir::Index base_at, const ir::PowInfo& info, const Expression& at) {
+        const Term      base  = translate(base_at, at);
+        const Term      exp   = translate(info.exp, at);
+        const uint32_t  width = base.width;
+        const crv::Expr one   = model_.constant(width, 1);
+        const crv::Expr zero  = model_.constant(width, 0);
+        // Which bits of the exponent are set; all in one test where the exponent is a constant.
+        crv::Expr                result = one;
+        std::optional<crv::Expr> square = base.expr;
+        for (uint32_t k = 0; k < exp.width; ++k) {
+            if (!exp.known) {
+                const crv::Expr bit = model_.truncate(model_.shift_right(exp.expr, model_.constant(exp.width, k)), 1);
+                result              = model_.select(bit, model_.multiply(result, *square), result);
+            } else if (((*exp.known >> k) & 1) != 0) {
+                result = model_.multiply(result, *square);
+            }
+            if (k + 1 < exp.width && (!exp.known || (*exp.known >> (k + 1)) != 0)) {
+                square = model_.multiply(*square, *square);
+            }
+        }
+        if (info.exp_signed == 0 || (exp.known && ((*exp.known >> (exp.width - 1)) & 1) == 0)) {
+            return { result, width };
+        }
+        const auto      is    = [&](uint64_t value) { return model_.equal(base.expr, model_.constant(width, value)); };
+        const crv::Expr never = model_.constant(1, 0);
+        const crv::Expr below =
+          negative_power(is(1),
+                         info.base_signed != 0 ? is(mask(width)) : never,
+                         model_.truncate(exp.expr, 1),
+                         one,
+                         model_.constant(width, mask(width)),
+                         zero,
+                         [&](crv::Expr c, crv::Expr x, crv::Expr y) { return model_.select(c, x, y); });
+        const crv::Expr negative =
+          model_.truncate(model_.shift_right(exp.expr, model_.constant(exp.width, exp.width - 1)), 1);
+        // 0 ** negative is x. That depends on both operands, so that a base that is a state 0
+        // leaves the other exponents as solutions.
+        const crv::Expr defined = model_.or_(model_.not_(negative), model_.not_equal(base.expr, zero));
+        const crv::Expr value   = model_.select(negative, below, result);
+        return { model_.select(defined, value, undefined(defined, width)), width };
+    }
+
     // What `place` of the scratch builder holds: the stand-in it starts from and the
     // selects that follow.
     Term load(ir::Index place, const Expression& at) {
@@ -1921,7 +1972,7 @@ private:
             naming_.name(ref.own, variable, element.number, false, element.held);
         });
         if (sizes_ != nullptr) {
-            depends_on_counted(variable);
+            depends_on_counted({ variable });
         }
     }
 
@@ -1995,7 +2046,13 @@ private:
     Term inside_set(const slang::ast::InsideExpression& n, const Expression& at) {
         std::vector<Join>        joins;
         std::optional<crv::Expr> any;
-        for (const auto& group : n.memberComparisons()) {
+        for (size_t k = 0; k < n.memberComparisons().size(); ++k) {
+            const auto group = n.memberComparisons()[k];
+            if (const slang::ast::ValueRangeExpression* range = tolerance_of(*n.rangeList()[k])) {
+                const crv::Expr in = within_tolerance(group.front()->as<slang::ast::BinaryExpression>(), *range);
+                any                = any ? model_.or_(*any, in) : in;
+                continue;
+            }
             if (!join_member(group, joins)) {
                 std::optional<crv::Expr> all;
                 for (const Expression* c : group) {
@@ -2014,6 +2071,61 @@ private:
             any = any ? model_.or_(*any, in) : in;
         }
         return { any ? *any : model_.constant(1, 0), 1 };
+    }
+
+    // `member` if it is a tolerance range, `[A +/- B]` or `[A +%- B]`.
+    static const slang::ast::ValueRangeExpression* tolerance_of(const Expression& member) {
+        const auto* range = member.as_if<slang::ast::ValueRangeExpression>();
+        return range != nullptr && range->rangeKind != slang::ast::ValueRangeKind::Simple ? range : nullptr;
+    }
+
+    // Whether the value is in the tolerance range `range` (LRM 11.4.13). `compared` is the
+    // comparison of the value with A, which says in what type the two compare, as for the other
+    // members. The bounds are those of any other `inside` (inside_range_bounds). Where A and B
+    // are state they are inputs, computed in the call as any state expression; else the
+    // arithmetic is translated, which has no real numbers.
+    crv::Expr within_tolerance(const slang::ast::BinaryExpression&       compared,
+                               const slang::ast::ValueRangeExpression& range) {
+        const Expression&       a    = compared.right();
+        const Expression&       b    = range.right();
+        const slang::ast::Type& type = *a.type;
+        if (!type.isIntegral()) {
+            refuse(E(413), range, "a constraint over a value that is not integral is not supported");
+        }
+        const uint32_t width = type.getBitWidth();
+        check_width(width, range);
+        const Term    x  = term(compared.left());
+        const ir::Ref ty = l_.lower_type(type);
+        Term          lo{};
+        Term          hi{};
+        if (!reads_random(a) && !reads_random(b) && !holds_connective(a) && !holds_connective(b)) {
+            lo                  = new_variable(width);
+            const uint32_t at   = variables_ - 1;
+            hi                  = new_variable(width);
+            const ir::SourceLoc l = l_.loc(range);
+            give(l, { at, at + 1 }, [&] {
+                const Lowerer::InsideBounds bounds = l_.inside_range_bounds(range, a, ty, type.isSigned(), out_);
+                l_.give_value(out_, word(at, l), bounds.lo, l);
+                l_.give_value(out_, word(at + 1, l), bounds.hi, l);
+            });
+        } else {
+            const bool relative = range.rangeKind == slang::ast::ValueRangeKind::RelativeTolerance;
+            if (b.type->isFloating() || (relative && !Lowerer::divides_in_integers(*range.leftType, *b.type))) {
+                const bool random = reads_random(a) || reads_random(b);
+                refuse(E(405),
+                       range,
+                       random ? "a tolerance range with a random operand needs an integral tolerance, and a relative "
+                                "one operands of at most 53 bits"
+                              : "a tolerance range with `?:` or a logical operator in A or B needs an integral "
+                                "tolerance, and a relative one operands of at most 53 bits");
+            }
+            const Lowerer::InsideBounds bounds = l_.inside_range_bounds(range, a, ty, type.isSigned(), *scratch);
+            lo                                 = translate(bounds.lo, range);
+            hi                                 = translate(bounds.hi, range);
+        }
+        return type.isSigned()
+                 ? model_.and_(model_.less_equal_signed(lo.expr, x.expr), model_.less_equal_signed(x.expr, hi.expr))
+                 : model_.and_(model_.less_equal(lo.expr, x.expr), model_.less_equal(x.expr, hi.expr));
     }
 
     // A range of the solver's `inside`: the values of one value expression in one type, given as bounds in that
@@ -2135,6 +2247,29 @@ private:
         }
     }
 
+    // The members of a `unique` constraint (LRM 18.5.4). Each is a singular operand: arrays and
+    // slices are refused. A random variable listed or reached twice is one member, which the
+    // model's builder sees to. A state operand is only a value: one that is written the same way
+    // twice counts once, and every other pair is compared (docs/lrm/990.md).
+    std::vector<crv::Expr> unique_members(const slang::ast::UniquenessConstraint& c) {
+        std::vector<crv::Expr>         members;
+        std::vector<const Expression*> states;
+        for (const Expression* item : c.items) {
+            if (item->type->isUnpackedArray()) {
+                refuse(E(412), *item, "a unique constraint over an array or a slice is not supported");
+            }
+            if (!reads_random(*item)) {
+                if (std::ranges::any_of(states, [&](const Expression* s) { return s->isEquivalentTo(*item); })) {
+                    continue;
+                }
+                states.push_back(item);
+            }
+            check(*item);
+            members.push_back(term(*item).expr);
+        }
+        return members;
+    }
+
     // Whether `c` has parts, and none of them is of the kind being translated: nothing of it
     // is translated then, its guards neither.
     bool other_kind(const slang::ast::Constraint& c) const {
@@ -2249,7 +2384,8 @@ private:
                                                 : model_.implies(when, then);
             }
             case ConstraintKind::Uniqueness:
-                refuse_range(E(405), range_of(c), "unique constraints are not supported");
+                // Fewer than two members constrain nothing (LRM 18.5.4).
+                return model_.unique(unique_members(c.as<slang::ast::UniquenessConstraint>()));
             case ConstraintKind::Foreach: {
                 const auto& item = c.as<slang::ast::ForeachConstraint>();
                 // The loop reads no element of a whole random array: its body does.

@@ -1,0 +1,49 @@
+--- a/source/ast/expressions/OperatorExpressions.cpp
++++ b/source/ast/expressions/OperatorExpressions.cpp
+@@ -2881,23 +2881,37 @@
+                                                 std::move(cvr), ConversionKind::Explicit);
+         }
+ 
+-        if (!at.isMatching(lt)) {
++        // An integral A: the range is of type(A) (11.4.13), so it is formed there, and each
++        // bound is then widened to the comparison type by the signedness of the comparison.
++        const bool inTypeOfA = at.isIntegral();
++        if (!inTypeOfA && !at.isMatching(lt)) {
+             cvr = ConversionExpression::convert(context, at, lt, right().sourceRange,
+                                                 std::move(cvr), ConversionKind::Explicit);
++        }
++        if (inTypeOfA) {
++            cvl = lt.isFloating()
++                      ? ConstantValue(SVInt::fromDouble(at.getBitWidth(), cvl.convertToReal().real(),
++                                                        at.isSigned(), /* round */ false))
++                      : convert(lt, at, left().sourceRange, std::move(cvl));
+         }
+ 
+         // Form the range, [A - B : A + B], swapping A and B if needed
+         // to form a non-empty range.
+         auto lower = OpInfo::eval(BinaryOperator::Subtract, cvl, cvr);
+         auto upper = OpInfo::eval(BinaryOperator::Add, cvl, cvr);
+-        if (OpInfo::eval(BinaryOperator::LessThan, upper, lower).isTrue()) {
+-            cvl = std::move(upper);
+-            cvr = std::move(lower);
+-        }
+-        else {
+-            cvl = std::move(lower);
+-            cvr = std::move(upper);
+-        }
++        if (OpInfo::eval(BinaryOperator::LessThan, upper, lower).isTrue())
++            std::swap(lower, upper);
++
++        if (inTypeOfA && !at.isMatching(lt)) {
++            const auto kind =
++                lt.isIntegral() ? ConversionKind::Propagated : ConversionKind::Explicit;
++            lower = ConversionExpression::convert(context, at, lt, left().sourceRange,
++                                                  std::move(lower), kind);
++            upper = ConversionExpression::convert(context, at, lt, right().sourceRange,
++                                                  std::move(upper), kind);
++        }
++        cvl = std::move(lower);
++        cvr = std::move(upper);
+     }
+ 
+     // If a side is unbounded, that comparison is just always true.

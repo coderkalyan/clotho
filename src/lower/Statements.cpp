@@ -2103,7 +2103,7 @@ ir::Index Lowerer::lower_inside_label_pred(const Expression& label,
                                            hir::Builder&     b) {
     if (label.kind == ExpressionKind::ValueRange) {
         const auto&        vr     = label.as<ValueRangeExpression>();
-        const InsideBounds bounds = inside_range_bounds(vr, ty, is_signed, b);
+        const InsideBounds bounds = inside_range_bounds(vr, vr.left(), ty, is_signed, b);
         const ir::Index    ge =
           b.binary(is_signed ? hir::Inst::Tag::SGe : hir::Inst::Tag::UGe, sel, bounds.lo, loc(label));
         const ir::Index le =

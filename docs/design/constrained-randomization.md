@@ -42,9 +42,11 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   A static block's mode is one signal for all objects (LRM 18.5.10).
 - A `static rand` property is one variable for all instances (18.6.3), and so
   are its `rand_mode` (18.8) and `randc` cycle (18.4.2): the value, a mode flag
-  and the bitmap are static storage beside each other, not fields. A static
-  property that cannot be randomized (a type or `randc` width no rule handles)
-  is left an ordinary variable.
+  and the bitmap are static storage beside each other, not fields. A property,
+  static or not, that cannot be randomized (a type or `randc` width no rule
+  handles) is a compile error at its declaration when its class is laid out. In
+  a method that is compiled only because it is in a method table, the error is a
+  warning, and the method stops the run when it is called.
 - Ordinals number the object variables and the static ones separately, each in
   declaration order deepest-base-first, so a derived class extends the base's
   ordinals. An object variable's mode is one bit of as many 64-bit words as the
@@ -325,8 +327,9 @@ every way out.
 ## Refusal surface
 
 A constraint form that the solver does not support is refused at its construct by
-`unsupported`: `unique`, `dist`, `soft`, `disable soft`,
-`solve … before`, `**`, tolerance ranges, `inside` over an array, a queue or a string, a real value in a constraint such as
+`unsupported`: `dist`, `soft`, `disable soft`,
+`solve … before`, `unique` over an array or a slice, a tolerance
+range with a random operand that takes real arithmetic, `inside` over an array, a queue or a string, a real value in a constraint such as
 `if (r)` with a real `r`, array reductions, random indexes, a `rand` array or sub-array read
 as a whole, the size of a `rand` dynamic array or queue of class handles (E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
 through a handle that is not the object's own, and the

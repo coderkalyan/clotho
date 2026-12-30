@@ -2248,7 +2248,7 @@ private:
 
     static const slang::ast::ClassPropertySymbol* whole_static_rand(const Expression& target);
 
-    const char* static_rand_unsupported(const slang::ast::ClassPropertySymbol& prop);
+    void require_randomizable(const slang::ast::ClassPropertySymbol& prop);
 
     // The bit of the object's words for `ordinal`, a number known only when the call runs.
     ModeBit object_mode(const ModeWords& words,
@@ -4714,7 +4714,9 @@ private:
     // A range bound of `inside` / `case ... inside` as comparison operands in the
     // common type `ty` (LRM 11.4.13): a plain bound converted, `$` the lowest or
     // highest value of `ty`, and a tolerance range `[a +/- b]` / `[a +%- b]`
-    // expanded to its low and high bounds, swapped if need be.
+    // expanded to its low and high bounds, swapped if need be. `a` is the low bound or A as
+    // bound for this comparison: vr.left(), or in a constraint the operand of the comparison
+    // that the value and A make (InsideExpression::memberComparisons).
     struct InsideBounds {
         ir::Index lo;
         ir::Index hi;
@@ -4722,7 +4724,14 @@ private:
 
     ir::Index inside_integral_tol(const ValueRangeExpression& vr, ir::Index a_int, hir::Builder& b);
 
-    InsideBounds inside_range_bounds(const ValueRangeExpression& vr, ir::Ref ty, bool is_signed, hir::Builder& b);
+    // Whether the relative tolerance A*B/100 of integral operands of these types is an integer
+    // division: the product is then exact also as a real.
+    static bool divides_in_integers(const slang::ast::Type& a, const slang::ast::Type& b);
+
+    InsideBounds tolerance_bounds(const ValueRangeExpression& vr, ir::Index a_int, hir::Builder& b);
+
+    InsideBounds inside_range_bounds(
+      const ValueRangeExpression& vr, const Expression& a, ir::Ref ty, bool is_signed, hir::Builder& b);
 
     // The same range over a real selector: `sel >= lo && sel <= hi` at `real`.
     ir::Index inside_real_range_pred(const ValueRangeExpression& vr, ir::Index sel, ir::Ref rty, hir::Builder& b);

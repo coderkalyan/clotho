@@ -115,7 +115,7 @@ const OPERATORS: &[(&str, Call, Shape, Definition)] = &[
     ("unique of one", Any(|m, x, _| m.unique(x)), ONE, |_| truth(true)),
     ("unique", Any(|m, x, _| m.unique(x)), THREE, 
         |x| truth(x.all.iter().collect::<BTreeSet<_>>().len() == x.all.len())),
-    ("unique with a repeat", Any(|m, x, _| m.unique(&[x[0], x[0]])), ONE, |_| truth(false)),
+    ("unique with a repeat", Any(|m, x, _| m.unique(&[x[0], x[0]])), ONE, |_| truth(true)),
     ("sum", Any(|m, x, to| m.sum(to, x)), SUM,
         |x| Some(x.all.iter().map(|&value| u128::from(value)).sum())),
     ("sum with a repeat", Any(|m, x, to| m.sum(to, &[x[0], x[1], x[0]])), SAME,
@@ -320,6 +320,8 @@ fn lazy(name: &str, x: &[Option<u64>]) -> Option<Option<u64>> {
         "select" => Some(x[0].and_then(|c| if c == 1 { x[1] } else { x[2] })),
         // A group of fewer than two has no effect (18.5.4).
         "unique of one" => Some(Some(1)),
+        // Only a variable counts once: these operands are quotients, listed twice.
+        "unique with a repeat" => Some(x[0].map(|_| 0)),
         _ => None,
     }
 }
@@ -471,8 +473,9 @@ fn equal_nodes_are_shared() {
     let mut m = ModelBuilder::new();
     let mut leaves: HashMap<(usize, u32), Expr> = HashMap::new();
     let mut seen: Vec<(&str, Expr)> = Vec::new();
-    // `unique` of one is the same constant as of none, checked below.
-    for &(name, call, shape, _) in OPERATORS.iter().filter(|row| row.0 != "unique of one") {
+    // `unique` of one member, listed once or twice, is the same constant as of none.
+    let constant = ["unique of one", "unique with a repeat"];
+    for &(name, call, shape, _) in OPERATORS.iter().filter(|row| !constant.contains(&row.0)) {
         let (bits, to) = shape(3, 2).unwrap();
         let operands: Vec<Expr> = (bits.iter().enumerate())
             .map(|(i, &b)| {
@@ -564,10 +567,10 @@ fn equal_nodes_are_shared() {
         m.sum(bit, &[a, b]),
         "sum keeps duplicates"
     );
-    assert_ne!(
+    assert_eq!(
         m.unique(&[a, a, b]),
         m.unique(&[a, b]),
-        "unique keeps duplicates"
+        "unique counts a variable once"
     );
 }
 

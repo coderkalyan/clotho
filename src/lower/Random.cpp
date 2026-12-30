@@ -5,12 +5,33 @@
 
 namespace clotho::lower {
 
-// Admit one `rand` / `randc` property (LRM 18.3) and describe it for the
-// generated body. `field` is its body field index, `ordinal` its number among the
-// variables of its kind, object or static.
+// Refuses, at its declaration, a `rand` / `randc` property that cannot be randomized.
 // slang has already rejected the types that are illegal for its mode
 // (Type::isValidForRand); what is refused here is the legal-but-unimplemented
 // remainder.
+void Lowerer::require_randomizable(const slang::ast::ClassPropertySymbol& prop) {
+    const auto refuse = [&](auto code, const char* why) {
+        LowerError e{ ErrorReason::Unsupported,
+                      code,
+                      "rand property '" + std::string(prop.name) + "' of type " + prop.getType().toString() + ": " +
+                        why,
+                      to_source_span(slang::SourceRange{ prop.location, prop.location + prop.name.size() }) };
+        e.decl = &prop; // reported once, however many uses reach it
+        throw e;
+    };
+    if (const char* why = rand_type_unsupported(prop.getType())) {
+        refuse(E(87), why);
+    }
+    if (prop.randMode == slang::ast::RandMode::RandC) {
+        if (const char* why = randc_unsupported(prop.getType().getCanonicalType())) {
+            refuse(E(220), why);
+        }
+    }
+}
+
+// Admit one `rand` / `randc` property (LRM 18.3) and describe it for the
+// generated body. `field` is its body field index, `ordinal` its number among the
+// variables of its kind, object or static.
 Lowerer::RandProp Lowerer::admit_rand_prop(const slang::ast::ClassPropertySymbol& prop,
                                            std::optional<uint32_t>                field,
                                            uint32_t                               ordinal) {
@@ -18,12 +39,10 @@ Lowerer::RandProp Lowerer::admit_rand_prop(const slang::ast::ClassPropertySymbol
     if (field) {
         p.fields = RandProp::Fields{ .value = *field };
     }
+    require_randomizable(prop);
     const slang::ast::Type& ty = prop.getType().getCanonicalType();
-    rand_ordinal_[&prop] = ordinal;
+    rand_ordinal_[&prop]       = ordinal;
     if (prop.randMode == slang::ast::RandMode::RandC) {
-        if (const char* why = randc_unsupported(ty)) {
-            unsupported(E(220), why);
-        }
         const RandDomain domain = rand_domain(ty);
         p.cyclic                = true;
         p.randc_vals =
@@ -59,17 +78,6 @@ const slang::ast::ClassPropertySymbol* Lowerer::whole_static_rand(const Expressi
     const bool                rand = prop != nullptr && prop->lifetime == slang::ast::VariableLifetime::Static &&
                                      prop->randMode != slang::ast::RandMode::None;
     return rand ? prop : nullptr;
-}
-
-// Why a `static rand` / `randc` property is not randomized, or null when it is.
-// Such a property stays an ordinary variable of its class, and only a use that
-// asks for it to be random reports the reason.
-const char* Lowerer::static_rand_unsupported(const slang::ast::ClassPropertySymbol& prop) {
-    if (const char* why = rand_type_unsupported(prop.getType())) {
-        return why;
-    }
-    return prop.randMode == slang::ast::RandMode::RandC ? randc_unsupported(prop.getType().getCanonicalType())
-                                                        : nullptr;
 }
 
 // The values a random variable of type `ty` may take. An enum takes its named constants
@@ -3066,10 +3074,6 @@ ir::Index Lowerer::lower_randomize_call(const CallExpression& call, hir::Builder
             const bool shared              = prop != nullptr && prop->lifetime == slang::ast::VariableLifetime::Static;
             if (it == rand_ordinal_.end()) {
                 if (shared && prop->randMode != slang::ast::RandMode::None) {
-                    const char* why = static_rand_unsupported(*prop);
-                    if (why != nullptr) {
-                        unsupported(E(220), why);
-                    }
                     internal_error("internal: a static rand property without a rand ordinal");
                 }
                 // TODO: LRM 18.11 lets randomize(x) name a non-rand property,
@@ -3318,7 +3322,7 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
     // argument and again with its array, if an object of the call has it.
     for (const auto& [target, bound] : values) {
         const auto* prop = whole_static_rand(*target);
-        if (prop != nullptr && static_rand_unsupported(*prop) == nullptr) {
+        if (prop != nullptr) {
             const std::array<ir::Operand, 2> args{ session, b.signal(declare_static_prop(*prop), l) };
             (void)b.rand_query(ir::RandOp::Take, args, u64, l);
         }
@@ -3381,9 +3385,7 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder
     // it is read and written where it lives, whatever object names it, and needs
     // no class layout: a static method may be lowered before its class is.
     if (whole_static_rand(target) != nullptr) {
-        if (const char* why = static_rand_unsupported(*prop)) {
-            unsupported(E(220), why);
-        }
+        require_randomizable(*prop);
         if (target.kind == ExpressionKind::MemberAccess) {
             (void)lower_expr(target.as<slang::ast::MemberAccessExpression>().value(), b);
         }
