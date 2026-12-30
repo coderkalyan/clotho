@@ -171,6 +171,7 @@ fn check_group(
     let solutions = group_solutions(model, narrowed, group);
     let tree = walk(|decisions| {
         plan.attempt(model, &mut buffer, decisions)
+            .is_ok()
             .then(|| plan.values(&buffer).collect::<Vec<_>>())
     })?;
     if let Err(problem) = check_tree(&tree, &solutions, bound) {
@@ -250,6 +251,7 @@ fn a_try_writes_undefined_constants() {
     let plan = Plan::new(&model, &narrowed, group).expect("values to draw");
     let tree = walk(|decisions| {
         plan.attempt(&model, &mut buffer, decisions)
+            .is_ok()
             .then(|| plan.values(&buffer).collect::<Vec<_>>())
     })
     .expect("a small tree");
@@ -306,6 +308,7 @@ fn check_listed(model: &Model, constraints: usize, expected: &[u64]) {
     let plan = Plan::new(model, &narrowed, group).expect("values to draw");
     let tree = walk(|decisions| {
         plan.attempt(model, &mut buffer, decisions)
+            .is_ok()
             .then(|| plan.values(&buffer).collect::<Vec<_>>())
     })
     .expect("a small tree");
@@ -406,6 +409,7 @@ fn check_bytes(listed: usize, variables: usize, constrain: Constrain, solutions:
     let plan = Plan::new(&model, &narrowed, group).expect("values to draw");
     let tree = walk(|decisions| {
         plan.attempt(&model, &mut buffer, decisions)
+            .is_ok()
             .then(|| plan.values(&buffer).collect::<Vec<_>>())
     })
     .expect("a small tree");
@@ -917,7 +921,7 @@ fn a_sum_with_more_ways_than_a_number_holds_is_cut() {
     let mut sums = [0u64; 20];
     for _ in 0..200 {
         // Every part fits, as none is above the total.
-        assert!(plan.attempt(&model, &mut buffer, &mut choose));
+        assert!(plan.attempt(&model, &mut buffer, &mut choose).is_ok());
         assert_eq!(plan.values(&buffer).sum::<u64>(), 1000);
         for (sum, value) in sums.iter_mut().zip(plan.values(&buffer)) {
             *sum += value;
@@ -1025,7 +1029,7 @@ fn two_states_share_a_buffer() {
     for _ in 0..3 {
         for (value, plan) in &parts {
             decisions.made = 0;
-            assert!(plan.attempt(&model, &mut buffer, &mut decisions));
+            assert!(plan.attempt(&model, &mut buffer, &mut decisions).is_ok());
             let got: Vec<u64> = plan.values(&buffer).collect();
             assert!(model.accepts(&[*value, got[0], got[1]]), "{value}: {got:?}");
         }
@@ -1101,6 +1105,7 @@ fn the_exact_check_finds_faults() {
                 first: true,
             };
             plan.attempt(&model, &mut buffer, &mut faulty)
+                .is_ok()
                 .then(|| plan.values(&buffer).collect::<Vec<_>>())
         })
         .expect("a small tree");
@@ -1112,6 +1117,7 @@ fn the_exact_check_finds_faults() {
     let plan = Plan::new(&model, &narrowed, &unchecked).expect("values to draw");
     let tree = walk(|decisions| {
         plan.attempt(&model, &mut buffer, decisions)
+            .is_ok()
             .then(|| plan.values(&buffer).collect::<Vec<_>>())
     })
     .expect("a small tree");

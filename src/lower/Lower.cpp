@@ -1682,6 +1682,11 @@ LowerResult lower_buffer(std::string_view path,
     return lower_compilation(cr, std::move(ctx), timings, allow_system, /*partial=*/true);
 }
 
+LowerResult::LowerResult()                                  = default;
+LowerResult::LowerResult(LowerResult&&) noexcept            = default;
+LowerResult& LowerResult::operator=(LowerResult&&) noexcept = default;
+LowerResult::~LowerResult()                                 = default;
+
 ir::LocResolver loc_resolver(const LowerResult& result) {
     return [&result](ir::SourceSpan span) {
         const SourcePosition pos = result.sources->resolve(span.start);

@@ -41,7 +41,7 @@ jobs:
       - name: Pack
         run: |
           set -eux
-          dnf install -y zstd
+          .github/scripts/install-zstd.sh
           tar -C /mnt -cf - clotho-llvm | zstd -T0 -19 > clotho-llvm-${{ matrix.name }}.tar.zst
           sha256sum clotho-llvm-${{ matrix.name }}.tar.zst
           du -sh /mnt/clotho-llvm clotho-llvm-${{ matrix.name }}.tar.zst

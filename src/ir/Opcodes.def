@@ -84,7 +84,7 @@ OPCODE(QueueDeleteIdx,        "queue_delete_idx",         OpExtra,     fx::none,
 // Nonblocking `dst <= src` of a whole queue, dynamic array or associative array (LRM 10.4.2). The
 // Active region deep-copies the source into a staging handle and the NBA region MOVES it into the
 // live one, so the commit costs no second copy and the prior elements are freed exactly once.
-OPCODE(HandleCopyNb,          "handle_copy_nb",           Binary,      fx::none,    ty::none)
+OPCODE(HandleCopyNb,          "handle_copy_nb",           OpExtra,     fx::none,    ty::none,      HandleCopyNbInfo)
 OPCODE(QueueAppendRange,      "queue_append_range",       OpExtra,     fx::none,    ty::none,      QueueSliceInfo)
 
 // -- Any container: a queue, a dynamic array or an associative array --
@@ -362,10 +362,35 @@ OPCODE(ReportIf,              "report_if",                OpImm,       fx::hw,  
 OPCODE(StrFromPacked,         "str_from_packed",          Unary,       fx::none,    ty::str)
 // Packs MSB first, right-justified to the target width.
 OPCODE(StrToPacked,           "str_to_packed",            OpType,      fx::none,    ty::declared)
-// l is the string lvalue, r the packed value. A string streaming-concatenation target (LRM
-// 11.4.14), by the same byte rule as StrFromPacked (LRM 6.16), so it agrees with a constant-folded
-// stream.
-OPCODE(StrAppendPacked,       "str_append_packed",        Binary,      fx::none,    ty::none)
+// The bit buffers of streaming concatenations (LRM 11.4.14, runtime/Stream.cpp), a stack that
+// these work on the top of. stream_op's immediate is a StreamStep (Ir.h): push an empty buffer,
+// pop it, append it to the one below and pop it, or reverse the order of its blocks. Put appends a
+// packed or string value, or the elements of an array, and get reads the bits from a position, zero
+// past the end.
+//
+// stream_put's op is a value, or a place whose type is an unpacked array, queue or dynamic
+// array of non-real packed elements. A place appends every element in stream order: a fixed-size
+// array from its left bound, a queue or dynamic array from index 0. With a run (StreamInfo), a
+// place appends `count` elements from index `first` in that order instead, an element the array
+// does not have being what a read outside it gives.
+//
+// stream_undo keeps the first `op` bits and undoes the reversal of `imm`-bit blocks in them (LRM
+// 11.4.14.3). stream_op also brackets the stores of a trial, which the same process takes back
+// before it can suspend, so they wake nothing.
+OPCODE(StreamOp,              "stream_op",                Imm,         fx::none,    ty::none)
+OPCODE(StreamPut,             "stream_put",               OpExtra,     fx::none,    ty::none,      StreamInfo)
+OPCODE(StreamLength,          "stream_length",            None,        fx::none,    ty::word)
+OPCODE(StreamGet,             "stream_get",               OpType,      fx::none,    ty::declared)
+OPCODE(StreamUndo,            "stream_undo",              OpImm,       fx::none,    ty::none)
+// op is the place of an array of packed elements, the record (StreamInfo) a position in the stream
+// and perhaps a run. Without a run it overwrites every element of a fixed-size or dynamic array
+// with consecutive bits from the position, zero past the end; the array is a temporary that nothing
+// waits on. With one, the array is a queue or dynamic array, which keeps its size: the run's
+// elements take the bits in turn, and those the array does not have drop theirs.
+//
+// op can also be the place of a string, with a count and no first index: it appends that many bytes
+// from the position, without the zero ones (LRM 6.16).
+OPCODE(StreamFill,            "stream_fill",              OpExtra,     fx::none,    ty::none,      StreamInfo)
 // l is the string lvalue, r a byte, appended even when zero.
 OPCODE(StrAppendByte,         "str_append_byte",          Binary,      fx::none,    ty::none)
 // LRM 6.16.9: skips '_', stops at the first other character, takes no whitespace or sign; 0 if

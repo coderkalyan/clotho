@@ -5,6 +5,7 @@ module top;
   logic [15:0] r;
   logic [11:0] wide;
   bit [15:0] two_state;
+  logic [7:0] q [$];
   initial begin
     r = {>>{b, l}};
     $display("packed %b", r);
@@ -14,5 +15,13 @@ module top;
     $display("filled %b", wide);
     two_state = {>>{b, l}};
     $display("2-state target %b", two_state);
+    // A queue of 4-state elements keeps x and z, from a nested stream too.
+    q = {>>{l}};
+    $display("queue %b", q[0]);
+    q = {>>{ {<<4{l}} }};
+    $display("queue from nested %b", q[0]);
+    q = '{8'h1x, 8'hz4};
+    r = {>>{q}};
+    $display("from queue %h", r);
   end
 endmodule

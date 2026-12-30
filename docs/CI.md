@@ -3,11 +3,23 @@
 What someone maintaining CI has to do or know. How each job works is described in
 its workflow, under `.github/workflows/`.
 
-## Testing a change on every platform
+## What has to pass
 
-A feature branch or pull request runs on linux-x64 only. `main`, the nightly run and
-branches named `ci/*` run on every platform, so push to a `ci/` branch when a change
-could break macOS, Windows or Arm.
+A pull request runs every job of `ci.yml`, whatever it changes, but builds only
+linux-x64. A ruleset on `main` requires those jobs by name. When you rename, add or
+remove one, change the ruleset too: GitHub waits forever for a required job that no
+longer exists, and does not require a new one.
+
+Every platform is built on `main` every three hours. The ruleset also requires a status
+named `platforms`, which `platforms.yml` sets on every open pull request from the last of
+those runs. While a platform is broken, nothing can be merged.
+
+To fix a broken platform:
+
+1. Push the fix to a branch named `ci/*`, which builds every platform.
+2. Merge its pull request with an administrator's bypass, since its `platforms` status
+   also fails.
+3. Start `ci.yml` by hand on `main`. When it passes, every pull request is unblocked.
 
 The config matrix (`tests/ConfigMatrix.h`) is not run in CI, because it starts a
 process per variant of every design in the suite. Run it locally, with

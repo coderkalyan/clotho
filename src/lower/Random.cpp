@@ -9,7 +9,7 @@ namespace clotho::lower {
 // variables of its kind, object or static.
 // slang has already rejected the types that are illegal for its mode
 // (Type::isValidForRand); what is refused here is the legal-but-unimplemented
-// remainder, each loud per PRINCIPLES.md.
+// remainder.
 Lowerer::RandProp Lowerer::admit_rand_prop(const slang::ast::ClassPropertySymbol& prop,
                                            std::optional<uint32_t>                field,
                                            uint32_t                               ordinal) {
@@ -1246,10 +1246,10 @@ ir::Place Lowerer::bind_rand_join_formal(const FormalArgumentSymbol& fa,
         if (is_struct_lvalue_shape(src)) {
             emit_agg_copy(cell, lower_lvalue(src, b, Access::Read), pty, b, l);
         } else {
-            emit_agg_store(cell, pty, src, b, l);
+            emit_agg_store(Dest::New, cell, pty, src, b, l);
         }
     } else if (is_handle_ref(pty)) {
-        emit_container_store(cell, pty, *actual, b, l);
+        static_cast<void>(emit_container_store(Dest::New, cell, pty, *actual, b, l));
     } else if (is_string_ref(pty)) {
         b.assign(cell, lower_expr(*actual, b), l);
     } else {
@@ -3152,10 +3152,26 @@ ir::Index Lowerer::lower_randomize_call(const CallExpression& call, hir::Builder
         }
         table = b.rand_query(ir::RandOp::Names, words, u64, l);
     }
-    if (inlined) {
-        return lower_inline_randomize(call, *info, *clt, self, table, named, b, l);
+    const std::optional<ir::Index> token = enter_randomize(b, l);
+    const ir::Index                result =
+      inlined ? lower_inline_randomize(call, *info, *clt, self, table, named, b, l)
+              : emit_randomize_dispatch(*clt, self, table, named ? kRandStepStartNamed : kRandStepStart, b, l);
+    leave_randomize(token, result, b, l);
+    return result;
+}
+
+std::optional<ir::Index> Lowerer::enter_randomize(hir::Builder& b, ir::SourceLoc l) {
+    if (!design_solves()) {
+        return std::nullopt;
     }
-    return emit_randomize_dispatch(*clt, self, table, named ? kRandStepStartNamed : kRandStepStart, b, l);
+    return b.rand_query(ir::RandOp::CrvEnter, {}, make_int_type(64, false), l);
+}
+
+void Lowerer::leave_randomize(std::optional<ir::Index> token, ir::Index result, hir::Builder& b, ir::SourceLoc l) {
+    if (token) {
+        const std::array<ir::Operand, 2> args{ *token, result };
+        b.rand_ctl(ir::RandOp::CrvLeave, args, l);
+    }
 }
 
 // `obj.randomize(...) with {...}` (LRM 18.7): a session whose solve of the object called is
@@ -3363,6 +3379,7 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
         }
         return b.constant(module_.pool.put_int(lower_type(*call.type), 1), l);
     }
+    const std::optional<ir::Index>   entered = enter_randomize(b, l);
     const std::array<ir::Operand, 1> seed{ b.convert(draw(), u64, false, l) };
     const ir::Index                  session = b.rand_query(ir::RandOp::BeginScope, seed, u64, l);
     for (const Roots& given : roots) {
@@ -3408,6 +3425,7 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
     const ir::Index                  ok = emit_rand_call(any_ref, session, solve, assign_all, b, l);
     const std::array<ir::Operand, 1> token{ session };
     b.rand_ctl(ir::RandOp::End, token, l);
+    leave_randomize(entered, ok, b, l);
     return b.convert(ok, lower_type(*call.type), call.type->isSigned(), l);
 }
 

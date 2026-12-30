@@ -9,6 +9,7 @@
 
 #include "Lower.h"
 #include "Refusal.h"
+#include "ir/Module.h"
 
 using namespace clotho;
 
@@ -720,18 +721,6 @@ TEST_CASE("an associative array with a class-handle value element lowers") {
     CHECK_MESSAGE(r.ok, r.diagnostic_text());
 }
 
-TEST_CASE("nonblocking whole-struct copy with a queue member fails loudly") {
-    const LowerResult r = lower_text(R"(
-        module top;
-            typedef struct { int q[$]; int x; } t;
-            t a, b;
-            initial b <= a;
-        endmodule
-    )");
-    CHECK_FALSE(r.ok);
-    CHECK(r.diagnostic_text().find("queue / dynamic array member") != std::string::npos);
-}
-
 TEST_CASE("equality of a struct with a queue member lowers (element-wise walk)") {
     // The queue member compares through the AggEq element walk (runtime behavior
     // pinned in queue_test.cpp); here just confirm it lowers.
@@ -1251,6 +1240,21 @@ TEST_CASE("overlapping constant part-select drivers resolve") {
     CHECK_MESSAGE(r.ok, r.diagnostic_text());
 }
 
+// LRM 10.9: an assignment pattern drives each of its nets, so one with a second driver is
+// refused like an operand of a concatenation.
+TEST_CASE("an assignment-pattern lvalue operand overlapping another driver fails loudly") {
+    const LowerResult r = lower_text(R"(
+        module m(input logic [1:0] b);
+            logic a [2] = '{1'b0, 1'b1};
+            wire x, y;
+            assign '{x, y} = a;
+            assign y = b[0];
+        endmodule
+    )");
+    CHECK_FALSE(r.ok);
+    CHECK(r.diagnostic_text().find("concatenation driver of a multiply-driven net") != std::string::npos);
+}
+
 TEST_CASE("a concatenation lvalue operand overlapping another driver fails loudly") {
     const LowerResult r = lower_text(R"(
         module m(input [1:0] a, input b);
@@ -1484,48 +1488,6 @@ TEST_CASE("a source with only a $unit-scope declaration compiles successfully") 
     const LowerResult r = lower_text("parameter int W = 8;");
     CHECK_MESSAGE(r.ok, r.diagnostic_text());
     CHECK(r.module != nullptr);
-}
-
-// Regression: a bit-stream cast of a dynamic array to a packed vector
-// (`byte_vector'(a)`) fell through to the plain scalar `coerce`/resize path,
-// which silently produced the wrong value for a variable operand and
-// SIGSEGV'd for a function-call operand (the call's temporary dynamic-array
-// return handle). Neither is implemented (LRM 6.24.2 needs an element-wise
-// pack of the heap contents); guard loudly instead of miscompiling or
-// crashing. Fixes the sv-tests ivtest sv_darray_function crash.
-TEST_CASE("bit-stream cast of a dynamic array to a packed type fails loudly") {
-    const LowerResult r = lower_text(R"(
-        module top;
-            typedef logic [7:0] byte_array [];
-            typedef logic [23:0] byte_vector;
-            byte_vector c;
-            byte_array a;
-            initial begin
-                a = new[3];
-                c = byte_vector'(a);
-            end
-        endmodule
-    )");
-    CHECK_FALSE(r.ok);
-    CHECK(r.diagnostic_text().find("bit-stream cast") != std::string::npos);
-}
-
-TEST_CASE("bit-stream cast of a dynamic-array-returning call fails loudly") {
-    const LowerResult r = lower_text(R"(
-        module top;
-            typedef logic [7:0] byte_array [];
-            typedef logic [23:0] byte_vector;
-            function byte_array make();
-                byte_array tmp;
-                tmp = new[3];
-                return tmp;
-            endfunction
-            byte_vector c;
-            initial c = byte_vector'(make());
-        endmodule
-    )");
-    CHECK_FALSE(r.ok);
-    CHECK(r.diagnostic_text().find("bit-stream cast") != std::string::npos);
 }
 
 // -- lower_buffer: the language server's entry point ------------------------

@@ -352,6 +352,56 @@ TEST_CASE("weak_reference: an unheld referent is cleared by the collection that 
     }
 }
 
+// Once randomize() has returned, whatever its result, the call keeps no object of it
+// strongly reachable (LRM 8.29). Calls that fail (18.6.3) and calls that succeed, with and
+// without arguments (18.11), checkers (18.11.1), and an object reached through a rand
+// handle (18.5.8).
+TEST_CASE("weak_reference: a randomize() call that has returned holds its objects no longer") {
+    constexpr std::string_view src = R"(
+        module m;
+          class C;
+            rand bit [3:0] x;
+            bit [3:0] lim;
+            constraint above { x > lim; }
+          endclass
+          class P; rand C c; endclass
+          class Junk; int v; string tag; endclass
+          std::weak_reference #(C) w[120];
+          Junk sink;
+          int solved;
+          function automatic void make();
+            C c;
+            P p;
+            for (int i = 0; i < 120; i++) begin
+              c = new; w[i] = new(c);
+              c.lim = i % 6 == 1 || i % 6 == 2 ? 3 : 15;
+              case (i % 6)
+                0: solved += c.randomize(x);
+                1: begin c.x = 9; solved += c.randomize(null); end
+                2: solved += c.randomize(x);
+                3: solved += c.randomize();
+                4: begin p = new; p.c = c; solved += p.randomize(); end
+                5: solved += c.randomize(null);
+              endcase
+            end
+          endfunction
+          function automatic void churn();
+            for (int i = 0; i < 1500; i++) begin
+              sink = new; sink.tag = "junk";
+            end
+          endfunction
+          initial begin
+            int cleared;
+            make();
+            repeat (6) begin churn(); #1; end
+            for (int i = 0; i < 120; i++) cleared += w[i].get() == null;
+            $display("%0d solved, %0d cleared", solved, cleared);
+          end
+        endmodule
+    )";
+    CHECK(run(src, stress()).out == "40 solved, 120 cleared\n");
+}
+
 // A weak reference is itself an ordinary object (8.30.1): dropped, it is collected
 // whether or not its referent lives on, and the referent is none the worse for it.
 TEST_CASE("weak_reference: a dropped weak reference is collected while its referent lives") {

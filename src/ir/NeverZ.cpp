@@ -156,16 +156,15 @@ private:
             case Inst::Tag::ContainerMove:
                 storage_.join(of(p.binary.l), of(p.binary.r));
                 break;
-            case Inst::Tag::HandleCopyNb: {
-                // The nonblocking writes of one signal are committed with one element layout, so
-                // containers in different members of a struct cannot differ in z.
-                const Index root = lvalue_root(body_, p.binary.l).root;
-                if (types::contains_struct(m_.pool, type_of(root))) {
-                    storage_.open(of(p.binary.l));
-                }
-                storage_.join(of(p.binary.l), of(p.binary.r));
+            case Inst::Tag::HandleCopyNb:
+                copy_nb(p.op_extra.op, body_.extra_data<HandleCopyNbInfo>(p.op_extra.extra).src);
                 break;
-            }
+            case Inst::Tag::StoreNbDelay:
+                deferred(i, body_.extra_data<StoreNbDelayInfo>(p.op_extra.extra).value);
+                break;
+            case Inst::Tag::StoreNbEvent:
+                deferred(i, body_.extra_data<StoreNbEventInfo>(p.op_extra.extra).value);
+                break;
             case Inst::Tag::QueueAppendRange:
                 storage_.join(of(p.op_extra.op), of(body_.extra_data<QueueSliceInfo>(p.op_extra.extra).src));
                 break;
@@ -199,6 +198,8 @@ private:
             case Inst::Tag::QueueDeleteIdx:
             case Inst::Tag::QueuePopBack:
             case Inst::Tag::QueuePopFront:
+            case Inst::Tag::StreamPut:
+            case Inst::Tag::StreamFill:
             case Inst::Tag::Load:
             case Inst::Tag::Store:
             case Inst::Tag::AggEq:
@@ -215,6 +216,26 @@ private:
                 body_.for_each_operand(i, [&](Index op) { open(op); });
                 break;
         }
+    }
+
+    // The nonblocking writes of one signal are committed with one element layout, so containers
+    // in different members of a struct cannot differ in z.
+    void copy_nb(Index dst, Index src) {
+        const Index root = lvalue_root(body_, dst).root;
+        if (types::contains_struct(m_.pool, type_of(root))) {
+            storage_.open(of(dst));
+        }
+        storage_.join(of(dst), of(src));
+    }
+
+    // A timed nonblocking store, of `value` to its operand.
+    void deferred(Index i, Index value) {
+        const Index dst = body_.payload(i).op_extra.op;
+        if (types::is_container(m_.pool, type_of(dst))) {
+            copy_nb(dst, value);
+            return;
+        }
+        body_.for_each_operand(i, [&](Index op) { open(op); });
     }
 
     // `value` becomes an element of the container `box`. A scalar is stored by value.

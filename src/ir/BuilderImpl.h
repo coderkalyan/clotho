@@ -171,14 +171,14 @@ Index BasicBuilder<I>::load(Place place, SourceLoc loc) {
 template<class I>
 Index BasicBuilder<I>::str_write(Tag tag, Place dst, Index value, SourceLoc loc) {
     assert((tag == Tag::StrItoa || tag == Tag::StrHextoa || tag == Tag::StrOctoa || tag == Tag::StrBintoa ||
-            tag == Tag::StrRealtoa || tag == Tag::StrAppendPacked || tag == Tag::StrAppendByte) &&
+            tag == Tag::StrRealtoa || tag == Tag::StrAppendByte) &&
            "not a string-writing tag");
     return emit({ tag, InstPayload{ .binary = { dst.i_, value } } }, loc);
 }
 
 template<class I>
-Index BasicBuilder<I>::store_nb_delay(Place lvalue, Index value, Index delay, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(StoreNbDelayInfo{ {}, value, delay });
+Index BasicBuilder<I>::store_nb_delay(Place lvalue, Index value, Index delay, SourceLoc loc, bool last_use) {
+    const ExtraIndex extra = add_extra(StoreNbDelayInfo{ {}, value, delay, last_use });
 
     return emit({ Tag::StoreNbDelay, InstPayload{ .op_extra = { lvalue.i_, extra } } }, loc);
 }
@@ -195,8 +195,9 @@ Index BasicBuilder<I>::store_nb_event(Place                  lvalue,
                                       Index                  value,
                                       Index                  count,
                                       ExtraRun<IntraTrigger> trigs,
-                                      SourceLoc              loc) {
-    const ExtraIndex extra = add_extra(StoreNbEventInfo{ {}, value, count, trigs });
+                                      SourceLoc              loc,
+                                      bool                   last_use) {
+    const ExtraIndex extra = add_extra(StoreNbEventInfo{ {}, value, count, trigs, last_use });
 
     return emit({ Tag::StoreNbEvent, InstPayload{ .op_extra = { lvalue.i_, extra } } }, loc);
 }
@@ -276,6 +277,96 @@ Index BasicBuilder<I>::repl(Index value, uint32_t count, SourceLoc loc) {
 template<class I>
 Index BasicBuilder<I>::stream_reverse(Index op, uint32_t slice, SourceLoc loc) {
     return emit({ Tag::StreamReverse, InstPayload{ .op_imm = { op, slice } } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_begin(SourceLoc loc) {
+    return emit({ Tag::StreamOp, InstPayload{ .imm = stream_step::begin } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_end(SourceLoc loc) {
+    return emit({ Tag::StreamOp, InstPayload{ .imm = stream_step::end } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_join(SourceLoc loc) {
+    return emit({ Tag::StreamOp, InstPayload{ .imm = stream_step::join } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_put(Index value, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(StreamInfo{ StreamInfo::Kind::Value, kNoIndex, kNoIndex, kNoIndex, 0 });
+    return emit({ Tag::StreamPut, InstPayload{ .op_extra = { value, extra } } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_put_place(Place array, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(StreamInfo{ StreamInfo::Kind::Whole, kNoIndex, kNoIndex, kNoIndex, 0 });
+    return emit({ Tag::StreamPut, InstPayload{ .op_extra = { array.i_, extra } } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_put_run(Place array, Index first, Index count, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(StreamInfo{ StreamInfo::Kind::Run, kNoIndex, first, count, 0 });
+    return emit({ Tag::StreamPut, InstPayload{ .op_extra = { array.i_, extra } } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_fill(Place array, Index pos, bool two_state, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(StreamInfo{ StreamInfo::Kind::Whole, pos, kNoIndex, kNoIndex, two_state });
+    return emit({ Tag::StreamFill, InstPayload{ .op_extra = { array.i_, extra } } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_fill_run(Place     array,
+                                       Index     pos,
+                                       Index     first,
+                                       Index     count,
+                                       bool      two_state,
+                                       SourceLoc loc) {
+    const ExtraIndex extra = add_extra(StreamInfo{ StreamInfo::Kind::Run, pos, first, count, two_state });
+    return emit({ Tag::StreamFill, InstPayload{ .op_extra = { array.i_, extra } } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_fill_string(Place string, Index pos, Index count, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(StreamInfo{ StreamInfo::Kind::String, pos, kNoIndex, count, 1 });
+    return emit({ Tag::StreamFill, InstPayload{ .op_extra = { string.i_, extra } } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_reorder(uint32_t slice, SourceLoc loc) {
+    assert(slice > 0);
+    return emit({ Tag::StreamOp,
+                  InstPayload{ .imm = stream_step::reorder |
+                                      (std::min(slice, stream_step::max_value) << stream_step::kind_bits) } },
+                loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_undo(Index length, uint32_t slice, SourceLoc loc) {
+    return emit({ Tag::StreamUndo, InstPayload{ .op_imm = { length, slice } } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_trial_begin(SourceLoc loc) {
+    return emit({ Tag::StreamOp, InstPayload{ .imm = stream_step::trial_begin } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_trial_end(SourceLoc loc) {
+    return emit({ Tag::StreamOp, InstPayload{ .imm = stream_step::trial_end } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_length(SourceLoc loc) {
+    return emit({ Tag::StreamLength, InstPayload{ .none = 0 } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_get(Index pos, Ref type, SourceLoc loc) {
+    return emit({ Tag::StreamGet, InstPayload{ .op_type = { pos, type } } }, loc);
 }
 
 template<class I>
@@ -459,8 +550,10 @@ Index BasicBuilder<I>::queue_delete(Place q, Index idx, Ref queue_type, SourceLo
 }
 
 template<class I>
-Index BasicBuilder<I>::handle_copy_nb(Place dst, Place src, SourceLoc loc) {
-    return emit({ Tag::HandleCopyNb, InstPayload{ .binary = { dst.i_, src.i_ } } }, loc);
+Index BasicBuilder<I>::handle_copy_nb(Place dst, Place src, SourceLoc loc, bool last_use) {
+    const ExtraIndex extra = add_extra(HandleCopyNbInfo{ src.i_, last_use });
+
+    return emit({ Tag::HandleCopyNb, InstPayload{ .op_extra = { dst.i_, extra } } }, loc);
 }
 
 template<class I>

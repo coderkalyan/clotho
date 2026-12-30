@@ -16,7 +16,7 @@ use crate::narrow::{Group, Narrowed};
 use crate::random::RandomSource;
 use crate::request::{ModelId, Part, Request, Value};
 use crate::settle::{self, Unsettled, Within, settle_within};
-use crate::solver::{SolveError, Solver};
+use crate::solver::{Solution, SolveError, Solver};
 use crate::width::Width;
 
 /// The most bits the random variables may have together.
@@ -485,7 +485,7 @@ impl One {
         &mut self,
         request: Request<'_>,
         random: &mut impl RandomSource,
-    ) -> Result<Option<&[u64]>, SolveError> {
+    ) -> Result<Option<Solution<'_>>, SolveError> {
         let part = Part {
             model: self.id,
             values: request.values,

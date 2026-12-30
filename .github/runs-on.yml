@@ -1,0 +1,5 @@
+# Read from main only, whatever branch a job runs on (https://runs-on.com/configuration/repo-config).
+images:
+  # Built by .github/runner-image on the branch image-trial, which is the only one that uses it.
+  clotho-build-x64:
+    ami: ami-027d62c6d7089ed86

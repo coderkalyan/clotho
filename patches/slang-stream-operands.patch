@@ -1,0 +1,2125 @@
+diff --git a/include/slang/analysis/DataFlowAnalysis.h b/include/slang/analysis/DataFlowAnalysis.h
+index f75c08089..b0fb84232 100644
+--- a/include/slang/analysis/DataFlowAnalysis.h
++++ b/include/slang/analysis/DataFlowAnalysis.h
+@@ -278,6 +278,20 @@ protected:
+         }
+     }
+ 
++    void handle(const StreamingConcatenationExpression& expr) {
++        // The `with` range of a target is evaluated before its array is written, and reads
++        // what the operands to its left have unpacked ([11.4.14.4]). The writes are
++        // therefore sequenced after the reads, which an intra-assignment timing control
++        // does not do by itself.
++        if (isLValue && !sequenceChecker.currFrame) {
++            LValueFrame lvalFrame(sequenceChecker, /* isAlsoRVal */ false);
++            this->visitExpr(expr);
++        }
++        else {
++            this->visitExpr(expr);
++        }
++    }
++
+     void handle(const AssignmentExpression& expr) {
+         if (expr.isLValueArg()) {
+             // This is a pseudo-assignment expression fabricated for
+diff --git a/include/slang/ast/Bitstream.h b/include/slang/ast/Bitstream.h
+index d0cbd79cc..831f6c762 100644
+--- a/include/slang/ast/Bitstream.h
++++ b/include/slang/ast/Bitstream.h
+@@ -7,6 +7,8 @@
+ //------------------------------------------------------------------------------
+ #pragma once
+ 
++#include <optional>
++
+ #include "slang/numeric/ConstantValue.h"
+ #include "slang/text/SourceLocation.h"
+ #include "slang/util/Util.h"
+@@ -22,6 +24,49 @@ class Type;
+ /// Provides utility methods for working with bitstream operations.
+ class SLANG_EXPORT Bitstream {
+ public:
++    /// The elements that the `with` range of a stream operand selects (11.4.14.4).
++    struct WithRange {
++        /// The offset of the first selected element from the array's left bound. It can lie
++        /// outside the array.
++        int64_t first;
++
++        /// The number of selected elements.
++        uint64_t count;
++    };
++
++    /// Checks that a value of @a type can be a streaming concatenation operand (11.4.14.1):
++    /// a bit-stream type, in which an untagged union stands for its first member. A target
++    /// (@a destination) can hold associative arrays, whose existing entries it writes, but
++    /// no class handles.
++    static bool isStreamType(const Type& type, bool destination);
++
++    /// The number of bits that every value of @a type contributes to a stream. Dynamically
++    /// sized parts count as zero.
++    static uint64_t streamWidth(const Type& type);
++
++    /// Checks that every value of @a type contributes exactly streamWidth(type) bits.
++    static bool isStreamFixedSize(const Type& type);
++
++    /// Checks whether @a type is an associative array or holds one in a fixed-size array or
++    /// a struct. Unpacking into such an operand writes elements of the associative array.
++    static bool holdsAssocArray(const Type& type);
++
++    /// Returns @a value of @a type as a stream takes it, each untagged union replaced by
++    /// its first member. Returns nullptr, with a diagnostic, if that member does not hold
++    /// the union's value.
++    static ConstantValue streamValue(const Type& type, ConstantValue&& value,
++                                     SourceRange sourceRange, EvalContext& context);
++
++    /// Evaluates a `with` range. @a array is the current value of the array, if it is known.
++    /// Checks whether a `with` range of a value of @a type runs from the high index down.
++    /// An array of one element, whose range has no direction of its own, is ascending.
++    static bool isDescendingArray(const Type& type);
++
++    /// Returns nullopt, with a diagnostic, if the range is not constant or is invalid.
++    static std::optional<WithRange> evalWithRange(const Expression& withExpr,
++                                                  const ConstantValue* array,
++                                                  EvalContext& context);
++
+     /// Compile-time check that the source and destination types have the same dynamic bitstream
+     /// sizes.
+     /// note: only Type and StreamingConcatenationExpression are allowed for T1/T2
+@@ -63,10 +108,6 @@ public:
+     static ConstantValue evaluateTarget(const StreamingConcatenationExpression& lhs,
+                                         const Expression& rhs, EvalContext& context);
+ 
+-    /// Resize a constant array value from [0:size-1] to [lower:upper].
+-    static ConstantValue resizeToRange(ConstantValue&& value, ConstantRange range,
+-                                       ConstantValue defaultValue, bool keepArray = false);
+-
+     /// Converts a bitstream value into a corresponding bit vector of the same width.
+     static ConstantValue convertToBitVector(ConstantValue&& value, SourceRange sourceRange,
+                                             EvalContext& context);
+diff --git a/include/slang/ast/expressions/OperatorExpressions.h b/include/slang/ast/expressions/OperatorExpressions.h
+index 0b11feaaf..fc7737271 100644
+--- a/include/slang/ast/expressions/OperatorExpressions.h
++++ b/include/slang/ast/expressions/OperatorExpressions.h
+@@ -370,10 +370,13 @@ public:
+ 
+     template<typename TVisitor>
+     void visitExprs(TVisitor&& visitor) const {
++        // A `with` range selects from its operand, which is visited as the value of the
++        // selection: analyses then see that only the selected elements are read or written.
+         for (auto& stream : streams()) {
+-            stream.operand->visit(visitor);
+             if (stream.withExpr)
+                 stream.withExpr->visit(visitor);
++            else
++                stream.operand->visit(visitor);
+         }
+     }
+ 
+diff --git a/include/slang/ast/expressions/SelectExpressions.h b/include/slang/ast/expressions/SelectExpressions.h
+index b0d42402f..33ef25484 100644
+--- a/include/slang/ast/expressions/SelectExpressions.h
++++ b/include/slang/ast/expressions/SelectExpressions.h
+@@ -91,6 +91,9 @@ public:
+     /// @returns the kind of selection (simple or indexed).
+     RangeSelectionKind getSelectionKind() const { return selectionKind; }
+ 
++    /// Checks whether a warning has been given that the selection leaves the bounds.
++    bool hasReportedRange() const { return warnedAboutRange; }
++
+     /// @returns true if this is a constant selection
+     bool isConstantSelect(EvalContext& context) const;
+ 
+diff --git a/scripts/diagnostics.txt b/scripts/diagnostics.txt
+index a9ca51937..13fd4149b 100644
+--- a/scripts/diagnostics.txt
++++ b/scripts/diagnostics.txt
+@@ -684,7 +684,7 @@ error BadStreamContext "streaming operator can only be used in an assignment or
+ error BadStreamSize "streaming operator target size {} does not fit source size {}"
+ error BadStreamCast "streaming concatenation cannot be converted to type {}"
+ error BadStreamWithType "stream expression type before 'with' must be a one-dimensional unpacked array"
+-error BadStreamWithOrder "'with' expression cannot appear after unconstrained dynamically sized stream expression"
++error BadStreamNestedTarget "a streaming concatenation that is assigned to cannot contain another streaming concatenation"
+ error NewVirtualClass "cannot create instance of virtual class '{}'"
+ error NewInterfaceClass "cannot create instance of interface class '{}'"
+ error AssignToCHandle "cannot assign to a chandle outside of a procedural context"
+@@ -1098,6 +1098,9 @@ note NoteInCallTo "in call to '{}'"
+ note NoteSkippingFrames "(skipping {} calls in backtrace; use --constexpr-backtrace-limit=0 to see all)"
+ error ConstEvalNonConstVariable "reference to non-constant variable '{}' is not allowed in a constant expression"
+ error ConstEvalBitstreamCastSize "bit-stream casting argument size {} cannot fit casting type {} in a constant expression"
++error ConstEvalStreamUnpack "this streaming assignment cannot be evaluated in a constant expression"
++error ConstEvalStreamWithRange "'with' range has a negative width or lies outside the bounds of {}"
++error ConstEvalStreamUnionMember "cannot stream a union whose first member does not hold its value in a constant expression"
+ error ConstEvalReplicationCountInvalid "string replication count {} is invalid in a constant expression"
+ error ConstEvalHierarchicalName "reference to '{}' by hierarchical name is not allowed in a constant expression"
+ error ConstEvalFunctionIdentifiersMustBeLocal "all identifiers that are not parameters or enums must be declared locally to a constant function"
+diff --git a/source/ast/Bitstream.cpp b/source/ast/Bitstream.cpp
+index f7d93f371..2fda325cb 100644
+--- a/source/ast/Bitstream.cpp
++++ b/source/ast/Bitstream.cpp
+@@ -9,9 +9,14 @@
+ 
+ #include <numeric>
+ 
++#include "slang/ast/ASTVisitor.h"
+ #include "slang/ast/Compilation.h"
+ #include "slang/ast/EvalContext.h"
++#include "slang/ast/expressions/AssignmentExpressions.h"
++#include "slang/ast/expressions/MiscExpressions.h"
++#include "slang/ast/expressions/LiteralExpressions.h"
+ #include "slang/ast/expressions/OperatorExpressions.h"
++#include "slang/ast/expressions/SelectExpressions.h"
+ #include "slang/ast/symbols/ClassSymbols.h"
+ #include "slang/ast/symbols/VariableSymbols.h"
+ #include "slang/ast/types/AllTypes.h"
+@@ -39,6 +44,278 @@ struct DynamicSize {
+     explicit operator bool() const { return isValid; }
+ };
+ 
++/// Returns the member that an untagged union stands for in a stream (11.4.14.1), or null
++/// if @a type is not an untagged union.
++static const Type* unionStreamMember(const Type& type) {
++    auto& ct = type.getCanonicalType();
++    if (!ct.isUnpackedUnion() || ct.isTaggedUnion())
++        return nullptr;
++
++    auto& fields = ct.as<UnpackedUnionType>().fields;
++    return fields.empty() ? nullptr : &fields[0]->getType();
++}
++
++/// Streams and bit-stream casts size a type the same way unless it holds an unpacked union.
++static bool holdsUnion(const Type& type) {
++    auto& ct = type.getCanonicalType();
++    if (ct.isUnpackedUnion())
++        return true;
++
++    if (ct.isUnpackedArray())
++        return holdsUnion(*ct.getArrayElementType());
++
++    if (ct.isUnpackedStruct()) {
++        for (auto field : ct.as<UnpackedStructType>().fields) {
++            if (holdsUnion(field->getType()))
++                return true;
++        }
++    }
++    else if (ct.isClass()) {
++        auto& classType = ct.as<ClassType>();
++        if (!classType.hasCycles()) {
++            for (auto& prop : classType.properties()) {
++                if (holdsUnion(prop.getType()))
++                    return true;
++            }
++        }
++    }
++
++    return false;
++}
++
++bool Bitstream::isStreamType(const Type& type, bool destination) {
++    auto& ct = type.getCanonicalType();
++    if (ct.isIntegral() || ct.isString())
++        return true;
++
++    if (ct.isUnpackedArray())
++        return isStreamType(*ct.getArrayElementType(), destination);
++
++    if (ct.isUnpackedStruct()) {
++        for (auto field : ct.as<UnpackedStructType>().fields) {
++            if (!isStreamType(field->getType(), destination))
++                return false;
++        }
++        return true;
++    }
++
++    if (ct.isUnpackedUnion()) {
++        auto member = unionStreamMember(ct);
++        return member && isStreamType(*member, destination);
++    }
++
++    if (ct.isClass()) {
++        if (destination)
++            return false;
++
++        auto& classType = ct.as<ClassType>();
++        if (classType.isInterface || classType.hasCycles())
++            return false;
++
++        for (auto& prop : classType.properties()) {
++            if (!isStreamType(prop.getType(), destination))
++                return false;
++        }
++        return true;
++    }
++
++    return false;
++}
++
++bool Bitstream::isStreamFixedSize(const Type& type) {
++    if (!holdsUnion(type))
++        return type.isFixedSize();
++
++    auto& ct = type.getCanonicalType();
++    if (ct.isUnpackedArray()) {
++        return ct.kind == SymbolKind::FixedSizeUnpackedArrayType &&
++               isStreamFixedSize(*ct.getArrayElementType());
++    }
++
++    if (ct.isUnpackedStruct()) {
++        for (auto field : ct.as<UnpackedStructType>().fields) {
++            if (!isStreamFixedSize(field->getType()))
++                return false;
++        }
++        return true;
++    }
++
++    if (ct.isClass()) {
++        for (auto& prop : ct.as<ClassType>().properties()) {
++            if (!isStreamFixedSize(prop.getType()))
++                return false;
++        }
++        return true;
++    }
++
++    auto member = unionStreamMember(ct);
++    return member && isStreamFixedSize(*member);
++}
++
++uint64_t Bitstream::streamWidth(const Type& type) {
++    if (!holdsUnion(type))
++        return type.getBitstreamWidth();
++
++    auto& ct = type.getCanonicalType();
++    if (ct.isUnpackedArray()) {
++        if (ct.kind != SymbolKind::FixedSizeUnpackedArrayType)
++            return 0;
++
++        auto& array = ct.as<FixedSizeUnpackedArrayType>();
++        return streamWidth(array.elementType) * array.range.width();
++    }
++
++    uint64_t width = 0;
++    if (ct.isUnpackedStruct()) {
++        for (auto field : ct.as<UnpackedStructType>().fields)
++            width += streamWidth(field->getType());
++    }
++    else if (ct.isClass()) {
++        // As for a bit-stream cast, a class with a dynamically sized property has no size.
++        if (!isStreamFixedSize(ct))
++            return 0;
++
++        for (auto& prop : ct.as<ClassType>().properties())
++            width += streamWidth(prop.getType());
++    }
++    else if (auto member = unionStreamMember(ct)) {
++        width = streamWidth(*member);
++    }
++
++    return width;
++}
++
++static bool holdsClass(const Type& type) {
++    auto& ct = type.getCanonicalType();
++    if (ct.isClass())
++        return true;
++
++    if (ct.isUnpackedArray())
++        return holdsClass(*ct.getArrayElementType());
++
++    if (ct.isUnpackedStruct()) {
++        for (auto field : ct.as<UnpackedStructType>().fields) {
++            if (holdsClass(field->getType()))
++                return true;
++        }
++    }
++    else if (auto member = unionStreamMember(ct)) {
++        return holdsClass(*member);
++    }
++
++    return false;
++}
++
++/// Checks whether a source stream takes the members of an object. How many bits that gives
++/// depends on the object a handle refers to when the stream is built (11.4.14.1).
++static bool streamsObject(const StreamingConcatenationExpression& concat) {
++    for (auto& stream : concat.streams()) {
++        auto& operand = *stream.operand;
++        if (operand.kind == ExpressionKind::Streaming
++                ? streamsObject(operand.as<StreamingConcatenationExpression>())
++                : holdsClass(*operand.type)) {
++            return true;
++        }
++    }
++    return false;
++}
++
++/// Checks whether unpacking a stream into @a type can resize it: it holds a string, queue
++/// or dynamic array. An associative array keeps its entries.
++static bool isGreedyType(const Type& type) {
++    auto& ct = type.getCanonicalType();
++    if (ct.isString())
++        return true;
++
++    if (ct.isUnpackedArray()) {
++        if (ct.kind == SymbolKind::FixedSizeUnpackedArrayType)
++            return isGreedyType(*ct.getArrayElementType());
++        return ct.kind != SymbolKind::AssociativeArrayType;
++    }
++
++    if (ct.isUnpackedStruct()) {
++        for (auto field : ct.as<UnpackedStructType>().fields) {
++            if (isGreedyType(field->getType()))
++                return true;
++        }
++    }
++
++    return false;
++}
++
++bool Bitstream::holdsAssocArray(const Type& type) {
++    auto& ct = type.getCanonicalType();
++    if (ct.isAssociativeArray())
++        return true;
++
++    // A queue or dynamic array is written as a whole, with new elements.
++    if (ct.kind == SymbolKind::FixedSizeUnpackedArrayType)
++        return holdsAssocArray(*ct.getArrayElementType());
++
++    if (ct.isUnpackedStruct()) {
++        for (auto field : ct.as<UnpackedStructType>().fields) {
++            if (holdsAssocArray(field->getType()))
++                return true;
++        }
++    }
++
++    return false;
++}
++
++/// Checks whether @a type holds an associative array at any depth.
++static bool containsAssocArray(const Type& type) {
++    auto& ct = type.getCanonicalType();
++    if (ct.isAssociativeArray())
++        return true;
++
++    if (ct.isUnpackedArray())
++        return containsAssocArray(*ct.getArrayElementType());
++
++    if (ct.isUnpackedStruct()) {
++        for (auto field : ct.as<UnpackedStructType>().fields) {
++            if (containsAssocArray(field->getType()))
++                return true;
++        }
++    }
++
++    return false;
++}
++
++/// Returns the number of bits held by the associative arrays in @a value of @a type, or
++/// nullopt if it depends on more than their numbers of entries. Associative arrays in the
++/// elements of a queue or dynamic array are not evaluated.
++static std::optional<uint64_t> assocArrayWidth(const Type& type, const ConstantValue& value) {
++    if (!containsAssocArray(type))
++        return 0;
++
++    auto& ct = type.getCanonicalType();
++    if (ct.isAssociativeArray()) {
++        auto& elemType = *ct.getArrayElementType();
++        if (!value.isMap() || !Bitstream::isStreamFixedSize(elemType))
++            return std::nullopt;
++
++        return value.map()->size() * Bitstream::streamWidth(elemType);
++    }
++
++    if (!Bitstream::holdsAssocArray(ct) || !value.isUnpacked())
++        return std::nullopt;
++
++    uint64_t width = 0;
++    auto elements = value.elements();
++    for (size_t i = 0; i < elements.size(); i++) {
++        auto& elemType = ct.isUnpackedStruct()
++                             ? ct.as<UnpackedStructType>().fields[i]->getType()
++                             : *ct.getArrayElementType();
++        auto elemWidth = assocArrayWidth(elemType, elements[i]);
++        if (!elemWidth)
++            return std::nullopt;
++
++        width += *elemWidth;
++    }
++
++    return width;
++}
++
+ /// Returns the dynamic size of the given type.
+ /// If mode == Source:
+ ///   "a" is the greatest common divisor of element sizes of all dynamically sized items
+@@ -61,6 +338,10 @@ static DynamicSize dynamicBitstreamSize(const Type& type, BitstreamSizeMode mode
+     if (type.isString())
+         return {mode == BitstreamSizeMode::DestEmpty ? 0u : CHAR_BIT, 0u};
+ 
++    // An associative array is never resized to take the rest of a stream.
++    if (mode == BitstreamSizeMode::DestFill && type.isAssociativeArray())
++        return {0, 0};
++
+     auto handleField = [&](const ValueSymbol& field) {
+         auto elemSize = dynamicBitstreamSize(field.getType(), mode);
+         if (!elemSize)
+@@ -114,6 +395,10 @@ static DynamicSize dynamicBitstreamSize(const Type& type, BitstreamSizeMode mode
+                 return {};
+         }
+     }
++    else if (auto member = unionStreamMember(type)) {
++        // Only streams hold unions here.
++        return dynamicBitstreamSize(*member, mode);
++    }
+     else if (type.isClass()) {
+         auto& ct = type.getCanonicalType().as<ClassType>();
+         SLANG_ASSERT(!ct.hasCycles());
+@@ -137,19 +422,16 @@ static DynamicSize dynamicBitstreamSize(const StreamingConcatenationExpression&
+         auto& operand = *stream.operand;
+ 
+         if (stream.withExpr) {
+-            // With expression creation checks for a fixed size type so
+-            // we should always get a valid result here.
+             opSize = dynamicBitstreamSize(*operand.type->getArrayElementType(), mode);
+-            SLANG_ASSERT(opSize);
+-            SLANG_ASSERT(!opSize.multiplier);
++            if (!opSize)
++                return opSize;
+ 
+             if (stream.constantWithWidth) {
+                 // Overflow is checked at stream expression creation time.
+-                opSize.multiplier = 0;
+                 opSize.fixed *= *stream.constantWithWidth;
+             }
+             else {
+-                opSize.multiplier = opSize.fixed;
++                opSize.multiplier = std::gcd(opSize.multiplier, opSize.fixed);
+                 opSize.fixed = 0;
+             }
+         }
+@@ -364,10 +646,12 @@ static SVInt slicePacked(PackIterator& iter, const PackIterator iterEnd, uint64_
+     return ci.slice(static_cast<int32_t>(msb), static_cast<int32_t>(lsb));
+ }
+ 
+-/// Performs unpack operation on a bit-stream.
++/// Performs unpack operation on a bit-stream. @a current is the value being written, if
++/// @a type holds an associative array, whose entries it provides.
+ static ConstantValue unpackBitstream(const Type& type, PackIterator& iter,
+                                      const PackIterator iterEnd, uint64_t& bit,
+-                                     uint64_t& dynamicSize) {
++                                     uint64_t& dynamicSize,
++                                     const ConstantValue* current = nullptr) {
+ 
+     auto concatPacked = [&](bitwidth_t width, bool isFourState) {
+         SmallVector<SVInt> buffer;
+@@ -409,6 +693,17 @@ static ConstantValue unpackBitstream(const Type& type, PackIterator& iter,
+         return ConstantValue(concatPacked(bitwidth_t(width * CHAR_BIT), false)).convertToStr();
+     }
+ 
++    if (type.isAssociativeArray()) {
++        // The entries are written in index order.
++        SLANG_ASSERT(current);
++        ConstantValue result = *current;
++        for (auto& [key, value] : *result.map()) {
++            value = unpackBitstream(*type.getArrayElementType(), iter, iterEnd, bit,
++                                    dynamicSize);
++        }
++        return result;
++    }
++
+     if (type.isUnpackedArray()) {
+         auto& ct = type.getCanonicalType();
+         SmallVector<ConstantValue> buffer;
+@@ -418,8 +713,8 @@ static ConstantValue unpackBitstream(const Type& type, PackIterator& iter,
+             // sized item in the destination to the remaining size; any remaining dynamically
+             // sized items are left empty.
+             if (dynamicSize > 0) {
+-                auto elemWidth = type.getArrayElementType()->isFixedSize()
+-                                     ? type.getArrayElementType()->getBitstreamWidth()
++                auto elemWidth = Bitstream::isStreamFixedSize(*type.getArrayElementType())
++                                     ? Bitstream::streamWidth(*type.getArrayElementType())
+                                      : dynamicSize;
+ 
+                 // If element is dynamically sized, num = 1
+@@ -427,20 +722,31 @@ static ConstantValue unpackBitstream(const Type& type, PackIterator& iter,
+                 // elemWidth. For implicit streaming concatenation conversion, num is the smallest
+                 // number of elements that make it as wide as or wider than dynamicSize.
+                 uint64_t num = (dynamicSize + elemWidth - 1) / elemWidth;
++
++                // The fixed-size parts of the element that is added come out of the
++                // remaining bits, and its first dynamically sized part takes the rest.
++                if (!Bitstream::isStreamFixedSize(*type.getArrayElementType())) {
++                    dynamicSize -= std::min(dynamicSize,
++                                            Bitstream::streamWidth(*type.getArrayElementType()));
++                }
++
+                 for (uint64_t i = num; i > 0; i--) {
+                     buffer.emplace_back(unpackBitstream(*type.getArrayElementType(), iter, iterEnd,
+                                                         bit, dynamicSize));
+                 }
+ 
+-                SLANG_ASSERT(!dynamicSize || type.getArrayElementType()->isFixedSize());
++                SLANG_ASSERT(!dynamicSize ||
++                             Bitstream::isStreamFixedSize(*type.getArrayElementType()));
+                 dynamicSize = 0;
+             }
+         }
+         else {
+             auto& fsua = ct.as<FixedSizeUnpackedArrayType>();
+             auto& elem = fsua.elementType;
+-            for (auto width = fsua.range.width(); width > 0; width--)
+-                buffer.emplace_back(unpackBitstream(elem, iter, iterEnd, bit, dynamicSize));
++            for (size_t i = 0; i < fsua.range.width(); i++) {
++                buffer.emplace_back(unpackBitstream(elem, iter, iterEnd, bit, dynamicSize,
++                                                    current ? &current->elements()[i] : nullptr));
++            }
+         }
+ 
+         return constContainer(ct, buffer);
+@@ -449,12 +755,22 @@ static ConstantValue unpackBitstream(const Type& type, PackIterator& iter,
+     if (type.isUnpackedStruct()) {
+         SmallVector<ConstantValue> buffer;
+         auto& ct = type.getCanonicalType();
+-        for (auto field : ct.as<UnpackedStructType>().fields)
+-            buffer.emplace_back(unpackBitstream(field->getType(), iter, iterEnd, bit, dynamicSize));
++        for (auto field : ct.as<UnpackedStructType>().fields) {
++            buffer.emplace_back(
++                unpackBitstream(field->getType(), iter, iterEnd, bit, dynamicSize,
++                                current ? &current->elements()[field->fieldIndex] : nullptr));
++        }
+ 
+         return constContainer(ct, buffer);
+     }
+ 
++    if (auto member = unionStreamMember(type)) {
++        SVUnion result;
++        result.value = unpackBitstream(*member, iter, iterEnd, bit, dynamicSize);
++        result.activeMember = 0;
++        return result;
++    }
++
+     // All other types should have been filtered out as errors before getting here.
+     SLANG_UNREACHABLE;
+ }
+@@ -463,26 +779,23 @@ ConstantValue Bitstream::evaluateCast(const Type& type, ConstantValue&& value,
+                                       SourceRange sourceRange, EvalContext& context,
+                                       bool isImplicit) {
+     auto srcSize = value.getBitstreamWidth();
+-    uint64_t dynamicSize = 0;
++    auto targetWidth = type.getBitstreamWidth();
+     if (!isImplicit) { // Explicit bit-stream casting
+-        dynamicSize = bitstreamCastRemainingSize(type, srcSize);
+-        if (dynamicSize > srcSize) {
++        if (bitstreamCastRemainingSize(type, srcSize) > srcSize) {
+             context.addDiag(diag::ConstEvalBitstreamCastSize, sourceRange)
+                 << value.getBitstreamWidth() << type;
+             return nullptr;
+         }
+     }
+-    else { // implicit streaming concatenation conversion
+-        auto targetWidth = type.getBitstreamWidth();
+-        if (targetWidth < srcSize) {
+-            if (type.isFixedSize()) {
+-                context.addDiag(diag::BadStreamSize, sourceRange) << targetWidth << srcSize;
+-                return nullptr;
+-            }
+-            dynamicSize = srcSize - targetWidth;
+-        }
++    else if (targetWidth < srcSize && type.isFixedSize()) {
++        // implicit streaming concatenation conversion
++        context.addDiag(diag::BadStreamSize, sourceRange) << targetWidth << srcSize;
++        return nullptr;
+     }
+ 
++    // The bits beyond those of the fixed-size parts of the target.
++    uint64_t dynamicSize = srcSize > targetWidth ? srcSize - targetWidth : 0;
++
+     SmallVector<ConstantValue*> packed;
+     packBitstream(value, packed);
+ 
+@@ -494,29 +807,6 @@ ConstantValue Bitstream::evaluateCast(const Type& type, ConstantValue&& value,
+     return cv;
+ }
+ 
+-static bool withAfterDynamic(const StreamingConcatenationExpression& lhs,
+-                             const SourceRange*& dynamic, const SourceRange*& with) {
+-    // The expression within the "with" is evaluated immediately before its corresponding array is
+-    // streamed. The first dynamically sized item without "with" constraints accept all the
+-    // available data. If the former appears after the latter, evaluation order has conflict.
+-    for (auto& stream : lhs.streams()) {
+-        auto& operand = *stream.operand;
+-        if (operand.kind == ExpressionKind::Streaming) {
+-            if (withAfterDynamic(operand.as<StreamingConcatenationExpression>(), dynamic, with))
+-                return true;
+-        }
+-        else if (stream.withExpr) {
+-            with = &stream.withExpr->sourceRange;
+-            if (dynamic)
+-                return true;
+-        }
+-        else if (!dynamic && !operand.type->isFixedSize()) {
+-            dynamic = &operand.sourceRange;
+-        }
+-    }
+-    return false;
+-}
+-
+ bool Bitstream::canBeTarget(const StreamingConcatenationExpression& lhs, const Expression& rhs,
+                             SourceRange assignmentRange, const ASTContext& context) {
+     if (rhs.kind != ExpressionKind::Streaming) {
+@@ -530,16 +820,11 @@ bool Bitstream::canBeTarget(const StreamingConcatenationExpression& lhs, const E
+             return false;
+     }
+ 
+-    const SourceRange *dynamic = nullptr, *with = nullptr;
+-    if (withAfterDynamic(lhs, dynamic, with)) {
+-        context.addDiag(diag::BadStreamWithOrder, *with) << *dynamic;
+-        return false;
+-    }
+-
+     if (context.inUnevaluatedBranch())
+         return true; // No size check in an unevaluated conditional branch
+ 
+-    uint64_t targetWidth = lhs.getBitstreamWidth();
++    // The bits that the target takes whatever its run-time sizes are.
++    const uint64_t targetWidth = lhs.getBitstreamWidth();
+     uint64_t sourceWidth;
+     bool good = true;
+ 
+@@ -552,10 +837,29 @@ bool Bitstream::canBeTarget(const StreamingConcatenationExpression& lhs, const E
+     }
+     else {
+         auto& source = rhs.as<StreamingConcatenationExpression>();
++        if (!source.isFixedSize() || streamsObject(source))
++            return true; // Sizes checked at constant evaluation or runtime
++
++        // Bits that the target does not need are dropped from the right (11.4.14.3).
+         sourceWidth = source.getBitstreamWidth();
+-        if (lhs.isFixedSize() && source.isFixedSize())
+-            good = targetWidth == sourceWidth;
+-        else
++        good = targetWidth <= sourceWidth;
++
++        // A greedy operand takes all that the others leave, in whole elements. That is
++        // known here if only its size is not.
++        bool greedy = false, runTimeSize = false;
++        for (auto& stream : lhs.streams()) {
++            auto& type = *stream.operand->type;
++            if (stream.withExpr) {
++                runTimeSize |= !stream.constantWithWidth ||
++                               !isStreamFixedSize(*type.getArrayElementType());
++            }
++            else {
++                greedy |= isGreedyType(type);
++                runTimeSize |= holdsAssocArray(type);
++            }
++        }
++
++        if (good && greedy && !runTimeSize)
+             good = dynamicSizesMatch(lhs, source);
+     }
+ 
+@@ -697,7 +1001,9 @@ ConstantValue Bitstream::reOrder(ConstantValue&& value, uint64_t sliceSize, uint
+             width -= slice;
+         }
+ 
+-        iter++;
++        // The elements after the one that the block starts in, which a partial slice may
++        // or may not have stepped past.
++        iter = std::cbegin(packed) + index + 1;
+         auto nextIndex = index;
+         while (++index < rightIndex)
+             result.emplace_back(std::move(**iter++));
+@@ -719,131 +1025,241 @@ ConstantValue Bitstream::reOrder(ConstantValue&& value, uint64_t sliceSize, uint
+     return result;
+ }
+ 
+-/// Performs unpack operation of streaming concatenation target on a bit-stream.
+-static bool unpackConcatenation(const StreamingConcatenationExpression& lhs, PackIterator& iter,
+-                                const PackIterator iterEnd, uint64_t& bitOffset,
+-                                uint64_t& dynamicSize, EvalContext& context,
+-                                SmallVectorBase<ConstantValue>* dryRun = nullptr) {
+-    for (auto& stream : lhs.streams()) {
+-        auto& operand = *stream.operand;
+-        if (operand.kind == ExpressionKind::Streaming) {
+-            auto& concat = operand.as<StreamingConcatenationExpression>();
+-            if (dryRun || !concat.getSliceSize()) {
+-                if (!unpackConcatenation(concat, iter, iterEnd, bitOffset, dynamicSize, context,
+-                                         dryRun)) {
+-                    return false;
+-                }
+-                continue;
+-            }
++ConstantValue Bitstream::streamValue(const Type& type, ConstantValue&& value,
++                                     SourceRange sourceRange, EvalContext& context) {
++    if (!holdsUnion(type))
++        return std::move(value);
+ 
+-            // A dry run collects rvalue without storing lvalue
+-            uint64_t dynamicSizeSave = dynamicSize;
+-            SmallVector<ConstantValue> toBeOrdered;
+-            if (!unpackConcatenation(concat, iter, iterEnd, bitOffset, dynamicSize, context,
+-                                     &toBeOrdered)) {
+-                return false;
+-            }
++    auto& ct = type.getCanonicalType();
++    if (auto member = unionStreamMember(ct)) {
++        auto& unionVal = value.unionVal();
++        if (unionVal->activeMember != 0u) {
++            context.addDiag(diag::ConstEvalStreamUnionMember, sourceRange);
++            return nullptr;
++        }
+ 
+-            // Re-order to a new rvalue with the slice size
+-            ConstantValue cv = std::vector(toBeOrdered.begin(), toBeOrdered.end());
+-            uint64_t streamWidth = cv.getBitstreamWidth();
+-            auto rvalue = Bitstream::reOrder(std::move(cv), concat.getSliceSize(), streamWidth);
++        return streamValue(*member, std::move(unionVal->value), sourceRange, context);
++    }
+ 
+-            SmallVector<ConstantValue*> packed;
+-            packBitstream(rvalue, packed);
++    auto convert = [&](const Type& elemType, ConstantValue& elem) {
++        elem = streamValue(elemType, std::move(elem), sourceRange, context);
++        return !elem.bad();
++    };
+ 
+-            // A real pass stores lvalue from new rvalue
+-            auto iterConcat = std::cbegin(packed);
+-            uint64_t bit = 0;
+-            if (!unpackConcatenation(concat, iterConcat, std::cend(packed), bit, dynamicSizeSave,
+-                                     context)) {
+-                return false;
++    if (ct.isUnpackedStruct()) {
++        auto elements = value.elements();
++        for (auto field : ct.as<UnpackedStructType>().fields) {
++            if (!convert(field->getType(), elements[field->fieldIndex]))
++                return nullptr;
++        }
++    }
++    else {
++        auto& elemType = *ct.getArrayElementType();
++        if (value.isMap()) {
++            for (auto& [key, elem] : *value.map()) {
++                if (!convert(elemType, elem))
++                    return nullptr;
++            }
++        }
++        else if (value.isQueue()) {
++            for (auto& elem : *value.queue()) {
++                if (!convert(elemType, elem))
++                    return nullptr;
+             }
+-
+-            SLANG_ASSERT(dynamicSizeSave == dynamicSize);
+-            SLANG_ASSERT(iterConcat == std::cend(packed) && !bit);
+         }
+         else {
+-            auto& arrayType = *operand.type;
+-            ConstantRange with;
+-            ConstantValue rvalue;
+-            if (stream.withExpr) {
+-                auto range = stream.withExpr->evalSelector(context, /* enforceBounds */ false);
+-                if (!range)
+-                    return false;
++            for (auto& elem : value.elements()) {
++                if (!convert(elemType, elem))
++                    return nullptr;
++            }
++        }
++    }
+ 
+-                with = *range;
++    return std::move(value);
++}
+ 
+-                auto elemType = arrayType.getArrayElementType();
+-                SLANG_ASSERT(elemType);
++bool Bitstream::isDescendingArray(const Type& type) {
++    if (!type.hasFixedRange())
++        return false;
+ 
+-                auto withSize = checkedMulU64(elemType->getBitstreamWidth(), with.width());
+-                if (!withSize || withSize > Type::MaxBitWidth) {
+-                    context.addDiag(diag::ObjectTooLarge, stream.withExpr->sourceRange);
+-                    return false;
+-                }
++    const ConstantRange range = type.getFixedRange();
++    return range.left > range.right;
++}
+ 
+-                if (dynamicSize > 0 && !stream.constantWithWidth) {
+-                    if (withSize >= dynamicSize)
+-                        dynamicSize = 0;
+-                    else
+-                        dynamicSize -= *withSize;
+-                }
++std::optional<Bitstream::WithRange> Bitstream::evalWithRange(const Expression& withExpr,
++                                                             const ConstantValue* array,
++                                                             EvalContext& context) {
++    const Expression* value;
++    const Expression* left;
++    const Expression* right = nullptr;
++    RangeSelectionKind kind = RangeSelectionKind::Simple;
++    if (withExpr.kind == ExpressionKind::ElementSelect) {
++        auto& select = withExpr.as<ElementSelectExpression>();
++        value = &select.value();
++        left = &select.selector();
++    }
++    else {
++        auto& select = withExpr.as<RangeSelectExpression>();
++        value = &select.value();
++        left = &select.left();
++        right = &select.right();
++        kind = select.getSelectionKind();
++    }
+ 
+-                if (with.left == with.right) {
+-                    rvalue = unpackBitstream(*elemType, iter, iterEnd, bitOffset, dynamicSize);
+-                }
+-                else {
+-                    // We already checked for overflow earlier so it's fine to create this
+-                    // temporary array result type as-is.
+-                    FixedSizeUnpackedArrayType rvalueType(
+-                        *elemType, with, elemType->getSelectableWidth() * with.width(), *withSize);
++    const Type& arrayType = *value->type;
++    auto evalIndex = [&](const Expression& expr) -> std::optional<int64_t> {
++        auto prevQ = context.getQueueTarget();
++        if (array && array->isQueue())
++            context.setQueueTarget(array);
++
++        ConstantValue cv = expr.eval(context);
++        context.setQueueTarget(prevQ);
++        if (!cv)
++            return std::nullopt;
++
++        auto result = cv.integer().as<int32_t>();
++        if (!result) {
++            context.addDiag(diag::IndexValueInvalid, expr.sourceRange) << cv << arrayType;
++            return std::nullopt;
++        }
++        return *result;
++    };
+ 
+-                    rvalue = unpackBitstream(rvalueType, iter, iterEnd, bitOffset, dynamicSize);
+-                }
+-            }
+-            else {
+-                rvalue = unpackBitstream(arrayType, iter, iterEnd, bitOffset, dynamicSize);
+-            }
++    auto l = evalIndex(*left);
++    if (!l)
++        return std::nullopt;
++
++    // The lowest and highest selected indices; an empty range has hi == lo - 1.
++    const bool fixed = arrayType.hasFixedRange();
++    const bool descending = isDescendingArray(arrayType);
++    int64_t lo = *l, hi = *l;
++    if (right) {
++        auto r = evalIndex(*right);
++        if (!r)
++            return std::nullopt;
++
++        if (kind == RangeSelectionKind::IndexedUp)
++            hi = lo + *r - 1;
++        else if (kind == RangeSelectionKind::IndexedDown)
++            lo = hi - *r + 1;
++        else if (descending)
++            lo = *r;
++        else
++            hi = *r;
++    }
+ 
+-            if (dryRun) {
+-                dryRun->emplace_back(std::move(rvalue));
+-                continue;
+-            }
++    // A range against the direction of its array selects nothing, and one of negative width
++    // is an error.
++    if (hi < lo - 1 && kind == RangeSelectionKind::Simple)
++        return WithRange{0, 0};
+ 
+-            LValue lvalue = operand.evalLValue(context);
+-            if (!lvalue)
+-                return false;
++    if (hi < lo - 1) {
++        context.addDiag(diag::ConstEvalStreamWithRange, withExpr.sourceRange) << arrayType;
++        return std::nullopt;
++    }
+ 
+-            if (stream.withExpr) {
+-                if (with.left != with.right && arrayType.isQueue() && !rvalue.isQueue())
+-                    rvalue = constContainer(arrayType, rvalue.elements());
+-
+-                auto elemType = arrayType.getArrayElementType();
+-                if (!arrayType.hasFixedRange()) {
+-                    // When the array is a variable-size array, it shall be resized to
+-                    // accommodate the range expression.
+-                    SLANG_ASSERT(with.left <= with.right);
+-                    auto oldValue = lvalue.load();
+-                    if (oldValue.size() <= static_cast<uint32_t>(with.right)) {
+-                        auto newValue = Bitstream::resizeToRange(std::move(oldValue),
+-                                                                 {0, with.right},
+-                                                                 elemType->getDefaultValue(), true);
+-                        lvalue.store(newValue);
+-                    }
+-                }
++    WithRange result{lo, uint64_t(hi - lo + 1)};
++    if (fixed) {
++        const ConstantRange bounds = arrayType.getFixedRange();
++        if (result.count && (lo < bounds.lower() || hi > bounds.upper()) &&
++            withExpr.kind == ExpressionKind::RangeSelect &&
++            !withExpr.as<RangeSelectExpression>().hasReportedRange()) {
++            context.addDiag(diag::RangeOOB, withExpr.sourceRange)
++                << (descending ? hi : lo) << (descending ? lo : hi) << arrayType;
++        }
+ 
+-                if (with.left == with.right)
+-                    lvalue.addIndex(with.left, elemType->getDefaultValue());
+-                else
+-                    lvalue.addArraySlice(with, elemType->getDefaultValue());
+-            }
++        const int64_t bound = bounds.left;
++        result.first = descending ? bound - hi : lo - bound;
++    }
++    else if (result.count && lo < 0) {
++        context.addDiag(diag::ConstEvalStreamWithRange, withExpr.sourceRange) << arrayType;
++        return std::nullopt;
++    }
++
++    return result;
++}
++
++/// Writes @a elements to the array that @a lvalue refers to, starting at offset @a first. A
++/// queue or dynamic array is first grown to hold them.
++static void storeElements(LValue& lvalue, ConstantValue&& array, size_t first,
++                          std::span<ConstantValue> elements, const ConstantValue& defaultValue) {
++    const size_t end = first + elements.size();
++    if (array.isQueue()) {
++        auto& queue = *array.queue();
++        if (queue.size() < end)
++            queue.resize(end, defaultValue);
++
++        std::ranges::move(elements, queue.begin() + ptrdiff_t(first));
++        queue.resizeToBound();
++    }
++    else {
++        auto old = array.elements();
++        ConstantValue::Elements result(old.begin(), old.end());
++        if (result.size() < end)
++            result.resize(end, defaultValue);
++
++        std::ranges::move(elements, result.begin() + ptrdiff_t(first));
++        array = std::move(result);
++    }
+ 
+-            lvalue.store(rvalue);
++    lvalue.store(array);
++}
++
++/// Returns the fixed-size bits of an element that unpacking adds to the first queue or
++/// dynamic array in @a type, the one that takes the rest of a stream (11.4.14.4).
++static uint64_t greedyElementWidth(const Type& type) {
++    auto& ct = type.getCanonicalType();
++    if (ct.isUnpackedArray()) {
++        auto& elemType = *ct.getArrayElementType();
++        return ct.kind == SymbolKind::FixedSizeUnpackedArrayType
++                   ? greedyElementWidth(elemType)
++                   : Bitstream::streamWidth(elemType);
++    }
++
++    if (ct.isUnpackedStruct()) {
++        for (auto field : ct.as<UnpackedStructType>().fields) {
++            if (isGreedyType(field->getType()))
++                return greedyElementWidth(field->getType());
+         }
+     }
+ 
+-    return true;
++    return 0;
++}
++
++/// Checks whether a `with` range can be evaluated before the streaming concatenation that
++/// holds it writes anything: its bounds refer to no variable of an operand, hold no `$`
++/// and write nothing. A constant function called in them cannot reach the variables of
++/// its caller.
++static bool isIndependentRange(const Expression& withExpr,
++                               const StreamingConcatenationExpression& lhs) {
++    flat_hash_set<const Symbol*> operands;
++    auto collect = makeVisitor([&](auto&, const ValueExpressionBase& expr) {
++        operands.emplace(&expr.symbol);
++    });
++    for (auto& stream : lhs.streams())
++        stream.operand->visit(collect);
++
++    bool independent = true;
++    auto check = makeVisitor(
++        [&](auto&, const ValueExpressionBase& expr) {
++            independent &= !operands.contains(&expr.symbol);
++        },
++        [&](auto&, const UnboundedLiteral&) { independent = false; },
++        [&](auto&, const AssignmentExpression&) { independent = false; },
++        [&](auto& self, const UnaryExpression& expr) {
++            independent &= !OpInfo::isLValue(expr.op);
++            self.visitDefault(expr);
++        });
++
++    if (withExpr.kind == ExpressionKind::ElementSelect) {
++        withExpr.as<ElementSelectExpression>().selector().visit(check);
++    }
++    else {
++        auto& select = withExpr.as<RangeSelectExpression>();
++        select.left().visit(check);
++        select.right().visit(check);
++    }
++    return independent;
+ }
+ 
+ ConstantValue Bitstream::evaluateTarget(const StreamingConcatenationExpression& lhs,
+@@ -852,44 +1268,118 @@ ConstantValue Bitstream::evaluateTarget(const StreamingConcatenationExpression&
+     if (!rvalue)
+         return nullptr;
+ 
+-    auto srcSize = rvalue.getBitstreamWidth();
+-    auto targetWidth = lhs.getBitstreamWidth();
+-    uint64_t dynamicSize = 0;
+-
+-    if (rhs.kind == ExpressionKind::Streaming) {
+-        // Check srcSize == targetWidth + dynamicSize, then issue an error if not.
+-        dynamicSize = bitstreamCastRemainingSize(lhs, srcSize);
+-        if (dynamicSize > srcSize) {
+-            auto& diag = context.addDiag(diag::BadStreamSize, lhs.sourceRange);
+-            diag << formatWidth(lhs, BitstreamSizeMode::DestFill);
+-            diag << srcSize;
++    const uint64_t srcSize = rvalue.getBitstreamWidth();
++    auto sizeError = [&]() -> ConstantValue {
++        auto& diag = context.addDiag(diag::BadStreamSize, lhs.sourceRange);
++        diag << formatWidth(lhs, BitstreamSizeMode::DestFill);
++        diag << srcSize;
++        return nullptr;
++    };
++    auto tooShort = [&](uint64_t needed) -> ConstantValue {
++        context.addDiag(diag::BadStreamSize, lhs.sourceRange) << needed << srcSize;
++        return nullptr;
++    };
++    auto notConstant = [&]() -> ConstantValue {
++        context.addDiag(diag::ConstEvalStreamUnpack, lhs.sourceRange);
++        return nullptr;
++    };
++
++    // Every target is bound before any is written. A target holds no nested streaming
++    // concatenation (A.10 item 52).
++    auto streams = lhs.streams();
++    SmallVector<LValue> targets;
++    for (auto& stream : streams) {
++        LValue lvalue = stream.operand->evalLValue(context);
++        if (!lvalue)
+             return nullptr;
+-        }
++
++        targets.emplace_back(std::move(lvalue));
+     }
+-    else {
+-        // Source size must be at least as large as the target size.
+-        if (targetWidth > srcSize) {
+-            context.addDiag(diag::BadStreamSize, lhs.sourceRange) << targetWidth << srcSize;
++
++    // A range that depends on nothing that is written here is evaluated first, which gives
++    // the size of its operand before the operand is reached.
++    std::vector<std::optional<WithRange>> ranges(streams.size());
++    for (size_t i = 0; i < streams.size(); i++) {
++        auto& stream = streams[i];
++        if (!stream.withExpr || !isIndependentRange(*stream.withExpr, lhs))
++            continue;
++
++        ranges[i] = evalWithRange(*stream.withExpr, nullptr, context);
++        if (!ranges[i])
+             return nullptr;
++
++        auto& elemType = *stream.operand->type->getArrayElementType();
++        auto width = checkedMulU64(ranges[i]->count, streamWidth(elemType));
++        if (!width || *width > Type::MaxBitWidth) {
++            context.addDiag(diag::ObjectTooLarge, stream.withExpr->sourceRange);
++            return nullptr;
++        }
++    }
++
++    // The first dynamically sized operand without `with` takes all that the others leave
++    // (11.4.14.4).
++    size_t greedy = streams.size();
++    for (size_t i = 0; i < streams.size(); i++) {
++        if (!streams[i].withExpr && isGreedyType(*streams[i].operand->type)) {
++            greedy = i;
++            break;
+         }
++    }
+ 
+-        if (!lhs.isFixedSize()) {
+-            auto elemSize = dynamicBitstreamSize(lhs, BitstreamSizeMode::DestFill);
+-            if (!elemSize) {
+-                auto& diag = context.addDiag(diag::BadStreamSize, lhs.sourceRange);
+-                diag << formatWidth(lhs, BitstreamSizeMode::DestFill);
+-                diag << srcSize;
+-                return nullptr;
++    // The bits of an operand without `with`, its strings, queues and dynamic arrays empty.
++    auto emptyWidth = [&](size_t i) -> std::optional<uint64_t> {
++        auto& type = *streams[i].operand->type;
++        auto width = streamWidth(type);
++        if (containsAssocArray(type)) {
++            auto assocWidth = assocArrayWidth(type, targets[i].load());
++            if (!assocWidth)
++                return std::nullopt;
++
++            width += *assocWidth;
++        }
++        return width;
++    };
++
++    // The bits of an operand other than the greedy one, if they are known before it is
++    // reached.
++    auto knownWidth = [&](size_t i) -> std::optional<uint64_t> {
++        if (!streams[i].withExpr)
++            return emptyWidth(i);
++
++        auto& elemType = *streams[i].operand->type->getArrayElementType();
++        if (!isStreamFixedSize(elemType))
++            return std::nullopt;
++
++        if (ranges[i])
++            return ranges[i]->count * streamWidth(elemType);
++
++        if (!streams[i].constantWithWidth)
++            return std::nullopt;
++
++        return *streams[i].constantWithWidth * streamWidth(elemType);
++    };
++
++    // The bits of the source that are unpacked. Re-ordering starts from them, taken from the
++    // left (11.4.14.3).
++    uint64_t available = srcSize;
++    if (lhs.getSliceSize() > 0) {
++        if (greedy == streams.size()) {
++            available = 0;
++            for (size_t i = 0; i < streams.size(); i++) {
++                auto width = knownWidth(i);
++                if (!width)
++                    return notConstant();
++
++                available += *width;
+             }
+ 
+-            dynamicSize = srcSize - targetWidth;
+-            if (elemSize.multiplier)
+-                dynamicSize -= dynamicSize % elemSize.multiplier; // do not exceed srcSize
++            if (available > srcSize)
++                return tooShort(available);
+         }
+-    }
+ 
+-    if (lhs.getSliceSize() > 0)
+-        rvalue = reOrder(std::move(rvalue), lhs.getSliceSize(), targetWidth + dynamicSize);
++        if (available > 0)
++            rvalue = reOrder(std::move(rvalue), lhs.getSliceSize(), available);
++    }
+ 
+     SmallVector<ConstantValue*> packed;
+     packBitstream(rvalue, packed);
+@@ -897,65 +1387,123 @@ ConstantValue Bitstream::evaluateTarget(const StreamingConcatenationExpression&
+     uint64_t bitOffset = 0;
+     auto iter = std::cbegin(packed);
+     auto iterEnd = std::cend(packed);
+-    if (!unpackConcatenation(lhs, iter, iterEnd, bitOffset, dynamicSize, context))
+-        return nullptr;
++    uint64_t consumed = 0;
++    for (size_t i = 0; i < streams.size(); i++) {
++        auto& stream = streams[i];
++        auto& type = *stream.operand->type;
++        if (stream.withExpr) {
++            ConstantValue current = targets[i].load();
++            if (!current)
++                return nullptr;
+ 
+-    // (iter==iterEnd && !bitOffset) implies target and source have exactly the same size.
+-    if (iter == iterEnd) {
+-        SLANG_ASSERT(dynamicSize == 0);
+-        if (bitOffset > 0) {
+-            // Target longer than source
+-            context.addDiag(diag::BadStreamSize, lhs.sourceRange) << srcSize + bitOffset << srcSize;
++            auto range = ranges[i] ? ranges[i]
++                                   : evalWithRange(*stream.withExpr, &current, context);
++            if (!range)
++                return nullptr;
++
++            // How a stream is shared among elements of dynamic size is not evaluated.
++            auto& elemType = *type.getArrayElementType();
++            if (range->count && !isStreamFixedSize(elemType))
++                return notConstant();
++
++            auto width = checkedMulU64(range->count, streamWidth(elemType));
++            if (!width || *width > Type::MaxBitWidth) {
++                context.addDiag(diag::ObjectTooLarge, stream.withExpr->sourceRange);
++                return nullptr;
++            }
++            if (*width > available - consumed)
++                return tooShort(consumed + *width);
++
++            // An empty range leaves the array as it is.
++            if (!range->count)
++                continue;
++
++            if (type.hasFixedRange()) {
++                // Only part of the range can be unpacked, and that is an error (11.4.14.4).
++                if (range->first < 0 || uint64_t(range->first) + range->count > current.size()) {
++                    context.addDiag(diag::ConstEvalStreamWithRange, stream.withExpr->sourceRange)
++                        << type;
++                    return nullptr;
++                }
++            }
++            else {
++                auto end = checkedMulU64(uint64_t(range->first) + range->count,
++                                         streamWidth(elemType));
++                if (!end || *end > Type::MaxBitWidth) {
++                    context.addDiag(diag::ObjectTooLarge, stream.withExpr->sourceRange);
++                    return nullptr;
++                }
++            }
++
++            SmallVector<ConstantValue> elements;
++            uint64_t dynamicSize = 0;
++            for (uint64_t k = 0; k < range->count; k++) {
++                elements.emplace_back(
++                    unpackBitstream(elemType, iter, iterEnd, bitOffset, dynamicSize));
++            }
++
++            consumed += *width;
++            storeElements(targets[i], std::move(current), size_t(range->first), elements,
++                          elemType.getDefaultValue());
++            continue;
+         }
+-    }
+-    else if (rhs.kind == ExpressionKind::Streaming) {
+-        // Target shorter than source; this is legal unless rhs is a streaming concatenation.
+-        SLANG_ASSERT(srcSize >= (*iter)->getBitstreamWidth());
+-        auto tSize = srcSize - (*iter++)->getBitstreamWidth() + bitOffset;
+-        while (iter != iterEnd)
+-            tSize -= (*iter++)->getBitstreamWidth();
+-        context.addDiag(diag::BadStreamSize, lhs.sourceRange) << tSize << srcSize;
+-    }
+ 
+-    return rvalue;
+-}
++        auto ownWidth = emptyWidth(i);
++        if (!ownWidth)
++            return notConstant();
+ 
+-ConstantValue Bitstream::resizeToRange(ConstantValue&& value, ConstantRange range,
+-                                       ConstantValue defaultValue, bool keepArray) {
+-    if (range.left == range.right && !keepArray) {
+-        if (size_t(range.left) >= value.size())
+-            return defaultValue;
+-        else
+-            return std::move(value).at(size_t(range.left));
+-    }
++        uint64_t width = *ownWidth;
++        uint64_t dynamicSize = 0;
++        if (i == greedy) {
++            uint64_t after = 0;
++            for (size_t j = i + 1; j < streams.size(); j++) {
++                auto other = knownWidth(j);
++                if (!other)
++                    return notConstant();
++
++                after += *other;
++            }
+ 
+-    if (range.lower() > 0 || range.width() != value.size()) {
+-        auto upper = static_cast<uint32_t>(range.upper());
+-        auto lower = static_cast<uint32_t>(range.lower());
+-        auto size = static_cast<uint32_t>(value.size());
+-        auto more = upper >= size ? upper - size + 1 : 0;
+-        upper = std::min(upper + 1, size);
++            if (width + after > available - consumed)
++                return tooShort(consumed + width + after);
+ 
+-        if (value.isUnpacked()) {
+-            const auto old = value.elements();
+-            ConstantValue::Elements sliceValue;
+-            sliceValue.reserve(range.width());
+-            sliceValue.insert(sliceValue.end(), old.begin() + lower, old.begin() + upper);
+-            sliceValue.insert(sliceValue.end(), more, defaultValue);
+-            SLANG_ASSERT(sliceValue.size() == range.width());
+-            return sliceValue;
++            width = available - consumed - after;
++            dynamicSize = width - *ownWidth;
++
++            // Each element that is added takes at least its fixed-size bits, so one that
++            // cannot have them is not built.
++            if (dynamicSize > 0 && greedyElementWidth(type) > dynamicSize)
++                return sizeError();
+         }
+-        else {
+-            SLANG_ASSERT(value.isQueue());
+-            const auto& old = value.queue();
+-            SVQueue sliceValue(old->cbegin() + lower, old->cbegin() + upper);
+-            sliceValue.insert(sliceValue.end(), more, defaultValue);
+-            SLANG_ASSERT(sliceValue.size() == range.width());
+-            return sliceValue;
++        else if (width > available - consumed) {
++            return tooShort(consumed + width);
+         }
++
++        ConstantValue current;
++        if (holdsAssocArray(type))
++            current = targets[i].load();
++
++        auto value = unpackBitstream(type, iter, iterEnd, bitOffset, dynamicSize,
++                                     current ? &current : nullptr);
++        consumed += width;
++
++        // A greedy operand whose bits do not fill whole elements takes more or fewer.
++        uint64_t position = bitOffset;
++        for (auto it = std::cbegin(packed); it != iter; ++it)
++            position += (*it)->getBitstreamWidth();
++
++        if (position != consumed)
++            return sizeError();
++
++        targets[i].store(value);
+     }
+ 
+-    return std::move(value);
++    // With a greedy operand no bits are left over. Otherwise the excess is dropped from the
++    // right (11.4.14.3).
++    if (greedy != streams.size() && consumed != srcSize)
++        return sizeError();
++
++    return rvalue;
+ }
+ 
+ ConstantValue Bitstream::convertToBitVector(ConstantValue&& value, SourceRange sourceRange,
+diff --git a/source/ast/Expression.cpp b/source/ast/Expression.cpp
+index 90854c7c2..e4f4146bc 100644
+--- a/source/ast/Expression.cpp
++++ b/source/ast/Expression.cpp
+@@ -9,6 +9,7 @@
+ 
+ #include "slang/ast/ASTSerializer.h"
+ #include "slang/ast/ASTVisitor.h"
++#include "slang/ast/Bitstream.h"
+ #include "slang/ast/Compilation.h"
+ #include "slang/ast/EvalContext.h"
+ #include "slang/ast/symbols/SubroutineSymbols.h"
+@@ -626,6 +627,16 @@ bool Expression::requireLValue(const ASTContext& context, SourceLocation locatio
+                 auto& target = op.withExpr ? *op.withExpr : *op.operand;
+                 if (!target.requireLValue(context, location, flags | AssignFlags::InConcat))
+                     return false;
++
++                // Unpacking writes the entries of an associative array, which are elements
++                // of a dynamically sized array ([10.4.2]).
++                if (flags.has(AssignFlags::NonBlocking) && !op.withExpr &&
++                    Bitstream::holdsAssocArray(*op.operand->type)) {
++                    context.addDiag(diag::NonblockingDynamicAssign,
++                                    location ? location : op.operand->sourceRange.start())
++                        << op.operand->sourceRange;
++                    return false;
++                }
+             }
+             return true;
+         }
+diff --git a/source/ast/ValuePath.cpp b/source/ast/ValuePath.cpp
+index c2c011211..0efdd8afa 100644
+--- a/source/ast/ValuePath.cpp
++++ b/source/ast/ValuePath.cpp
+@@ -63,11 +63,12 @@ static std::optional<BitRange> computeBounds(SmallVector<const Expression*>& pat
+ 
+         if (type->kind == SymbolKind::FixedSizeUnpackedArrayType) {
+             // Unpacked arrays need their selection adjusted since they
+-            // return a simple index instead of a bit offset.
++            // return a simple index instead of a bit offset. A slice covers all of
++            // its elements, and no select can follow one.
+             type = &type->getArrayElementType()->getCanonicalType();
+             uint64_t elemWidth = type->getSelectableWidth();
+             result.first += start * elemWidth;
+-            result.second = result.first + elemWidth - 1;
++            result.second = result.first + width * elemWidth - 1;
+         }
+         else {
+             type = &elem.type->getCanonicalType();
+diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
+index 563010bc1..274ed907b 100644
+--- a/source/ast/expressions/OperatorExpressions.cpp
++++ b/source/ast/expressions/OperatorExpressions.cpp
+@@ -2342,6 +2342,13 @@ Expression& StreamingConcatenationExpression::fromSyntax(
+         if (arg.bad())
+             return badResult();
+ 
++        // A target is a variable_lvalue, in which no streaming concatenation can be nested
++        // (A.10 item 52).
++        if (isDestination && arg.kind == ExpressionKind::Streaming) {
++            context.addDiag(diag::BadStreamNestedTarget, arg.sourceRange);
++            return badResult();
++        }
++
+         const Type* argType = arg.type;
+         const Expression* withExpr = nullptr;
+         std::optional<bitwidth_t> constantWithWidth;
+@@ -2349,7 +2356,7 @@ Expression& StreamingConcatenationExpression::fromSyntax(
+             // The expression before the with can be any one-dimensional unpacked array
+             // (including a queue).
+             if (!argType->isUnpackedArray() || argType->isAssociativeArray() ||
+-                !argType->getArrayElementType()->isFixedSize()) {
++                argType->getArrayElementType()->isUnpackedArray()) {
+                 context.addDiag(diag::BadStreamWithType, arg.sourceRange);
+                 return badResult();
+             }
+@@ -2359,29 +2366,25 @@ Expression& StreamingConcatenationExpression::fromSyntax(
+             if (withExpr->bad())
+                 return badResult();
+ 
+-            // Try to get the bounds of the selection, if they are constant.
+-            // If they are constant, we've already done bounds checking and
+-            // max size checking on them.
++            // Try to get the number of elements selected, if the bounds are constant. Bounds
++            // that are wrong are an error only when the range is evaluated.
+             EvalContext evalCtx(context);
+-            auto range = withExpr->evalSelector(evalCtx, /* enforceBounds */ false);
+-            if (range)
+-                constantWithWidth = range->width();
++            if (auto range = Bitstream::evalWithRange(*withExpr, nullptr, evalCtx)) {
++                if (range->count <= Type::MaxBitWidth)
++                    constantWithWidth = bitwidth_t(range->count);
++            }
+         }
+ 
+         if (argSyntax->expression->kind != SyntaxKind::StreamingConcatenationExpression) {
+-            // Unpacked unions get "unwrapped" to their first member when streaming.
+-            if (argType->isUnpackedUnion() && !argType->isTaggedUnion()) {
+-                auto& uu = argType->getCanonicalType().as<UnpackedUnionType>();
+-                auto members = uu.members();
+-                if (members.begin() != members.end())
+-                    argType = &members.begin()->as<ValueSymbol>().getType();
+-            }
+-
+-            if (!argType->isBitstreamType(isDestination)) {
++            if (!Bitstream::isStreamType(*argType, isDestination)) {
+                 context.addDiag(diag::BadStreamExprType, arg.sourceRange) << *arg.type;
+                 return badResult();
+             }
+ 
++            // A union contributes its first member only, so that is what must be accessible.
++            while (argType->isUnpackedUnion())
++                argType = &argType->getCanonicalType().as<UnpackedUnionType>().fields[0]->getType();
++
+             if (!Bitstream::checkClassAccess(*argType, context, arg.sourceRange))
+                 return badResult();
+         }
+@@ -2392,8 +2395,8 @@ Expression& StreamingConcatenationExpression::fromSyntax(
+         }
+         else if (withExpr) {
+             if (constantWithWidth) {
+-                auto rangeBits = checkedMulU64(argType->getArrayElementType()->getBitstreamWidth(),
+-                                               *constantWithWidth);
++                auto rangeBits = checkedMulU64(
++                    Bitstream::streamWidth(*argType->getArrayElementType()), *constantWithWidth);
+                 if (!rangeBits || rangeBits > Type::MaxBitWidth) {
+                     context.addDiag(diag::ObjectTooLarge, withExpr->sourceRange);
+                     return badResult();
+@@ -2403,7 +2406,7 @@ Expression& StreamingConcatenationExpression::fromSyntax(
+             }
+         }
+         else {
+-            argWidth = argType->getBitstreamWidth();
++            argWidth = Bitstream::streamWidth(*argType);
+         }
+ 
+         bitstreamWidth += argWidth;
+@@ -2449,21 +2452,55 @@ ConstantValue StreamingConcatenationExpression::evalImpl(EvalContext& context) c
+     std::vector<ConstantValue> values;
+     values.reserve(streams().size());
+     for (auto& stream : streams()) {
+-        auto cv = stream.operand->eval(context);
++        auto& operand = *stream.operand;
++        auto cv = operand.eval(context);
+         if (!cv)
+             return nullptr;
+ 
+         if (stream.withExpr) {
+-            auto range = stream.withExpr->evalSelector(context, /* enforceBounds */ false);
++            auto range = Bitstream::evalWithRange(*stream.withExpr, &cv, context);
+             if (!range)
+                 return nullptr;
+ 
+-            // If the range expression evaluates to a range greater than the extent of the array
+-            // size, the entire array is streamed, and the remaining items are generated using the
+-            // nonexistent array entry value
+-            cv = Bitstream::resizeToRange(
+-                std::move(cv), *range,
+-                stream.operand->type->getArrayElementType()->getDefaultValue());
++            // All of a range on a fixed-size array must be in its bounds (11.4.14.4).
++            if (operand.type->hasFixedRange() && range->count &&
++                (range->first < 0 || uint64_t(range->first) + range->count > cv.size())) {
++                context.addDiag(diag::ConstEvalStreamWithRange, stream.withExpr->sourceRange)
++                    << *operand.type;
++                return nullptr;
++            }
++
++            auto& elemType = *operand.type->getArrayElementType();
++            auto width = checkedMulU64(range->count, Bitstream::streamWidth(elemType));
++            if (range->count > Type::MaxBitWidth || !width || *width > Type::MaxBitWidth) {
++                context.addDiag(diag::ObjectTooLarge, stream.withExpr->sourceRange);
++                return nullptr;
++            }
++
++            // The array is streamed as a slice of it: an element past the end of a queue or
++            // dynamic array has the value of a nonexistent entry.
++            const auto defaultValue = elemType.getDefaultValue();
++            ConstantValue::Elements selected;
++            selected.reserve(size_t(range->count));
++            for (uint64_t i = 0; i < range->count; i++) {
++                const int64_t index = range->first + int64_t(i);
++                ConstantValue elem = index >= 0 && uint64_t(index) < cv.size()
++                                         ? cv.at(size_t(index))
++                                         : defaultValue;
++                elem = Bitstream::streamValue(elemType, std::move(elem), operand.sourceRange,
++                                              context);
++                if (!elem)
++                    return nullptr;
++
++                selected.emplace_back(std::move(elem));
++            }
++            cv = std::move(selected);
++        }
++        else if (operand.kind != ExpressionKind::Streaming) {
++            cv = Bitstream::streamValue(*operand.type, std::move(cv), operand.sourceRange,
++                                        context);
++            if (!cv)
++                return nullptr;
+         }
+ 
+         values.emplace_back(std::move(cv));
+@@ -2506,11 +2543,13 @@ bool StreamingConcatenationExpression::isFixedSize() const {
+                 return false;
+         }
+         else if (stream.withExpr) {
+-            if (!stream.constantWithWidth.has_value())
++            if (!stream.constantWithWidth.has_value() ||
++                !Bitstream::isStreamFixedSize(*stream.operand->type->getArrayElementType())) {
+                 return false;
++            }
+         }
+         else {
+-            if (!stream.operand->type->isFixedSize())
++            if (!Bitstream::isStreamFixedSize(*stream.operand->type))
+                 return false;
+         }
+     }
+diff --git a/source/ast/expressions/SelectExpressions.cpp b/source/ast/expressions/SelectExpressions.cpp
+index 1376ae521..f58ae92fa 100644
+--- a/source/ast/expressions/SelectExpressions.cpp
++++ b/source/ast/expressions/SelectExpressions.cpp
+@@ -8,6 +8,7 @@
+ #include "slang/ast/expressions/SelectExpressions.h"
+ 
+ #include "slang/ast/ASTSerializer.h"
++#include "slang/ast/Bitstream.h"
+ #include "slang/ast/Compilation.h"
+ #include "slang/ast/EvalContext.h"
+ #include "slang/ast/Lookup.h"
+@@ -137,9 +138,9 @@ Expression& ElementSelectExpression::fromSyntax(Compilation& compilation, Expres
+                                             value.sourceRange, false);
+ 
+     // The selector expression is never an lvalue, even if we are otherwise
+-    // in an lvalue context.
++    // in an lvalue context, and a select inside it is not itself a `with` range.
+     ASTContext selectorCtx = context;
+-    selectorCtx.flags &= ~ASTFlags::LValue;
++    selectorCtx.flags &= ~(ASTFlags::LValue | ASTFlags::StreamingWithRange);
+ 
+     // If this is an associative array with a specific index target, we need to bind
+     // as an rvalue to get the right conversion applied.
+@@ -412,6 +413,51 @@ static bool checkRangeOverflow(ConstantRange range, TContext& context, SourceRan
+     return false;
+ }
+ 
++/// Checks whether the constant bounds of a `with` range form no slice: they are unknown, they
++/// run against the direction of the array, or an indexed range has no positive width. Such a
++/// range is legal and has no fixed-size array type; what it selects, or that it is an error, is
++/// for its evaluation to say ([11.4.14.4]).
++static bool isIrregularWithRange(const ASTContext& context, const Type& arrayType,
++                                 RangeSelectionKind kind, const Expression& left,
++                                 const Expression& right) {
++    bool unknown = false;
++    auto evalBound = [&](const Expression& expr) -> std::optional<int32_t> {
++        ConstantValue cv = context.tryEval(expr);
++        if (!cv.isInteger())
++            return std::nullopt;
++
++        auto result = cv.integer().as<int32_t>();
++        unknown |= !result;
++        return result;
++    };
++
++    auto l = evalBound(left);
++    auto r = evalBound(right);
++    if (unknown)
++        return true;
++
++    if (!r)
++        return false;
++
++    const bool descending = Bitstream::isDescendingArray(arrayType);
++    if (kind != RangeSelectionKind::Simple) {
++        if (*r <= 0 || uint64_t(*r) > Type::MaxBitWidth)
++            return true;
++
++        return l && !ConstantRange::getIndexedRange(*l, *r, descending,
++                                                    kind == RangeSelectionKind::IndexedUp);
++    }
++
++    if (!l)
++        return false;
++
++    const int64_t beyond = descending ? int64_t(*l) - *r : int64_t(*r) - *l;
++    if (beyond >= 0)
++        return uint64_t(beyond) >= Type::MaxBitWidth;
++
++    return true;
++}
++
+ Expression& RangeSelectExpression::fromSyntax(Compilation& comp, Expression& value,
+                                               const RangeSelectSyntax& syntax,
+                                               SourceRange fullRange, const ASTContext& context) {
+@@ -445,9 +491,9 @@ Expression& RangeSelectExpression::fromSyntax(Compilation& comp, Expression& val
+         extraFlags = ASTFlags::AllowUnboundedLiteral | ASTFlags::AllowUnboundedLiteralArithmetic;
+ 
+     // The selector expressions are never lvalues, even if we are otherwise
+-    // in an lvalue context.
++    // in an lvalue context, and a select inside them is not itself a `with` range.
+     ASTContext selectorCtx = context;
+-    selectorCtx.flags &= ~ASTFlags::LValue;
++    selectorCtx.flags &= ~(ASTFlags::LValue | ASTFlags::StreamingWithRange);
+ 
+     auto& left = bind(*syntax.left, selectorCtx, extraFlags);
+     auto& right = bind(*syntax.right, selectorCtx, extraFlags);
+@@ -492,6 +538,11 @@ Expression& RangeSelectExpression::fromSyntax(Compilation& comp, Expression& val
+             result->type = comp.emplace<QueueType>(elementType, 0u);
+             return *result;
+         }
++
++        if (isIrregularWithRange(context, valueType, selectionKind, left, right)) {
++            result->type = comp.emplace<QueueType>(elementType, 0u);
++            return *result;
++        }
+     }
+ 
+     std::optional<int32_t> rv = context.evalInteger(right);
+@@ -674,7 +725,10 @@ Expression& RangeSelectExpression::fromConstant(const TypeProvider& typeProvider
+ }
+ 
+ bool RangeSelectExpression::isConstantSelect(EvalContext& context) const {
+-    return value().type->hasFixedRange() && left().eval(context) && right().eval(context);
++    // A `with` range that is empty or not constant has a queue type: analyses take it to
++    // select from the whole array rather than rebuild it from its bounds.
++    return value().type->hasFixedRange() && !type->isQueue() && left().eval(context) &&
++           right().eval(context);
+ }
+ 
+ ConstantValue RangeSelectExpression::evalImpl(EvalContext& context) const {
+diff --git a/tests/unittests/analysis/DFATests.cpp b/tests/unittests/analysis/DFATests.cpp
+index aba77eb22..3445e8cc0 100644
+--- a/tests/unittests/analysis/DFATests.cpp
++++ b/tests/unittests/analysis/DFATests.cpp
+@@ -989,6 +989,52 @@ endmodule
+     CHECK(diags[9].code == diag::ReadWriteExpr);
+ }
+ 
++TEST_CASE("DFA with ranges of a streaming target are evaluated before its writes") {
++    auto& code = R"(
++module m;
++    byte n, a[4], m[-2:1];
++    byte x2[2];
++    logic [15:0] x;
++    logic [31:0] y;
++    int i, j;
++    event e;
++
++    initial begin
++        // Each element is written once.
++        {>>{m with [-2:-1]}} = {>>{x2}};
++        {>>{m with [i +: 2]}} = x;
++        {>>{a with [0:1], a with [2:3]}} = y;
++        {>>{a with [i +: 2], a with [j +: 2]}} = y;
++
++        // A range can read an operand to its left or right, or its own array.
++        {>>{n, a with [0 +: n]}} = y;
++        {>>{a with [0 +: n], n}} = y;
++        {>>{a with [0 +: a[0]]}} = y;
++        {>>{n, a with [0 +: n]}} <= y;
++        {>>{n, a with [0 +: n]}} = #1 y;
++        {>>{n, a with [0 +: n]}} = @(e) y;
++        {>>{n, a with [0 +: n]}} <= #1 y;
++    end
++
++    initial begin
++        // These write an element twice.
++        {>>{n, n}} = x;
++        {>>{a with [0:1], a with [1:2]}} = y;
++        {>>{n, n}} = #1 x;
++    end
++endmodule
++)";
++
++    Compilation compilation;
++    AnalysisManager analysisManager;
++
++    auto diags = analyze(code, compilation, analysisManager);
++    REQUIRE(diags.size() == 3);
++    CHECK(diags[0].code == diag::MultiWriteExpr);
++    CHECK(diags[1].code == diag::MultiWriteExpr);
++    CHECK(diags[2].code == diag::MultiWriteExpr);
++}
++
+ TEST_CASE("DFA unsequenced expression corner cases") {
+     auto& code = R"(
+ module m;
+diff --git a/tests/unittests/analysis/MultiAssignTests.cpp b/tests/unittests/analysis/MultiAssignTests.cpp
+index 849a9f74d..0e45f0ab0 100644
+--- a/tests/unittests/analysis/MultiAssignTests.cpp
++++ b/tests/unittests/analysis/MultiAssignTests.cpp
+@@ -1581,3 +1581,33 @@ endmodule
+     CHECK(diags[0].code == diag::InferredLatch);
+     CHECK(diags[1].code == diag::InferredComb);
+ }
++
++TEST_CASE("A slice or with range of an unpacked array drives only its elements") {
++    auto& code = R"(
++module m;
++    byte a[4], b[4], c[4], d[4], x2[2];
++    byte z;
++    logic [31:0] x;
++
++    // Only elements 2 and 3 are driven by the first assignment of each pair.
++    assign a[2:3] = x2;
++    assign a[0] = 8'h1;
++    assign {>>{b with [2:3], z}} = x;
++    assign b[1] = 8'h1;
++
++    // These drive an element twice.
++    assign c[2:3] = x2;
++    assign c[3] = 8'h1;
++    assign {>>{d with [2:3]}} = x;
++    assign d[3] = 8'h1;
++endmodule
++)";
++
++    Compilation compilation;
++    AnalysisManager analysisManager;
++
++    auto diags = analyze(code, compilation, analysisManager);
++    REQUIRE(diags.size() == 2);
++    CHECK(diags[0].code == diag::MultipleContAssigns);
++    CHECK(diags[1].code == diag::MultipleContAssigns);
++}
+diff --git a/tests/unittests/ast/EvalTests.cpp b/tests/unittests/ast/EvalTests.cpp
+index fd96022cc..86e14db5a 100644
+--- a/tests/unittests/ast/EvalTests.cpp
++++ b/tests/unittests/ast/EvalTests.cpp
+@@ -2046,7 +2046,7 @@ localparam logic[7:0] value6 = {<<4{ {<<2{value5}} }};
+     auto diags = session.getDiagnostics();
+     REQUIRE(diags.size() == 2);
+     CHECK(diags[0].code == diag::IgnoredSlice);
+-    CHECK(diags[1].code == diag::BadStreamSize);
++    CHECK(diags[1].code == diag::ConstEvalStreamUnionMember);
+ }
+ 
+ TEST_CASE("streaming operator target evaluation") {
+@@ -2055,14 +2055,14 @@ TEST_CASE("streaming operator target evaluation") {
+ typedef bit ft[];
+ function bit [0:95] foo(ft bar);
+     int a, b, c;
+-    {>>{a,{<<{b}},c}} = bar;
++    {>>{a,b,c}} = bar;
+     return {a,b,c};
+ endfunction
+ 
+ typedef byte ft1[3];
+ function ft1 foo1(bit[1:26] bar);
+     ft1 a;
+-    {<<16{{<<4{a[0]}},a[1],{<<3{a[2]}}}} = bar;
++    {<<16{a[0],a[1],a[2]}} = bar;
+     return a;
+ endfunction
+ 
+@@ -2083,19 +2083,13 @@ endfunction
+     CHECK(session.eval("foo(ft'(96'b1+(96'b1<<65)))").integer() ==
+           session.eval("{32'd2, 32'd0, 32'd1}").integer());
+     CHECK(session.eval("foo(ft'(100'b11111+(96'b1<<65)))").integer() ==
+-          session.eval("{32'd0, 32'd4, 32'd1}").integer());
++          session.eval("{32'd0, 32'h20000000, 32'd1}").integer());
+ 
+     auto cv1 = session.eval("foo1({24'h123456, 2'b11})");
+     CHECK(cv1.elements().size() == 3);
+-    CHECK(cv1.elements()[0].integer() == "8'sh65"_si);
++    CHECK(cv1.elements()[0].integer() == "8'sh56"_si);
+     CHECK(cv1.elements()[1].integer() == "8'sh12"_si);
+-    CHECK(cv1.elements()[2].integer() == "8'sh29"_si);
+-
+-    auto cv2 = session.eval("foo2(ft'({<<5{12'habc}}))");
+-    CHECK(cv2.elements().size() == 2);
+-    CHECK(cv2.elements()[0].elements().size() == 1);
+-    CHECK(cv2.elements()[0].elements()[0].integer() == "8'sh5c"_si);
+-    CHECK(cv2.elements()[1].integer() == 1);
++    CHECK(cv1.elements()[2].integer() == "8'sh34"_si);
+ 
+     auto cv3 = session.eval("foo3({1'b1})");
+     CHECK(cv3.elements().size() == 2);
+@@ -2103,6 +2097,12 @@ endfunction
+     CHECK(cv3.elements()[1].integer() == 1);
+ 
+     NO_SESSION_ERRORS;
++
++    // The 11 bits that the bytes of foo2 take leave 3 that fill no element.
++    CHECK(session.eval("foo2(ft'({<<5{12'habc}}))").bad());
++    auto diags = session.getDiagnostics();
++    REQUIRE(diags.size() == 1);
++    CHECK(diags[0].code == diag::BadStreamSize);
+ }
+ 
+ TEST_CASE("Recursive function call") {
+@@ -2149,13 +2149,13 @@ typedef byte ft1[6];
+ typedef byte ft2[];
+ function ft1 foo1(bit[1:26] bar, ft2 bar1);
+     ft1 a;
+-    {<<16{{<<4{a with [0]}}, {>>{a with [1:1]}}, {<<3{a with [2+:1]}}}} = bar;
++    {<<16{a with [0], a with [1:1], a with [2+:1]}} = bar;
+     {<<8{a with [5-:3]}} = {<<16{bar1 with [1+:3]}};
+     return a;
+ endfunction
+ function ft2 foo2(bit[1:26] bar, ft2 bar1);
+     ft2 a;
+-    {<<16{{<<4{a with [0]}}, {>>{a with [1:1]}}, {<<3{a with [2+:1]}}}} = bar;
++    {<<16{a with [0], a with [1:1], a with [2+:1]}} = bar;
+     {<<8{a with [5-:3]}} = {<<16{bar1 with [1+:3]}};
+     return a;
+ endfunction
+@@ -2174,18 +2174,18 @@ endfunction
+ 
+     auto cv1 = session.eval("foo1({24'h123456, 2'b11}, \"ABCDEF\")");
+     CHECK(cv1.elements().size() == 6);
+-    CHECK(cv1.elements()[0].integer() == "8'sh65"_si);
++    CHECK(cv1.elements()[0].integer() == "8'sh56"_si);
+     CHECK(cv1.elements()[1].integer() == "8'sh12"_si);
+-    CHECK(cv1.elements()[2].integer() == "8'sh29"_si);
++    CHECK(cv1.elements()[2].integer() == "8'sh34"_si);
+     CHECK(cv1.elements()[3].integer() == 'B');
+     CHECK(cv1.elements()[4].integer() == 'D');
+     CHECK(cv1.elements()[5].integer() == 'C');
+ 
+     auto cv2 = session.eval("foo2({24'h123456, 2'b11}, \"ABCDEF\")");
+     CHECK(cv2.elements().size() == 6);
+-    CHECK(cv2.elements()[0].integer() == "8'sh65"_si);
++    CHECK(cv2.elements()[0].integer() == "8'sh56"_si);
+     CHECK(cv2.elements()[1].integer() == "8'sh12"_si);
+-    CHECK(cv2.elements()[2].integer() == "8'sh29"_si);
++    CHECK(cv2.elements()[2].integer() == "8'sh34"_si);
+     CHECK(cv2.elements()[3].integer() == 'B');
+     CHECK(cv2.elements()[4].integer() == 'D');
+     CHECK(cv2.elements()[5].integer() == 'C');
+@@ -2744,3 +2744,99 @@ TEST_CASE("Eval scalar bit select") {
+     CHECK(diags[1].code == diag::CannotIndexScalar);
+     CHECK(diags[2].code == diag::CannotIndexScalar);
+ }
++
++TEST_CASE("A right-to-left block that ends inside an element") {
++    ScriptSession session;
++    session.eval(R"(
++function automatic logic [39:0] queued(int k);
++    byte q[$] = '{8'h02, 8'h11, 8'h22, 8'h33, 8'h44};
++    return {<<12{q}};
++endfunction
++
++localparam logic [15:0] two = {<<5{8'h12, 8'h34}};
++localparam logic [23:0] three = {<<5{8'h12, 8'h34, 8'h56}};
++)");
++
++    CHECK(session.eval("two").integer() == 0xa448);
++    CHECK(session.eval("three").integer() == 0xb09a41);
++    CHECK(session.eval("queued(0)").integer() == 0x3442232110ull);
++    NO_SESSION_ERRORS;
++}
++
++TEST_CASE("A `with` range is not judged by its values until it is evaluated") {
++    auto tree = SyntaxTree::fromText(R"(
++module m;
++    parameter int N = 0;
++    byte d[], q[$], f[0:4], g[4:0], v[$];
++    initial begin
++        if (N > 0) begin
++            v = {>>{q with [N-1], d with [0 +: N-1], d with [3:1]}};
++            v = {>>{f with [3:1], g with [1:3], f with [0:-1], f with [1'bx +: 2]}};
++            {>>{d with [N-1 +: 2]}} = 16'h1122;
++            {>>{q with [3:1], f with [0 +: N-1], g with [1'bx]}} = 16'h1122;
++        end
++    end
++endmodule
++)");
++
++    Compilation compilation;
++    compilation.addSyntaxTree(tree);
++
++    for (auto& diag : compilation.getAllDiagnostics())
++        CHECK(!diag.isError());
++}
++
++TEST_CASE("A `with` range of a one-element array") {
++    ScriptSession session;
++    session.eval(R"(
++typedef byte bytes_t[$];
++function automatic bytes_t take(integer lo, integer hi);
++    byte f[0:0] = '{7};
++    byte n[-1:-1] = '{9};
++    return {>>{f with [lo:hi], n with [lo - 1:hi - 1]}};
++endfunction
++function automatic byte skip();
++    byte f[0:0];
++    byte a;
++    {>>{f with [0:-1], a}} = 8'h77;
++    return a;
++endfunction
++)");
++
++    CHECK(session.eval("take(0, 0)").queue()->size() == 2);
++    CHECK(session.eval("take(0, -1)").queue()->size() == 0);
++    CHECK(session.eval("skip()").integer() == 0x77);
++    NO_SESSION_ERRORS;
++}
++
++TEST_CASE("A `with` range of a source in a constant function") {
++    ScriptSession session;
++    session.eval(R"(
++typedef byte bytes_t[$];
++function automatic bytes_t take(integer lo, integer hi);
++    byte q[$] = '{1, 2, 3};
++    return {>>{q with [lo:hi]}};
++endfunction
++function automatic bytes_t count(int n);
++    byte d[] = '{1, 2, 3};
++    return {>>{d with [1 +: n]}};
++endfunction
++function automatic bytes_t fixedArray(int lo, int hi);
++    byte g[4:0] = '{1, 2, 3, 4, 5};
++    return {>>{g with [lo:hi]}};
++endfunction
++)");
++
++    auto size = [&](const char* expr) { return session.eval(expr).queue()->size(); };
++    CHECK(size("take(2, 0)") == 0);
++    CHECK(size("take(0, -1)") == 0);
++    CHECK(size("take(1, 4)") == 4);
++    CHECK(size("count(0)") == 0);
++    CHECK(size("fixedArray(3, 1)") == 3);
++    CHECK(size("fixedArray(1, 3)") == 0);
++    NO_SESSION_ERRORS;
++
++    for (auto expr : {"take(-1, 1)", "take('x, 1)", "count(-1)", "fixedArray(5, 1)"})
++        CHECK(session.eval(expr).bad());
++    CHECK(session.getDiagnostics().size() > 0);
++}
+diff --git a/tests/unittests/ast/ExpressionTests.cpp b/tests/unittests/ast/ExpressionTests.cpp
+index 6bad1bfd3..cc2bf0779 100644
+--- a/tests/unittests/ast/ExpressionTests.cpp
++++ b/tests/unittests/ast/ExpressionTests.cpp
+@@ -1655,7 +1655,7 @@ TEST_CASE("Streaming operators") {
+         {"int a; real b; assign {<< 2 {a}} = b;", diag::BadStreamSourceType},
+         {"int a; shortint b; assign {<< 2 {a}} = b;", diag::BadStreamSize},
+         {"int a; shortint b; assign b = {<< 4 {a}};", diag::BadStreamSize},
+-        {"int a; shortint b; assign {>>{b}} = {<< 4 {a}};", diag::BadStreamSize},
++        {"shortint a; byte b[2]; int c; assign {<<3{{<<5{b}}, a}}=c;", diag::BadStreamNestedTarget},
+         {"int a; real b = real'({<< 4 {a}});", diag::BadStreamCast},
+         {"int a; shortint b = shortint'({<< 4 {a}});", diag::BadStreamCast},
+         {"typedef struct {byte a[$]; bit b;} dest_t; int a; dest_t b = dest_t'({<<{a}});",
+@@ -1683,16 +1683,6 @@ localparam t=foo("AB");
+ )",
+          diag::BadStreamSize},
+         {R"(
+-function int foo(byte bar[]);
+-    int a;
+-    {>>{a}} = {<<{bar}};
+-return a;
+-endfunction
+-localparam t=foo("ABCDE");
+-)",
+-         diag::BadStreamSize},
+-
+-        {R"(
+     bit [0:2] c [2:0];
+     sub u({>>{c}});
+ endmodule
+@@ -1735,7 +1725,9 @@ module sub(input byte b);
+         "int a; byte b[4]; assign {<<3{b}} = {<<5{a}};",
+         "byte b[4] = '{default:0}; int a = int'({<<3{b}}) + 5;",
+         "shortint a = 0; byte b[2] = '{default:0}; int c = {<<3{a, {<<5{b}}}};",
+-        "shortint a; byte b[2]; int c; assign {<<3{{<<5{b}}, a}}=c;",
++        "int a; shortint b; assign {>>{b}} = {<< 4 {a}};",
++        "function int foo(byte bar[]); int a; {>>{a}} = {<<{bar}}; return a; endfunction "
++        "localparam t = foo(\"ABCDE\");",
+         "struct{bit a[];int b;}a;struct {byte a[];bit b;}b;assign{<<{a}}={>>{b}};",
+         "struct{bit a[];int b;}a;int b;assign {>>{a}} = {<<{b}};",
+         "localparam int p = {<<{6}}; enum {a={>>{2}},b={<<{p}}, c} t;",
+@@ -1767,13 +1759,11 @@ TEST_CASE("Stream expression with") {
+         {"byte b[4]; int a = {<<3{b with[0.5]}};", diag::ExprMustBeIntegral},
+         {"byte b[4] = '{default:0}; int a = {<<3{b with[{65{1'b1}}]}};", diag::IndexOOB},
+         {"byte b[4] = '{default:0}; int a = {<<3{b with[4]}};", diag::IndexOOB},
+-        {"byte b[4]; int a = {<<3{b with[2-:-1]}};", diag::ValueMustBePositive},
+         {"byte b[4] = '{default:0}; logic [39:0] a = {<<3{b with[2+:5]}};", diag::RangeOOB},
+         {"byte b[3:0] = '{default:0}; int a = {<<3{b with[2+:3]}};", diag::RangeOOB},
+         {"byte b[0:3] = '{default:0}; int a = {<<3{b with[2:5]}};", diag::RangeOOB},
+-        {"byte b[]; int a = {<<3{b with[3:2]}};", diag::RangeSelectReversed},
+-        {"byte b[], c[4]; always {>>{b, {<<3{c with[b[0]:b[1]]}}}} = 9;", diag::BadStreamWithOrder},
+-        {"int a[],b[],c[];bit d;always {>>{b}}={<<{a with [2+:3],c,d}};", diag::BadStreamSize},
++        {"byte b[], c[4]; always {>>{b, {<<3{c with[b[0]:b[1]]}}}} = 9;",
++         diag::BadStreamNestedTarget},
+     };
+ 
+     for (const auto& test : illegal) {
+@@ -1782,6 +1772,9 @@ TEST_CASE("Stream expression with") {
+     }
+ 
+     std::string legal[] = {
++        // An empty range.
++        "byte b[]; int a; initial a = {<<3{b with[3:2]}};",
++        "int a[],b[],c[];bit d;always {>>{b}}={<<{a with [2+:3],c,d}};",
+         R"(
+ int i_header, i_len,  i_crc, o_header, o_len, o_crc;
+ byte i_data[], o_data[];
+@@ -1809,7 +1802,7 @@ endfunction
+ localparam ft b = foo(24'h123456,
+ )";
+ 
+-    CHECK(testBitstream(foo + "2);", diag::BadStreamSize) == 1);
++    CHECK(testBitstream(foo + "2);") == 0);
+     CHECK(testBitstream(foo + "3);") == 0);
+     CHECK(testBitstream(foo + "4);", diag::BadStreamSize) == 1);
+ 
+@@ -3161,18 +3154,15 @@ endmodule
+     compilation.addSyntaxTree(tree);
+ 
+     auto& diags = compilation.getAllDiagnostics();
+-    REQUIRE(diags.size() == 11);
++    // Sizes that depend on run-time values are checked at run time.
++    REQUIRE(diags.size() == 7);
+     CHECK(diags[0].code == diag::ObjectTooLarge);
+     CHECK(diags[1].code == diag::RangeOOB);
+     CHECK(diags[2].code == diag::ObjectTooLarge);
+     CHECK(diags[3].code == diag::BadStreamSize);
+     CHECK(diags[4].code == diag::BadStreamSize);
+-    CHECK(diags[5].code == diag::BadStreamSize);
+-    CHECK(diags[6].code == diag::BadStreamSize);
+-    CHECK(diags[7].code == diag::BadStreamSize);
+-    CHECK(diags[8].code == diag::BadStreamSize);
+-    CHECK(diags[9].code == diag::RangeOOB);
+-    CHECK(diags[10].code == diag::ObjectTooLarge);
++    CHECK(diags[5].code == diag::RangeOOB);
++    CHECK(diags[6].code == diag::ObjectTooLarge);
+ }
+ 
+ TEST_CASE("Index OOB unevaluated context when checking implicit conversions") {

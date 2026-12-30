@@ -16,7 +16,7 @@ use Act::{Count, Finish, Interrupt, Log, Sched, Spawn, Store, StoreArg, Trigger}
 use sched_model::{
     Candidate, Choose, Compute, ControlId, Delay, Design, EdgeSet, Effects, End, Error,
     EventControl, EventId, Exit, Fifo, InstanceId, Limits, Node, NodeId, ProcessId, Region, Run,
-    Seeded, simulate,
+    Seeded, Spawns, simulate,
 };
 
 const SEEDS: u64 = 64;
@@ -243,7 +243,12 @@ impl Tb {
                     let delay = NonZeroU64::new(delay).map_or(Delay::Zero, Delay::Const);
                     facts.may_schedule.push((target, region, delay));
                 }
-                Spawn(target) => facts.may_spawn.push(target),
+                // A body's acts all run: one spawn of a target is `Always`,
+                // two are `Many`.
+                Spawn(target) => match facts.may_spawn.iter_mut().find(|(m, _)| *m == target) {
+                    Some(entry) => entry.1 = Spawns::Many,
+                    None => facts.may_spawn.push((target, Spawns::Always)),
+                },
                 Interrupt(_, Some(then)) => facts.may_interrupt.push(then),
                 Interrupt(Who::Initial(p), None) => facts.may_kill.push(p),
                 Interrupt(Who::Spawned(_), None) => self.kills_spawned.push(n),
@@ -1339,4 +1344,137 @@ fn a_declared_event_without_any_is_malformed() {
         .may_events
         .push((e, EdgeSet::POS));
     tb.run(&mut Fifo);
+}
+
+/// 9.3.2: each `fork ... join_none` reached starts its processes, so a run
+/// that reaches it twice starts two instances; it declares the target `Many`.
+#[test]
+fn a_many_target_starts_an_instance_per_spawn() {
+    let mut tb = Tb::default();
+    let [c0] = tb.template(Region::Active);
+    tb.def(c0, &[Log("child")], Exit::End);
+    let [p0] = tb.segments(Region::Active);
+    tb.def(p0, &[Spawn(c0), Spawn(c0)], Exit::End);
+    let run = tb.run(&mut Fifo);
+    assert_eq!(run.compute.log, ["child", "child"]);
+}
+
+fn spawn_twice(declared: Spawns) {
+    let mut tb = Tb::default();
+    let [c0] = tb.template(Region::Active);
+    tb.def(c0, &[], Exit::End);
+    let [p0] = tb.segments(Region::Active);
+    tb.def(p0, &[Spawn(c0)], Exit::End);
+    tb.design.nodes[p0.0 as usize].may_spawn[0].1 = declared;
+    tb.body(p0, &[Spawn(c0), Spawn(c0)], Exit::End);
+    tb.run(&mut Fifo);
+}
+
+#[test]
+#[should_panic(expected = "twice, declared Once")]
+fn a_once_target_spawned_twice_panics() {
+    spawn_twice(Spawns::Once);
+}
+
+#[test]
+#[should_panic(expected = "twice, declared Always")]
+fn an_always_target_spawned_twice_panics() {
+    spawn_twice(Spawns::Always);
+}
+
+/// A run declared to spawn at a target always must, as a run must stay within
+/// its facts.
+#[test]
+#[should_panic(expected = "did not spawn")]
+fn an_always_target_not_spawned_panics() {
+    let mut tb = Tb::default();
+    let [c0] = tb.template(Region::Active);
+    tb.def(c0, &[], Exit::End);
+    let [p0] = tb.segments(Region::Active);
+    tb.def(p0, &[Spawn(c0)], Exit::End);
+    tb.body(p0, &[], Exit::End);
+    tb.run(&mut Fifo);
+}
+
+/// 20.2: `$finish` ends simulation where it runs, so a run that finishes
+/// before its fork spawns nothing, even at a target it always spawns at.
+#[test]
+fn a_finish_before_an_always_spawn_ends_the_run() {
+    let mut tb = Tb::default();
+    let [c0] = tb.template(Region::Active);
+    tb.def(c0, &[Log("child")], Exit::End);
+    let [p0] = tb.segments(Region::Active);
+    tb.def(p0, &[Finish, Spawn(c0)], Exit::End);
+    let run = tb.run(&mut Fifo);
+    assert!(run.compute.log.is_empty());
+    assert_eq!(run.result, Ok(End::Finish));
+}
+
+#[test]
+#[should_panic(expected = "lists spawn target")]
+fn a_spawn_target_listed_twice_is_malformed() {
+    let mut tb = Tb::default();
+    let [c0] = tb.template(Region::Active);
+    tb.def(c0, &[], Exit::End);
+    let [p0] = tb.segments(Region::Active);
+    tb.def(p0, &[Spawn(c0)], Exit::End);
+    tb.design.nodes[p0.0 as usize]
+        .may_spawn
+        .push((c0, Spawns::Many));
+    tb.run(&mut Fifo);
+}
+
+/// 9.2.3: a final procedure's statements are those allowed in a function, and
+/// 13.4.4 makes `fork ... join_none` there an error.
+#[test]
+#[should_panic(expected = "may spawn")]
+fn a_final_procedure_that_spawns_is_malformed() {
+    let mut tb = Tb::default();
+    let [c0] = tb.template(Region::Active);
+    tb.def(c0, &[], Exit::End);
+    let f = tb.node();
+    tb.def(f, &[Spawn(c0)], Exit::End);
+    tb.design.finals.push(f);
+    tb.run(&mut Fifo);
+}
+
+/// A process resumes in its own region or, from `#0`, in the inactive region
+/// of its set (4.4.2.2, 4.4.2.3, 4.4.2.6, 4.4.2.7). No other region holds a
+/// process.
+#[test]
+fn a_process_continues_only_in_its_region_or_its_inactive_one() {
+    use Region::*;
+    let all = [
+        Preponed,
+        PreActive,
+        Active,
+        Inactive,
+        PreNba,
+        Nba,
+        PostNba,
+        PreObserved,
+        Observed,
+        PostObserved,
+        Reactive,
+        ReInactive,
+        PreReNba,
+        ReNba,
+        PostReNba,
+        PrePostponed,
+        Postponed,
+    ];
+    for (home, inactive) in [(Active, Inactive), (Reactive, ReInactive)] {
+        for region in all {
+            let mut tb = Tb::default();
+            let [p0, p1] = tb.segments(home);
+            tb.def(p0, &[Sched(p1, 1, region, None)], Exit::Yield);
+            tb.def(p1, &[], Exit::End);
+            let valid = std::panic::catch_unwind(|| tb.design.validate()).is_ok();
+            assert_eq!(
+                valid,
+                region == home || region == inactive,
+                "{home:?} {region:?}"
+            );
+        }
+    }
 }

@@ -235,11 +235,8 @@ struct Stream {
         stale = stale || code != 0;
     }
 
-    // The next character, or EOF.
+    // The next character of a readable stream, or EOF.
     int get() {
-        if (!readable) {
-            return std::fgetc(file); // fails
-        }
         enter(Access::Read);
         if (!pushed.empty()) {
             const auto c = static_cast<unsigned char>(pushed.back());
@@ -595,8 +592,24 @@ void              print_report(const Report& r);
 [[noreturn]] void fatal_exit();
 
 // Reports made so far, keyed by twice the address of the access site; bounds adds
-// its write direction, so a read and a write there are counted apart.
+// its write direction, so a read and a write there are counted apart. A key with the
+// highest bit set is one of Constraints.cpp's.
 extern ankerl::unordered_dense::map<uint64_t, uint32_t> g_report_hits;
+
+// Prints what `make` builds, unless `key` has already made `cap` reports; the
+// `cap`th carries `last` as a further note.
+template<class Make>
+void report_capped(uint64_t key, uint32_t cap, const char* last, Make make) {
+    uint32_t& hits = g_report_hits[key];
+    if (hits >= cap) {
+        return;
+    }
+    Report r = make();
+    if (++hits == cap) {
+        r.notes.emplace_back(last);
+    }
+    print_report(r);
+}
 
 // A diagnostic of a $readmemh / $readmemb load (LRM 21.4): `headline` says what is wrong
 // and `note` what the load did about it. An error is one the load ends on (the caller
@@ -666,6 +679,13 @@ void nba_visit(void (*visit)(rt_nba_rec* rec));
 void rand_reset();
 // Which object of the call `token` its driver is at (rt_rand_at).
 uint32_t rand_object_index(uint64_t token);
+// The innermost `randomize()` call that runs, in a design with constraints, and the class
+// whose constraints are being solved, null while none are. A handler of Ctrl-C reads
+// both, so they are lock-free atomics that point to constants of the design.
+inline std::atomic<const rt_loc*> g_randomize_call{ nullptr };
+inline std::atomic<const char*>   g_solving_class{ nullptr };
+static_assert(std::atomic<const char*>::is_always_lock_free);
+
 // Set by Constraints.cpp: drops the solver and its models when a run starts, since a
 // model is keyed by the address of its global, which another design may reuse.
 inline void (*g_crv_reset)() = nullptr;

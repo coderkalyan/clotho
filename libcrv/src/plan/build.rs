@@ -120,9 +120,9 @@ impl<'a> Builder<'a> {
         found.ok()
     }
 
-    /// The step that cutting would draw each sum with, and the items it would
-    /// write.
-    pub(super) fn cut_steps(&self) -> Vec<(Vec<usize>, Cuts)> {
+    /// Each sum that cutting can draw, with the items the step would write and the
+    /// step.
+    pub(super) fn cut_steps(&self) -> Vec<(Expr, Vec<usize>, Cuts)> {
         let sums = self.group.unsettled.iter();
         sums.filter_map(|&expr| {
             let (variables, low, high) = sum_terms(self.model, self.narrowed, expr)?;
@@ -132,24 +132,25 @@ impl<'a> Builder<'a> {
                 (self.items[at], parts)
             });
             let cuts = Cuts::new(terms, low, high)?;
-            Some((at, cuts))
+            Some((expr, at, cuts))
         })
         .collect()
     }
 
     /// Lets cutting draw the variables of a sum, unless a step has one of them.
-    pub(super) fn cut(&mut self, at: &[usize], cuts: &Cuts) {
+    pub(super) fn cut(&mut self, sum: Expr, at: &[usize], cuts: &Cuts) {
         if at.iter().any(|&at| self.claimed[at]) {
             return;
         }
         // A cut point is drawn and a value written for each.
         self.operands += 2 * at.len();
         at.iter().for_each(|&at| self.claimed[at] = true);
-        self.direct.push((at.to_vec(), Step::Cuts(cuts.clone())));
+        self.direct
+            .push((at.to_vec(), Step::Cuts(sum, cuts.clone())));
     }
 
-    /// The items of the variables of each `unique` that has to hold.
-    pub(super) fn unique_operands(&self) -> Vec<Vec<usize>> {
+    /// Each `unique` that has to hold, with the items of its variables.
+    pub(super) fn unique_operands(&self) -> Vec<(Expr, Vec<usize>)> {
         self.group
             .unsettled
             .iter()
@@ -158,7 +159,8 @@ impl<'a> Builder<'a> {
                     let variables = operands
                         .iter()
                         .filter(|&&each| matches!(self.model.node(each), Node::Variable(_)));
-                    Some(variables.filter_map(|&each| self.item(each)).collect())
+                    let items = variables.filter_map(|&each| self.item(each));
+                    Some((expr, items.collect()))
                 }
                 _ => None,
             })
@@ -166,9 +168,13 @@ impl<'a> Builder<'a> {
     }
 
     /// The computation of each item that is computed.
-    pub(super) fn computations(&mut self, uniques: &[Vec<usize>]) -> Vec<Option<Computation>> {
+    pub(super) fn computations(
+        &mut self,
+        uniques: &[(Expr, Vec<usize>)],
+    ) -> Vec<Option<Computation>> {
         let mut distinct = vec![false; self.items.len()];
-        uniques.iter().flatten().for_each(|&at| distinct[at] = true);
+        let operands = uniques.iter().flat_map(|(_, items)| items);
+        operands.for_each(|&at| distinct[at] = true);
 
         let starts: Vec<Expr> = self
             .group
@@ -198,12 +204,12 @@ impl<'a> Builder<'a> {
     /// differ.
     pub(super) fn uniques(
         &mut self,
-        uniques: Vec<Vec<usize>>,
+        uniques: Vec<(Expr, Vec<usize>)>,
         computations: &[Option<Computation>],
     ) -> Option<()> {
         // What drawing apart costs for the steps that are left out.
         let mut left_out = (Weight::ONE, Weight::ONE);
-        for mut at in uniques {
+        for (expr, mut at) in uniques {
             at.retain(|&at| !self.claimed[at] && computations[at].is_none());
             at.sort_unstable();
             at.dedup();
@@ -226,7 +232,7 @@ impl<'a> Builder<'a> {
             at.iter().for_each(|&at| self.claimed[at] = true);
             // Each value is written, after reading those taken before it.
             self.operands += at.len() * (at.len() + 1) / 2;
-            self.direct.push((at, Step::Unique(unique)));
+            self.direct.push((at, Step::Unique(expr, unique)));
         }
         Some(())
     }

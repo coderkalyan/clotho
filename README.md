@@ -18,7 +18,7 @@ for long regressions and CI.
 > Clotho is **alpha** software. It already covers much of SystemVerilog and runs
 > real-world designs such as picorv32, Ibex, VeeR EL2 and Rocket Chip, but not
 > the full language yet. [`docs/TODO.md`](docs/TODO.md) and the
-> [issue tracker](https://github.com/coderkalyan/clotho/issues) list what is missing.
+> [issue tracker](https://github.com/clotho-sim/clotho/issues) list what is missing.
 
 ## Features
 
@@ -37,13 +37,13 @@ for long regressions and CI.
 Linux (x64, arm64, glibc 2.28 or newer) and macOS (arm64, 13 or newer):
 
 ```console
-$ curl -fsSL https://raw.githubusercontent.com/coderkalyan/clotho/main/install.sh | sh
+$ curl -fsSL https://raw.githubusercontent.com/clotho-sim/clotho/main/install.sh | sh
 ```
 
 Windows (x64; Windows on Arm runs the x64 build emulated), in PowerShell:
 
 ```console
-> irm https://raw.githubusercontent.com/coderkalyan/clotho/main/install.ps1 | iex
+> irm https://raw.githubusercontent.com/clotho-sim/clotho/main/install.ps1 | iex
 ```
 
 Either installs the latest release into `~/.clotho` (`%USERPROFILE%\.clotho`) after
@@ -159,7 +159,7 @@ To build Clotho yourself, you need:
 slang and the other C++ dependencies are fetched by CMake.
 
 ```sh
-git clone https://github.com/coderkalyan/clotho
+git clone https://github.com/clotho-sim/clotho
 git clone https://github.com/coderkalyan/libsva    # next to clotho/
 cd clotho
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -186,13 +186,6 @@ turns on the experimental commands.
 Issues and pull requests are welcome. Start with
 [`CONTRIBUTING.md`](CONTRIBUTING.md). Contributions require agreeing to the
 Clotho Contributor License Agreement.
-
-To build and run the test suite:
-
-```sh
-cmake --build build --target clotho_test
-ctest --test-dir build -j 8
-```
 
 ## License
 

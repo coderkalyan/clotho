@@ -1387,7 +1387,7 @@ void Lowerer::emit_class_property_inits(const slang::ast::ClassType& clt, ir::In
             // than per-frame or once. A plain `assign` (the two arms below)
             // would bit-blast the aggregate's storage, or the container's
             // {ptr,len}-shaped handle, instead of building it.
-            emit_agg_store(lv, lower_type(prop.getType()), *init, b, il);
+            emit_agg_store(Dest::New, lv, lower_type(prop.getType()), *init, b, il);
         } else if (prop.getType().getCanonicalType().isString()) {
             b.assign(lv, lower_expr(*init, b), il);
         } else {

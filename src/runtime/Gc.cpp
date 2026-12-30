@@ -125,7 +125,7 @@ constexpr uint32_t kMaxClassDepth = 16;
 constexpr uint64_t kLargeObjectBytes = RT_GC_LARGE_OBJECT_BYTES;
 
 // Runaway-detection bounds, not design limits: every loop over caller-supplied
-// data must be bounded by something (TigerStyle), and a corrupt frame
+// data must be bounded by something, and a corrupt frame
 // registry should trip an assertion rather than spin forever. [[maybe_unused]]
 // because a release build compiles the assertions that read them away.
 [[maybe_unused]] constexpr uint64_t kFrameScanMax   = 1ull << 20;
@@ -809,7 +809,7 @@ const rt_gc_map* map_probe(void* handle) {
     return *reinterpret_cast<const rt_gc_map* const*>(slot);
 }
 
-// Split assertions over one map (TigerStyle). Field tests only, so they stay live in
+// Split assertions over one map. Field tests only, so they stay live in
 // every build and the marking path calls this freely.
 void assert_map([[maybe_unused]] const rt_gc_map* map) {
     assert(map != nullptr && "every class emits a clotho.classgc constant");
@@ -1793,7 +1793,7 @@ struct KeyFrame {
 
 // Nesting of containers and arrays inside one key type. A key type is finite, and no
 // design nests one this deep; the bound makes a corrupt shape a fatal instead of a
-// walk off the stack (TigerStyle).
+// walk off the stack.
 constexpr uint32_t kKeyDepthMax = 64;
 
 // Mark every handle in one normalized key span, by walking it as its shape says
@@ -1947,8 +1947,8 @@ void walk_assoc(const rt_assoc* h, const rt_elem_ops* cops) {
     rt_assoc_visit(h, &assoc_visit_image, &ctx);
 }
 
-// Drain the container worklist: an explicit worklist and never recursion
-// (TigerStyle), because container nesting is arbitrary -- `C q[$][]` is a
+// Drain the container worklist: an explicit worklist and never recursion,
+// because container nesting is arbitrary -- `C q[$][]` is a
 // queue of dynamic arrays of handles -- and recursing through `inner` would trade a
 // collector for a stack overflow on a shape the type system permits.
 void drain_containers() {
@@ -2056,7 +2056,7 @@ void trace_one(void* handle) {
     }
 }
 
-// The object mark loop. An explicit worklist, never recursion (TigerStyle): a
+// The object mark loop. An explicit worklist, never recursion: a
 // testbench object graph is arbitrarily deep -- a UVM component tree plus a
 // sequence-item chain is thousands of links -- so recursion would trade a
 // collector for a stack overflow.
@@ -2068,7 +2068,7 @@ void drain_objects() {
         ++pops;
         // Each object is marked at push time, so it enters the worklist at most
         // once and total pops cannot exceed the objects ever allocated. A runaway
-        // here means a mark bit is not sticking (TigerStyle).
+        // here means a mark bit is not sticking.
         assert(pops <= g.stats.objects_allocated && "the mark loop exceeded its bound");
         trace_one(h);
     }
@@ -3258,7 +3258,7 @@ uint32_t choose_kind() {
 }
 
 // Every root set, then the mark fixpoint. Extracted from rt_gc_collect_kind so both
-// halves fit on a screen (TigerStyle), and it is one idea in its own right: what
+// halves fit on a screen, and it is one idea in its own right: what
 // a collection treats as reachable before it has looked at the heap at all.
 void mark_from_roots() {
     assert(g.worklist.empty() && "the mark phase starts with an empty worklist");
@@ -3292,7 +3292,10 @@ void mark_from_roots() {
             keep_weak_referents();
         }
         push_event_waiting();
-        if (g.worklist.empty() && g.container_work.empty()) {
+        // A container a record holds is pushed on every pass, marked or not, so the containers
+        // are walked before the test for new objects.
+        drain_containers();
+        if (g.worklist.empty()) {
             break;
         }
         drain();
@@ -3417,7 +3420,7 @@ void print_stats(uint64_t swept_at_teardown) {
 // -- Verification -------------------------------------------------------------
 //
 // Everything below is CLOTHO_EXTRA_ASSERTS only: the heap-verify mode, which is
-// pair-assertion discipline (TigerStyle) applied to the whole heap rather than to one
+// pair-assertion discipline applied to the whole heap rather than to one
 // function. A whole-heap walk per collection is too slow to ship.
 #ifdef CLOTHO_EXTRA_ASSERTS
 
@@ -3745,7 +3748,7 @@ void verify_unlogged_state_containers() {
     g.verifying = 0;
 }
 
-// The heap-wide totals, split from rt_gc_verify() for length (TigerStyle). Every
+// The heap-wide totals, split from rt_gc_verify() for length. Every
 // claim here is about a counter the walk produced rather than about any one object.
 void verify_totals(const VerifyTally& tally) {
     // The pair half of the mark phase's own accounting: the marked objects the walk

@@ -365,6 +365,11 @@ impl Model {
         constraints.map(|(number, &(expr, _))| (ConstraintId(number), expr))
     }
 
+    /// The number of constraints.
+    pub(crate) fn constraint_count(&self) -> usize {
+        self.constraints.len()
+    }
+
     /// The block of a constraint.
     pub(crate) fn block(&self, constraint: ConstraintId) -> BlockId {
         self.constraints[constraint.0].1

@@ -33,7 +33,9 @@
 //! ```
 //!
 //! A [`Solver`] owns models and draws the values of one call, all solutions equally
-//! likely. Here `len` and `kind` are random and `max_len` is given:
+//! likely. Where that takes more than a fixed amount of work, it gives a solution
+//! that is legal but only roughly as likely as the others, or less than that, and
+//! says so. Here `len` and `kind` are random and `max_len` is given:
 //!
 //! ```
 //! # use crv::{ModelBuilder, Width};
@@ -73,8 +75,10 @@
 //!     enabled: &[true],
 //!     links: &[],
 //! };
-//! let values = solver.solve(&[part], &mut random)?.expect("there are solutions");
-//! let values = values.to_vec();
+//! let solution = solver.solve(&[part], &mut random)?.expect("there are solutions");
+//! // `Some` if the solver ran out of the work of exact draws.
+//! assert_eq!(solution.approximate, None);
+//! let values = solution.values.to_vec();
 //! assert_eq!(values[2], 10);
 //! assert!(solver.model(id).accepts(&values));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
@@ -87,6 +91,7 @@
 mod budget;
 mod bytes;
 mod evaluate;
+mod fallback;
 mod join;
 mod model;
 mod narrow;
@@ -106,5 +111,5 @@ mod width;
 pub use model::{BlockId, ConstraintId, Expr, Model, ModelBuilder, Variable};
 pub use random::RandomSource;
 pub use request::{Link, ModelId, Part, Value};
-pub use solver::{SolveError, Solver};
+pub use solver::{PartConstraint, Solution, SolveError, Solver};
 pub use width::Width;

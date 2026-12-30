@@ -16,7 +16,7 @@
 set -euo pipefail
 
 toolchain=toolchain-llvm-23.1.8-3
-toolchain_url="https://github.com/coderkalyan/clotho/releases/download/$toolchain"
+toolchain_url="https://github.com/clotho-sim/clotho/releases/download/$toolchain"
 zig_version=0.16.0
 rustup_version=1.29.1
 ccache_version=4.14.4
@@ -67,7 +67,7 @@ check() { # <sha256> <file>
 
 case $RUNNER_OS in
 Linux)
-    command -v zstd > /dev/null || dnf install -y --repo=appstream zstd
+    .github/scripts/install-zstd.sh
     /opt/python/cp312-cp312/bin/pip install ninja
     echo /opt/python/cp312-cp312/bin >> "$GITHUB_PATH" ;;
 macOS)
@@ -77,80 +77,107 @@ Windows)
     command -v zstd > /dev/null || choco install -y --no-progress zstandard ;;
 esac
 
-archive="clotho-llvm-$platform.tar.zst"
-curl -fsSL --retry 3 -o "$tmp/$archive" "$toolchain_url/$archive"
-check "$toolchain_sha256" "$tmp/$archive"
-zstd -dc "$tmp/$archive" | tar -C "$tmp" -xf -
-rm "$tmp/$archive"
+exe=
+if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+zig_name="zig-$zig-$zig_version"
+ccache_name="ccache-$ccache_version-$ccache"
 
-if [ "$RUNNER_OS" = Linux ]; then
-    # Clang's own search finds only manylinux's system GCC 8, whose libstdc++ is
-    # too old and not installed, not the gcc-toolset on PATH. A configuration file
-    # beside each driver points every clang and clang++ run at the latter.
-    gcc_dir=$(dirname "$(gcc -print-libgcc-file-name)")
-    for driver in clang clang++; do
-        echo "--gcc-install-dir=$gcc_dir" > "$tmp/clotho-llvm/bin/$driver.cfg"
-    done
-fi
+install_llvm() {
+    local archive="clotho-llvm-$platform.tar.zst"
+    curl -fsSL --retry 3 -o "$tmp/$archive" "$toolchain_url/$archive"
+    check "$toolchain_sha256" "$tmp/$archive"
+    zstd -dc "$tmp/$archive" | tar -C "$tmp" -xf -
+    rm "$tmp/$archive"
 
-# Rust, for libcrv. The macOS and Windows runners come with rustup; the manylinux
-# container does not.
-if [ "$RUNNER_OS" = Linux ]; then
-    curl -fsSL --retry 3 -o "$tmp/rustup-init" \
-        "https://static.rust-lang.org/rustup/archive/$rustup_version/$rustup/rustup-init"
-    check "$rustup_sha256" "$tmp/rustup-init"
-    chmod +x "$tmp/rustup-init"
-    "$tmp/rustup-init" -y --no-modify-path --profile minimal --default-toolchain none
-    export PATH="$HOME/.cargo/bin:$PATH"
-    echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-fi
-(
+    if [ "$RUNNER_OS" = Linux ]; then
+        # Clang's own search finds only manylinux's system GCC 8, whose libstdc++ is
+        # too old and not installed, not the gcc-toolset on PATH. A configuration file
+        # beside each driver points every clang and clang++ run at the latter.
+        local libgcc driver
+        libgcc=$(gcc -print-libgcc-file-name)
+        for driver in clang clang++; do
+            echo "--gcc-install-dir=$(dirname "$libgcc")" > "$tmp/clotho-llvm/bin/$driver.cfg"
+        done
+    fi
+    "$tmp/clotho-llvm/bin/clang$exe" --version
+}
+
+# For libcrv. The macOS and Windows runners come with rustup; the manylinux container does
+# not.
+install_rust() {
+    if [ "$RUNNER_OS" = Linux ]; then
+        curl -fsSL --retry 3 -o "$tmp/rustup-init" \
+            "https://static.rust-lang.org/rustup/archive/$rustup_version/$rustup/rustup-init"
+        check "$rustup_sha256" "$tmp/rustup-init"
+        chmod +x "$tmp/rustup-init"
+        "$tmp/rustup-init" -y --no-modify-path --profile minimal --default-toolchain none
+        export PATH="$HOME/.cargo/bin:$PATH"
+    fi
     cd libcrv
     rustup toolchain install
     # Windows' clotho is built with llvm-mingw's clang, not MSVC's compiler.
     if [ "$RUNNER_OS" = Windows ]; then rustup target add x86_64-pc-windows-gnullvm; fi
-)
+}
 
-zig_name="zig-$zig-$zig_version"
-zig_dir=${ZIG_ARCHIVE_DIR:-$tmp}
-if [ "$RUNNER_OS" = Windows ]; then
-    zig_dir=$(cygpath -u "$zig_dir")
-    zig_archive="$zig_dir/$zig_name.zip"
-    exe=.exe
-else
-    zig_archive="$zig_dir/$zig_name.tar.xz"
-    exe=
+install_zig() {
+    local dir=${ZIG_ARCHIVE_DIR:-$tmp} archive
+    if [ "$RUNNER_OS" = Windows ]; then
+        dir=$(cygpath -u "$dir")
+        archive="$dir/$zig_name.zip"
+    else
+        archive="$dir/$zig_name.tar.xz"
+    fi
+    if [ ! -f "$archive" ]; then
+        mkdir -p "$dir"
+        curl -fsSL --retry 3 -o "$archive" "https://ziglang.org/download/$zig_version/${archive##*/}"
+    fi
+    check "$zig_sha256" "$archive"
+    unpack "$archive"
+    "$tmp/$zig_name/zig$exe" version
+}
+
+ccache_dir="$tmp/${ccache_name%%.tar.*}"
+ccache_dir="${ccache_dir%.zip}"
+install_ccache() {
+    curl -fsSL --retry 3 -o "$tmp/$ccache_name" \
+        "https://github.com/ccache/ccache/releases/download/v$ccache_version/$ccache_name"
+    check "$ccache_sha256" "$tmp/$ccache_name"
+    unpack "$tmp/$ccache_name"
+    "$ccache_dir/ccache$exe" --version > /dev/null
+}
+
+unpack() { # <archive>
+    case $1 in
+    *.zip) 7z x -y -bd "-o$(cygpath -w "$tmp")" "$1" > /dev/null ;;
+    *) tar -C "$tmp" -xf "$1" ;;
+    esac
+}
+
+# All at the same time, since most of it is downloading. Each one's output is printed when it
+# has finished.
+tools="llvm rust zig"
+if [ "${2:-}" = ccache ]; then tools="$tools ccache"; fi
+started=
+for tool in $tools; do
+    "install_$tool" > "$tmp/install-$tool.log" 2>&1 &
+    started="$started $tool:$!"
+done
+failed=
+for entry in $started; do
+    tool=${entry%:*}
+    wait "${entry#*:}" || failed="$failed $tool"
+    echo "== $tool"
+    cat "$tmp/install-$tool.log"
+done
+if [ -n "$failed" ]; then
+    echo "::error::could not install:$failed" >&2
+    exit 1
 fi
-if [ ! -f "$zig_archive" ]; then
-    mkdir -p "$zig_dir"
-    curl -fsSL --retry 3 -o "$zig_archive" "https://ziglang.org/download/$zig_version/${zig_archive##*/}"
-fi
-check "$zig_sha256" "$zig_archive"
-case $zig_archive in
-*.zip) 7z x -y -bd "-o$(cygpath -w "$tmp")" "$zig_archive" > /dev/null ;;
-*) tar -C "$tmp" -xJf "$zig_archive" ;;
-esac
-zig_exe="$tmp/$zig_name/zig$exe"
-"$zig_exe" version
 
 {
     echo "LLVM_PREFIX=$(native "$tmp/clotho-llvm")"
-    echo "ZIG_EXECUTABLE=$(native "$zig_exe")"
+    echo "ZIG_EXECUTABLE=$(native "$tmp/$zig_name/zig$exe")"
     echo "EXE=$exe"
 } >> "$GITHUB_ENV"
-
-if [ "${2:-}" = ccache ]; then
-    name="ccache-$ccache_version-$ccache"
-    curl -fsSL --retry 3 -o "$tmp/$name" \
-        "https://github.com/ccache/ccache/releases/download/v$ccache_version/$name"
-    check "$ccache_sha256" "$tmp/$name"
-    case $name in
-    *.zip) 7z x -y -bd "-o$(cygpath -w "$tmp")" "$tmp/$name" > /dev/null ;;
-    *) tar -C "$tmp" -xf "$tmp/$name" ;;
-    esac
-    dir="$tmp/${name%%.tar.*}"
-    dir="${dir%.zip}"
-    "$dir/ccache$exe" --version > /dev/null
-    echo "$(native "$dir")" >> "$GITHUB_PATH"
-fi
-"$tmp/clotho-llvm/bin/clang$exe" --version
+if [ "$RUNNER_OS" = Linux ]; then echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; fi
+if [ "${2:-}" = ccache ]; then native "$ccache_dir" >> "$GITHUB_PATH"; echo >> "$GITHUB_PATH"; fi

@@ -21,20 +21,23 @@ fn seeded(seed: u64) -> impl FnMut() -> u64 {
     move || generator.next()
 }
 
+/// The values of a call that has to have drawn them exactly.
+fn exact(solution: Option<Solution<'_>>) -> &[u64] {
+    let solution = solution.expect("there are solutions");
+    assert_eq!(solution.approximate, None, "approximate");
+    solution.values
+}
+
 /// The result of one call, with its own copy of the values.
 fn solve(solver: &mut One, request: Request, seed: u64) -> Result<Option<Vec<u64>>, SolveError> {
     let mut random = seeded(seed);
     solver
         .solve(request, &mut random)
-        .map(|values| values.map(<[u64]>::to_vec))
+        .map(|solution| solution.map(|solution| solution.values.to_vec()))
 }
 
-/// A call may end with [`SolveError::LimitReached`] instead of `None` if there is no
-/// solution and narrowing does not prove it, but never if there is a solution: these
-/// problems are small enough for plain draws to find one.
 #[test]
 fn random_problems_give_solutions_of_the_reference() {
-    let mut unproven = 0;
     for number in 0..1000 {
         let problem = Problem::generate(number);
         let description = &problem.description;
@@ -55,18 +58,10 @@ fn random_problems_give_solutions_of_the_reference() {
                         "{values:?} is no solution\n{description}"
                     );
                 }
-                (Err(SolveError::LimitReached), Answer::Solutions(solutions))
-                    if solutions.is_empty() =>
-                {
-                    // Another seed would only spend the limit again.
-                    unproven += 1;
-                    break;
-                }
                 (result, _) => panic!("{result:?} where {expected:?}\n{description}"),
             }
         }
     }
-    println!("{unproven} problems without a solution ended at the limit of work");
 }
 
 #[test]
@@ -115,7 +110,7 @@ fn assert_uniform(model: Model, name: &str) {
     let mut random = seeded(1);
     for _ in 0..draws {
         let drawn = solver.solve(request, &mut random).expect("a small problem");
-        let drawn = drawn.expect("there are solutions");
+        let drawn = exact(drawn);
         let count = counts.get_mut(drawn);
         *count.unwrap_or_else(|| panic!("{name}: {drawn:?} is no solution")) += 1;
     }
@@ -138,18 +133,13 @@ fn width(bits: u32) -> Width {
 }
 
 /// Planning proves that five 2-bit values cannot all differ. A call returns that
-/// proof although another component, which was made first, reaches the limit of work.
+/// proof before it draws anything, also for a component that was made first.
 #[test]
 fn a_proof_from_planning_comes_before_drawing() {
     let mut m = ModelBuilder::new();
-    let [x, y] = [(); 2].map(|()| {
-        let factor = m.variable(width(32)).expr();
-        m.zero_extend(factor, width(64))
-    });
-    let product = m.multiply(x, y);
-    let target = m.constant(width(64), 1_073_741_789 * 1_073_741_827);
-    let equal = m.equal(product, target);
-    require(&mut m, equal);
+    let [x, y] = [(); 2].map(|()| m.variable(width(32)).expr());
+    let ordered = m.less(x, y);
+    require(&mut m, ordered);
     let few: Vec<_> = (0..5).map(|_| m.variable(width(2)).expr()).collect();
     let unique = m.unique(&few);
     require(&mut m, unique);
@@ -159,8 +149,9 @@ fn a_proof_from_planning_comes_before_drawing() {
         values: &values,
         enabled: &enabled,
     };
-    let result = solve(&mut One::new(model), request, 1);
-    assert_eq!(result, Ok(None));
+    let mut solver = One::new(model);
+    let result = solver.solve(request, &mut || panic!("a value was drawn"));
+    assert!(matches!(result, Ok(None)), "{result:?}");
 }
 
 /// `(x & (x - 1)) == 0`: `x` is a power of two or 0, which a value drawn from its
@@ -194,8 +185,8 @@ fn a_split_group_is_drawn_alike_by_a_used_solver_and_a_new_one() {
     // The same words, for solvers that have done nothing.
     let mut twin = seeded(1);
     let solve = |solver: &mut One, random: &mut _| {
-        let drawn = solver.solve(request, random).expect("within the limit");
-        drawn.expect("there are solutions").to_vec()
+        let drawn = solver.solve(request, random).expect("no error");
+        exact(drawn).to_vec()
     };
     for _ in 0..5 {
         let drawn = solve(&mut used, &mut random);
@@ -205,8 +196,8 @@ fn a_split_group_is_drawn_alike_by_a_used_solver_and_a_new_one() {
 }
 
 /// Calls a new solver of `model` with every variable random, 200 times for each of
-/// three seeds. All but at most `gave_up` of the calls have to give a solution, the
-/// others end at the limit of work. `class` of the solutions has to come out as often
+/// three seeds. All but at most `gave_up` of the calls have to give an exact solution,
+/// the others run out of work. `class` of the solutions has to come out as often
 /// as `solutions`, the number of solutions in each class, says.
 fn assert_classes(
     name: &str,
@@ -228,9 +219,12 @@ fn assert_classes(
         for _ in 0..calls {
             let drawn = match solver.solve(request, &mut random) {
                 Ok(drawn) => drawn.expect("there are solutions"),
-                Err(SolveError::LimitReached) => continue,
                 Err(error) => panic!("{name}: {error}"),
             };
+            if drawn.approximate.is_some() {
+                continue;
+            }
+            let drawn = drawn.values;
             assert!(model.accepts(drawn), "{name}: {drawn:?}");
             counts[class(drawn)] += 1;
         }
@@ -437,10 +431,8 @@ fn every_group_of_a_component_gets_its_share_of_splitting() {
     let mut solver = One::new(model.clone());
     let mut random = seeded(1);
     for _ in 0..50 {
-        let drawn = solver
-            .solve(request, &mut random)
-            .expect("within the limit");
-        let drawn = drawn.expect("there are solutions");
+        let drawn = solver.solve(request, &mut random).expect("no error");
+        let drawn = exact(drawn);
         assert!(model.accepts(drawn), "{drawn:?}");
     }
 }
@@ -470,16 +462,14 @@ fn one_hit_in_the_trial_does_not_stop_splitting() {
     let mut solver = One::new(model.clone());
     let mut random = seeded(1);
     for _ in 0..50 {
-        let drawn = solver
-            .solve(request, &mut random)
-            .expect("within the limit");
-        let drawn = drawn.expect("there are solutions");
+        let drawn = solver.solve(request, &mut random).expect("no error");
+        let drawn = exact(drawn);
         assert!(model.accepts(drawn), "{drawn:?}");
     }
 }
 
-/// `a > b && b > a` and `x * x == 7` on 32 bits have no solution, which neither
-/// narrowing nor splitting proves: the call ends at the limit of work.
+/// `a > b && b > a` on 32 bits, which narrowing proves to have no solution, and
+/// `x * x == 7` on 12 bits, which only going through every value proves.
 #[test]
 fn problems_without_a_solution_give_none() {
     let word = width(32);
@@ -491,9 +481,9 @@ fn problems_without_a_solution_give_none() {
     }
     let circle = m.finish();
     let mut m = ModelBuilder::new();
-    let x = m.variable(word).expr();
+    let x = m.variable(width(12)).expr();
     let square = m.multiply(x, x);
-    let seven = m.constant(word, 7);
+    let seven = m.constant(width(12), 7);
     let equal = m.equal(square, seven);
     require(&mut m, equal);
     for model in [circle, m.finish()] {
@@ -503,11 +493,36 @@ fn problems_without_a_solution_give_none() {
             enabled: &enabled,
         };
         let result = solve(&mut One::new(model), request, 1);
-        assert!(
-            matches!(result, Ok(None) | Err(SolveError::LimitReached)),
-            "{result:?}"
-        );
+        assert_eq!(result, Ok(None));
     }
+}
+
+/// Computed variables, one of which not every value of another gives, and a `unique`
+/// over sets that only overlap.
+#[test]
+fn computed_variables_and_uneven_distinct_values_are_uniform() {
+    let mut m = ModelBuilder::new();
+    let [x, y, z] = [(); 3].map(|()| m.variable(width(3)).expr());
+    let and = m.and(y, z);
+    let equal = m.equal(x, and);
+    require(&mut m, equal);
+    assert_uniform(m.finish(), "x == (y & z)");
+    let mut m = ModelBuilder::new();
+    let [x, y] = [(); 2].map(|()| m.variable(width(4)).expr());
+    let two = m.constant(width(4), 2);
+    let double = m.multiply(two, x);
+    let equal = m.equal(double, y);
+    require(&mut m, equal);
+    assert_uniform(m.finish(), "2 * x == y");
+    let mut m = ModelBuilder::new();
+    let [a, b] = [(); 2].map(|()| m.variable(width(2)).expr());
+    for (variable, low) in [(a, 0), (b, 1)] {
+        let low = m.inside(variable, std::slice::from_ref(&(low..=low + 1)));
+        require(&mut m, low);
+    }
+    let unique = m.unique(&[a, b]);
+    require(&mut m, unique);
+    assert_uniform(m.finish(), "unique {a, b}");
 }
 
 #[test]
@@ -595,7 +610,7 @@ fn draws_of(model: Model) -> Vec<Vec<u64>> {
     (0..64)
         .map(|_| {
             let drawn = solver.solve(request, &mut random).expect("plain draws hit");
-            drawn.expect("there are solutions").to_vec()
+            exact(drawn).to_vec()
         })
         .collect()
 }
@@ -638,8 +653,7 @@ fn wide_variables_can_be_ordered() {
     }
 }
 
-/// Narrowing proves this one, so the answer is that there is no solution rather than
-/// that the limit of work was reached.
+/// Narrowing proves that there is no solution, without trying values.
 #[test]
 fn disjoint_values_cannot_be_equal() {
     let mut m = ModelBuilder::new();
@@ -703,11 +717,7 @@ fn an_equation_of_a_sum_never_misses() {
                 used += 1;
                 words()
             };
-            let values = solver
-                .solve(request, &mut random)
-                .unwrap()
-                .unwrap()
-                .to_vec();
+            let values = exact(solver.solve(request, &mut random).unwrap()).to_vec();
             assert!(solver.model().accepts(&values));
         }
         // Each of the two draws takes one word, or rarely more to stay exact.
@@ -797,32 +807,6 @@ fn sixteen_unique_nibbles_take_every_value() {
     }
 }
 
-/// Each `x` has one `y` for which the product is right, if `x` is odd, so plain draws
-/// hit a solution with probability 2^-65. A solver that finds one is right too, but
-/// there is one, so `None` is not.
-#[test]
-fn problem_beyond_plain_draws_reaches_the_limit() {
-    let mut m = ModelBuilder::new();
-    let x = m.variable(width(64)).expr();
-    let y = m.variable(width(64)).expr();
-    let product = m.multiply(x, y);
-    let number = 1_073_741_789 * 1_073_741_827;
-    let target = m.constant(width(64), number);
-    let equal = m.equal(product, target);
-    require(&mut m, equal);
-    let mut solver = One::new(m.finish());
-    let request = Request {
-        values: &[Value::Random; 2],
-        enabled: &[true],
-    };
-    let result = solve(&mut solver, request, 1);
-    match result {
-        Err(SolveError::LimitReached) => {}
-        Ok(Some(values)) => assert_eq!(values[0].wrapping_mul(values[1]), number),
-        other => panic!("{other:?}"),
-    }
-}
-
 /// Disabling a block drops all its constraints and no others, and an invalid one is
 /// reported by its own number.
 #[test]
@@ -888,7 +872,7 @@ fn a_call_does_not_run_out_of_work_for_having_many_groups() {
     };
     with_limits_divided(200, || {
         let mut random = seeded(0);
-        let solution = solver.solve(request, &mut random).unwrap().unwrap();
+        let solution = exact(solver.solve(request, &mut random).unwrap());
         assert!(solution.chunks(2).all(|pair| pair[0] < pair[1]));
     });
 }
@@ -906,10 +890,8 @@ fn what_splitting_takes_is_not_taken_from_the_draws() {
     let mut solver = One::new(model.clone());
     let mut random = seeded(1);
     for _ in 0..20 {
-        let drawn = solver
-            .solve(request, &mut random)
-            .expect("within the limit");
-        let drawn = drawn.expect("there are solutions");
+        let drawn = solver.solve(request, &mut random).expect("no error");
+        let drawn = exact(drawn);
         assert!(model.accepts(drawn), "{drawn:?}");
     }
 }
@@ -951,10 +933,8 @@ fn a_split_that_costs_more_than_the_plan_is_not_kept() {
     let mut solver = One::new(model.clone());
     let mut random = seeded(1);
     for _ in 0..200 {
-        let drawn = solver
-            .solve(request, &mut random)
-            .expect("within the limit");
-        let drawn = drawn.expect("there are solutions");
+        let drawn = solver.solve(request, &mut random).expect("no error");
+        let drawn = exact(drawn);
         assert!(model.accepts(drawn), "{drawn:?}");
     }
 }

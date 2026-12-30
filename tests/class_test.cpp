@@ -11,6 +11,7 @@
 #include "PosixIo.h"
 #include "Refusal.h"
 #include "Subprocess.h"
+#include "ir/Module.h"
 #include "slang/ast/Compilation.h"
 #include "slang/ast/symbols/CompilationUnitSymbols.h"
 #include "slang/ast/symbols/InstanceSymbols.h"

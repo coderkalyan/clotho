@@ -25,7 +25,7 @@
 #include <utility>
 #include <vector>
 
-#include "ir/Ir.h"
+#include "ir/SourceLoc.h"
 
 namespace slang {
 class SourceLocation;

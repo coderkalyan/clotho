@@ -6,6 +6,7 @@
 
 #include "Capture.h"
 #include "Lower.h"
+#include "ir/Module.h"
 
 using namespace clotho;
 

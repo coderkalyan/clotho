@@ -84,7 +84,9 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   them in loops, so that no chain of handles recurses: `$rand.gather` finds the
   objects and runs `pre_randomize`, `$rand.finish` assigns and runs
   `post_randomize`, and `$rand.drive` is one after the other. The code that
-  begins a session ends it, and the backend ends it on a `$finish` or a kill.
+  begins a session ends it, on every way out of its body: the backend also ends
+  the open sessions where the body is left early, by a `return`, a `disable`, a
+  `$finish` or a kill.
   The loops dispatch on objects of any class, which is why `$randomize` has one
   slot everywhere.
 - A hook can change handles and modes, and the state the last `pre_randomize`
@@ -186,7 +188,9 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   empty, and a null handle or invalid index on the way to the array is an error where no
   guard removes the `foreach`.
 - A `foreach` makes the size of a solve depend on the data: a few hundred to a few thousand
-  elements can reach the solver's work limit, which stops the run with an error (#1190).
+  elements can use up the work that the solver spends on exact random values. It then gives
+  values that are only roughly equally likely, which can take long for a large group, and
+  the run warns at the `randomize()` call (#1190).
 - Where a constraint uses the size method of a `rand` dynamic array or queue (18.4), the sizes
   are chosen before the elements (18.5.7.1), so an object takes several solves. Only `size()`
   makes a size random. A query (`$size`, `$high`, `$right`, `$bits`) reads the size the call
@@ -294,8 +298,8 @@ where they name the same object, property and element.
 - `RandQuery` and `RandCtl` are the steps of a session and of a solve
   (`RandOp`). `CrvPart` carries a `CrvModelInfo` record: the libcrv bytes of a
   model, the class name, the number of variables, the source extent and block
-  name of each constraint, and, where its solves choose sizes, the names of the properties. The function that begins a session
-  ends it in its epilogue, whichever way it is left.
+  name of each constraint, and, where its solves choose sizes, the names of the properties. A session ends as described under
+  Dispatch.
 
 ## `std::randomize`
 
