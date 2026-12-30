@@ -135,7 +135,11 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   fault or an x or z bit there leaves it without a value, which the solver treats
   as an evaluation error (18.5.12). `&&`, `||`, `!`, `->`, `<->` and `?:` are
   nodes of the model wherever they stand, because they decide which errors are
-  hidden.
+  hidden. A constraint `a -> C` or `if (a) C else D` is the same nodes over the
+  bodies: a false guard leaves its body out (LRM 18.5.5, 18.5.6). An `inside` over a
+  set is one node whose members are alternatives. Each member holds when its comparisons
+  with the value all hold, each comparison in the types of its own operands (LRM 11.4.13).
+  Members that are constant bounds on one value make one `inside` of the solver.
 - A variable that is not active in a call (rand_mode, or `randomize(x)` leaves it
   out) is a state value in the solve (18.8, 18.11).
 - A constraint form that is not supported is a compile error at its construct
@@ -195,16 +199,16 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 ## Refusal surface
 
 A constraint form that the solver does not support is refused at its construct by
-`unsupported`: `inside`, `->` and `if`/`else` constraints, `foreach`, `unique`,
-`dist`, `soft`, `disable soft`, `solve … before`, `**`, tolerance ranges, array
-reductions, random array elements, random indexes, `randc` and `static rand`
-variables in a constraint, variables wider than 64 bits, a `rand` variable read
+`unsupported`: `foreach`, `unique`, `dist`, `soft`, `disable soft`, `solve … before`, `**`,
+tolerance ranges, `inside` over an array, a queue or a string, a real value in a constraint such as
+`if (r)` with a real `r`, array reductions, random array elements, random indexes, `randc` and
+`static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
 through a handle that is not the object's own, and `constraint_mode()` and inline
 `with` constraints. A function call is refused too, except a cast (LRM 6.24.1)
 and `$countones`, `$onehot` and `$onehot0` (LRM 20.9), which are translated also
-over random variables; a bit-vector or size system function that reads no random
-variable is an input, and a user function is refused. `$isunknown`, `$countbits`
-and `$clog2` over a random variable are refused. A connective inside the index of
+over random variables; a bit-vector or size system function, and the size method of
+an array, that reads no random variable is an input, and a user function is refused.
+`$isunknown`, `$countbits` and `$clog2` over a random variable are refused. A connective inside the index of
 a state array (`a[k ? 0 : 1]`) is refused with the lowering's message, `this
 expression is not supported in a constraint`, although the index reads only state.
 A string operand is refused too, even an equality of two strings:

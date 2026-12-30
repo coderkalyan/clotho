@@ -1,0 +1,6 @@
+expression failed: 0
+expression: 10 11 20 21 30 31
+implication failed: 0
+implication: 00 01 11 21 31
+if-else failed: 0
+if-else: 00 11 21 31

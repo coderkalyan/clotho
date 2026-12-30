@@ -1645,7 +1645,8 @@ Ruled by the LRM judges (Inferred).
   says of the operators that do not short-circuit that "all of their operand expressions are always
   evaluated". Against it, 11.4.13 says the members "are scanned until a match is found".
 - The left operand is sized for each comparison separately, so `x inside {A, B}` equals
-  `x inside {A} || x inside {B}`; a function call in `x` runs once. With `logic [3:0] a4 = 8,
+  `x inside {A} || x inside {B}` (outside constraints; in one, only the `||` form hides an error, note 268);
+  a function call in `x` runs once. With `logic [3:0] a4 = 8,
   b4 = 8;`, `(a4 + b4) inside {8'd16, 4'd1}` and `(a4 + b4) inside {8'd1, 4'd0}` are both 1. 11.4.13
   calls the result "the OR reduction of all the comparisons", each with `==` or `==?`, and
   `case ... inside` sizes the same way. Against it, the left operand is one expression that takes
@@ -1656,7 +1657,8 @@ Ruled by the LRM judges (Inferred).
   defines a range through `>=` and `<=`, which take two operands each. Against it, 11.4.13 says
   "inclusively within the range", which suggests one ordering for all three values.
 - One false comparison makes a range false even if the other is x: `7 inside {[4'bxxxx:5]}` is 0,
-  `3 inside {[4'bxxxx:5]}` is x. A value is in a range when both comparisons hold, and `x && 0` is
+  `3 inside {[4'bxxxx:5]}` is x (outside constraints; in one, an x bound is an error, note 268).
+  A value is in a range when both comparisons hold, and `x && 0` is
   0. Against it, 11.4.13 returns x if "some of the comparisons result in x".
 
 Ruled by the LRM judges (Inferred).
@@ -4751,6 +4753,13 @@ Ruled by the LRM judges (Inferred). Code: `src/runtime/NumberText.h` (`RealReade
 - A constraint holds no x or z: `==?`, `!=?`, `===` and `!==` are illegal, and so is an x or z
   literal. The mask form `(x & 4'b1010) == 4'b1000` says the same (18.3, 11.4.13).
 
+- In a constraint, an error in any member or range bound of `inside` is an error of the whole set,
+  even if another member matches and in any order; `inside` never discards one (Inferred,
+  the two LRM judges; 11.3.5, 18.5.12). So `x inside {1, s}` with an x in `s` fails the call.
+- The items of a set of constraints, such as `{ f; k.n == x; }`, are constraints each, not a
+  conjunction that a false item can discard: an error in one fails the call even when another item is
+  false (18.5.5, 18.5.12, Inferred). So `r -> { f; k.n == x; }` with a null `k` fails for either value
+  of `r`, as `r -> f; r -> k.n == x;` does. A state guard that is false leaves the body out.
 Ruled by the LRM judges (Inferred). Code: `src/lower/Constraints.cpp`. Tests:
 `tests/lrm/constraint_blocks`, `tests/randomize_test.cpp`.
 
