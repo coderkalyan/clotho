@@ -20,8 +20,8 @@ pub(crate) const DRAW_LIMIT: u64 = 150_000;
 /// attempt that has started runs to its end.
 pub(crate) const GUIDED_LIMIT: u64 = DRAW_LIMIT;
 
-/// The units of the first run of a [final search](crate::fallback), which starts over
-/// with twice as many each time a run has spent them.
+/// The run length of the first run of a [final search](crate::fallback): the units that
+/// it may always go on for without getting deeper. Each next run has twice as many.
 pub(crate) const SEARCH_RUN: u64 = DRAW_LIMIT;
 
 /// The work of a call or of a part of it, and the most it may be.
@@ -101,10 +101,9 @@ impl Budget {
         result
     }
 
-    /// Starts the budget over with twice the limit, and at least one unit.
-    pub(crate) fn start_over_doubled(&mut self) {
-        self.used = 0;
-        self.limit = self.limit.saturating_mul(2).max(1);
+    /// Allows, from here, as many units again as have been used, and `least` at least.
+    pub(crate) fn allow(&mut self, least: u64) {
+        self.limit = self.used.saturating_add(self.used.max(least));
     }
 
     /// The units spent so far.
