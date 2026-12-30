@@ -290,12 +290,12 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
                     rand.props.push_back(admit_rand_prop(prop, std::nullopt, static_rands++));
                 }
             } else if (prop.randMode != slang::ast::RandMode::None) {
-                // TODO(#182): rand real, dynamic array, queue, associative array, unpacked struct (LRM 18.4).
-                if (rand_type_unsupported(prop.getType()) != nullptr) {
+                // A type that cannot be drawn is refused at the property, with the reason (LRM 18.3, 18.4).
+                if (const char* why = rand_type_unsupported(prop.getType())) {
                     throw LowerError{ ErrorReason::Unsupported,
                                       E(87),
                                       "rand property '" + std::string(prop.name) + "' of type " +
-                                        prop.getType().toString() + " is not supported",
+                                        prop.getType().toString() + ": " + why,
                                       to_source_span(
                                         slang::SourceRange{ prop.location, prop.location + prop.name.size() }) };
                 }

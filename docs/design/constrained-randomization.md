@@ -114,8 +114,10 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   draws; 4-state fields get a 2-state value (never x or z, 18.4); enum one draw
   Lemire-mapped over the **named constants that hold no x or z** (18.3; uniform
   over labels, not the base type's range; an enum with none is left alone); fixed
-  unpacked array element-wise; non-`rand` and `rand_mode(0)` untouched.
-- The size of a dynamic array is never randomized without a constraint.
+  unpacked array and each element of a dynamic array or queue element-wise, the
+  elements counted by one loop; non-`rand` and `rand_mode(0)` untouched.
+- The size of a dynamic array is never randomized without a constraint. The
+  elements are those the array holds when the loop begins (LRM 18.4).
 - **`randc`** (18.4.2: every value of the range, `2^W` of them or an enum's named
   constants, appears once per cycle in random order; an enum cycles over indices
   into its constants):
@@ -233,7 +235,8 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 A constraint form that the solver does not support is refused at its construct by
 `unsupported`: `foreach` over a random array, `unique`, `dist`, `soft`, `disable soft`,
 `solve … before`, `**`, tolerance ranges, `inside` over an array, a queue or a string, a real value in a constraint such as
-`if (r)` with a real `r`, array reductions, random array elements, random indexes, `randc` and
+`if (r)` with a real `r`, array reductions, random array elements, random indexes, the size of a
+random dynamic array or queue, `randc` and
 `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
 through a handle that is not the object's own, and inline `with` constraints. A function call is refused too, except a cast (LRM 6.24.1)
 and `$countones`, `$onehot` and `$onehot0` (LRM 20.9), which are translated also
