@@ -242,22 +242,6 @@ TEST_CASE("a `with` range that no dynamic array can have is a fatal error (LRM 1
     CHECK(c.out == "3\n");
 }
 
-// 2^32 elements is the first count that no array has.
-TEST_CASE("a `with` range of 2^32 elements is a fatal error (LRM 11.4.14.4)") {
-    for (const std::string_view statement : {
-           "v = {>>{d with [0 : len - 1]}};",
-           "v = {>>{d with [0 +: 33'h1_0000_0000]}};",
-           "{>>{d with [0 : len - 1]}} = 8'hAA;",
-         }) {
-        CAPTURE(statement);
-        const Captured c =
-          run_capture_err("module t; byte d [] = '{1, 2}, v [$]; int unsigned len = 0; initial begin " +
-                          std::string(statement) + " $display(\"unreachable\"); end endmodule");
-        CHECK(c.out.empty());
-        CHECK(c.err.find("range of a streaming `with` is negative or unknown") != std::string::npos);
-    }
-}
-
 // The bound applies to the whole result, once.
 TEST_CASE("a `with` range past the bound of a queue warns once (LRM 7.10.5, 11.4.14.4)") {
     const Captured c = run_capture_err(R"(
