@@ -259,7 +259,7 @@ struct SimulationConfig {
     // dump file. Run-only knob (build_modules ignores it).
     bool perf_jitdump = false;
     // Worker threads that optimize and generate code for the modules, in `run` and
-    // in `build` alike (for_each_optimized_module); 0 = llvm::hardware_concurrency().
+    // in `build` alike (compile_modules); 0 = llvm::hardware_concurrency().
     // Taken from slang's `-j/--threads`, so one option sizes both its parser and
     // this pool; `-j 1` compiles the modules one at a time. Not used by
     // build_modules, which optimizes sequentially.

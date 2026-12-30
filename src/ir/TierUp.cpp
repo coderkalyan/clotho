@@ -11,7 +11,6 @@
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
-#include <llvm/IR/Verifier.h>
 #include <llvm/Support/Format.h>
 #include <llvm/Support/SmallVectorMemoryBuffer.h>
 #include <llvm/Support/ThreadPool.h>
@@ -22,25 +21,24 @@
 
 namespace clotho::ir {
 
-TierUp::TierUp(llvm::orc::LLJIT&                  jit,
-               llvm::orc::JITTargetMachineBuilder target,
-               const feedback::Map&               map,
-               const SimulationConfig&            config)
+TierUp::TierUp(llvm::orc::LLJIT& jit, const CodegenSpec& spec, const feedback::Map& map, const SimulationConfig& config)
   : jit_(jit)
-  , target_(std::move(target))
+  , spec_(spec)
   , map_(map)
   , after_(*config.tier_up_after)
   , stress_(config.tier_up_stress)
   , stats_(stat_on(config.stats, Stat::TierUp))
-  , jobs_(config.compile_jobs) {}
+  , jobs_(config.compile_jobs) {
+    spec_.o3 = true;
+}
 
-std::unique_ptr<TierUp> TierUp::create(llvm::orc::LLJIT&                  jit,
-                                       llvm::orc::JITTargetMachineBuilder target,
-                                       std::vector<ModuleBitcode>         bitcode,
-                                       std::vector<SwapEntry>             entries,
-                                       const feedback::Map&               map,
-                                       const SimulationConfig&            config) {
-    std::unique_ptr<TierUp> t(new TierUp(jit, std::move(target), map, config));
+std::unique_ptr<TierUp> TierUp::create(llvm::orc::LLJIT&          jit,
+                                       const CodegenSpec&         spec,
+                                       std::vector<ModuleBitcode> bitcode,
+                                       std::vector<SwapEntry>     entries,
+                                       const feedback::Map&       map,
+                                       const SimulationConfig&    config) {
+    std::unique_ptr<TierUp> t(new TierUp(jit, spec, map, config));
     t->bitcode_       = std::move(bitcode);
     t->entries_       = std::move(entries);
     const auto lookup = [&](const std::string& name) -> void* {
@@ -139,7 +137,8 @@ void TierUp::compile() {
     }
     // Process-global options, so no other compile may overlap this one: the design
     // finished compiling before the run started, and a recompile runs alone.
-    if (!select_codegen(true, !weights.bodies.empty())) {
+    spec_.profiled = !weights.bodies.empty();
+    if (!select_codegen(spec_)) {
         error_ = "this LLVM cannot generate code as LLVM O3 mode does";
         return;
     }
@@ -169,11 +168,6 @@ void TierUp::compile() {
         if (cancel_.load(std::memory_order_relaxed)) {
             return;
         }
-        auto tm = target_.createTargetMachine();
-        if (!tm) {
-            fail(llvm::toString(tm.takeError()));
-            return;
-        }
         llvm::LLVMContext           ctx;
         const llvm::MemoryBufferRef buf(llvm::StringRef(unit.bytes.data(), unit.bytes.size()), unit.name);
         auto                        parsed = llvm::parseBitcodeFile(buf, ctx);
@@ -185,15 +179,7 @@ void TierUp::compile() {
         apply_profile(m, weights);
         make_swap_copy(m, entries, counters);
         assert_static_allocas(m);
-        if (!optimize_module(m, true)) {
-            fail("'" + unit.name + "': optimize failed");
-            return;
-        }
-        if (llvm::verifyModule(m, &llvm::errs())) {
-            fail("'" + unit.name + "': fails verification");
-            return;
-        }
-        auto object = generate_object(m, **tm);
+        auto object = compile_object(m, spec_);
         if (!object) {
             fail("'" + unit.name + "': " + llvm::toString(object.takeError()));
             return;
