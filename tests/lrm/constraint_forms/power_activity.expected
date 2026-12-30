@@ -1,0 +1,3 @@
+base random: 1, 5 ** 3 == 125
+exponent random: 1, 3 ** 4 == 81
+base inactive: 1, 7 ** 2 == 49
