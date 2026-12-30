@@ -814,6 +814,13 @@ void Lowerer::store_stream_range(StreamItem&   item,
         });
         return;
     }
+    const slang::ast::Type& array = item.operand->type->getCanonicalType();
+    if (item.checked && !src.trial && array.hasFixedRange()) {
+        const StreamRange range{
+            .first = item.first.get(b, l), .count = item.count.get(b, l), .bad = ir::kNoIndex, .down = item.down
+        };
+        report_outside(range, array, *item.range, "only the elements inside it are assigned", b, l);
+    }
     write_stream_range(item, lv, ty, src, b, l, when);
 }
 
@@ -854,10 +861,6 @@ void Lowerer::write_stream_range(StreamItem&   item,
             emit_default_init(fresh, it.element, b, l);
             emit_count_loop(more, b, l, [&](ir::Index) { push_stream_element(lv, ty, fresh, it.element, b, l); });
         });
-    }
-    if (item.checked && !src.trial && ct.hasFixedRange()) {
-        const StreamRange range{ .first = first(), .count = count, .bad = ir::kNoIndex, .down = item.down };
-        report_outside(range, ct, *item.range, "only the elements inside it are assigned", b, l);
     }
     const auto elem = [&](ir::Index k) { return stream_range_elem(lv, ty, first(), k, item.down, b, l); };
     const auto fill = [&](ir::Index k) { fill_from_stream(elem(k), it.element, et, src, b, l, when); };

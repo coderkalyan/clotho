@@ -5772,7 +5772,29 @@ private:
         bool      down;
     };
 
+    // What the number of elements of a `with` range is computed from, evaluated. `count` is a 64-bit
+    // value, `bad` holds where the bounds it depends on are not legal, and `count` is 0 then. The index
+    // of the first element is the range's position plus `offset`.
+    struct StreamCount {
+        ir::Index count;
+        ir::Index bad;
+        ir::Index offset;
+    };
+
+    // A range is evaluated whole, or in the steps that lower_stream_count, lower_stream_position and
+    // place_stream_range are, each expression once: the first two in either order, then the third.
     StreamRange lower_stream_range(const Expression& range, ir::Place array, hir::Builder& b);
+
+    ir::Index lower_stream_bound(const Expression& bound, const Expression& range, ir::Place array, hir::Builder& b);
+
+    ir::Index lower_stream_position(const Expression& range, ir::Place array, hir::Builder& b);
+
+    StreamCount lower_stream_count(const Expression& range, ir::Place array, hir::Builder& b);
+
+    StreamRange place_stream_range(const Expression&  range,
+                                   const StreamCount& count,
+                                   ir::Index          position,
+                                   hir::Builder&      b);
 
     // The size of a `with` range that is known without running it.
     std::optional<uint64_t> const_stream_range(const Expression& range);
