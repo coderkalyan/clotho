@@ -5,11 +5,10 @@
 //! up from dead ends.
 //!
 //! A first choice that leaves no solution, which narrowing does not see, can take
-//! longer to back out of than any caller waits. So the search runs within a budget and
-//! starts over from the top, with other random choices and twice the budget, until a
-//! run ends: with a solution, or having gone through everything, which proves that
-//! there is none. Only such a run proves it. Some budget exceeds what going through
-//! everything takes, so the search ends.
+//! longer to back out of than any caller waits. So a run of the search is cut when it
+//! gets no further, and the next one starts from the top, with other random choices and
+//! twice the run length, until a run ends: with a solution, or having gone through
+//! everything, which proves that there is none. Only such a run proves it.
 //!
 //! A run ends because every level halves the set of one variable, whatever narrowing
 //! does beyond that, and no two ways through the levels lead to the same values. It
@@ -36,26 +35,41 @@ struct Level {
 /// Writes into `solution` a solution of the step, random though with no particular
 /// distribution. `false`: proved, there is none.
 pub(super) fn search(stuck: &mut Stuck, choose: &mut impl Choose, solution: &mut [u64]) -> bool {
-    let mut work = Budget::new(SEARCH_RUN);
+    // At least one unit, however far the limits of a test divide it.
+    let mut length = Budget::new(SEARCH_RUN).left().max(1);
     loop {
-        if let Some(found) = run(stuck, &mut work, choose, solution) {
+        if let Some(found) = run(stuck, length, choose, solution) {
             return found;
         }
-        work.start_over_doubled();
+        length = length.saturating_mul(2);
     }
 }
 
-/// One search from the top. `None`: `work` was spent before it ended.
+/// One search from the top. `None`: it was cut.
+///
+/// A run is cut only when it has got no deeper for as long as it had taken to get
+/// there, and for `length` units at least, so that progress is not cut; the search still
+/// ends, because the depth is finite and `length` doubles until it exceeds what going
+/// through everything takes.
 fn run(
     stuck: &mut Stuck,
-    work: &mut Budget,
+    length: u64,
     choose: &mut impl Choose,
     solution: &mut [u64],
 ) -> Option<bool> {
+    let mut work = Budget::default();
+    work.allow(length);
     let mut state = stuck.state.clone();
     let mut levels: Vec<Level> = Vec::new();
-    while !work.is_spent() {
-        if let Some(variable) = stuck.most_constrained(&state, work) {
+    let mut deepest = 0;
+    loop {
+        if levels.len() > deepest {
+            deepest = levels.len();
+            work.allow(length);
+        } else if work.is_spent() {
+            return None;
+        }
+        if let Some(variable) = stuck.most_constrained(&state, &mut work) {
             let set = &state.domain(variable).values;
             let width = stuck.model.width(variable);
             let half = set.count() / 2;
@@ -73,9 +87,9 @@ fn run(
                 variable,
                 &first,
                 Some(second.clone()),
-                work,
+                &mut work,
             )
-            .or_else(|| enter(stuck, &mut state, variable, &second, None, work));
+            .or_else(|| enter(stuck, &mut state, variable, &second, None, &mut work));
             if let Some(level) = entered {
                 levels.push(level);
                 continue;
@@ -91,14 +105,13 @@ fn run(
             state.revert(level.changes);
             let next = level
                 .other
-                .and_then(|half| enter(stuck, &mut state, level.variable, &half, None, work));
+                .and_then(|half| enter(stuck, &mut state, level.variable, &half, None, &mut work));
             if let Some(next) = next {
                 levels.push(next);
                 break;
             }
         }
     }
-    None
 }
 
 /// Narrows `state` to the `half` of the set of `variable`, unless that leaves no

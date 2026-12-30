@@ -538,10 +538,11 @@ fn a_large_hard_group_gets_values_at_any_limits() {
 }
 
 /// On `x[i] <= x.sum()`, which has no dead ends: the first attempt of a guided draw
-/// runs to its end with nothing to spend, and the final search ends with a solution
-/// although one way down takes more than its first run.
+/// runs to its end with nothing to spend, and the first way down of the final search
+/// to its own although it takes more than a run has: one random word for each halving,
+/// and no start over.
 #[test]
-fn an_attempt_is_not_cut_and_a_long_way_down_ends() {
+fn an_attempt_and_a_first_way_down_are_not_cut() {
     let mut m = ModelBuilder::new();
     let x: Vec<Expr> = (0..100).map(|_| m.variable(width(8)).expr()).collect();
     let wide: Vec<Expr> = x.iter().map(|&e| m.zero_extend(e, width(32))).collect();
@@ -566,11 +567,52 @@ fn an_attempt_is_not_cut_and_a_long_way_down_ends() {
     ));
     assert!(problem.model.accepts(&solution), "{solution:?}");
     solution.fill(0);
+    let mut words = 0;
+    let mut counted = || {
+        words += 1;
+        stream.next()
+    };
+    let mut choose = Uniform::new(&mut counted);
     let spent = units_spent(|| {
         assert!(search::search(&mut stuck, &mut choose, &mut solution));
     });
     assert!(problem.model.accepts(&solution), "{solution:?}");
     assert!(spent > SEARCH_RUN, "{spent} units");
+    // A value of 8 bits takes at most 8 halvings.
+    assert!(words <= 8 * x.len(), "{words} words");
+}
+
+/// `unique` of 100 values from 0 to 112, every eighth pair in order: the final search
+/// meets its first dead end early and goes on to get deeper, backing up a little, for
+/// many times what a run has. One that is cut while it gets deeper does much of it again.
+#[test]
+fn a_final_search_that_gets_deeper_is_not_cut() {
+    let mut m = ModelBuilder::new();
+    let x: Vec<Expr> = (0..100).map(|_| m.variable(width(7)).expr()).collect();
+    for &value in &x {
+        let listed = m.inside(value, std::slice::from_ref(&(0..=112)));
+        require(&mut m, listed);
+    }
+    let unique = m.unique(&x);
+    require(&mut m, unique);
+    for pair in x.windows(2).step_by(8) {
+        let ordered = m.less(pair[0], pair[1]);
+        require(&mut m, ordered);
+    }
+    let problem = OneGroup::new(m.finish());
+    let mut scratch = Scratch::new(&problem.model);
+    let mut stuck = problem.stuck(&mut scratch);
+    let mut solution = vec![0; x.len()];
+    for seed in 1..4 {
+        let mut stream = SplitMix64(seed);
+        let mut choose = Uniform::new(&mut stream);
+        let spent = units_spent(|| {
+            assert!(search::search(&mut stuck, &mut choose, &mut solution));
+        });
+        assert!(problem.model.accepts(&solution), "{solution:?}");
+        let expected = 10 * SEARCH_RUN..4_000_000;
+        assert!(expected.contains(&spent), "seed {seed}: {spent} units");
+    }
 }
 
 /// Where the exact tries have used up their work and one of the further tries hits,
