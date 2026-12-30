@@ -76,8 +76,8 @@
  
 +// In a constraint, the comparisons of each member with the value (LRM 11.4.13), each bound from the syntax
 +// so that it keeps the types of its own operands. A `$` bound has no comparison, and a member that does not
-+// bind to numbers, or is a tolerance range, has none. The value is bound again for each comparison, so a set
-+// nested in the value or a member is bound once per comparison: its binding cost grows about fivefold per level.
++// bind to numbers has none. A tolerance range has one, `value >= A`, which only says in what types the two compare.
++// The value is bound again for each comparison: binding a set nested in it grows about fivefold per level.
 +std::span<const std::span<const Expression* const>> InsideExpression::bindMemberComparisons(
 +    Compilation& compilation, const InsideExpressionSyntax& syntax, const ASTContext& context) {
 +    const auto create = [&](const ExpressionSyntax& s) -> Expression& {
@@ -105,7 +105,7 @@
 +        else {
 +            const auto& range = item->as<ValueRangeExpressionSyntax>();
 +            if (range.op.kind == TokenKind::PlusDivMinus || range.op.kind == TokenKind::PlusModMinus) {
-+                whole = false;
++                compare(*syntax.expr, *range.left, BinaryOperator::GreaterThanEqual);
 +            }
 +            else {
 +                const Expression& value = create(*syntax.expr);

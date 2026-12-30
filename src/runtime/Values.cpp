@@ -6,6 +6,7 @@
 
 // Wide value kernels: dynamic part-select read and write, and multiply, divide, modulo and power.
 
+#include "PowerRules.h"
 #include "RuntimeInternal.h"
 
 using namespace rt_internal;
@@ -733,9 +734,15 @@ extern "C" uint32_t rt_pow(uint64_t* out, const uint64_t* base, const uint64_t* 
     }
     const bool one       = base[0] == 1 && significant_words(base + 1, words - 1) == 0;
     const bool minus_one = (flags & RT_POW_BASE_SIGNED) != 0 && is_all_ones(base, width);
-    if (minus_one && (exp[0] & 1) != 0) {
-        std::memcpy(out, base, words * sizeof(uint64_t)); // -1 is its own odd power.
-    } else if (one || minus_one) {
+    // The result is named, since -1 is the base itself and 1 is one word.
+    enum class Result { One, MinusOne, Zero };
+    const Result result = clotho::negative_power(
+      one, minus_one, (exp[0] & 1) != 0, Result::One, Result::MinusOne, Result::Zero, [](bool c, Result x, Result y) {
+          return c ? x : y;
+      });
+    if (result == Result::MinusOne) {
+        std::memcpy(out, base, words * sizeof(uint64_t));
+    } else if (result == Result::One) {
         out[0] = 1;
     }
     assert(is_canonical(out, width));

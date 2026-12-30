@@ -550,6 +550,10 @@ FetchContent_Declare(
   # slang-tolerance-truncation: 11.4.13 truncates a real tolerance converted to an
   # integral type. slang rounded it in a constant `+/-` range. Not upstream.
   #
+  # slang-unique-operands: 18.5.4 lists variables and slices of unpacked arrays in a
+  # `unique` constraint, `rand` or not. slang required `rand` ones, took selects of
+  # packed values and asserted on a value range. Not upstream.
+  #
   # slang-void-function-name: 13.4.1 forbids an object with the function's name inside
   # its scope. A nonvoid function's return variable catches that; a void one has none.
   # Not upstream.
