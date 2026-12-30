@@ -1,6 +1,6 @@
 # Install a Clotho release for this machine, from GitHub, into %USERPROFILE%\.clotho:
 #
-#   irm https://raw.githubusercontent.com/coderkalyan/clotho/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/clotho-sim/clotho/main/install.ps1 | iex
 #
 # $env:CLOTHO_VERSION picks a release (default: the latest); $env:CLOTHO_HOME picks
 # the directory. The archive is checked against the release's SHA256SUMS before
@@ -14,7 +14,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-$repo = 'coderkalyan/clotho'
+$repo = 'clotho-sim/clotho'
 $home_ = if ($env:CLOTHO_HOME) { $env:CLOTHO_HOME } else { Join-Path $env:USERPROFILE '.clotho' }
 
 # Not `exit`: run as `irm ... | iex`, the script is the user's own session, which
