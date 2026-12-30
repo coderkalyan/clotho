@@ -73,7 +73,11 @@ impl ModelBuilder {
         let one = |ok: &Expr| matches!(self.model.node(*ok), Node::Constant(1));
         if !ok.iter().all(one) {
             let chosen = self.at(position, ok).expect("there are members");
-            // A position past the members has no flag: it is one by the limit alone.
+            // A position past the members has no flag: the limit alone decides it.
+            // `chosen` is then another member's flag, which may be random, and the
+            // strict `and` of the conditions would be random with it: a position
+            // that state puts past the end would only be excluded, not be an error.
+            // The implication is a known 1 there.
             conditions.push(self.implies(within, chosen));
         }
         // One choice between the values and one undefined value for all, so that a
