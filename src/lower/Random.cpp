@@ -2025,7 +2025,7 @@ ir::FunctionId Lowerer::rand_driver(ir::Ref any_ref) {
 // (runtime/Randomize.cpp), and each step of it runs here for one object:
 //
 //  - Start / StartNamed, from the call site, where `session` is the address of the
-//    call's record (rt_rand_call); StartNamed when the call has arguments. An object
+//    call's record (emit_call_record); StartNamed when the call has arguments. An object
 //    of a class without rand handles is all there is to the call, which is done here,
 //    in a session if it needs one (SessionNeed below). Otherwise a session is begun
 //    and `$rand.drive` runs the other steps over its objects.
@@ -3088,7 +3088,7 @@ ir::Index Lowerer::lower_randomize_call(const CallExpression& call, hir::Builder
             }
         }
     }
-    const ir::Index record = b.rand_query(ir::RandOp::Call, words, make_int_type(64, false), l);
+    const ir::Index record = emit_call_record(std::move(words), b, l);
     if (inlined) {
         return lower_inline_randomize(call, *info, *clt, self, record, b, l);
     }
@@ -3228,6 +3228,18 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
     return b.convert(ok, lower_type(*call.type), call.type->isSigned(), l);
 }
 
+// The record of a call of randomize() (rt_rand_call), or 0 where nothing reads one: with no
+// constraints to solve no location is printed, so a call without arguments has no record
+// and that of a call with them has no location. `names` is empty or the words of the names.
+ir::Index Lowerer::emit_call_record(std::vector<ir::Operand> names, hir::Builder& b, ir::SourceLoc l) {
+    const ir::Ref u64 = make_int_type(64, false);
+    if (!design_solves() && names.empty()) {
+        return b.constant(module_.pool.put_int(u64, 0), l);
+    }
+    names.insert(names.begin(), b.constant(module_.pool.put_int(u64, design_solves() ? 1 : 0), l));
+    return b.rand_query(ir::RandOp::Call, names, u64, l);
+}
+
 // `std::randomize(a, b, ...)` (LRM 18.12). With no argument it changes nothing and
 // only checks its constraints, of which there are none. It "behaves exactly the same
 // as a class randomize method", on variables of the scope: no object is called, and
@@ -3285,8 +3297,7 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
         }
         return b.constant(module_.pool.put_int(lower_type(*call.type), 1), l);
     }
-    const std::array<ir::Operand, 2> begin{ b.rand_query(ir::RandOp::Call, {}, u64, l),
-                                            b.convert(draw(), u64, false, l) };
+    const std::array<ir::Operand, 2> begin{ emit_call_record({}, b, l), b.convert(draw(), u64, false, l) };
     const ir::Index                  session = b.rand_query(ir::RandOp::BeginScope, begin, u64, l);
     for (const Roots& given : roots) {
         const auto add = [&](ir::Index object) {
@@ -3842,7 +3853,7 @@ ir::Index Lowerer::emit_randops_dispatch(const slang::ast::ClassType& clt,
 }
 
 // Call `self.$randomize` for one step of a call, outside any session. `record` is the
-// address of the call's record (rt_rand_call).
+// call's record (emit_call_record).
 ir::Index Lowerer::emit_randomize_dispatch(const slang::ast::ClassType& clt,
                                            ir::Index                    self,
                                            ir::Index                    record,

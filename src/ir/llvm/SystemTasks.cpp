@@ -600,10 +600,10 @@ void BodyEmitter::lower_rand(Index i) {
     switch (info.op) {
         case RandOp::Call: {
             llvm::Constant* names = llvm::ConstantPointerNull::get(raw_ptr_ty());
-            if (!args.empty()) {
+            if (args.size() > 1) {
                 std::vector<llvm::Constant*> words;
-                words.reserve(args.size());
-                for (size_t k = 0; k < args.size(); ++k) {
+                words.reserve(args.size() - 1);
+                for (size_t k = 1; k < args.size(); ++k) {
                     words.push_back(llvm::cast<llvm::Constant>(word(k)));
                 }
                 auto* const type = llvm::ArrayType::get(b_.getInt64Ty(), words.size());
@@ -614,7 +614,9 @@ void BodyEmitter::lower_rand(Index i) {
                                                             llvm::ConstantArray::get(type, words),
                                                             "rand.names");
             }
-            auto* const record = llvm::ConstantStruct::getAnon({ loc_global(loc_text(i)), names });
+            const bool            located = !llvm::cast<llvm::ConstantInt>(word(0))->isZero();
+            llvm::Constant* const at = located ? loc_global(loc_text(i)) : llvm::ConstantPointerNull::get(raw_ptr_ty());
+            auto* const           record = llvm::ConstantStruct::getAnon({ at, names });
             auto* const table  = new llvm::GlobalVariable(env_->llmod,
                                                           record->getType(),
                                                           /*isConstant=*/true,

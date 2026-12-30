@@ -80,7 +80,8 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   (18.14.3, 18.15), and a static variable is assigned once.
 - The runtime keeps a **session** (`runtime/Randomize.cpp`) as the record of a
   running call. The call site gives the start step a constant with the call's
-  location and the names of its arguments, and the session points to it. It
+  location and the names of its arguments, and the session points to it (none
+  is made where nothing reads it: no arguments, in a design without constraints). It
   holds the objects and their order, and the warnings of the solves, which are
   printed only if the call returns 1. A call has a session if its class has
   `rand` handles or constraint blocks, or if it has arguments and the class has

@@ -7817,6 +7817,8 @@ private:
                                                      uint64_t                     step,
                                                      hir::Builder&                b,
                                                      ir::SourceLoc                l);
+    ir::Index                emit_call_record(std::vector<ir::Operand> names, hir::Builder& b, ir::SourceLoc l);
+
     std::optional<ir::Index> lower_builtin_class_method(const CallExpression&   call,
                                                         const SubroutineSymbol& sub,
                                                         hir::Builder&           b);

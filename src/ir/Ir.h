@@ -1285,7 +1285,7 @@ struct ClassResetInfo {
 // has no padding.
 enum class RandOp : uint32_t {
     // RandQuery.
-    Call,       // (constant words, or none) -> the address of the call's record (rt_rand_call)
+    Call,       // (located?, constant words of the names or none) -> the address of an rt_rand_call
     Begin,      // (call, called object, its generator's lvalue) -> session
     BeginScope, // (call, seed) -> a session whose objects Root gives
     Next,       // (session) -> the next object of the walk, null when it is complete

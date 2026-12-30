@@ -1373,7 +1373,8 @@ void rt_crv_forget(uint64_t session);
 // What is constant about one call of randomize() in the design. `names` is what its
 // arguments name (LRM 18.11), or null when it has none: the number of words for object
 // variables, the number for static ones, then those words, with bit `ordinal % 64` of word
-// `ordinal / 64` set for a variable they name.
+// `ordinal / 64` set for a variable they name. In a design without constraints `at` is null,
+// and a call without arguments has no record: rt_rand_begin takes null.
 struct rt_rand_call {
     const struct rt_loc* at;
     const uint64_t*      names;
