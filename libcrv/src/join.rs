@@ -37,8 +37,9 @@ pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
     for (number, part) in parts.iter().enumerate() {
         let model = &models[part.model.0];
         check(models, &parts[..number], model, part.links);
-        if let Some(member) = check_member(models, &parts[..number], part) {
-            members.entry(member).or_default().push(number);
+        if let Some((owner, list)) = check_member(models, &parts[..number], part) {
+            let group = models[parts[owner].model.0].list_members(list);
+            members.entry((owner, group)).or_default().push(number);
         }
     }
     // What each expression of each part is in the joined model.
@@ -69,7 +70,8 @@ pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
             let model = &models[part.model.0];
             let own = &variables[starts[number]..];
             let outputs = |list: usize| -> Vec<Vec<Expr>> {
-                let members = members.get(&(number, list)).into_iter().flatten();
+                let group = (number, model.list_members(list));
+                let members = members.get(&group).into_iter().flatten();
                 members
                     .map(|&member| {
                         let outputs = models[parts[member].model.0].outputs().iter();
@@ -149,25 +151,35 @@ fn check_member(models: &[Model], earlier: &[Part], part: &Part) -> Option<(usiz
         member.list,
         member.part
     );
-    let (operation, width, operands) = owner.list(member.list);
     let model = &models[part.model.0];
     let outputs: Vec<Width> = (model.outputs().iter())
         .map(|&output| model.width(output))
         .collect();
-    let value = match operation {
-        ListOperation::Unique => operands.first().map(|&operand| owner.width(operand)),
-        ListOperation::Contains => Some(owner.width(operands[0])),
-        _ => Some(width),
-    };
-    let value = value.or(outputs.first().copied());
-    let wanted = match operation {
-        ListOperation::Element => vec![value, Some(Width::BOOLEAN)],
-        _ => vec![value],
-    };
-    assert!(
-        outputs.iter().map(|&width| Some(width)).eq(wanted),
-        "part {number} has not the outputs of a member of a list of {operation:?}"
-    );
+    // Every list on those members has to take them.
+    let group = owner.list_members(member.list);
+    for list in (0..owner.lists()).filter(|&list| owner.list_members(list) == group) {
+        let (operation, width, operands) = owner.list(list);
+        let value = match operation {
+            ListOperation::Unique => operands.first().map(|&operand| owner.width(operand)),
+            ListOperation::Contains => Some(owner.width(operands[0])),
+            _ => Some(width),
+        };
+        let value = value.or(outputs.first().copied());
+        let wanted = match operation {
+            ListOperation::Element => vec![value, Some(Width::BOOLEAN)],
+            _ => vec![value],
+        };
+        assert!(
+            outputs.iter().map(|&width| Some(width)).eq(wanted),
+            "part {number} has not the outputs of a member of a list of {operation:?}"
+        );
+        // `unique` counts a variable once, and knows one only as a variable.
+        assert!(
+            operation != ListOperation::Unique
+                || matches!(model.node(model.outputs()[0]), Node::Variable(_)),
+            "part {number} is a member of a list of Unique, and its output is no variable"
+        );
+    }
     Some((member.part, member.list))
 }
 
@@ -242,7 +254,7 @@ impl ModelBuilder {
             {
                 let operands: Vec<Expr> =
                     operands.iter().map(|&each| exprs[each.index()]).collect();
-                let members = members(number);
+                let members = members(number as usize);
                 self.expand(operation, *width, operands[0], &operands[1..], &members)
             } else if let Node::Sum(ref operands) = *node {
                 // The sum of a list's members is part of a sum that the list is in,

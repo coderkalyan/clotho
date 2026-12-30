@@ -247,6 +247,23 @@ fn width(operator: &str, bits: u32) -> Width {
     Width::new(bits).unwrap_or_else(|| panic!("`{operator}`: width {bits} is not from 1 to 64"))
 }
 
+fn list_operation(operator: &str, operation: u32) -> ListOperation {
+    use CrvListOperation as C;
+    use ListOperation as L;
+    let operations = [
+        (C::Sum, L::Sum),
+        (C::Product, L::Product),
+        (C::And, L::And),
+        (C::Or, L::Or),
+        (C::Xor, L::Xor),
+        (C::Unique, L::Unique),
+        (C::Contains, L::Contains),
+        (C::Element, L::Element),
+    ];
+    let found = operations.into_iter().find(|&(c, _)| c as u32 == operation);
+    found.unwrap_or_else(|| unknown(operator, operation)).1
+}
+
 fn expr(model: &ModelBuilder, operator: &str, position: usize, expr: CrvExpr) -> Expr {
     let number = expr.number;
     model.expression(number).unwrap_or_else(|| {
@@ -952,24 +969,48 @@ pub unsafe extern "C" fn crv_builder_list(
     // SAFETY: the caller's guarantee about the builder and the array.
     unsafe {
         build(builder, |m| {
-            use CrvListOperation as C;
-            use ListOperation as L;
-            let operations = [
-                (C::Sum, L::Sum),
-                (C::Product, L::Product),
-                (C::And, L::And),
-                (C::Or, L::Or),
-                (C::Xor, L::Xor),
-                (C::Unique, L::Unique),
-                (C::Contains, L::Contains),
-                (C::Element, L::Element),
-            ];
-            let found = operations.into_iter().find(|&(c, _)| c as u32 == operation);
-            let (_, operation) = found.unwrap_or_else(|| unknown("list", operation));
+            let operation = list_operation("list", operation);
             let present = expr(m, "list", 0, present);
             let operands = exprs(m, "list", array(operands, count));
             let width = width("list", width_bits);
             let list = m.list(operation, width, present, &operands);
+            CrvList {
+                // There are no more lists than expressions.
+                index: list.index() as u32,
+                expr: made(list.expr()),
+            }
+        })
+    }
+}
+
+/// crv_builder_list on the members of list `other`, a crv_list::index: each part that is
+/// a member of that list is one of this list too, so that several constraints over one
+/// array take its members once. CRV_LIST_OPERATION_ELEMENT is only over a list of it.
+///
+/// # Safety
+///
+/// `builder` is null or from crv_builder_new, not yet freed and not in use.
+/// `operands` points to `count` expressions.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_list_over(
+    builder: *mut CrvBuilder,
+    other: u32,
+    operation: u32,
+    width_bits: u32,
+    present: CrvExpr,
+    operands: *const CrvExpr,
+    count: usize,
+) -> CrvList {
+    // SAFETY: the caller's guarantee about the builder and the array.
+    unsafe {
+        build(builder, |m| {
+            let other = m.list_at(other);
+            let other = other.unwrap_or_else(|| panic!("`list_over`: no list has that index"));
+            let operation = list_operation("list_over", operation);
+            let present = expr(m, "list_over", 0, present);
+            let operands = exprs(m, "list_over", array(operands, count));
+            let width = width("list_over", width_bits);
+            let list = m.list_over(other, operation, width, present, &operands);
             CrvList {
                 // There are no more lists than expressions.
                 index: list.index() as u32,

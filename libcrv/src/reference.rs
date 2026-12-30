@@ -175,7 +175,7 @@ pub(crate) fn state_value_with(
             number, operands, ..
         } => {
             let operands: Vec<Value> = operands.iter().map(|&each| value_of(each)).collect();
-            list(*number, &operands)
+            list(*number as usize, &operands)
         }
         node => {
             // A divisor of 0 that does not depend on random variables is an error
@@ -252,7 +252,7 @@ pub(crate) fn evaluate_all_with(
                 let operands: Vec<Option<u64>> = (operands.iter())
                     .map(|&each| results[each.index()])
                     .collect();
-                list(*number, &operands)
+                list(*number as usize, &operands)
             }
             _ => evaluate(node, *width, values, operand),
         };
