@@ -622,6 +622,10 @@ pub unsafe extern "C" fn crv_call_free(call: *mut CrvCall) {
 /// and bounds had then. The result is approximate also where a solve has had to give
 /// these up. A call whose result is not solved is over.
 ///
+/// The status is CRV_STATUS_INTERNAL_ERROR for a soft constraint over an array size
+/// that a solve with sizes discards, or that a later solve cannot keep: what holds at
+/// some size is not probed yet.
+///
 /// # Safety
 ///
 /// `call` is null or from crv_call_new, not yet freed and not in use, and the rest is
