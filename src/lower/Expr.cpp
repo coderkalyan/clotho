@@ -1816,24 +1816,98 @@ bool Lowerer::selects_property(const Expression& e) {
     }
 }
 
-// Whether the storage `a` and `b` name may overlap. Where that cannot be told it may:
+// Whether `a` and `b`, each a variable or a part of one, may be the same storage. This is
+// about the variable that holds the part, and not about the handles it is reached through: a
+// property of an object or a member of an interface is a variable of its own. Where it cannot be
+// told, they may:
 //
 //   - either names no variable (a concatenation, a value);
-//   - both are rooted at one variable, modport names seen through (LRM 25.5);
-//   - either is a `ref` formal (13.5.2) or goes through a virtual interface (25.9);
-//   - both select a class property;
+//   - both are rooted at one variable, modport names seen through (LRM 25.5), or are the same
+//     property or interface member, whatever object or instance holds it;
+//   - either is a `ref` formal (13.5.2);
 //   - either is a port's variable or net, which can be its connection's storage (23.3.3),
 //     unless the other is declared beside it and is no port.
-bool Lowerer::may_share_storage(const Expression& a, const Expression& b) {
-    const ValueSymbol* ar = lvalue_root(a);
-    const ValueSymbol* br = lvalue_root(b);
-    if (ar == nullptr || br == nullptr || vif_member_access(a) != nullptr || vif_member_access(b) != nullptr) {
+bool Lowerer::may_be_one_place(const Expression& a, const Expression& b) {
+    struct Holder {
+        const slang::ast::Symbol* symbol    = nullptr;
+        bool                      interface = false; // a member of what a virtual interface refers to
+
+        // A static property is a variable like any other.
+        bool property() const {
+            const auto* p = symbol->as_if<slang::ast::ClassPropertySymbol>();
+            return p != nullptr && p->lifetime != slang::ast::VariableLifetime::Static;
+        }
+        // Whether other names can reach it: it has a port or modport, or is one, or lies in an
+        // interface and is not named through it here.
+        bool exposed() const {
+            const auto* variable = symbol->as_if<slang::ast::VariableSymbol>();
+            if (variable == nullptr) {
+                return true;
+            }
+            const auto* body = symbol->getParentScope()->asSymbol().as_if<slang::ast::InstanceBodySymbol>();
+            const bool  in_interface =
+              body != nullptr && body->getDefinition().definitionKind == slang::ast::DefinitionKind::Interface;
+            return variable->getFirstPortBackref() != nullptr || (in_interface && !interface);
+        }
+    };
+    const auto holder = [](const Expression& of) -> Holder {
+        for (const Expression* e = &of;;) {
+            switch (e->kind) {
+                case ExpressionKind::NamedValue:
+                case ExpressionKind::HierarchicalValue:
+                    return { &e->as<ValueExpressionBase>().symbol };
+                case ExpressionKind::ElementSelect:
+                    e = &e->as<ElementSelectExpression>().value();
+                    break;
+                case ExpressionKind::RangeSelect:
+                    e = &e->as<RangeSelectExpression>().value();
+                    break;
+                case ExpressionKind::Conversion:
+                    e = &e->as<ConversionExpression>().operand();
+                    break;
+                case ExpressionKind::MemberAccess: {
+                    const auto& ma = e->as<MemberAccessExpression>();
+                    if (ma.value().type->getCanonicalType().isVirtualInterface()) {
+                        return { &ma.member, true };
+                    }
+                    if (ma.member.kind == SymbolKind::ClassProperty) {
+                        return { &ma.member };
+                    }
+                    e = &ma.value();
+                    break;
+                }
+                default:
+                    return {};
+            }
+        }
+    };
+    const Holder x = holder(a);
+    const Holder y = holder(b);
+    if (x.symbol == nullptr || y.symbol == nullptr || x.symbol == y.symbol) {
         return true;
     }
-    return may_be_one_variable(*ar, *br) || (selects_property(a) && selects_property(b));
+    const auto ref = [](const Holder& h) {
+        const auto* value = h.symbol->as_if<ValueSymbol>();
+        return value != nullptr && SpeculationScan::is_ref_formal(*value);
+    };
+    if (ref(x) || ref(y)) {
+        return true;
+    }
+    if (x.property() && y.property()) {
+        return false;
+    }
+    if (x.interface || y.interface) {
+        const Holder& member = x.interface ? x : y;
+        const Holder& other  = x.interface ? y : x;
+        // Each instance has symbols of its own for the same member.
+        return member.exposed() || (!other.property() && other.exposed()) ||
+               (other.interface && member.symbol->name == other.symbol->name);
+    }
+    return !x.property() && !y.property() &&
+           may_be_one_variable(x.symbol->as<ValueSymbol>(), y.symbol->as<ValueSymbol>());
 }
 
-// may_share_storage for whole variables.
+// may_be_one_place for whole variables.
 bool Lowerer::may_be_one_variable(const ValueSymbol& a, const ValueSymbol& b) {
     const ValueSymbol& x = canonical_value_symbol(a);
     const ValueSymbol& y = canonical_value_symbol(b);
@@ -1845,7 +1919,7 @@ bool Lowerer::may_be_one_variable(const ValueSymbol& a, const ValueSymbol& b) {
     return (x_port || y_port) && !(x_port != y_port && x.getParentScope() == y.getParentScope());
 }
 
-// may_share_storage for what the bodies of called subroutines read.
+// may_be_one_place for what the bodies of called subroutines read.
 bool Lowerer::may_read_storage(const CalleeReads& reads, const Expression& e) {
     const ValueSymbol* root = lvalue_root(e);
     if (root == nullptr || vif_member_access(e) != nullptr) {

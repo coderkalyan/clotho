@@ -2907,7 +2907,7 @@ bool Lowerer::import_may_take_storage(std::span<const FormalArgumentSymbol* cons
                                       other.isUnpackedUnion() || other.as_if<slang::ast::DPIOpenArrayType>();
         const bool other_writes = formals[j]->direction != slang::ast::ArgumentDirection::In;
         if (j != i && ((writes && (other_writes || other_by_address)) || (other_by_address && other_writes)) &&
-            may_share_storage(src, argument_source(*actuals[j]))) {
+            may_be_one_place(src, argument_source(*actuals[j]))) {
             return false;
         }
     }

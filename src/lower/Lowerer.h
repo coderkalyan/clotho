@@ -6239,8 +6239,6 @@ private:
 
     bool range_may_read(const Expression& range, const Expression& operand);
 
-    static bool may_be_one_place(const Expression& a, const Expression& b);
-
     void measure_stream_place(ir::Place               lv,
                               ir::Ref                 ty,
                               const slang::ast::Type& t,
@@ -6442,7 +6440,7 @@ private:
 
     static bool may_be_one_variable(const ValueSymbol& a, const ValueSymbol& b);
 
-    bool may_share_storage(const Expression& a, const Expression& b);
+    static bool may_be_one_place(const Expression& a, const Expression& b);
 
     bool may_read_storage(const CalleeReads& reads, const Expression& e);
 
