@@ -1,0 +1,6 @@
+body, nonblocking: n 02 f 00 a1 00 00
+ref, nonblocking: n 02 f 00 a2 00 00
+body, reversed: n 02 f 00 a3 00 00
+body, after a queue: n 02 f 00 a4 00 00
+q 2: 11 12
+n++, reversed: n 02 f 00 00 a5 00

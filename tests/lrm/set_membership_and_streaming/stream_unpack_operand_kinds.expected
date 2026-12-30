@@ -1,0 +1,4 @@
+struct: 77 02 f=a1 a2 00
+array: 05 02 f=b1 b2 00
+concatenation: 06 02 f=c1 c2 00
+associative: num=1 02 f=d1 d2 00
