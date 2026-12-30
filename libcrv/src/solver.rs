@@ -245,7 +245,7 @@ impl Solver {
     /// Calls `visit` for each variable that a constraint of an enabled block can depend
     /// on, in a call that gives the variables of the `parts` their values: one that a walk
     /// from the constraint reaches through expressions that these values leave random,
-    /// A variable can come more than once. The parts have
+    /// into the members of its lists. A variable can come more than once. The parts have
     /// no links, so that the variables of different parts stay apart: give each the
     /// value of the variable it stands for.
     ///
@@ -262,8 +262,10 @@ impl Solver {
             check_part(number, &self.models[part.model.0], part);
             assert!(part.links.is_empty(), "part {number} of a walk has a link");
         }
-        // One part is its model as it is.
-        if let [part] = parts {
+        // One part without lists is its model as it is.
+        if let [part] = parts
+            && self.models[part.model.0].lists() == 0
+        {
             let model = &self.models[part.model.0];
             evaluate_for_reach(model, part.values, absorb, &mut self.values);
             self.walk
@@ -360,10 +362,11 @@ impl Solver {
             start += self.models[part.model.0].constraint_count();
         }
         // One part without links is its model as it is, unless a `disable soft` has
-        // to be applied to it.
+        // to be applied to it or a list replaced.
         if let [part] = parts
             && part.links.is_empty()
             && !self.models[part.model.0].disables()
+            && self.models[part.model.0].lists() == 0
         {
             let model = &self.models[part.model.0];
             let request = Request {

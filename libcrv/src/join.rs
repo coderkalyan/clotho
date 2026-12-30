@@ -7,42 +7,105 @@ use std::collections::{BTreeSet, HashMap};
 use smallvec::SmallVec;
 
 use crate::model::{
-    BlockId, ConstraintId, DistItem, Distribution, Expr, Model, ModelBuilder, Node, SoftKind,
+    BlockId, ConstraintId, DistItem, Distribution, Expr, ListOperation, Model, ModelBuilder, Node,
+    SoftKind,
 };
 use crate::request::{Link, Part};
+use crate::width::Width;
 
 /// What joining the parts of a call gives. It depends only on the models and the links
 /// of the parts.
 pub(crate) struct Joined {
     /// The variables are those of the parts in order, the linked ones left out, the
-    /// blocks and constraints those of the parts in order.
+    /// blocks and constraints those of the parts in order. It has no lists.
     pub(crate) model: Model,
     /// For each variable of each part, in order, its number in [`model`](Self::model).
     /// New numbers come in ascending order.
     pub(crate) variables: Vec<usize>,
 }
 
-/// Joins the `models` of the `parts`. Panics if a link is not as [`Link`] requires.
+/// Joins the `models` of the `parts`. Panics if a link is not as [`Link`] requires or a
+/// member not as [`Part::member`] does.
 pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
     let mut builder = ModelBuilder::new();
     let mut variables = Vec::new();
     // Where the variables of each part start in `variables`.
     let mut starts: Vec<usize> = Vec::with_capacity(parts.len());
-    for part in parts {
+    // The members of each list, by the part and the number of the list, in the order of
+    // their parts. Only looked up, so nothing depends on hash order.
+    let mut members: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    for (number, part) in parts.iter().enumerate() {
         let model = &models[part.model.0];
-        check(models, &parts[..starts.len()], model, part.links);
-        let appended = builder.append(model, part.priority, |variable, own| {
-            let at = part
-                .links
-                .binary_search_by_key(&variable, |link| link.variable);
-            let link = part.links[at.ok()?];
-            Some(match starts.get(link.part) {
-                Some(start) => variables[start + link.other],
-                None => own[link.other],
-            })
-        });
-        starts.push(variables.len());
-        variables.extend(appended);
+        check(models, &parts[..number], model, part.links);
+        if let Some(member) = check_member(models, &parts[..number], part) {
+            members.entry(member).or_default().push(number);
+        }
+    }
+    // What each expression of each part is in the joined model.
+    let mut exprs: Vec<Vec<Expr>> = vec![Vec::new(); parts.len()];
+    // A list is made from its members' outputs, so these come first: a member is a
+    // later part than its list's, so the parts are made from the last one. Their
+    // variables are made before, to keep the numbers in the order of the parts.
+    // A call without lists makes its variables in the loop below, between its
+    // expressions. Making them first, as here, would reorder the nodes of its model,
+    // which can change the values that a seed gives.
+    let listed = !members.is_empty();
+    if listed {
+        for part in parts {
+            let model = &models[part.model.0];
+            starts.push(variables.len());
+            for (variable, &expr) in model.variables().iter().enumerate() {
+                let number = match linked(part, variable) {
+                    Some((other, at)) => match starts.get(other) {
+                        Some(&start) => variables[start + at],
+                        None => unreachable!("a link is to an earlier variable"),
+                    },
+                    None => builder.variable(model.width(expr)).index(),
+                };
+                variables.push(number);
+            }
+        }
+        for (number, part) in parts.iter().enumerate().rev() {
+            let model = &models[part.model.0];
+            let own = &variables[starts[number]..];
+            let outputs = |list: usize| -> Vec<Vec<Expr>> {
+                let members = members.get(&(number, list)).into_iter().flatten();
+                members
+                    .map(|&member| {
+                        let outputs = models[parts[member].model.0].outputs().iter();
+                        outputs
+                            .map(|output| exprs[member][output.index()])
+                            .collect()
+                    })
+                    .collect()
+            };
+            exprs[number] = builder.append(model, |variable, _| Some(own[variable]), outputs);
+        }
+    }
+    for (number, part) in parts.iter().enumerate() {
+        let model = &models[part.model.0];
+        if !listed {
+            starts.push(variables.len());
+            let same = |variable: usize, own: &[usize]| {
+                let (other, at) = linked(part, variable)?;
+                Some(match starts[..number].get(other) {
+                    Some(start) => variables[start + at],
+                    None => own[at],
+                })
+            };
+            // Without members, a list has none.
+            exprs[number] = builder.append(model, same, |_| Vec::new());
+            let made = model.variables().iter().map(|expr| {
+                let expr = exprs[number][expr.index()];
+                let Node::Variable(made) = *builder.model.node(expr) else {
+                    unreachable!("a variable");
+                };
+                made
+            });
+            variables.extend(made);
+        }
+        let own = &variables[starts[number]..];
+        builder.append_constraints(model, part.priority, own, &exprs[number]);
     }
     // Once, after all parts: a variable that several declare is declared by each. The sort is
     // stable, so the order of one variable's declarations is that of the parts.
@@ -57,6 +120,55 @@ pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
         model: builder.finish(),
         variables,
     }
+}
+
+/// The part and variable that variable `variable` of `part` is linked to, if it is.
+fn linked(part: &Part, variable: usize) -> Option<(usize, usize)> {
+    let at = part
+        .links
+        .binary_search_by_key(&variable, |link| link.variable);
+    let link = part.links[at.ok()?];
+    Some((link.part, link.other))
+}
+
+/// The list that `part`, after the parts `earlier`, is a member of. Panics unless it is
+/// as [`Part::member`] and [`ModelBuilder::list`] require.
+fn check_member(models: &[Model], earlier: &[Part], part: &Part) -> Option<(usize, usize)> {
+    let member = part.member?;
+    let number = earlier.len();
+    let owner = earlier.get(member.part).map(|owner| &models[owner.model.0]);
+    let owner = owner.unwrap_or_else(|| {
+        panic!(
+            "part {number} is a member of a list of part {}, not of an earlier one",
+            member.part
+        )
+    });
+    assert!(
+        member.list < owner.lists(),
+        "part {number} is a member of list {}, which part {} does not have",
+        member.list,
+        member.part
+    );
+    let (operation, width, operands) = owner.list(member.list);
+    let model = &models[part.model.0];
+    let outputs: Vec<Width> = (model.outputs().iter())
+        .map(|&output| model.width(output))
+        .collect();
+    let value = match operation {
+        ListOperation::Unique => operands.first().map(|&operand| owner.width(operand)),
+        ListOperation::Contains => Some(owner.width(operands[0])),
+        _ => Some(width),
+    };
+    let value = value.or(outputs.first().copied());
+    let wanted = match operation {
+        ListOperation::Element => vec![value, Some(Width::BOOLEAN)],
+        _ => vec![value],
+    };
+    assert!(
+        outputs.iter().map(|&width| Some(width)).eq(wanted),
+        "part {number} has not the outputs of a member of a list of {operation:?}"
+    );
+    Some((member.part, member.list))
 }
 
 /// Panics unless the `links` of a part with `model` after the parts `earlier` are as
@@ -99,20 +211,16 @@ fn check(models: &[Model], earlier: &[Part], model: &Model, links: &[Link]) {
 }
 
 impl ModelBuilder {
-    /// Adds the blocks, constraints and declared values of `model` after those here, the
-    /// declared values out of order.
-    /// The priorities of its soft constraints and `disable soft`s follow `priority`.
-    /// Variable `n` of it becomes variable `same(n, earlier)` here, which has to have
-    /// its width, or else a new one; `earlier` is what the variables before `n` became.
-    /// Returns the variable that each became.
+    /// Adds the expressions of `model` after those here. Variable `n` of it becomes
+    /// variable `same(n, earlier)` here, which has to have its width, or else a new one;
+    /// `earlier` is what the variables before `n` became. `members(n)` gives the outputs
+    /// of the members of its list `n`. Returns what each expression became.
     fn append(
         &mut self,
         model: &Model,
-        priority: &[u32],
         mut same: impl FnMut(usize, &[usize]) -> Option<usize>,
-    ) -> Vec<usize> {
-        let first_block = self.model.blocks();
-        self.add_blocks(model.blocks());
+        members: impl Fn(usize) -> Vec<Vec<Expr>>,
+    ) -> Vec<Expr> {
         let mut variables = Vec::with_capacity(model.variables().len());
         let mut exprs: Vec<Expr> = Vec::with_capacity(model.nodes().len());
         for (node, width) in model.nodes() {
@@ -126,11 +234,56 @@ impl ModelBuilder {
                 };
                 variables.push(number);
                 expr
+            } else if let Node::List {
+                operation,
+                number,
+                ref operands,
+            } = *node
+            {
+                let operands: Vec<Expr> =
+                    operands.iter().map(|&each| exprs[each.index()]).collect();
+                let members = members(number);
+                self.expand(operation, *width, operands[0], &operands[1..], &members)
+            } else if let Node::Sum(ref operands) = *node {
+                // The sum of a list's members is part of a sum that the list is in,
+                // which the solver draws operand by operand. A caller flattens the sums
+                // that it writes itself; the members are known only here.
+                let mut all = Vec::with_capacity(operands.len());
+                for &operand in operands {
+                    let there = exprs[operand.index()];
+                    match (model.node(operand), self.model.node(there)) {
+                        (
+                            Node::List {
+                                operation: ListOperation::Sum,
+                                ..
+                            },
+                            Node::Sum(members),
+                        ) => all.extend_from_slice(members),
+                        _ => all.push(there),
+                    }
+                }
+                self.sum(*width, &all)
             } else {
                 self.rebuild(&node.map_operands(|expr| exprs[expr.index()]), *width)
             };
             exprs.push(expr);
         }
+        exprs
+    }
+
+    /// Adds the blocks, constraints and declared values of `model`, whose variables are
+    /// `variables` here and whose expressions are `exprs`, the declared values out of
+    /// order. The priorities of its soft constraints and `disable soft`s follow
+    /// `priority`.
+    fn append_constraints(
+        &mut self,
+        model: &Model,
+        priority: &[u32],
+        variables: &[usize],
+        exprs: &[Expr],
+    ) {
+        let first_block = self.model.blocks();
+        self.add_blocks(model.blocks());
         let declared = model.declared().iter();
         let declared = declared.map(|&(number, inside)| (variables[number], exprs[inside.index()]));
         self.model.declared.extend(declared);
@@ -170,7 +323,6 @@ impl ModelBuilder {
                 }
             };
         }
-        variables
     }
 }
 
@@ -221,5 +373,6 @@ impl ModelBuilder {
     }
 }
 
+mod lists;
 #[cfg(test)]
 mod tests;

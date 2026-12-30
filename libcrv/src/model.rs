@@ -79,6 +79,56 @@ impl ConstraintId {
     }
 }
 
+/// How a [list](ModelBuilder::list) combines the members that the parts of a call give
+/// it. Each is described at [`ModelBuilder::list`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ListOperation {
+    /// The sum of the members.
+    Sum,
+    /// The product of the members.
+    Product,
+    /// The bitwise and of the members.
+    And,
+    /// The bitwise or of the members.
+    Or,
+    /// The bitwise exclusive or of the members.
+    Xor,
+    /// Whether the members are pairwise different.
+    Unique,
+    /// Whether a member equals a value.
+    Contains,
+    /// The member at a position.
+    Element,
+}
+
+impl ListOperation {
+    /// Every operation, each at the position `operation as usize`.
+    pub(crate) const ALL: &[ListOperation] = {
+        use ListOperation::*;
+        &[Sum, Product, And, Or, Xor, Unique, Contains, Element]
+    };
+}
+
+/// A list of a model, whose members are the outputs of parts of a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct List {
+    number: usize,
+    expr: Expr,
+}
+
+impl List {
+    /// The number of the list, from 0 in the order the lists were made, by which
+    /// [`Member::list`](crate::Member::list) refers to it.
+    pub fn index(self) -> usize {
+        self.number
+    }
+
+    /// What the list's members give, as an operand.
+    pub fn expr(self) -> Expr {
+        self.expr
+    }
+}
+
 /// Defines an operator enum together with the list of its variants, so that the list
 /// is complete.
 macro_rules! operators {
@@ -235,6 +285,14 @@ pub(crate) enum Node {
     Unique(Box<[Expr]>),
     /// The sum of at least two operands, in ascending order here.
     Sum(Box<[Expr]>),
+    /// The list with this number, which joining the parts of a call replaces with
+    /// what its members give.
+    List {
+        operation: ListOperation,
+        number: usize,
+        /// The Boolean `present`, then the operands of the operation.
+        operands: Box<[Expr]>,
+    },
 }
 
 impl Node {
@@ -251,7 +309,9 @@ impl Node {
             } => ([Some(*condition), Some(*then), Some(*otherwise)], &[]),
             Node::Inside { value, .. } => ([Some(*value), None, None], &[]),
             Node::Table { index, .. } => ([Some(*index), None, None], &[]),
-            Node::Unique(operands) | Node::Sum(operands) => ([None; 3], operands),
+            Node::Unique(operands) | Node::Sum(operands) | Node::List { operands, .. } => {
+                ([None; 3], operands)
+            }
         };
         fixed.into_iter().flatten().chain(list.iter().copied())
     }
@@ -302,7 +362,7 @@ impl Node {
             } => (*condition, *then, *otherwise) = (map(*condition), map(*then), map(*otherwise)),
             Node::Inside { value, .. } => *value = map(*value),
             Node::Table { index, .. } => *index = map(*index),
-            Node::Unique(operands) | Node::Sum(operands) => {
+            Node::Unique(operands) | Node::Sum(operands) | Node::List { operands, .. } => {
                 operands.iter_mut().for_each(|each| *each = map(*each));
             }
         }
@@ -489,6 +549,11 @@ pub struct Model {
     /// Boolean that says whether it has one of its values, ascending.
     pub(crate) declared: Vec<(usize, Expr)>,
     constraints: Vec<Constraint>,
+    /// What a part with the model gives to a list, in the order of
+    /// [`ModelBuilder::output`].
+    outputs: Vec<Expr>,
+    /// Each list's expression, in the order of the lists' numbers.
+    lists: Vec<Expr>,
     /// The number of blocks.
     blocks: usize,
 }
@@ -582,6 +647,31 @@ impl Model {
         }
     }
 
+    /// The outputs, in the order they were made.
+    pub(crate) fn outputs(&self) -> &[Expr] {
+        &self.outputs
+    }
+
+    /// The number of lists.
+    pub(crate) fn lists(&self) -> usize {
+        self.lists.len()
+    }
+
+    /// The operation, width and operands of list `number`, which the model has to have,
+    /// the Boolean `present` left out.
+    pub(crate) fn list(&self, number: usize) -> (ListOperation, Width, &[Expr]) {
+        let expr = self.lists[number];
+        let Node::List {
+            operation,
+            operands,
+            ..
+        } = self.node(expr)
+        else {
+            unreachable!("a list");
+        };
+        (*operation, self.width(expr), &operands[1..])
+    }
+
     /// The number of blocks.
     pub(crate) fn blocks(&self) -> usize {
         self.blocks
@@ -592,6 +682,8 @@ impl Model {
     /// were made: every hard constraint holds, `disable soft` applied, and no
     /// constraint reads an error. A soft constraint does not have to hold. The values
     /// declared with [`variable_in`](ModelBuilder::variable_in) do not matter.
+    ///
+    /// A [list](ModelBuilder::list) has no members here.
     ///
     /// Panics if there is not one value per variable or a value does not fit its
     /// width.
@@ -610,6 +702,7 @@ impl Model {
             enabled: &enabled,
             links: &[],
             priority: &[],
+            member: None,
         };
         let joined = join_parts(std::slice::from_ref(self), &[part]).model;
         let count = joined.nodes().len();
@@ -776,7 +869,94 @@ impl ModelBuilder {
             Node::Table { index, ref entries } => self.table(index, width, entries),
             Node::Unique(ref operands) => self.unique(operands),
             Node::Sum(ref operands) => self.sum(width, operands),
+            Node::List {
+                operation,
+                ref operands,
+                ..
+            } => {
+                let present = operands[0];
+                self.list(operation, width, present, &operands[1..]).expr
+            }
         }
+    }
+
+    /// A list: `operation` on the members that parts of a call give it
+    /// ([`Part::member`](crate::Part::member)), with a result of `width` bits. Its
+    /// members are the [outputs](Self::output) of those parts, in the order of the
+    /// parts. The result is an error unless the Boolean `present` is 1: it says that
+    /// what the members stand for is there, as an array reached through a handle.
+    ///
+    /// The members of `Sum`, `Product`, `And`, `Or` and `Xor` have `width` bits, one
+    /// output each, and there are no `operands`; without members the result is the
+    /// operator's identity (7.12.3). The result of `Unique` and `Contains` is a
+    /// Boolean:
+    ///
+    /// - `Unique`: the `operands` and the members, one output each and all of one
+    ///   width, are pairwise different as [`unique`](Self::unique) says (18.5.4).
+    /// - `Contains`: the one operand equals one of the members, one output each, of its
+    ///   width (11.4.13).
+    ///
+    /// Every member is read, so an error or an undefined value in any is one of the
+    /// result.
+    ///
+    /// `Element` is the member at the unsigned position that the one operand gives,
+    /// from 0. A member has two outputs, its value of `width` bits and a Boolean that
+    /// says whether it may be selected. The result is undefined at a position past the
+    /// last member and at a member that may not be selected, whose value is not read.
+    ///
+    /// Panics if `width` is not as the operation requires, `present` is not a Boolean
+    /// or the operation has another number of operands.
+    #[track_caller]
+    pub fn list(
+        &mut self,
+        operation: ListOperation,
+        width: Width,
+        present: Expr,
+        operands: &[Expr],
+    ) -> List {
+        use ListOperation::*;
+        self.require("list", 0, present, Width::BOOLEAN);
+        let allowed = match operation {
+            Sum | Product | And | Or | Xor => operands.is_empty(),
+            Unique => true,
+            Contains | Element => operands.len() == 1,
+        };
+        assert!(
+            allowed,
+            "`list`: {} operands for {operation:?}",
+            operands.len()
+        );
+        if let Unique | Contains = operation {
+            assert!(
+                width == Width::BOOLEAN,
+                "`list`: the result of {operation:?} is a Boolean"
+            );
+        }
+        if let (Unique, Some(&first)) = (operation, operands.first()) {
+            let width = self.width(first);
+            self.require_all("list", operands, width);
+        }
+        let number = self.model.lists.len();
+        let operands = [&[present], operands].concat().into();
+        let node = Node::List {
+            operation,
+            number,
+            operands,
+        };
+        let expr = self.push(node, width);
+        self.model.lists.push(expr);
+        List { number, expr }
+    }
+
+    /// Makes `expr` an output of the model: what a part with it gives to a list, after
+    /// the outputs made before. Returns its number, from 0.
+    pub fn output(&mut self, expr: Expr) -> usize {
+        assert!(
+            expr.index() < self.model.nodes.len(),
+            "an expression of another builder"
+        );
+        self.model.outputs.push(expr);
+        self.model.outputs.len() - 1
     }
 
     /// A new block without constraints.

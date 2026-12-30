@@ -326,6 +326,56 @@ typedef uint32_t crv_value_kind;
 #endif // __cplusplus
 
 /**
+ * How a list combines its members (crv_builder_list).
+ */
+enum crv_list_operation
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * The sum of the members.
+   */
+  CRV_LIST_OPERATION_SUM,
+  /**
+   * Their product.
+   */
+  CRV_LIST_OPERATION_PRODUCT,
+  /**
+   * Their bitwise and.
+   */
+  CRV_LIST_OPERATION_AND,
+  /**
+   * Their bitwise or.
+   */
+  CRV_LIST_OPERATION_OR,
+  /**
+   * Their bitwise exclusive or.
+   */
+  CRV_LIST_OPERATION_XOR,
+  /**
+   * Whether the operands and members are pairwise different.
+   */
+  CRV_LIST_OPERATION_UNIQUE,
+  /**
+   * Whether a member equals the operand.
+   */
+  CRV_LIST_OPERATION_CONTAINS,
+  /**
+   * The member at the position that the operand gives, each with a value and a
+   * Boolean that says whether it may be selected.
+   */
+  CRV_LIST_OPERATION_ELEMENT,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum crv_list_operation crv_list_operation;
+#else
+typedef uint32_t crv_list_operation;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * Makes a model. One thread at a time may use it.
  *
  * Every function that takes a builder accepts null and then does nothing. A wrong
@@ -442,6 +492,21 @@ struct crv_signed_range {
 };
 
 /**
+ * A list of a model.
+ */
+struct crv_list {
+  /**
+   * The number of the list, from 0 in the order the lists were made, by which
+   * crv_part::member_list refers to it.
+   */
+  uint32_t index;
+  /**
+   * What its members give, as an operand.
+   */
+  struct crv_expr expr;
+};
+
+/**
  * One variable's part of a call.
  */
 struct crv_value {
@@ -540,6 +605,20 @@ struct crv_part {
    * The number of elements of `sizes`.
    */
   size_t size_count;
+  /**
+   * Whether the outputs of the part are one member of a list of an earlier part,
+   * as one element of an array that a constraint reads as a whole. The members of
+   * a list are in the order of their parts.
+   */
+  bool member;
+  /**
+   * The number of the part with the list in the call, from 0, for a member.
+   */
+  uint32_t member_part;
+  /**
+   * The number of the list in that part's model, for a member.
+   */
+  uint32_t member_list;
 };
 
 /**
@@ -956,6 +1035,35 @@ struct crv_expr crv_builder_sum(struct crv_builder *builder,
                                 uint32_t width_bits,
                                 const struct crv_expr *operands,
                                 size_t count);
+
+/**
+ * A list: a crv_list_operation on the members that the parts of a call give it, the
+ * outputs of those with crv_part::member, with a result of `width_bits` bits. The
+ * result is an error unless the Boolean `present` is 1: it says that what the members
+ * stand for is there. `crv::ModelBuilder::list` says what each operation takes and
+ * gives.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use.
+ * `operands` points to `count` expressions.
+ */
+struct crv_list crv_builder_list(struct crv_builder *builder,
+                                 uint32_t operation,
+                                 uint32_t width_bits,
+                                 struct crv_expr present,
+                                 const struct crv_expr *operands,
+                                 size_t count);
+
+/**
+ * Makes `value` an output of the model, what a part with it gives to a list, after
+ * the outputs made before. Returns its number, from 0.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use.
+ */
+uint32_t crv_builder_output(struct crv_builder *builder, struct crv_expr value);
 
 /**
  * Finishes the model and leaves the builder empty. Returns true and the bytes of the

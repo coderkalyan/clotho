@@ -61,6 +61,20 @@ pub struct Part<'a> {
     /// constraint and `disable soft` of the part: the place of the part among those
     /// of the call. Empty for a part whose priorities stand as they are.
     pub priority: &'a [u32],
+    /// The list that the part's [outputs](crate::ModelBuilder::output) are a member
+    /// of, if any.
+    pub member: Option<Member>,
+}
+
+/// Makes the outputs of a part one member of a [list](crate::ModelBuilder::list) of an
+/// earlier part, as one element of an array that a constraint reads as a whole
+/// (18.5.7.2). The members of a list are in the order of their parts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Member {
+    /// The number of the part with the list in the call, from 0: an earlier one.
+    pub part: usize,
+    /// The number of the list in that part's model.
+    pub list: usize,
 }
 
 /// Makes a variable of a part the same as one before it in the call: of an earlier
