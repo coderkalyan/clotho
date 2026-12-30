@@ -17,14 +17,18 @@
 //! of the call, so that a call that needs none of this reads and spends nothing for
 //! it.
 //!
-//! # The work of a call
+//! # What the limits bound
+//!
+//! Only work that can be left out: exact tries, attempts of guided draws after the
+//! first of a group, results beyond the first and the backing up of the final search.
+//! An attempt that has started and the first descent of the search run to their end,
+//! whatever they cost, so that a constraint that is only expensive still gets values.
 //!
 //! From the first group of a call that runs out, the exact tries of the groups after
-//! it share one [`DRAW_LIMIT`], the guided draws of all one [`GUIDED_LIMIT`] and the
-//! final searches one [`FINAL_LIMIT`]. A group takes an equal share of what is left
-//! among the groups still to draw that can miss, or [`FLOOR`] units for each of its
-//! expressions if that is more. So the work of a call is those limits and work in
-//! proportion to its size, however many of its groups are hard.
+//! it share one [`DRAW_LIMIT`] and the guided draws of all one [`GUIDED_LIMIT`]: a
+//! group takes an equal share of what is left among the groups still to draw that can
+//! miss. The final search of a group has a limit in proportion to the cost of its own
+//! descent, and a call ends with the first that reaches it.
 
 mod guided;
 mod search;
@@ -34,7 +38,7 @@ use std::cmp::Reverse;
 use smallvec::SmallVec;
 
 use self::search::Found;
-use crate::budget::{Budget, DRAW_LIMIT, FINAL_LIMIT, GUIDED_LIMIT};
+use crate::budget::{Budget, DRAW_LIMIT, GUIDED_LIMIT};
 use crate::evaluate::evaluate;
 use crate::model::{ConstraintId, Expr, Model};
 use crate::narrow::{Group, Narrowed};
@@ -42,19 +46,6 @@ use crate::plan::number;
 use crate::prepare::{Component, GroupPlan};
 use crate::random::Choose;
 use crate::request::Value;
-
-/// The least units that a group may spend on its exact tries and on its guided draws,
-/// for each of its variables and of the expressions that it evaluates.
-///
-/// An attempt of a guided draw takes units in proportion to the variables times the
-/// expressions, so what this pays on its own is a whole one of a small group: of
-/// `a[i] < b[i]; b[i] < top` up to about 100 variables, of `x[i] <= x.sum()` up to
-/// about 30 elements. A larger group has one only if its share pays it, which for the
-/// one hard group of a call is up to about 350 variables and 150 elements.
-pub(crate) const FLOOR: u64 = 64;
-
-/// [`FLOOR`] for the final search, whose limit is so much larger.
-const SEARCH_FLOOR: u64 = FLOOR * FINAL_LIMIT / GUIDED_LIMIT;
 
 /// The tries after which the constraints are listed by their misses.
 const MISS_TRIES: u32 = 64;
@@ -80,7 +71,6 @@ pub(crate) struct Shared {
 pub(crate) struct Budgets {
     pub(crate) exact: Budget,
     guided: Budget,
-    search: Budget,
 }
 
 impl Shared {
@@ -89,7 +79,6 @@ impl Shared {
             budgets: Budgets {
                 exact: Budget::new(DRAW_LIMIT),
                 guided: Budget::new(GUIDED_LIMIT),
-                search: Budget::new(FINAL_LIMIT),
             },
             scratch: Scratch::new(model),
         }
@@ -258,11 +247,11 @@ impl<'a> Stuck<'a> {
 
     /// Writes into `solution` values for the variables of the step, `plan` being that
     /// of its group, with its share of `budgets`: it is one of `shares` groups that
-    /// are still to take one, and has this `size`.
+    /// are still to take one.
     pub(crate) fn draw(
         &mut self,
         plan: &GroupPlan,
-        (shares, size): (u64, u64),
+        shares: u64,
         budgets: &mut Budgets,
         buffer: &mut [Option<u64>],
         choose: &mut impl Choose,
@@ -271,16 +260,13 @@ impl<'a> Stuck<'a> {
         let Some(constraints) = self.by_misses(plan, buffer, choose, solution) else {
             return Fallback::Exact;
         };
-        let mut budget = budgets.guided.part(shares, FLOOR * size);
+        let mut budget = budgets.guided.part(shares);
         let found = guided::draw(self, guided::RESULTS, &mut budget, choose, solution);
         budgets.guided.spend(budget.used());
         if found {
             return Fallback::Solved(constraints);
         }
-        let mut budget = budgets.search.part(shares, SEARCH_FLOOR * size);
-        let found = search::search(self, &mut budget, choose, solution);
-        budgets.search.spend(budget.used());
-        match found {
+        match search::search(self, choose, solution) {
             Found::Solution => Fallback::Solved(constraints),
             Found::NoSolution => Fallback::NoSolution,
             Found::Unknown => Fallback::LimitReached(constraints),

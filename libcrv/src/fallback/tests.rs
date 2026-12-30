@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use super::search::Found;
 use super::*;
-use crate::budget::{DRAW_LIMIT, FINAL_LIMIT, GUIDED_LIMIT, units_spent, with_limits_divided};
+use crate::budget::{DRAW_LIMIT, GUIDED_LIMIT, units_spent, with_limits_divided};
 use crate::model::{Model, ModelBuilder};
 use crate::plan::Plan;
 use crate::prepare::{Layout, prepare};
@@ -249,8 +249,7 @@ fn the_final_search_finds_what_guided_draws_miss() {
     assert!(!found, "guided draws find {solution:?}");
     let mut values = std::collections::BTreeSet::new();
     for _ in 0..20 {
-        let mut budget = Budget::new(FINAL_LIMIT);
-        let found = search::search(&mut stuck, &mut budget, &mut choose, &mut solution);
+        let found = search::search(&mut stuck, &mut choose, &mut solution);
         assert!(matches!(found, Found::Solution), "{found:?}");
         assert!(problem.model.accepts(&solution), "{solution:?}");
         values.insert(solution[0]);
@@ -485,11 +484,75 @@ fn the_work_of_a_call_with_many_hard_groups_is_bounded() {
             assert!(constraints.expect("the tries miss").len() >= count);
         }) - preparing;
         // Far above what the groups take by their sizes, far below a limit for each.
-        let limits = DRAW_LIMIT + GUIDED_LIMIT + FINAL_LIMIT;
+        let limits = DRAW_LIMIT + GUIDED_LIMIT;
         let most = 2 * limits + 3000 * count as u64;
         assert!(spent < most, "linked {linked}: {spent} units");
         assert!(most < count as u64 * DRAW_LIMIT / 10);
     }
+}
+
+/// `x[i] <= x.sum()` with a term `a`, which a hard pair reads, at limits of nothing: a
+/// call has work that makes progress run to its end and gives values, with a warning.
+#[test]
+fn a_large_hard_group_gets_values_at_any_limits() {
+    let count: u64 = 200;
+    let mut m = ModelBuilder::new();
+    let [a, _] = band(&mut m);
+    let x: Vec<Expr> = (0..count).map(|_| m.variable(width(8)).expr()).collect();
+    let wide: Vec<Expr> = x.iter().map(|&e| m.zero_extend(e, width(32))).collect();
+    let all: Vec<Expr> = wide.iter().copied().chain([a]).collect();
+    let sum = m.sum(width(32), &all);
+    for &e in &wide {
+        let below = m.less_equal(e, sum);
+        require(&mut m, below);
+    }
+    let mut solver = One::new(m.finish());
+    let spent = units_spent(|| {
+        with_limits_divided(DRAW_LIMIT, || {
+            let (_, constraints) = drawn(&mut solver, &mut seeded(1));
+            assert!(constraints.is_some(), "approximate");
+        });
+    });
+    // Far beyond what the limits would pay, and in proportion to the elements squared.
+    assert!(
+        spent > 10 * GUIDED_LIMIT && spent < 500 * count * count,
+        "{spent} units"
+    );
+}
+
+/// The first attempt of a guided draw and the first descent of the final search run to
+/// their ends with nothing to spend, on `x[i] <= x.sum()`, which has no dead ends.
+#[test]
+fn an_attempt_and_a_descent_are_not_cut() {
+    let mut m = ModelBuilder::new();
+    let x: Vec<Expr> = (0..100).map(|_| m.variable(width(8)).expr()).collect();
+    let wide: Vec<Expr> = x.iter().map(|&e| m.zero_extend(e, width(32))).collect();
+    let sum = m.sum(width(32), &wide);
+    for &e in &wide {
+        let below = m.less_equal(e, sum);
+        require(&mut m, below);
+    }
+    let problem = OneGroup::new(m.finish());
+    let mut scratch = Scratch::new(&problem.model);
+    let mut stuck = problem.stuck(&mut scratch);
+    let mut stream = SplitMix64(1);
+    let mut choose = Uniform::new(&mut stream);
+    let mut solution = vec![0; x.len()];
+    let mut budget = Budget::new(0);
+    assert!(guided::draw(
+        &mut stuck,
+        16,
+        &mut budget,
+        &mut choose,
+        &mut solution
+    ));
+    assert!(problem.model.accepts(&solution), "{solution:?}");
+    solution.fill(0);
+    with_limits_divided(u64::MAX, || {
+        let found = search::search(&mut stuck, &mut choose, &mut solution);
+        assert!(matches!(found, Found::Solution), "{found:?}");
+    });
+    assert!(problem.model.accepts(&solution), "{solution:?}");
 }
 
 /// Where the exact tries have used up their work and one of the further tries hits,

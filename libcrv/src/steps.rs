@@ -3,7 +3,7 @@
 //! Drawing the values of the groups of a component (18.5.9).
 
 use crate::budget::Budget;
-use crate::fallback::{FLOOR, Fallback, Sets, Shared, Stuck};
+use crate::fallback::{Fallback, Sets, Shared, Stuck};
 use crate::model::{ConstraintId, Model};
 use crate::plan::Plan;
 use crate::plan::split::Split;
@@ -58,12 +58,12 @@ impl<C: Choose> Drawing<'_, C> {
         let mut sets = None;
         // The solutions are the combinations of one solution of each group, so
         // drawing each group on its own keeps the distribution.
-        for (number, (plan, &size)) in open.groups.iter().zip(&open.sizes).enumerate() {
+        for (number, (plan, &can_miss)) in open.groups.iter().zip(&open.can_miss).enumerate() {
             let shares = self.waiting;
-            self.waiting -= u64::from(size > 0);
+            self.waiting -= u64::from(can_miss);
             let shared = self.shared.is_some();
             if let Some(shared) = &self.shared {
-                self.work = shared.budgets.exact.part(shares, FLOOR * size);
+                self.work = shared.budgets.exact.part(shares);
             }
             let drawn = match plan {
                 GroupPlan::Plain(plan) => self.planned(plan),
@@ -87,7 +87,7 @@ impl<C: Choose> Drawing<'_, C> {
             let mut stuck = Stuck::new(model, sets, number, &mut shared.scratch);
             let outcome = stuck.draw(
                 plan,
-                (shares, size),
+                shares,
                 &mut shared.budgets,
                 self.buffer,
                 &mut self.choose,

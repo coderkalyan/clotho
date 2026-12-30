@@ -21,8 +21,9 @@ use crate::rules::Domain;
 /// The results of which one is taken.
 pub(super) const RESULTS: usize = 16;
 
-/// Writes into `solution` the values of one of up to `results` results, those that
-/// there are when `budget` is spent. `false`: there is none.
+/// Writes into `solution` the values of one of up to `results` results. There is at
+/// least one attempt, and each runs to its end; `budget` says only whether another
+/// starts. `false`: no attempt ended with values.
 pub(super) fn draw(
     stuck: &mut Stuck,
     results: usize,
@@ -31,11 +32,16 @@ pub(super) fn draw(
     solution: &mut [u64],
 ) -> bool {
     let mut found: Vec<(Vec<u64>, Weight)> = Vec::with_capacity(results);
-    while found.len() < results && !budget.is_spent() {
-        if let Some(weight) = attempt(stuck, budget, choose, solution) {
+    loop {
+        let mut work = Budget::default();
+        if let Some(weight) = attempt(stuck, &mut work, choose, solution) {
             let variables = stuck.group.variables.iter();
             let values = variables.map(|&variable| solution[number(stuck.model, variable)]);
             found.push((values.collect(), weight));
+        }
+        budget.spend(work.used());
+        if found.len() >= results || budget.is_spent() {
+            break;
         }
     }
     let Some(top) = found.iter().map(|&(_, weight)| weight).max() else {
@@ -56,28 +62,25 @@ pub(super) fn draw(
     true
 }
 
-/// One attempt: its `w`, with its values in `solution`, or `None` at a dead end or
-/// with the budget spent.
+/// One attempt: its `w`, with its values in `solution`, or `None` at a dead end. Its
+/// work is spent from `work`, which has no limit.
 fn attempt(
     stuck: &mut Stuck,
-    budget: &mut Budget,
+    work: &mut Budget,
     choose: &mut impl Choose,
     solution: &mut [u64],
 ) -> Option<Weight> {
     // Copying the sets takes time in proportion to them.
-    budget.spend(stuck.state.len() as u64);
+    work.spend(stuck.state.len() as u64);
     let mut state = stuck.state.clone();
     let mut weight = Weight::ONE;
-    while let Some(variable) = stuck.most_constrained(&state, budget) {
-        if budget.is_spent() {
-            return None;
-        }
+    while let Some(variable) = stuck.most_constrained(&state, work) {
         let values = &state.domain(variable).values;
         let count = values.count();
         weight = weight.times(count);
         let value = Some(values.nth(choose.below(count)));
         let only = Domain::only(stuck.model.width(variable), value);
-        state.require(stuck.model, variable, &only, budget)?;
+        state.require(stuck.model, variable, &only, work)?;
     }
     stuck.solved(&state, solution).then_some(weight)
 }

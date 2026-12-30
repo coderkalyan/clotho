@@ -242,8 +242,9 @@ impl Solver {
     ///
     /// The limits count work, never time. Each set of random variables that
     /// constraints connect has a limit of its own for exact draws, so a call does not
-    /// reach it for having many of them. Once one of them has, the whole call shares
-    /// further limits, so that its work is bounded by those and by its size.
+    /// reach it for having many of them. Past a limit only work that can be left out
+    /// is bounded: a group that no exact try solves takes as long as it needs for one
+    /// attempt at an approximate solution, however large it is.
     ///
     /// Panics if a part is not as described at [`Part`].
     pub fn solve(
@@ -466,7 +467,7 @@ fn draw(
         shared: None,
         waiting: (prepared.iter())
             .filter_map(|prepared| match prepared {
-                Prepared::Ready(open) => Some(open.sizes.iter().filter(|&&size| size > 0).count()),
+                Prepared::Ready(open) => Some(open.can_miss.iter().filter(|&&miss| miss).count()),
                 _ => None,
             })
             .sum::<usize>() as u64,

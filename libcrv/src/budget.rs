@@ -15,12 +15,16 @@ pub(crate) const SPLIT_LIMIT: u64 = 75_000;
 /// more such limit among their tries.
 pub(crate) const DRAW_LIMIT: u64 = 150_000;
 
-/// The units that the guided draws of all groups of a call may spend: as much again.
+/// The units after which the guided draws of the groups of a call, which share them,
+/// start no further attempt: as much again. Each group has at least one, and an
+/// attempt that has started runs to its end.
 pub(crate) const GUIDED_LIMIT: u64 = DRAW_LIMIT;
 
-/// The units that the final searches of all groups of a call may spend. Much larger,
-/// as a call fails if one of them ends without a solution.
-pub(crate) const FINAL_LIMIT: u64 = 5 * DRAW_LIMIT;
+/// The work that the final search of a group may do after its first dead end, as a
+/// number of whole descents of that group. About 10 s for a group of one variable of
+/// 32 bits, and more for a larger group in proportion to the cost of its descent.
+#[cfg_attr(test, allow(dead_code))]
+const DESCENTS: u64 = 1_600_000;
 
 /// The work of a call or of a part of it, and the most it may be.
 #[derive(Debug)]
@@ -40,6 +44,18 @@ impl Default for Budget {
 thread_local! {
     static DIVISOR: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
     static SPENT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// [`DESCENTS`] in tests, which do not depend on its value.
+    static TEST_DESCENTS: std::cell::Cell<u64> = const { std::cell::Cell::new(10_000) };
+}
+
+/// The units that a final search may spend after its first dead end, where a whole
+/// descent of its group takes `descent` units.
+pub(crate) fn after_dead_ends(descent: u64) -> u64 {
+    #[cfg(not(test))]
+    let descents = DESCENTS;
+    #[cfg(test)]
+    let descents = TEST_DESCENTS.get();
+    scaled(descents.saturating_mul(descent))
 }
 
 /// The units that `run` spends from the budgets of this thread. Those spent from a
@@ -81,12 +97,11 @@ impl Budget {
     }
 
     /// A budget for one of the `shares` that are still to be taken from this one: an
-    /// equal share of what is left, or `floor` units if that is more. The caller
-    /// spends here what is spent there.
-    pub(crate) fn part(&self, shares: u64, floor: u64) -> Budget {
+    /// equal share of what is left. The caller spends here what is spent there.
+    pub(crate) fn part(&self, shares: u64) -> Budget {
         Budget {
             used: 0,
-            limit: (self.left() / shares.max(1)).max(scaled(floor)),
+            limit: self.left() / shares.max(1),
         }
     }
 
