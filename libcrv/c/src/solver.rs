@@ -89,9 +89,6 @@ pub enum CrvStatus {
     NoSolution,
     /// Evaluating a constraint fails whatever the random variables are.
     InvalidConstraint,
-    /// No solution was found within the limit of work, and none was ruled out. The
-    /// result names the constraints.
-    LimitReached,
     /// The arguments do not fit the model, or the library failed. The solver can then
     /// only be freed; crv_solver_error says what happened.
     InternalError,
@@ -119,10 +116,9 @@ pub struct CrvResult {
     /// comparisons, and have no particular distribution where only the final search
     /// finds one.
     pub approximate: bool,
-    /// For an approximate solution, the constraints on such variables, and for
-    /// CRV_STATUS_LIMIT_REACHED, those on the variables for which no solution was
-    /// found: for each group of variables, those that the most tries missed first.
-    /// Valid until the next call on the solver; null for no constraints.
+    /// For an approximate solution, the constraints on such variables: for each group
+    /// of variables, those that the most tries missed first. Valid until the next
+    /// call on the solver; null for no constraints.
     pub constraints: *const CrvConstraint,
     /// The number of elements of `constraints`.
     pub constraint_count: usize,
@@ -182,14 +178,6 @@ impl CrvResult {
                 constraint: constraint.index() as u32,
                 ..CrvResult::of(CrvStatus::InvalidConstraint)
             },
-            Err(SolveError::LimitReached { constraints }) => {
-                let (constraints, constraint_count) = name(&constraints);
-                CrvResult {
-                    constraints,
-                    constraint_count,
-                    ..CrvResult::of(CrvStatus::LimitReached)
-                }
-            }
         }
     }
 }
@@ -466,30 +454,4 @@ fn parts<'a>(
         });
     }
     parts
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A reached limit, which a call comes to only after seconds, gives its status and
-    /// the constraints by part and number.
-    #[test]
-    fn a_reached_limit_names_its_constraints() {
-        let mut builder = crv::ModelBuilder::new();
-        let block = builder.block();
-        let one = builder.constant(crv::Width::BOOLEAN, 1);
-        let constraint = builder.constraint(block, one);
-        let constraints = vec![PartConstraint {
-            part: 1,
-            constraint,
-        }];
-        let mut named = Vec::new();
-        let result = CrvResult::from(Err(SolveError::LimitReached { constraints }), &mut named);
-        assert!(matches!(result.status, CrvStatus::LimitReached));
-        assert!(result.values.is_null() && !result.approximate);
-        assert_eq!(result.constraint_count, 1);
-        assert_eq!((named[0].part, named[0].constraint), (1, 0));
-        assert_eq!(result.constraints, named.as_ptr());
-    }
 }

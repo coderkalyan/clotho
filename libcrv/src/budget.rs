@@ -20,12 +20,6 @@ pub(crate) const DRAW_LIMIT: u64 = 150_000;
 /// attempt that has started runs to its end.
 pub(crate) const GUIDED_LIMIT: u64 = DRAW_LIMIT;
 
-/// The work that the final search of a group may do after its first dead end, as a
-/// number of whole descents of that group. About 10 s for a group of one variable of
-/// 32 bits, and more for a larger group in proportion to the cost of its descent.
-#[cfg_attr(test, allow(dead_code))]
-const DESCENTS: u64 = 1_600_000;
-
 /// The work of a call or of a part of it, and the most it may be.
 #[derive(Debug)]
 pub(crate) struct Budget {
@@ -44,18 +38,6 @@ impl Default for Budget {
 thread_local! {
     static DIVISOR: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
     static SPENT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    /// [`DESCENTS`] in tests, which do not depend on its value.
-    static TEST_DESCENTS: std::cell::Cell<u64> = const { std::cell::Cell::new(10_000) };
-}
-
-/// The units that a final search may spend after its first dead end, where a whole
-/// descent of its group takes `descent` units.
-pub(crate) fn after_dead_ends(descent: u64) -> u64 {
-    #[cfg(not(test))]
-    let descents = DESCENTS;
-    #[cfg(test)]
-    let descents = TEST_DESCENTS.get();
-    scaled(descents.saturating_mul(descent))
 }
 
 /// The units that `run` spends from the budgets of this thread. Those spent from a

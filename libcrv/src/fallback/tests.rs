@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 
-use super::search::Found;
 use super::*;
 use crate::budget::{DRAW_LIMIT, GUIDED_LIMIT, units_spent, with_limits_divided};
 use crate::model::{Model, ModelBuilder};
@@ -249,8 +248,7 @@ fn the_final_search_finds_what_guided_draws_miss() {
     assert!(!found, "guided draws find {solution:?}");
     let mut values = std::collections::BTreeSet::new();
     for _ in 0..20 {
-        let found = search::search(&mut stuck, &mut choose, &mut solution);
-        assert!(matches!(found, Found::Solution), "{found:?}");
+        assert!(search::search(&mut stuck, &mut choose, &mut solution));
         assert!(problem.model.accepts(&solution), "{solution:?}");
         values.insert(solution[0]);
     }
@@ -276,26 +274,19 @@ fn the_final_search_proves_that_there_is_no_solution() {
     assert!(matches!(result, Ok(None)), "{result:?}");
 }
 
-/// The factors of a product of two primes, which nothing finds and nothing rules out:
-/// never "no solution", and the constraints are named by part and number.
+/// The constraints of an approximate result are named by part and number, and only
+/// those of the groups that the fallback drew.
 #[test]
-fn a_limit_that_is_reached_names_the_constraints() {
-    let mut m = ModelBuilder::new();
-    let [x, y] = [(); 2].map(|()| {
-        let factor = m.variable(width(32)).expr();
-        m.zero_extend(factor, width(64))
-    });
-    let product = m.multiply(x, y);
-    let target = m.constant(width(64), 1_073_741_789 * 1_073_741_827);
-    let equal = m.equal(product, target);
-    require(&mut m, equal);
-    let hard = m.finish();
+fn an_approximate_result_names_the_constraints_by_part() {
     let mut m = ModelBuilder::new();
     let z = m.variable(width(4)).expr();
     let nine = m.constant(width(4), 9);
     let below = m.less(z, nine);
     require(&mut m, below);
     let easy = m.finish();
+    let mut m = ModelBuilder::new();
+    band(&mut m);
+    let hard = m.finish();
 
     let mut solver = Solver::new();
     let ids = [solver.add(easy), solver.add(hard)];
@@ -313,15 +304,13 @@ fn a_limit_that_is_reached_names_the_constraints() {
             links: &[],
         },
     ];
-    let result = solver.solve(&parts, &mut seeded(1));
-    let Err(SolveError::LimitReached { constraints }) = result else {
-        panic!("{result:?}");
-    };
+    let solution = solver.solve(&parts, &mut seeded(1)).expect("a solution");
     let expected = PartConstraint {
         part: 1,
         constraint: ConstraintId(0),
     };
-    assert_eq!(constraints, [expected]);
+    let approximate = solution.expect("there are solutions").approximate;
+    assert_eq!(approximate, Some(&[expected][..]));
 }
 
 /// The list leads with the constraint that the tries of the plan miss: `z == a + c`
@@ -548,10 +537,7 @@ fn an_attempt_and_a_descent_are_not_cut() {
     ));
     assert!(problem.model.accepts(&solution), "{solution:?}");
     solution.fill(0);
-    with_limits_divided(u64::MAX, || {
-        let found = search::search(&mut stuck, &mut choose, &mut solution);
-        assert!(matches!(found, Found::Solution), "{found:?}");
-    });
+    assert!(search::search(&mut stuck, &mut choose, &mut solution));
     assert!(problem.model.accepts(&solution), "{solution:?}");
 }
 
@@ -607,7 +593,6 @@ fn random_problems_at_small_limits_give_solutions_of_the_reference() {
                             let values = solution.values.to_vec();
                             assert!(solutions.contains(&values), "{values:?}\n{description}");
                         }
-                        (Err(SolveError::LimitReached { .. }), Answer::Solutions(_)) => {}
                         (result, _) => panic!("{result:?} where {expected:?}\n{description}"),
                     }
                 }

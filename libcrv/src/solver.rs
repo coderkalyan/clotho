@@ -13,7 +13,7 @@ use crate::prepare::{Layout, Prepared, Scratch, prepare};
 use crate::random::{RandomSource, Uniform};
 use crate::request::{ModelId, Part, Request, Value};
 use crate::settle::{Unsettled, evaluate_states};
-use crate::steps::{Drawing, Failed};
+use crate::steps::Drawing;
 
 /// A constraint of one part of a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,7 +40,7 @@ pub struct Solution<'a> {
 }
 
 /// Why [`Solver::solve`] has no answer.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SolveError {
     /// Evaluating this constraint is an error that does not depend on the random
     /// variables (18.5.12).
@@ -49,12 +49,6 @@ pub enum SolveError {
         part: usize,
         /// The constraint of that part's model.
         constraint: ConstraintId,
-    },
-    /// No solution was found within the limit of work, and none was ruled out.
-    LimitReached {
-        /// The constraints on the variables for which none was found, those that the
-        /// most tries missed first.
-        constraints: Vec<PartConstraint>,
     },
 }
 
@@ -67,9 +61,6 @@ impl fmt::Display for SolveError {
                  the random variables",
                 constraint.index()
             ),
-            SolveError::LimitReached { .. } => {
-                f.write_str("no solution was found within the limit of work")
-            }
         }
     }
 }
@@ -240,11 +231,10 @@ impl Solver {
     ///
     /// A call of several parts solves the model that they make together.
     ///
-    /// The limits count work, never time. Each set of random variables that
-    /// constraints connect has a limit of its own for exact draws, so a call does not
-    /// reach it for having many of them. Past a limit only work that can be left out
-    /// is bounded: a group that no exact try solves takes as long as it needs for one
-    /// attempt at an approximate solution, however large it is.
+    /// The limits count work, never time, and no call fails for them. They bound the
+    /// search for exact solutions, after which an approximate one takes as long as it
+    /// takes. Each set of random variables that constraints connect has a limit of its
+    /// own for exact draws, so a call does not reach it for having many of them.
     ///
     /// Panics if a part is not as described at [`Part`].
     pub fn solve(
@@ -298,7 +288,7 @@ impl Solver {
     /// model of the parts, the values being in `solution`.
     fn outcome(
         &mut self,
-        found: Result<Option<Approximate>, ModelError>,
+        found: Result<Option<Approximate>, ConstraintId>,
         parts: &[Part],
     ) -> Result<Option<Solution<'_>>, SolveError> {
         let models = &self.models;
@@ -319,16 +309,9 @@ impl Solver {
                     approximate: approximate.then_some(self.approximate.as_slice()),
                 }))
             }
-            Err(ModelError::Invalid(constraint)) => {
+            Err(constraint) => {
                 let PartConstraint { part, constraint } = in_parts(constraint, models, parts);
                 Err(SolveError::InvalidConstraint { part, constraint })
-            }
-            Err(ModelError::LimitReached(constraints)) => {
-                let constraints = constraints.into_iter();
-                let constraints = constraints
-                    .map(|constraint| in_parts(constraint, models, parts))
-                    .collect();
-                Err(SolveError::LimitReached { constraints })
             }
         }
     }
@@ -394,21 +377,15 @@ fn in_parts(constraint: ConstraintId, models: &[Model], parts: &[Part]) -> PartC
 /// The constraints of the groups that the fallback has drawn, if it has drawn any.
 type Approximate = Option<Vec<ConstraintId>>;
 
-/// [`SolveError`] in the numbers of the one model that is solved.
-enum ModelError {
-    Invalid(ConstraintId),
-    LimitReached(Vec<ConstraintId>),
-}
-
 /// Writes into `solution` a value for every variable of `model`. `None`: there is no
-/// solution.
+/// solution. The error is the constraint of `model` whose evaluation fails.
 fn solve_model(
     model: &Model,
     request: Request,
     random: &mut impl RandomSource,
     scratch: &mut Scratch,
     solution: &mut Vec<u64>,
-) -> Result<Option<Approximate>, ModelError> {
+) -> Result<Option<Approximate>, ConstraintId> {
     let layout = Layout::new(model, request);
     let prepared: Vec<Prepared> = (layout.components.iter())
         .map(|component| prepare(model, request, component, scratch))
@@ -434,7 +411,7 @@ fn draw(
     random: &mut impl RandomSource,
     buffer: &mut Vec<Option<u64>>,
     solution: &mut Vec<u64>,
-) -> Result<Option<Approximate>, ModelError> {
+) -> Result<Option<Approximate>, ConstraintId> {
     // Of the errors and the proofs that there is no solution, the first in this order
     // counts, whichever component it is from: an error that settling finds, a
     // constraint that is false, narrowing or planning.
@@ -443,7 +420,7 @@ fn draw(
         _ => None,
     });
     if let Some(failed) = failed.min_by_key(Unsettled::rank) {
-        return Err(ModelError::Invalid(failed.constraint()));
+        return Err(failed.constraint());
     }
     if !(prepared.iter()).all(|prepared| matches!(prepared, Prepared::Ready(_))) {
         return Ok(None);
@@ -481,12 +458,8 @@ fn draw(
         // a limit of its own.
         drawing.work = Budget::new(DRAW_LIMIT);
         drawing.work.spend(open.work);
-        match drawing.component(component, request, open) {
-            Ok(()) => {}
-            Err(Failed::NoSolution) => return Ok(None),
-            Err(Failed::LimitReached(constraints)) => {
-                return Err(ModelError::LimitReached(constraints));
-            }
+        if drawing.component(component, request, open).is_err() {
+            return Ok(None);
         }
     }
     Ok(Some(drawing.approximate))

@@ -890,3 +890,26 @@ fn boxes_of_sets_of_many_ranges_stay_within_their_parents() {
     });
     assert!(shrunk.into_inner() > 1000);
 }
+
+/// Requiring a value and taking the changes back leaves the narrowing as it was.
+#[test]
+fn reverting_gives_back_the_narrowing() {
+    let mut m = ModelBuilder::new();
+    let [x, y, z] = [(); 3].map(|()| m.variable(width(8)).expr());
+    let sum = m.add(x, y);
+    let below = m.less(sum, z);
+    require(&mut m, below);
+    let order = m.less(x, y);
+    require(&mut m, order);
+    let model = m.finish();
+    let before = narrow_random(&model).expect("there are solutions");
+    let mut narrowed = before.clone();
+    let value = Domain::only(width(8), Some(100));
+    let found = narrowed.require(&model, x, &value, &mut Budget::default());
+    assert!(found.is_some());
+    let changes = narrowed.changes_since(&before);
+    assert!(!changes.is_empty());
+    narrowed.revert(changes);
+    assert_eq!(narrowed.domains, before.domains);
+    assert_eq!(narrowed.unsettled, before.unsettled);
+}

@@ -36,12 +36,8 @@ fn solve(solver: &mut One, request: Request, seed: u64) -> Result<Option<Vec<u64
         .map(|solution| solution.map(|solution| solution.values.to_vec()))
 }
 
-/// A call may end with [`SolveError::LimitReached`] instead of `None` if there is no
-/// solution and narrowing does not prove it, but never if there is a solution: these
-/// problems are small enough for plain draws to find one.
 #[test]
 fn random_problems_give_solutions_of_the_reference() {
-    let mut unproven = 0;
     for number in 0..1000 {
         let problem = Problem::generate(number);
         let description = &problem.description;
@@ -62,18 +58,10 @@ fn random_problems_give_solutions_of_the_reference() {
                         "{values:?} is no solution\n{description}"
                     );
                 }
-                (Err(SolveError::LimitReached { .. }), Answer::Solutions(solutions))
-                    if solutions.is_empty() =>
-                {
-                    // Another seed would only spend the limit again.
-                    unproven += 1;
-                    break;
-                }
                 (result, _) => panic!("{result:?} where {expected:?}\n{description}"),
             }
         }
     }
-    println!("{unproven} problems without a solution ended at the limit of work");
 }
 
 #[test]
@@ -235,7 +223,6 @@ fn assert_classes(
         for _ in 0..calls {
             let drawn = match solver.solve(request, &mut random) {
                 Ok(drawn) => drawn.expect("there are solutions"),
-                Err(SolveError::LimitReached { .. }) => continue,
                 Err(error) => panic!("{name}: {error}"),
             };
             if drawn.approximate.is_some() {
@@ -489,8 +476,8 @@ fn one_hit_in_the_trial_does_not_stop_splitting() {
     }
 }
 
-/// `a > b && b > a` and `x * x == 7` on 32 bits have no solution, which neither
-/// narrowing nor splitting proves: the call ends at the limit of work.
+/// `a > b && b > a` on 32 bits, which narrowing proves to have no solution, and
+/// `x * x == 7` on 12 bits, which only going through every value proves.
 #[test]
 fn problems_without_a_solution_give_none() {
     let word = width(32);
@@ -502,9 +489,9 @@ fn problems_without_a_solution_give_none() {
     }
     let circle = m.finish();
     let mut m = ModelBuilder::new();
-    let x = m.variable(word).expr();
+    let x = m.variable(width(12)).expr();
     let square = m.multiply(x, x);
-    let seven = m.constant(word, 7);
+    let seven = m.constant(width(12), 7);
     let equal = m.equal(square, seven);
     require(&mut m, equal);
     for model in [circle, m.finish()] {
@@ -514,10 +501,7 @@ fn problems_without_a_solution_give_none() {
             enabled: &enabled,
         };
         let result = solve(&mut One::new(model), request, 1);
-        assert!(
-            matches!(result, Ok(None) | Err(SolveError::LimitReached { .. })),
-            "{result:?}"
-        );
+        assert_eq!(result, Ok(None));
     }
 }
 
@@ -829,32 +813,6 @@ fn sixteen_unique_nibbles_take_every_value() {
     for mut values in draws_of(m.finish()) {
         values.sort_unstable();
         assert_eq!(values, (0..16).collect::<Vec<_>>());
-    }
-}
-
-/// Each `x` has one `y` for which the product is right, if `x` is odd, so plain draws
-/// hit a solution with probability 2^-65. A solver that finds one is right too, but
-/// there is one, so `None` is not.
-#[test]
-fn problem_beyond_plain_draws_reaches_the_limit() {
-    let mut m = ModelBuilder::new();
-    let x = m.variable(width(64)).expr();
-    let y = m.variable(width(64)).expr();
-    let product = m.multiply(x, y);
-    let number = 1_073_741_789 * 1_073_741_827;
-    let target = m.constant(width(64), number);
-    let equal = m.equal(product, target);
-    require(&mut m, equal);
-    let mut solver = One::new(m.finish());
-    let request = Request {
-        values: &[Value::Random; 2],
-        enabled: &[true],
-    };
-    let result = solve(&mut solver, request, 1);
-    match result {
-        Err(SolveError::LimitReached { .. }) => {}
-        Ok(Some(values)) => assert_eq!(values[0].wrapping_mul(values[1]), number),
-        other => panic!("{other:?}"),
     }
 }
 

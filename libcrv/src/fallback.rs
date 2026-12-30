@@ -8,8 +8,8 @@
 //! 1. A fixed number of further tries of the group's plan. One that hits is as exact
 //!    as any. Otherwise where they miss tells which constraints to name.
 //! 2. [Guided draws](guided).
-//! 3. A [final search](search) for any solution, if they find none. Only it can tell
-//!    that there is none.
+//! 3. A [final search](search) if they find none, which ends with a solution or with
+//!    the proof that there is none. So no call fails for its limits.
 //!
 //! What is redrawn is one *step*: here the variables of one group. Guided draws and
 //! the final search start from the narrowed sets of the group alone, so that their
@@ -19,16 +19,14 @@
 //!
 //! # What the limits bound
 //!
-//! Only work that can be left out: exact tries, attempts of guided draws after the
-//! first of a group, results beyond the first and the backing up of the final search.
-//! An attempt that has started and the first descent of the search run to their end,
-//! whatever they cost, so that a constraint that is only expensive still gets values.
+//! Only the search for better than some solution: exact tries, and the attempts and
+//! results of guided draws beyond the first attempt of a group. An attempt that has
+//! started runs to its end, and the final search to its own, whatever they cost.
 //!
 //! From the first group of a call that runs out, the exact tries of the groups after
 //! it share one [`DRAW_LIMIT`] and the guided draws of all one [`GUIDED_LIMIT`]: a
 //! group takes an equal share of what is left among the groups still to draw that can
-//! miss. The final search of a group has a limit in proportion to the cost of its own
-//! descent, and a call ends with the first that reaches it.
+//! miss.
 
 mod guided;
 mod search;
@@ -37,7 +35,6 @@ use std::cmp::Reverse;
 
 use smallvec::SmallVec;
 
-use self::search::Found;
 use crate::budget::{Budget, DRAW_LIMIT, GUIDED_LIMIT};
 use crate::evaluate::evaluate;
 use crate::model::{ConstraintId, Expr, Model};
@@ -58,7 +55,6 @@ pub(crate) enum Fallback {
     Solved(Vec<ConstraintId>),
     /// Proved: there is no solution.
     NoSolution,
-    LimitReached(Vec<ConstraintId>),
 }
 
 /// What the groups of a call share once one of them has run out of work.
@@ -267,9 +263,8 @@ impl<'a> Stuck<'a> {
             return Fallback::Solved(constraints);
         }
         match search::search(self, choose, solution) {
-            Found::Solution => Fallback::Solved(constraints),
-            Found::NoSolution => Fallback::NoSolution,
-            Found::Unknown => Fallback::LimitReached(constraints),
+            true => Fallback::Solved(constraints),
+            false => Fallback::NoSolution,
         }
     }
 

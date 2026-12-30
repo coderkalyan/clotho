@@ -191,6 +191,9 @@ pub(crate) struct Narrowed {
     size: u64,
 }
 
+/// The positions at which a [`Narrowed`] has changed, each with what was there.
+pub(crate) type Changes = Vec<(usize, Domain, Option<bool>)>;
+
 /// Random variables whose values depend on each other, and what is left to check.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Group {
@@ -373,6 +376,26 @@ impl Narrowed {
         });
         part.size = costs.sum::<u64>().max(kept.len() as u64);
         part
+    }
+
+    /// Where this narrowing differs from `before`, a clone of it from which more has
+    /// been required since, as it was there.
+    pub(crate) fn changes_since(&self, before: &Narrowed) -> Changes {
+        let each = before.domains.iter().zip(&before.unsettled).enumerate();
+        each.filter(|&(at, (domain, &unsettled))| {
+            self.unsettled[at] != unsettled || self.domains[at] != *domain
+        })
+        .map(|(at, (domain, &unsettled))| (at, domain.clone(), unsettled))
+        .collect()
+    }
+
+    /// Takes back the `changes`, so that this narrowing is as the one that
+    /// [`changes_since`](Self::changes_since) was given.
+    pub(crate) fn revert(&mut self, changes: Changes) {
+        for (at, domain, unsettled) in changes {
+            self.domains[at] = domain;
+            self.unsettled[at] = unsettled;
+        }
     }
 
     /// The number of expressions.
