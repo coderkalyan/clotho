@@ -1,0 +1,55 @@
+name: Platforms
+
+# Pull requests build only linux-x64 (ci.yml). This gives each one a `platforms` status that
+# says whether every platform passed in the last full run on main. `main` requires it, so
+# nothing is merged while a platform is broken, except by an administrator who merges the
+# fix. A finished full run updates every open pull request, so a status is never out of date.
+on:
+  # Not `pull_request`, whose token cannot write a status for a pull request from a fork.
+  # This has a token that can, so it must never check out or run a pull request's code.
+  pull_request_target:
+    types: [opened, reopened, synchronize]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: read
+  pull-requests: read
+  statuses: write
+
+concurrency:
+  group: platforms-${{ github.event.pull_request.number || 'main' }}
+
+jobs:
+  report:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          repo=repos/$GITHUB_REPOSITORY
+          names='["linux-x64", "linux-x64-sanitize", "linux-arm64", "macos-arm64", "windows-x64"]'
+          state=failure text="no full run on main has finished" url=
+          # The newest run in which every platform finished. A cancelled one says nothing.
+          for run in $(gh api "$repo/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=50" \
+              --jq '.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch") | .id'); do
+            jobs=$(gh api "$repo/actions/runs/$run/jobs?per_page=100" | jq -c --argjson names "$names" \
+              '[.jobs[] | select(.name | IN($names[])) | {name, conclusion}]')
+            jq -e --argjson names "$names" 'length == ($names | length) and
+              all(.conclusion | IN("success", "failure", "timed_out"))' <<< "$jobs" > /dev/null || continue
+            broken=$(jq -r '[.[] | select(.conclusion != "success") | .name] | join(", ")' <<< "$jobs")
+            url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run
+            if [ -z "$broken" ]; then state=success text="every platform passes on main"
+            else text="broken on main: $broken"; fi
+            break
+          done
+          echo "$state: $text $url"
+          for sha in ${HEAD:-$(gh api --paginate "$repo/pulls?state=open&per_page=100" --jq '.[].head.sha')}; do
+            gh api "$repo/statuses/$sha" -f context=platforms -f state="$state" \
+              -f description="$text" -f target_url="$url" > /dev/null
+          done
