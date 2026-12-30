@@ -83,7 +83,7 @@ TEST_CASE("ref of a string: the instances of one module each alias their own act
     CHECK(test::run_design_subprocess(src) == "hello world\nhello world\nhi!\nhi!\n");
 }
 
-// -- Guarded gaps: must fail loudly (PRINCIPLES.md), not silently miscompile. --
+// -- Guarded gaps: must fail loudly, not silently miscompile. --
 
 // An event is a 64-bit handle (docs/design/events.md), so it passes like any
 // other scalar in every direction. LRM 15.5.5's own example is a task that triggers

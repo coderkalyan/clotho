@@ -1648,6 +1648,9 @@ std::vector<ir::WaitEvent> Lowerer::continuous_events(const Expression& e) {
     const auto                 declare_static = [this](const ValueSymbol& v) { return signal_of(v); };
     SensitivityCollector c(sigmap_, SensitivityMode::ImplicitEvent, declare_static);
     e.visit(c);
+    if (c.mode_read != nullptr) {
+        refuse_mode_read(*c.mode_read);
+    }
     for (const ir::Signal s : c.reads) {
         events.push_back(ir::WaitEvent{ .signal = s, .edge = ir::Edge::Any });
     }
@@ -3130,6 +3133,9 @@ Lowerer::GateInput Lowerer::lower_gate_input(const Expression& e, std::string_vi
     const auto                 declare_static = [this](const ValueSymbol& v) { return signal_of(v); };
     SensitivityCollector c(sigmap_, SensitivityMode::ImplicitEvent, declare_static);
     e.visit(c);
+    if (c.mode_read != nullptr) {
+        refuse_mode_read(*c.mode_read);
+    }
     for (const ir::Signal s : c.reads) {
         wait_events.push_back(ir::WaitEvent{ .signal = s, .edge = ir::Edge::Any });
     }

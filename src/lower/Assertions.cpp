@@ -1873,9 +1873,7 @@ void Lowerer::emit_expect_wait(uint32_t                                        i
 // ReactiveSafetyChecker for the case-by-case reason.
 //
 // Whitelisted, not blacklisted. A statement kind this walk does not recognize
-// is refused -- PRINCIPLES.md forbids silently accepting a construct that is not
-// correctly lowered, and "the walker did not recognize it" is no evidence that
-// it is safe.
+// is refused: "the walker did not recognize it" is no evidence that it is safe.
 void Lowerer::require_reactive_safe(const Statement& action) {
     ReactiveSafetyChecker checker;
     action.visit(checker);

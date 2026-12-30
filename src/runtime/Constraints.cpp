@@ -30,6 +30,8 @@ struct Part {
     uint64_t            iteration; // of the run of its foreach
     size_t              values;
     size_t              links;
+    size_t              enabled; // the end of its flags in g_enabled, which those of a part before it end at too
+    bool                flagged; // whether its flags are in g_enabled, or it has one block in force
 };
 
 // What the calls since rt_crv_begin gave: the parts, their values by variable, one part
@@ -38,6 +40,8 @@ struct Part {
 std::vector<Part>       g_parts;
 std::vector<crv::Value> g_values;
 std::vector<crv::Link>  g_links;
+std::vector<uint8_t>    g_enabled;    // the block flags of the parts, one after another
+std::vector<uint64_t>   g_block_bits; // the flags rt_crv_block gave for the part being described
 std::vector<crv::Part>  g_solved; // the parts as the solver takes them
 
 // The part and variable that first named each random variable: an element of a property
@@ -122,11 +126,20 @@ extern "C" void rt_crv_begin(void) {
     g_parts.clear();
     g_values.clear();
     g_links.clear();
+    g_enabled.clear();
+    g_block_bits.clear();
     g_named.clear();
 }
 
 extern "C" void rt_crv_put(uint32_t variable, uint64_t value) {
     set_value(variable, crv::known(value));
+}
+
+extern "C" void rt_crv_block(uint32_t word, uint64_t bits) {
+    if (g_block_bits.size() <= word) {
+        g_block_bits.resize(word + 1, ~uint64_t{ 0 });
+    }
+    g_block_bits[word] = bits;
 }
 
 extern "C" void rt_crv_ref(uint32_t variable,
@@ -149,13 +162,24 @@ extern "C" void rt_crv_part(const rt_crv_model* model, uint64_t iteration) {
     const Part         before = g_parts.empty() ? Part{} : g_parts.back();
     g_values.resize(before.values + model->variable_count, crv::error_value);
     std::ranges::sort(g_links.begin() + before.links, g_links.end(), {}, &crv::Link::variable);
-    g_parts.push_back({ model, id, iteration, g_values.size(), g_links.size() });
+    // A model of one block with no flags given is that block in force, which needs no storage.
+    const bool flagged = model->block_count != 1 || !g_block_bits.empty();
+    if (flagged) {
+        for (uint32_t k = 0; k < model->block_count; ++k) {
+            const size_t word = k / 64;
+            const bool   on   = word >= g_block_bits.size() || ((g_block_bits[word] >> (k % 64)) & 1) != 0;
+            g_enabled.push_back(on ? 1 : 0);
+        }
+    }
+    g_block_bits.clear();
+    g_parts.push_back({ model, id, iteration, g_values.size(), g_links.size(), g_enabled.size(), flagged });
 }
 
 extern "C" uint64_t rt_crv_holds(const rt_crv_model* model) {
     const crv::ModelId id    = model_of(model);
     const size_t       start = g_parts.empty() ? 0 : g_parts.back().values;
     g_values.resize(start + model->variable_count, crv::error_value);
+    assert(model->block_count == 1 && "a guard has one block, in force");
     static constexpr uint8_t enabled[] = { 1 };
     const crv::Part          part      = crv::part(id, std::span(g_values).subspan(start), enabled);
     // With no random variable the solver draws nothing.
@@ -178,11 +202,13 @@ extern "C" uint64_t rt_crv_holds(const rt_crv_model* model) {
 }
 
 extern "C" uint64_t rt_crv_solve(uint64_t session, uint64_t* rng) {
-    // A model has one block, and all of its constraints are in force.
-    static constexpr uint8_t enabled[] = { 1 };
+    static constexpr uint8_t in_force[] = { 1 };
     g_solved.clear();
     Part before{};
     for (const Part& p : g_parts) {
+        const std::span<const uint8_t> enabled =
+          p.flagged ? std::span<const uint8_t>(g_enabled).subspan(before.enabled, p.enabled - before.enabled)
+                    : std::span<const uint8_t>(in_force);
         g_solved.push_back(crv::part(p.id,
                                      std::span(g_values).subspan(before.values, p.values - before.values),
                                      enabled,

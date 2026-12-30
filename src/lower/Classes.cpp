@@ -340,7 +340,12 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
     // A class owns the generator when it has a rand property, or when something can call
     // randomize / srandom / get_randstate / set_randstate on it or on a base of it (a
     // base-typed handle may hold this class's object); see RngClasses.
-    rand.blocks   = constraint_blocks(clt);
+    for (const slang::ast::ConstraintBlockSymbol* sym : constraint_blocks(clt)) {
+        // A static block's mode is one signal for all objects (LRM 18.5.10), so it has no bit in the object.
+        const auto ordinal = static_cast<uint32_t>(rand.blocks.size());
+        const bool shared  = sym->flags.has(slang::ast::ConstraintBlockFlags::Static);
+        rand.blocks.push_back({ sym, shared ? std::nullopt : std::optional(ordinal) });
+    }
     bool owns_rng = !rand.props.empty() || !rand.blocks.empty();
     if (rng_classes_ != nullptr) {
         for (const slang::ast::ClassType* k : chain) {
@@ -350,9 +355,11 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
     if (owns_rng) {
         rand.present    = true;
         rand.rng_field  = block++;
-        rand.mode_field = block++;
         // One bit per object variable, and one word when there is none.
-        rand.mode_words = object_rands / 64 + 1;
+        rand.vars = { block++, object_rands / 64 + 1 };
+        if (design_modes() && !rand.blocks.empty()) {
+            rand.block_modes = { block++, static_cast<uint32_t>((rand.blocks.size() + 63) / 64) };
+        }
         for (RandProp& p : rand.props) {
             if (p.cyclic && p.fields) {
                 p.fields->history = block++;
@@ -379,7 +386,11 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
     if (rand.present) {
         const ir::Ref state_ty = rng_state_type();
         fields.push_back({ "$rand.rng", state_ty, rand.rng_field });
-        fields.push_back({ "$rand.mode", word_array_type(rand.mode_words), rand.mode_field });
+        fields.push_back({ "$rand.mode", word_array_type(rand.vars.count), rand.vars.field });
+        if (rand.block_modes.count != 0) {
+            fields.push_back(
+              { "$rand.constraint_mode", word_array_type(rand.block_modes.count), rand.block_modes.field });
+        }
         for (const RandProp& p : rand.props) {
             if (p.cyclic && p.fields) {
                 fields.push_back({ "$rand.randc", state_ty, p.fields->history });
@@ -1021,16 +1032,10 @@ ir::FunctionId Lowerer::virtual_sig_id(const slang::ast::SubroutineSymbol& sub) 
     return pure_stub_id(*proto);
 }
 
-// True if `call` names one class's version of the method, which binds STATICALLY
-// to that method and bypasses virtual dispatch (LRM 8.20): `super.method()`
-// (LRM 8.15) and `Class::method()` (LRM 8.23). slang lowers either with a null
-// `thisClass` (an implicit `this`), indistinguishable from a bare in-method call
-// at the AST level, so detect it syntactically from the callee name. `obj.method()`,
-// `this.method()` and a bare `method()` stay virtual.
-bool Lowerer::names_class_version(const slang::ast::CallExpression& call) {
+const slang::syntax::ScopedNameSyntax* callee_scoped_name(const slang::ast::CallExpression& call) {
     const slang::syntax::SyntaxNode* s = call.syntax;
     if (s == nullptr) {
-        return false;
+        return nullptr;
     }
     // slang gives an expression the syntax of the parentheses around it.
     while (const auto* paren = s->as_if<slang::syntax::ParenthesizedExpressionSyntax>()) {
@@ -1039,10 +1044,21 @@ bool Lowerer::names_class_version(const slang::ast::CallExpression& call) {
     if (s->kind == slang::syntax::SyntaxKind::InvocationExpression) {
         s = s->as<slang::syntax::InvocationExpressionSyntax>().left;
     }
-    if (s == nullptr || s->kind != slang::syntax::SyntaxKind::ScopedName) {
+    return s != nullptr ? s->as_if<slang::syntax::ScopedNameSyntax>() : nullptr;
+}
+
+// True if `call` names one class's version of the method, which binds STATICALLY
+// to that method and bypasses virtual dispatch (LRM 8.20): `super.method()`
+// (LRM 8.15) and `Class::method()` (LRM 8.23). slang lowers either with a null
+// `thisClass` (an implicit `this`), indistinguishable from a bare in-method call
+// at the AST level, so detect it syntactically from the callee name. `obj.method()`,
+// `this.method()` and a bare `method()` stay virtual.
+bool Lowerer::names_class_version(const slang::ast::CallExpression& call) {
+    const slang::syntax::ScopedNameSyntax* name = callee_scoped_name(call);
+    if (name == nullptr) {
         return false;
     }
-    const auto& scoped = s->as<slang::syntax::ScopedNameSyntax>();
+    const auto& scoped = *name;
     if (scoped.separator.kind == slang::parsing::TokenKind::DoubleColon) {
         // `local::f()` is a call in the scope of a `randomize() with` (LRM 18.7.1), not of a class.
         return scoped.left->kind != slang::syntax::SyntaxKind::LocalScope;
@@ -1118,17 +1134,10 @@ void Lowerer::emit_object_rng_seed(const slang::ast::ClassType& clt,
     const ir::Place rng  = b.member_select(body, rd.rng_field, class_ref, l);
     const ir::Index seed = b.convert(b.urandom(l), u64, false, l);
     b.obj_rand_seed(rng, seed, l);
-    // The bits of the variables rand_mode has turned off; every one starts active
-    // (LRM 18.8).
-    const ir::Index none = b.constant(module_.pool.put_int(u64, 0), l);
-    for (uint32_t k = 0; k < rd.mode_words; ++k) {
-        b.assign(b.elem_select(b.member_select(body, rd.mode_field, class_ref, l),
-                               b.constant(module_.pool.put_int(make_int_type(32, false), k), l),
-                               word_array_type(rd.mode_words),
-                               l),
-                 none,
-                 l);
-    }
+    // Every variable (LRM 18.8) and every constraint block (LRM 18.9) starts on.
+    const ir::Index on = b.constant(module_.pool.put_int(u64, 1), l);
+    fill_mode_words(rd.vars, body, class_ref, on, b, l);
+    fill_mode_words(rd.block_modes, body, class_ref, on, b, l);
 }
 
 // Lower a class shallow copy (LRM 8.12): `dst = new src`. Allocates a second

@@ -556,7 +556,8 @@ llvm::Constant* BodyEmitter::crv_model_global(const RandInfo& info) {
                       b_.CreateGlobalString(ir_->extra_bytes(model.class_name, model.class_size), "crv.class"),
                       global(table, "crv.constraints"),
                       llvm::ConstantInt::get(i32, entries.size()),
-                      llvm::ConstantInt::get(i32, model.variables) }),
+                      llvm::ConstantInt::get(i32, model.variables),
+                      llvm::ConstantInt::get(i32, model.blocks) }),
                   "crv.model");
 }
 
@@ -667,6 +668,9 @@ void BodyEmitter::lower_rand(Index i) {
             return;
         case RandOp::CrvPut:
             call(RUNTIME_FN(rt_crv_put), { u32(0), word(1) });
+            return;
+        case RandOp::CrvBlock:
+            call(RUNTIME_FN(rt_crv_block), { u32(0), word(1) });
             return;
         case RandOp::CrvPart:
             call(RUNTIME_FN(rt_crv_part), { crv_model_global(info), word(0) });

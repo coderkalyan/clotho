@@ -555,11 +555,11 @@ TEST_CASE("gc: the frame-registration predicate misses no way a frame holds a ha
 
 // Worklist correctness. 256 links hang off one design-state handle, so marking
 // must traverse the whole chain from a single root: the mark phase is an
-// explicit bounded worklist and never recursion (TigerStyle,
-// garbage-collection.md), and a worklist with a fixed cap, a lost
+// explicit bounded worklist and never recursion
+// (garbage-collection.md), and a worklist with a fixed cap, a lost
 // grey-object push, or a depth limit collects the tail of this chain. The walk
 // is bounded at 4096 so a chain corrupted into a ring reports a wrong sum
-// instead of hanging the suite (TigerStyle).
+// instead of hanging the suite.
 TEST_CASE("gc: an object reachable only through a deep handle chain survives") {
     constexpr std::string_view src = R"(
         module m;
