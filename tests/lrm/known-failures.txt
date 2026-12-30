@@ -242,7 +242,6 @@ bug "random_generation_and_stability/static_initializer" #571 no initialization 
 bug "random_generation_and_stability/static_process_per_instance" #571 no initialization RNG per instance
 bug "random_generation_and_stability/static_object" #571 no initialization RNG per instance
 bug "randcase_and_randsequence/rc_no_items" #504 illegal code accepted
-bug "randcase_and_randsequence/rc_sum_wraps_to_zero" #684 a sum of zero takes no branch
 bug "randcase_and_randsequence/rs_case_evaluation" #686 items after the match are not evaluated
 bug "randcase_and_randsequence/rs_rand_join_out_of_range" #504 illegal code accepted
 bug "randcase_and_randsequence/rs_value_in_expressions" #383 legal code rejected
@@ -350,7 +349,7 @@ bug "sequence_operators/nonconsecutive_range" #528 `cover sequence` reports only
 bug "sequence_operators/or_all_matches" #528 `cover sequence` reports only the first match of an attempt
 bug "sequence_operators/repetition_open_range" #528 `cover sequence` reports only the first match of an attempt
 bug "sequence_operators/repetition_unbounded_range" #528 `cover sequence` reports only the first match of an attempt
-bug "sequence_declarations/bool_aggregate" #383 legal code rejected
+bug "sequence_declarations/bool_aggregate" #1343 legal code rejected
 bug "sequence_declarations/automatic_actual" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
 refused "sequence_declarations/declared_in_clocking_block" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
 bug "sequence_declarations/default_scope" #646 a sequence formal's default reads another formal, not the outer name
@@ -1846,3 +1845,7 @@ refused "constraint_mode/off_function_order" TODO: Constraint blocks
 refused "constraint_mode/off_randc" TODO: Random variables in constraints
 refused "constraint_mode/off_soft" TODO: Constraint blocks
 refused "constraint_mode/unnamed_member_object" TODO: Random variables in constraints
+bug "array_locator_methods/unknown_compared" #1332 an unknown first element is returned
+bug "query_functions/bits_unpacked_union" #1335 legal code is refused
+bug "randcase_and_randsequence/rs_repeat_negative" #1351 no run-time error
+bug "randcase_and_randsequence/rs_repeat_unknown" #1351 no run-time error

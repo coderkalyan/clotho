@@ -1,5 +1,5 @@
-// 18.16: when the sum wraps to zero although not all weights are zero, the
-// number drawn is 0 and falls to the first branch with a nonzero weight.
+// 18.16: when the sum wraps to zero although not all weights are zero, no number
+// is below the sum, so no branch is taken.
 module top;
   int n[3];
 
