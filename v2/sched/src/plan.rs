@@ -39,7 +39,7 @@
 
 use std::ops::Range;
 
-use sched_model::{ControlId, Design, EdgeSet, EventId, Few, NodeId, ProcessId, Region};
+use sched_model::{ControlId, Delay, Design, EdgeSet, EventId, Few, NodeId, ProcessId, Region};
 
 /// The static part of scheduling a design.
 #[derive(Clone, Debug)]
@@ -56,7 +56,7 @@ pub struct Plan {
     /// order: a component before every component it reaches.
     pub components: Vec<Component>,
     /// Indexed by [`EventId`]: the event controls an occurrence may end.
-    pub wakes: Vec<Few<Wake>>,
+    wakes: Vec<Few<Wake>>,
 }
 
 /// A strongly connected component of nodes: one node, or a loop.
@@ -66,6 +66,10 @@ pub struct Component {
     pub ranks: Range<u32>,
     /// Its immediate dominator; `None` if no root reaches it.
     pub dominator: Option<Dominator>,
+    /// Whether running a member may make a member pending again in the same
+    /// pass: a loop of several nodes, or one node that may wake or schedule
+    /// itself there.
+    pub cyclic: bool,
 }
 
 /// What every way of making a component pending goes through.
@@ -136,20 +140,6 @@ const REGIONS: [Region; Region::COUNT] = [
     Region::PrePostponed,
     Region::Postponed,
 ];
-
-/// The region an event queued in `region` runs from: 4.5 moves the active
-/// region set into Active and the reactive set into Reactive; the others run
-/// where they are queued.
-fn runs_in(region: Region) -> Region {
-    use Region::*;
-    match region {
-        Active | Inactive | PreNba | Nba | PostNba | PreObserved | Observed | PostObserved => {
-            Active
-        }
-        Reactive | ReInactive | PreReNba | ReNba | PostReNba => Reactive,
-        Preponed | PreActive | PrePostponed | Postponed => region,
-    }
-}
 
 fn bit(region: Region) -> u32 {
     1 << region.index()
@@ -238,6 +228,24 @@ impl Graph {
     }
 }
 
+/// What a run of `n` may make pending by itself: the target, the region and
+/// the delay. A spawn, or an interrupt that moves an instance, is a delay-0
+/// schedule into the region its target's template resumes in. The processes
+/// its events wake are [`Plan::woken`].
+pub(crate) fn starts(
+    design: &Design,
+    n: NodeId,
+) -> impl Iterator<Item = (NodeId, Region, Delay)> + '_ {
+    let facts = &design.nodes[n.0 as usize];
+    let spawns = facts.may_spawn.iter().map(|&(m, _)| m);
+    let resumed = spawns.chain(facts.may_interrupt.iter().copied());
+    let here = |m: NodeId| {
+        let p = design.nodes[m.0 as usize].process.expect("validated");
+        (m, design.process_regions[p.0 as usize], Delay::Zero)
+    };
+    facts.may_schedule.iter().copied().chain(resumed.map(here))
+}
+
 /// The edges of the module doc.
 fn edges(design: &Design, l: &Layout) -> Vec<(u32, u32)> {
     let region_of = |n: NodeId| {
@@ -257,12 +265,9 @@ fn edges(design: &Design, l: &Layout) -> Vec<(u32, u32)> {
             runs[control.resume.0 as usize] |= bit(region);
         }
     }
-    for facts in &design.nodes {
-        for &(target, region, _) in &facts.may_schedule {
-            runs[target.0 as usize] |= bit(runs_in(region));
-        }
-        for &target in facts.may_spawn.iter().chain(&facts.may_interrupt) {
-            runs[target.0 as usize] |= bit(region_of(target).expect("validated"));
+    for n in 0..design.nodes.len() as u32 {
+        for (target, region, _) in starts(design, NodeId(n)) {
+            runs[target.0 as usize] |= bit(region.runs_in());
         }
     }
     let mut edges = Vec::new();
@@ -296,7 +301,7 @@ fn edges(design: &Design, l: &Layout) -> Vec<(u32, u32)> {
                 }
             }
         }
-        for &(target, region, delay) in &facts.may_schedule {
+        for (target, region, delay) in starts(design, NodeId(n as u32)) {
             if delay.may_be_later() {
                 edges.push((l.root(Root::Later(region)), target.0));
             }
@@ -307,18 +312,6 @@ fn edges(design: &Design, l: &Layout) -> Vec<(u32, u32)> {
                 if here & !bit(region) != 0 {
                     edges.push((l.root(Root::Region(region)), target.0));
                 }
-            }
-        }
-        // A spawn, or an interrupt that moves an instance, makes the target
-        // pending in its template's region of the current slot: a delay-0
-        // schedule there.
-        for &target in facts.may_spawn.iter().chain(&facts.may_interrupt) {
-            let region = region_of(target).expect("validated");
-            if here & bit(region) != 0 {
-                edges.push((n as u32, target.0));
-            }
-            if here & !bit(region) != 0 {
-                edges.push((l.root(Root::Region(region)), target.0));
             }
         }
     }
@@ -513,8 +506,9 @@ impl Plan {
         };
         // The graph and Tarjan's arrays are dropped as soon as the dominators
         // are known.
-        let (component, count, idom) = {
-            let g = Graph::new(l.vertices(), &edges(design, &l));
+        let (component, count, idom, cyclic) = {
+            let edges = edges(design, &l);
+            let g = Graph::new(l.vertices(), &edges);
             let (component, count) = {
                 let mut t = Tarjan {
                     g: &g,
@@ -530,8 +524,21 @@ impl Plan {
                 t.run();
                 (t.component, t.components)
             };
+            // A component is cyclic if it has several vertices, kind vertices
+            // included, or an edge from a vertex to itself.
+            let mut size = vec![0u32; count as usize];
+            for &c in &component {
+                size[c as usize] += 1;
+            }
+            let mut cyclic: Vec<bool> = size.iter().map(|&s| s > 1).collect();
+            for &(u, v) in &edges {
+                if u == v {
+                    cyclic[component[u as usize] as usize] = true;
+                }
+            }
+            drop(edges);
             let idom = dominators(g, &component, count, l.entry());
-            (component, count, idom)
+            (component, count, idom, cyclic)
         };
 
         // The node members of each component, bucketed by component in one
@@ -611,7 +618,11 @@ impl Plan {
                 } else {
                     Some(Dominator::Component(id[d as usize]))
                 };
-                Component { ranks, dominator }
+                Component {
+                    ranks,
+                    dominator,
+                    cyclic: cyclic[c as usize],
+                }
             })
             .collect();
         let node_component = (0..l.nodes).map(|n| id[component[n] as usize]).collect();
@@ -644,9 +655,16 @@ impl Plan {
         }
     }
 
-    /// The controls `id` may wake.
-    pub fn wakes(&self, id: EventId) -> &[Wake] {
-        self.wakes.get(id.0 as usize).map_or(&[], |w| w)
+    /// The controls an occurrence of `id` of any of `kinds` may wake.
+    pub fn wakes(&self, id: EventId, kinds: EdgeSet) -> impl Iterator<Item = &Wake> {
+        let controls = self.wakes.get(id.0 as usize).into_iter().flatten();
+        controls.filter(move |w| w.accepts.intersects(kinds))
+    }
+
+    /// The controls the events of a run of `n` may wake.
+    pub(crate) fn woken(&self, design: &Design, n: NodeId) -> impl Iterator<Item = &Wake> {
+        let events = &design.nodes[n.0 as usize].may_events;
+        events.iter().flat_map(|&(e, kinds)| self.wakes(e, kinds))
     }
 
     /// The dominator of `n`'s component.

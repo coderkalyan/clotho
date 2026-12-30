@@ -9,6 +9,7 @@
 
 #include "Lower.h"
 #include "Refusal.h"
+#include "ir/Module.h"
 
 using namespace clotho;
 

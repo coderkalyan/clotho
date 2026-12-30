@@ -1664,6 +1664,239 @@ llvm::Value* BodyEmitter::reverse_blocks(llvm::Value* v, uint32_t w, uint32_t sl
     return peepholes::reverse_blocks(b_, v, w, slice);
 }
 
+void BodyEmitter::lower_stream_op(Index i) {
+    const uint32_t imm  = ir_->payload(i).imm;
+    const auto     site = [&] { return alloc_site_global(loc_text(i), "stream"); };
+    switch (imm & ((1u << stream_step::kind_bits) - 1)) {
+        case stream_step::begin:
+            b_.CreateCall(RUNTIME_FN(rt_stream_begin), { site() });
+            return;
+        case stream_step::end:
+            b_.CreateCall(RUNTIME_FN(rt_stream_end), {});
+            return;
+        case stream_step::join:
+            b_.CreateCall(RUNTIME_FN(rt_stream_join), { site() });
+            return;
+        case stream_step::reorder:
+            b_.CreateCall(RUNTIME_FN(rt_stream_reorder), { b_.getInt32(imm >> stream_step::kind_bits), site() });
+            return;
+        case stream_step::trial_begin:
+            assert(!in_trial_ && "a trial holds no other");
+            in_trial_      = true;
+            silent_before_ = std::exchange(silent_stores_, true);
+            return;
+        case stream_step::trial_end:
+            assert(in_trial_);
+            in_trial_      = false;
+            silent_stores_ = silent_before_;
+            return;
+        default:
+            internal_error("internal: unknown stream step");
+    }
+}
+
+BodyEmitter::StreamElements BodyEmitter::stream_elements(Ref array) {
+    return stream_layout(std::get<Type>(mod_.pool.get(array)).element);
+}
+
+BodyEmitter::StreamElements BodyEmitter::stream_layout(Ref element) {
+    const Layout       lay     = mod_.pool.layout(element);
+    const FieldLayout& planes  = layout_of(design_.agg_leaf_slot_ty(element));
+    return { b_.getInt64(planes.extent().bytes),
+             b_.getInt32(lay.width == 0 ? 1 : lay.width),
+             b_.getInt32(planes.size() > 1 ? static_cast<uint32_t>(planes.offset(1)) : 0),
+             b_.getInt32(lay.domain == Domain::Four ? 1 : 0) };
+}
+
+std::pair<llvm::Value*, llvm::Value*> BodyEmitter::stream_run(const StreamInfo& info, Ref array) {
+    const Type&     t      = std::get<Type>(mod_.pool.get(array));
+    const ValueType first  = type_of(info.first);
+    const uint32_t  width  = std::max(first.width, 64u) + 2;
+    llvm::Value*    at     = cast(must_of(info.first), width, true);
+    const auto      number = [&](int64_t v) { return llvm::ConstantInt::getSigned(int_ty(width), v); };
+    if (t.kind == Type::Kind::UnpackedArray) {
+        at = t.left <= t.right ? b_.CreateSub(at, number(t.left)) : b_.CreateSub(number(t.left), at);
+    }
+    // Further out than any array reaches, and no sum with a count overflows.
+    constexpr int64_t far = int64_t{ 1 } << 62;
+    at                    = smin(smax(at, number(-far)), number(far));
+    return { b_.CreateTrunc(at, b_.getInt64Ty()), must_of(info.count) };
+}
+
+// One call appends the elements of the array at `place_of`, of type `type`, read where they lie.
+void BodyEmitter::put_stream_array(Index place_of, Ref type, const StreamInfo& info, llvm::Value* site) {
+    const Guarded g = place(place_of, Access::Read);
+    emit_bounds_reports(g, /*writes=*/false);
+    const Type&          t = std::get<Type>(mod_.pool.get(g.type));
+    const StreamElements e = stream_elements(g.type);
+    llvm::Value*         data;
+    llvm::Value*         head = b_.getInt64(0);
+    llvm::Value*         cap;
+    llvm::Value*         size;
+    if (t.kind == Type::Kind::UnpackedArray) {
+        // Storage runs from the left bound, whichever way the range counts. A slice's storage is
+        // that of the array it is cut from, from its own first element; only `type` has its length.
+        data = agg_read_ptr(g, g.type);
+        size = cap = b_.getInt64(array_dim(std::get<Type>(mod_.pool.get(type))));
+    } else {
+        const SequenceFields s = load_sequence(lv_handle_ptr(g, HandleUse::Read), g.type);
+        data                   = s.data;
+        size                   = s.len;
+        head                   = s.ring ? s.ring->head : head;
+        cap                    = s.ring ? s.ring->cap : s.len;
+    }
+    llvm::Value* first = b_.getInt64(0);
+    llvm::Value* count = size;
+    if (info.kind == StreamInfo::Kind::Run) {
+        std::tie(first, count) = stream_run(info, type);
+    }
+    b_.CreateCall(RUNTIME_FN(rt_stream_put_array),
+                  { data, head, cap, size, first, count, e.stride, e.width, e.z_off, e.four_state, site });
+}
+
+void BodyEmitter::lower_stream_fill(Index i) {
+    const auto&      p    = ir_->payload(i).op_extra;
+    const StreamInfo info = ir_->extra_data<StreamInfo>(p.extra);
+    const bool       run  = info.kind == StreamInfo::Kind::Run;
+    const Guarded    g    = place(p.op, Access::Create);
+    if (info.kind == StreamInfo::Kind::String) {
+        llvm::Value* snap = str_chg_snapshot(g);
+        b_.CreateCall(RUNTIME_FN(rt_stream_fill_string),
+                      { lv_string_ptr(g, StringUse::Write),
+                        must_of(info.pos),
+                        must_of(info.count),
+                        alloc_site_global(loc_text(i), "string") });
+        str_chg_after(g, snap);
+        return;
+    }
+    // A whole array is filled only in a temporary, where nothing is woken or marked changed.
+    if (!run && (g.valid() != nullptr || g.ref_wake_fn != nullptr || g.chg != nullptr ||
+                 (g.is_signal && design_.signal_has_waiters(g.sig)))) {
+        internal_error("internal: stream_fill into storage that is not a temporary");
+    }
+    const Type&          t = std::get<Type>(mod_.pool.get(g.type));
+    const StreamElements e = stream_elements(g.type);
+    llvm::Value*         data;
+    llvm::Value*         head = b_.getInt64(0);
+    llvm::Value*         cap;
+    llvm::Value*         size;
+    if (t.kind == Type::Kind::UnpackedArray && !run) {
+        data = agg_read_ptr(g, g.type);
+        size = cap = b_.getInt64(array_dim(t));
+    } else if (t.kind == Type::Kind::DynArray || (t.kind == Type::Kind::Queue && run)) {
+        // A write to elements is a change of the container (LRM 9.4.3).
+        llvm::Value* const   handle = lv_handle_ptr(g, run ? HandleUse::Mutate : HandleUse::Read);
+        const SequenceFields s      = load_sequence(handle, g.type);
+        data                        = s.data;
+        size                        = s.len;
+        head                        = s.ring ? s.ring->head : head;
+        cap                         = s.ring ? s.ring->cap : s.len;
+    } else {
+        internal_error("internal: stream_fill into an array it has no form for");
+    }
+    // The value sweep keeps the z word of what a stream fills (mark_never_z).
+    const Layout element = mod_.pool.layout(t.element);
+    if (info.two_state == 0 && element.domain == Domain::Four && !element.may_z) {
+        internal_error("internal: stream_fill into 4-state elements without a z word");
+    }
+    llvm::Value* first = b_.getInt64(0);
+    llvm::Value* count = size;
+    if (run) {
+        std::tie(first, count) = stream_run(info, g.type);
+    }
+    b_.CreateCall(RUNTIME_FN(rt_stream_fill),
+                  { must_of(info.pos),
+                    data,
+                    head,
+                    cap,
+                    size,
+                    first,
+                    count,
+                    e.stride,
+                    e.width,
+                    e.z_off,
+                    e.four_state,
+                    b_.getInt32(info.two_state) });
+}
+
+// A packed value reaches and leaves a stream buffer as an array of one element, in the layout it
+// is stored in, so that its planes are not taken apart here.
+BodyEmitter::StreamCell BodyEmitter::stream_cell(uint32_t width, bool four_state, bool has_z, const char* name) {
+    const uint32_t values = plane_bytes(four_state ? 2 * width : width);
+    const uint32_t bytes  = values + (has_z ? plane_bytes(width) : 0);
+    llvm::Value*   buf    = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), bytes), name);
+    return { .data   = buf,
+             .z      = has_z ? b_.CreateConstInBoundsGEP1_64(b_.getInt8Ty(), buf, values) : nullptr,
+             .layout = { b_.getInt64(bytes),
+                         b_.getInt32(width),
+                         b_.getInt32(has_z ? values : 0),
+                         b_.getInt32(four_state ? 1 : 0) } };
+}
+
+void BodyEmitter::lower_stream_put(Index i) {
+    const Index      op   = ir_->payload(i).op_extra.op;
+    const StreamInfo info = ir_->extra_data<StreamInfo>(ir_->payload(i).op_extra.extra);
+    llvm::Value*     site = alloc_site_global(loc_text(i), "stream");
+    if (info.kind != StreamInfo::Kind::Value) {
+        const Ref        placed = place_type(mod_, cur_fn_, *ir_, op);
+        const Type::Kind kind   = std::get<Type>(mod_.pool.get(placed)).kind;
+        if (kind == Type::Kind::UnpackedArray || kind == Type::Kind::Queue || kind == Type::Kind::DynArray) {
+            put_stream_array(op, placed, info, site);
+        } else {
+            const Guarded g = place(op, Access::Read);
+            emit_bounds_reports(g, /*writes=*/false);
+            put_stream_elements(agg_read_ptr(g, g.type), stream_layout(g.type), site);
+        }
+        return;
+    }
+    const ValueType t = type_of(op);
+    if (t.is_string) {
+        b_.CreateCall(RUNTIME_FN(rt_stream_put_string), { str_of(op), site });
+        return;
+    }
+    const Plane      v    = value_of(op);
+    const StreamCell cell = stream_cell(t.width, t.four_state, t.four_state && v.z != nullptr, "stream.put");
+    b_.CreateAlignedStore(v.mm, cell.data, llvm::Align(1));
+    if (cell.z != nullptr) {
+        b_.CreateAlignedStore(v.z, cell.z, llvm::Align(1));
+    }
+    put_stream_elements(cell.data, cell.layout, site);
+}
+
+void BodyEmitter::put_stream_elements(llvm::Value* data, const StreamElements& e, llvm::Value* site) {
+    llvm::Value* one = b_.getInt64(1);
+    b_.CreateCall(
+      RUNTIME_FN(rt_stream_put_array),
+      { data, b_.getInt64(0), one, one, b_.getInt64(0), one, e.stride, e.width, e.z_off, e.four_state, site });
+}
+
+void BodyEmitter::lower_stream_get(Index i) {
+    const Inst::Payload& p    = ir_->payload(i);
+    const ValueType      to   = value_type_of(mod_.pool, p.op_type.type);
+    const StreamCell     cell = stream_cell(to.width, to.four_state, to.four_state, "stream.get");
+    llvm::Value*         one  = b_.getInt64(1);
+    const auto&          e    = cell.layout;
+    b_.CreateCall(RUNTIME_FN(rt_stream_fill),
+                  { must_of(p.op_type.op),
+                    cell.data,
+                    b_.getInt64(0),
+                    one,
+                    one,
+                    b_.getInt64(0),
+                    one,
+                    e.stride,
+                    e.width,
+                    e.z_off,
+                    e.four_state,
+                    b_.getInt32(0) });
+    const auto load = [&](llvm::Value* at, uint32_t bits) {
+        return b_.CreateAlignedLoad(int_ty(bits), at, llvm::Align(1));
+    };
+    set_value(i,
+              to.four_state ? Plane{ load(cell.data, 2 * to.width), load(cell.z, to.width) }
+                            : known_plane(load(cell.data, to.width), false));
+}
+
 Plane BodyEmitter::lower_stream_reverse(Plane v, bool four, uint32_t slice) {
     const uint32_t w = width_of(v, four);
     if (!four) {

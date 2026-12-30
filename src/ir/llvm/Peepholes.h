@@ -17,7 +17,8 @@ namespace clotho::ir::backend::peepholes {
 // Needed for compile time and code size: avoids O(W^2) shift-or chains (~40x faster at 4096b).
 llvm::Value* byte_reverse(LlvmBuilder& b, llvm::Value* v, uint32_t width);
 
-// Streaming block reversal: slice>=w identity, slice==1 bitreverse, byte_reverse, else loop.
+// Streaming block reversal: whole blocks by identity, bitreverse, byte_reverse, a reversal and
+// fixup for 16 or more blocks of 2 to 4 bits, or a term per block; then a short top block.
 // Needed for compile time and code size: bitreverse/bswap avoid O(W^2) chains (~1100x faster at 4096b).
 llvm::Value* reverse_blocks(LlvmBuilder& b, llvm::Value* v, uint32_t width, uint32_t slice);
 

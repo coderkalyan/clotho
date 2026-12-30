@@ -3,5 +3,16 @@
 8 786zx52301efcdab896745231
 12 z78x56123ef0bcd89a5672341
 64 abcdef0123x56z78123456789
+3 1ZZcXX72019fa7d4d4f2a9812
+5 cZfZaXX4807be77d13cc2e902
+65 as cut: 1
+101 bits by 2: 09ZZZXXX3016fcdab89e745230
+101 bits by 3: 073ZZaXX1227cde7741cba2948
+101 bits by 4: 03ZZZXXX841db72ea63f950c84
 2-state 4096 bits by 1, wrong bits: 0
 2-state 4096 bits by 8, wrong bits: 0
+by 3, wrong bits: 0
+by 4, wrong bits: 0
+by 12, wrong bits: 0
+by 100, wrong bits: 0
+unpack by 12, wrong blocks: 0
