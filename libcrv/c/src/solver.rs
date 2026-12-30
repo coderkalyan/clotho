@@ -6,8 +6,8 @@ use std::ffi::{CString, c_char, c_void};
 use std::ptr;
 
 use crv::{
-    Call, CallPart, Cause, Link, Model, Part, PartConstraint, RandomSource, SoftOutcome, Solution,
-    SolveError, Solver, Value,
+    Call, CallPart, Cause, Link, Model, Part, PartConstraint, RandomSource, Reached, SoftOutcome,
+    Solution, SolveError, Solver, Value,
 };
 
 use crate::{Handle, array, enter, free, give};
@@ -370,52 +370,42 @@ pub unsafe extern "C" fn crv_solver_error(solver: *const CrvSolver) -> *const c_
     }
 }
 
-/// Calls `visit` with `context`, a block of a model and a variable, for each variable that
-/// a constraint of an enabled block can depend on in a call that gives the model's
-/// variables `values`, as `crv::Solver::reach` says, which also says what `absorb` does.
-/// `enabled` has a flag, 0 or 1, for each block. Returns false, and calls nothing, if the
-/// solver cannot be used.
+/// Calls `visit` with `context`, a part with a constraint, a block of its model, a part
+/// with a variable and that variable, for each variable that a constraint of an enabled
+/// block can depend on in a call that gives the parts these values, as
+/// `crv::Solver::reach` says, which also says what `absorb` does. The parts have no
+/// links. Returns false, and calls nothing, if the solver cannot be used.
 ///
 /// # Safety
 ///
-/// `solver` is null or from crv_solver_new, not yet freed and not in use. `values`
-/// points to `value_count` values and `enabled` to `block_count` flags. `visit` may be
-/// called with `context`. It must not unwind or use the solver.
+/// `solver` is null or from crv_solver_new, not yet freed and not in use. `parts`
+/// points to `part_count` parts, whose arrays have as many elements as their counts
+/// say. `visit` may be called with `context`. It must not unwind or use the solver.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crv_solver_reach(
     solver: *mut CrvSolver,
-    model: u32,
-    values: *const CrvValue,
-    value_count: usize,
-    enabled: *const u8,
-    block_count: usize,
+    parts: *const CrvPart,
+    part_count: usize,
     absorb: bool,
-    visit: Option<unsafe extern "C" fn(*mut c_void, u32, u32)>,
+    visit: Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32)>,
     context: *mut c_void,
 ) -> bool {
     // SAFETY: the caller's guarantee about the solver, the arrays and `visit`.
     let reached = unsafe {
         enter(solver, |handle| {
             let visit = visit.expect("there is nothing to call");
-            let id = handle
-                .solver
-                .model_id(model)
-                .expect("no model has this number");
-            handle.values.clear();
-            handle
-                .values
-                .extend(array(values, value_count).iter().map(value_of));
-            handle.enabled.clear();
-            handle
-                .enabled
-                .extend(array(enabled, block_count).iter().map(|&flag| flag != 0));
-            handle.solver.reach(
-                id,
-                &handle.values,
-                &handle.enabled,
-                absorb,
-                |block, variable| visit(context, block as u32, variable as u32),
-            );
+            handle.load(array(parts, part_count));
+            handle.reach(absorb, |at| {
+                // A call has fewer than 2^32 parts, and a model fewer blocks and
+                // variables.
+                visit(
+                    context,
+                    at.part as u32,
+                    at.block as u32,
+                    at.variable_part as u32,
+                    at.variable as u32,
+                )
+            });
         })
     };
     reached.is_some()
@@ -559,6 +549,19 @@ impl CrvSolver {
             &mut self.constraints,
             &mut self.soft,
         )
+    }
+
+    /// Walks the constraints of the arguments that were loaded.
+    fn reach(&mut self, absorb: bool, visit: impl FnMut(Reached)) {
+        let parts = parts(
+            &self.solver,
+            &self.shapes,
+            &self.values,
+            &self.enabled,
+            &self.links,
+            &self.priorities,
+        );
+        self.solver.reach(&parts, absorb, visit);
     }
 
     /// The same for a solve of `call`.
