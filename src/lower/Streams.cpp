@@ -173,7 +173,7 @@ Lowerer::StreamCount Lowerer::lower_stream_count(StreamBounds& bounds, hir::Buil
     const ir::Index size     = b.binary(T::Add, b.convert(distance, two, true, l), number(1), l);
     const ir::Index negative = b.convert(b.binary(T::SLt, size, number(0), l), bit1, false, l);
     // No array has this many elements.
-    const ir::Index large  = b.binary(T::SLt, number(uint64_t{ 1 } << 32), size, l);
+    const ir::Index large  = b.binary(T::SLt, number((uint64_t{ 1 } << 32) - 1), size, l);
     const auto      either = [&](ir::Index x, ir::Index y) { return b.binary(T::Bor, x, y, l); };
     ir::Index       bad    = either(b.convert(unknown, bit1, false, l), b.convert(large, bit1, false, l));
     if (!simple) {
