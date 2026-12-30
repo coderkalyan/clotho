@@ -1,0 +1,15 @@
+member: 1 1 7
+element: 1 0 1 0
+union member: 1 1
+unions: 1 1 1 1 1
+indices: 1 1 1
+packed union: 1 1
+local: 0
+this: 1 1 5
+super: 1 1 5 1 9
+dynamic: 1 1 1 1 1
+package: 1 1
+static: 1 1
+static through handle: 1 1 1
+calls in indices: 1 1 1 2
+handle: 1 1

@@ -2,6 +2,8 @@
 
 #include "lower/Lowerer.h"
 
+#include <slang/ast/ValuePath.h>
+
 namespace clotho::lower {
 
 // The value of `operand` converted to `to`, as an assignment or a cast converts it (LRM 6.16,
@@ -171,8 +173,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             // does not hold. slang binds it to a `this` it declares itself: the
             // subroutine's, or the class's for a default on an `extern` prototype.
             if (default_scope_.this_object && default_scope_.this_object->names_this &&
-                sym.kind == SymbolKind::Variable && sym.name == "this" &&
-                sym.as<VariableSymbol>().flags.has(slang::ast::VariableFlags::CompilerGenerated)) {
+                slang::ast::ValuePath::isThisHandle(expr)) {
                 return default_scope_.this_object->handle;
             }
             return b.load(value_lvalue(sym, b, l), l);
