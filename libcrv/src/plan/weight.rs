@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 
-//! Numbers beyond any integer type, for the bounds `U` of plans and their splits.
+//! Numbers beyond any integer type, for the bounds `U` of plans and their splits, and
+//! choices in proportion to them.
+
+use smallvec::SmallVec;
+
+use crate::random::Choose;
 
 /// A number of at least 0, `mantissa * 2^exponent`. The mantissa has all of its bits
 /// if the exponent is not 0, so that the order of the fields is that of the numbers.
@@ -94,4 +99,47 @@ pub(super) fn round(value: u128, exponent: u32) -> Weight {
 /// The product of the weights, rounded up.
 pub(super) fn product(factors: impl Iterator<Item = Weight>) -> Weight {
     factors.fold(Weight::ONE, Weight::and)
+}
+
+/// One of the things that [`draw`] chooses among.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Branch {
+    pub(crate) node: usize,
+    /// The sum of the units of this one and those before it, of which it has its
+    /// weight divided by the largest exponent among them, rounded up.
+    pub(crate) end: u128,
+}
+
+/// What [`draw`] takes to choose among the `nodes` with a weight above 0 in
+/// proportion to their weights, and the sum of the weights, rounded up.
+pub(crate) fn branches(
+    nodes: impl Iterator<Item = (usize, Weight)> + Clone,
+) -> (SmallVec<[Branch; 2]>, Weight) {
+    let live = nodes.filter(|&(_, weight)| weight != Weight::default());
+    let exponents = live.clone().map(|(_, weight)| weight.exponent);
+    let top = exponents.max().unwrap_or(0);
+    let mut end = 0;
+    let mut branches = SmallVec::new();
+    for (node, Weight { exponent, mantissa }) in live {
+        let shift = top - exponent;
+        let units = if shift < 64 {
+            (mantissa >> shift) + u64::from(mantissa & ((1 << shift) - 1) != 0)
+        } else {
+            1
+        };
+        end += u128::from(units);
+        branches.push(Branch { node, end });
+    }
+    let total = match end {
+        0 => Weight::default(),
+        _ => round(end, top),
+    };
+    (branches, total)
+}
+
+/// The node of one of the `branches`, of which there is at least one.
+pub(crate) fn draw(branches: &[Branch], choose: &mut impl Choose) -> usize {
+    let last = branches.last().expect("something to choose");
+    let unit = choose.below_wide(last.end);
+    branches[branches.partition_point(|branch| branch.end <= unit)].node
 }

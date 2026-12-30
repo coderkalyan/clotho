@@ -18,6 +18,7 @@ use smallvec::SmallVec;
 use crate::budget::Budget;
 use crate::evaluate::evaluate;
 use crate::model::{Expr, Model, Node};
+use crate::plan::number;
 use crate::request::Value;
 use crate::rules::{Domain, Possibility, backward, cost, forward};
 use crate::set::Set;
@@ -396,6 +397,33 @@ impl Narrowed {
             self.domains[at] = domain;
             self.unsettled[at] = unsettled;
         }
+    }
+
+    /// What is left to draw of `variables`, random ones in ascending order that no
+    /// group has together with others: the number and value of each that has one
+    /// possibility, and the groups of the rest.
+    pub(crate) fn remaining(
+        &self,
+        model: &Model,
+        variables: &[Expr],
+    ) -> (Vec<(usize, u64)>, Vec<Group>) {
+        let mut groups = self.groups(model);
+        // A group with one of the variables is made of them: narrowing only takes
+        // groups apart.
+        groups.retain(|group| {
+            let first = group.variables[0].index();
+            variables
+                .binary_search_by_key(&first, |v| v.index())
+                .is_ok()
+        });
+        let fixed: Vec<(usize, u64)> = variables
+            .iter()
+            .filter_map(|&v| Some((number(model, v), self.decided(v)??)))
+            .collect();
+        // A variable that was lost would not be drawn.
+        let drawn: usize = groups.iter().map(|group| group.variables.len()).sum();
+        assert_eq!(fixed.len() + drawn, variables.len(), "variables were lost");
+        (fixed, groups)
     }
 
     /// The number of expressions.
