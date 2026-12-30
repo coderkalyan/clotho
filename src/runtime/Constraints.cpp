@@ -664,18 +664,9 @@ uint64_t solve_sized(uint64_t session, uint64_t* rng) {
         }
     }
     if (unfixed.empty()) {
-        // A loop that waited for a size that nothing turns out to choose: the array keeps
-        // the size it has, and the parts are described again with it (18.4).
-        bool pinned = false;
-        for (const uint32_t key : g_zeroed) {
-            if (chosen(key) == nullptr) {
-                g_chosen.emplace_back(key, static_cast<uint32_t>(g_names.find_size(key)->current));
-                pinned = true;
-            }
-        }
-        if (pinned) {
-            return 2;
-        }
+        // A loop was given no elements only for a size that the class's part uses, and the
+        // parts since only add uses, so such a size has been chosen.
+        assert(std::ranges::all_of(g_zeroed, [](uint32_t key) { return chosen(key) != nullptr; }));
         const crv::SolveResult result = solve_parts(session, flags, rng);
         if (result.status != crv::Status::Solved) {
             return failed(result);

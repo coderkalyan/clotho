@@ -241,9 +241,7 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   keeps a size only when all blocks that use it take part and it shares none with a size that
   waits. A loop over an array whose size is still to be chosen does not run, since all it reads
   waits. The generated code then describes the parts again, iterating and indexing the arrays at
-  their chosen sizes (`rt_crv_size`), until a solve takes every block. A size that a loop
-  waited for and that no constraint turns out to choose stays as it is, and the parts are
-  described again with it. Only the sizes are kept
+  their chosen sizes (`rt_crv_size`), until a solve takes every block. Only the sizes are kept
   from one solve to the next, and the arrays are resized in the assign step, so a call that
   fails changes nothing. Sizes that wait for each other are not supported (E0419).
 - A variable that is not active in a call (rand_mode, or `randomize(x)` leaves it
