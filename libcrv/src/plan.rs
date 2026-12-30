@@ -29,7 +29,7 @@ mod build;
 mod computed;
 mod direct;
 pub(crate) mod split;
-mod weight;
+pub(crate) mod weight;
 
 use smallvec::{SmallVec, smallvec};
 
@@ -165,6 +165,33 @@ impl Plan {
         buffer: &mut [Option<u64>],
         choose: &mut impl Choose,
     ) -> bool {
+        self.run::<false>(model, buffer, choose, &mut |_| {})
+    }
+
+    /// A try that goes on where it would miss, so that it writes a value for every
+    /// variable of the group, for finding what the tries miss. Calls `missed` with
+    /// the equality of each computed variable that cannot have the value that
+    /// satisfies it, which then has that value nevertheless, or any of its own if no
+    /// value satisfies the equality.
+    pub(crate) fn assign(
+        &self,
+        model: &Model,
+        buffer: &mut [Option<u64>],
+        choose: &mut impl Choose,
+        missed: &mut impl FnMut(Expr),
+    ) {
+        self.run::<true>(model, buffer, choose, missed);
+    }
+
+    /// One try, which goes on past misses with `PAST` and returns `false` at the
+    /// first without.
+    fn run<const PAST: bool>(
+        &self,
+        model: &Model,
+        buffer: &mut [Option<u64>],
+        choose: &mut impl Choose,
+        missed: &mut impl FnMut(Expr),
+    ) -> bool {
         for &(at, value) in &self.constants {
             buffer[at] = value;
         }
@@ -175,12 +202,12 @@ impl Plan {
                     buffer[variable.index()] = Some(member(parts, index));
                 }
                 Step::Unique(unique) => {
-                    if !unique.attempt(buffer, choose) {
+                    if !unique.attempt::<PAST>(buffer, choose) {
                         return false;
                     }
                 }
                 Step::Cuts(cuts) => {
-                    if !cuts.attempt(buffer, choose) {
+                    if !cuts.attempt::<PAST>(buffer, choose) {
                         return false;
                     }
                 }
@@ -189,26 +216,29 @@ impl Plan {
                     parts,
                     computation,
                 } => {
-                    let mut value = computation.value;
-                    for &(expr, position) in &computation.path {
-                        let operand =
-                            |operand: Expr| (model.width(operand), buffer[operand.index()]);
-                        let node = model.node(expr);
-                        let Some(found) = inverse(node, position, value, operand) else {
-                            return false;
-                        };
-                        value = found;
-                    }
-                    if !holds(parts, value) {
-                        return false;
-                    }
+                    let found = computation.path.iter().try_fold(
+                        computation.value,
+                        |value, &(expr, position)| {
+                            let operand =
+                                |operand: Expr| (model.width(operand), buffer[operand.index()]);
+                            inverse(model.node(expr), position, value, operand)
+                        },
+                    );
+                    let value = match found {
+                        Some(value) if holds(parts, value) => value,
+                        _ if !PAST => return false,
+                        _ => {
+                            missed(computation.path[0].0);
+                            found.unwrap_or_else(|| member(parts, choose.below(count_of(parts))))
+                        }
+                    };
                     buffer[variable.index()] = Some(value);
                 }
                 Step::Evaluate { expr, check } => {
                     let operand = |operand: Expr| (model.width(operand), buffer[operand.index()]);
                     // Variables are drawn, so `evaluate` needs none.
                     let result = evaluate(model.node(*expr), model.width(*expr), &[], operand);
-                    if check.as_ref().is_some_and(|check| !check.contains(result)) {
+                    if !PAST && check.as_ref().is_some_and(|check| !check.contains(result)) {
                         return false;
                     }
                     buffer[expr.index()] = result;

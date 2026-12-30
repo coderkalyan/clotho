@@ -208,6 +208,33 @@ impl Split {
         solution: &mut [u64],
         work: &mut Budget,
     ) -> Result<(), usize> {
+        self.run::<false>(model, buffer, choose, solution, work, &mut |_| {})
+    }
+
+    /// [`Plan::assign`] for a split: a try that goes on past misses and writes into
+    /// `solution` a value for each variable of the group.
+    pub(crate) fn assign(
+        &self,
+        model: &Model,
+        buffer: &mut [Option<u64>],
+        choose: &mut impl Choose,
+        solution: &mut [u64],
+        missed: &mut impl FnMut(Expr),
+    ) {
+        let work = &mut Budget::default();
+        let done = self.run::<true>(model, buffer, choose, solution, work, missed);
+        assert!(done.is_ok(), "a try that goes on past misses ends");
+    }
+
+    fn run<const PAST: bool>(
+        &self,
+        model: &Model,
+        buffer: &mut [Option<u64>],
+        choose: &mut impl Choose,
+        solution: &mut [u64],
+        work: &mut Budget,
+        missed: &mut impl FnMut(Expr),
+    ) -> Result<(), usize> {
         // The parts still to be tried.
         let mut pending: SmallVec<[usize; 16]> = SmallVec::from_slice(&[0]);
         while let Some(at) = pending.pop() {
@@ -216,7 +243,7 @@ impl Split {
             match &part.kind {
                 Kind::Leaf { plan, .. } => {
                     work.spend(plan.cost());
-                    if !plan.attempt(model, buffer, choose) {
+                    if !plan.run::<PAST>(model, buffer, choose, missed) {
                         return Err(at);
                     }
                     plan.write(model, buffer, solution);
@@ -293,14 +320,7 @@ impl<'a> Splitter<'a> {
                 let top = exponents.max().unwrap_or(0);
                 let mut end = 0;
                 for node in live {
-                    let Weight { exponent, mantissa } = parts[node].weight;
-                    let shift = top - exponent;
-                    let units = if shift < 64 {
-                        (mantissa >> shift) + u64::from(mantissa & ((1 << shift) - 1) != 0)
-                    } else {
-                        1
-                    };
-                    end += u128::from(units);
+                    end += u128::from(parts[node].weight.units(top));
                     new_branches.push(Branch { node, end });
                 }
                 if end == 0 {
