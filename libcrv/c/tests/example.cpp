@@ -152,19 +152,19 @@ void arguments_are_copied() {
 
 // b - a <= 3 at 32 bits, which tries almost never hit.
 void approximate() {
-    Builder    m;
-    const Expr a = m.variable(32).expr;
-    const Expr b = m.variable(32).expr;
-    m.constraint(m.block(), m.less_equal(m.subtract(b, a), m.constant(32, 3)));
-    One                               solver = solver_for(m);
-    Random                            random;
-    const std::array<crv::Value, 2>   values{ crv::random_value, crv::random_value };
-    const std::array<std::uint8_t, 1> enabled{ 1 };
-    const crv::SolveResult            result = solver.solve(values, enabled, random);
-    CHECK(result.status == Status::Solved && result.approximate);
-    const auto x = result.values;
-    CHECK(static_cast<std::uint32_t>(x[1] - x[0]) <= 3);
-    CHECK(result.constraints.size() == 1 && result.constraints[0].constraint == 0);
+  Builder m;
+  const Expr a = m.variable(32).expr;
+  const Expr b = m.variable(32).expr;
+  m.constraint(m.block(), m.less_equal(m.subtract(b, a), m.constant(32, 3)));
+  One solver = solver_for(m);
+  Random random;
+  const std::array<crv::Value, 2> values{crv::random_value, crv::random_value};
+  const std::array<std::uint8_t, 1> enabled{1};
+  const crv::SolveResult result = solver.solve(values, enabled, random);
+  CHECK(result.status == Status::Solved && result.approximate);
+  const auto x = result.values;
+  CHECK(static_cast<std::uint32_t>(x[1] - x[0]) <= 3);
+  CHECK(result.constraints.size() == 1 && result.constraints[0].constraint == 0);
 }
 
 // A method of the wrapper and the call of crv.h that it stands for, applied to two

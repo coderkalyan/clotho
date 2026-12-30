@@ -282,7 +282,7 @@ llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                      a
     const int32_t  right = static_cast<int32_t>(at.right);
     // `at` is a slice's type for a slice actual, which gives its bounds. The layout of the
     // elements is the storage's: a slice type is not known to be never z where the array is.
-    const LeafShape leaf    = design_.leaf_shape(std::get<Type>(mod_.pool.get(lv.type)).element);
+    const LeafShape leaf = design_.leaf_shape(std::get<Type>(mod_.pool.get(lv.type)).element);
     const uint32_t  ew   = leaf.width;     // element bit width
     const uint32_t  nch  = (ew + 31) / 32; // svVecVal words per marshalled element
     const bool      pack_in = dir != ArgDir::Out; // input / inout read the actual

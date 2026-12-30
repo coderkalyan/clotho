@@ -39,13 +39,13 @@ struct BitStream {
 };
 
 struct Stack {
-    BitStream* streams;
-    uint32_t   depth;
-    uint32_t   capacity;
+    BitStream*  streams;
+    uint32_t depth;
+    uint32_t capacity;
 };
 
 // Buffers are kept for reuse, so a stream in a loop stops allocating.
-thread_local Stack     stack;
+thread_local Stack  stack;
 thread_local BitStream spare;
 
 BitStream& top() {
@@ -538,7 +538,8 @@ bool divides_word(uint32_t slice) {
 extern "C" void rt_stream_begin(const rt_alloc_site* site) {
     if (stack.depth == stack.capacity) {
         const uint32_t capacity = stack.capacity == 0 ? 4 : stack.capacity * 2;
-        auto* grown = static_cast<BitStream*>(rt_alloc_checked(capacity * sizeof(BitStream), site, rt_diag_now()));
+        auto*          grown =
+          static_cast<BitStream*>(rt_alloc_checked(capacity * sizeof(BitStream), site, rt_diag_now()));
         std::memset(grown, 0, capacity * sizeof(BitStream));
         if (stack.capacity != 0) {
             std::memcpy(grown, stack.streams, stack.capacity * sizeof(BitStream));

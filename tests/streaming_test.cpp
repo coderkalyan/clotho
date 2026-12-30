@@ -676,17 +676,17 @@ TEST_CASE("a bit-stream cast to a structure with 2-state and 4-state members (LR
 TEST_CASE("a cast of a queue to a fixed-size array checks its size (LRM 6.24.3)") {
     const auto run = [](std::string_view values, std::string_view statement) {
         return run_capture_err("module t; typedef byte B3 [3]; typedef struct { byte a, b, c; } S; "
-                               "byte q [$] = " +
-                               std::string(values) +
-                               ", r [$]; bit [23:0] w; S s; "
-                               "initial begin " +
-                               std::string(statement) +
+                               "byte q [$] = " + std::string(values) + ", r [$]; bit [23:0] w; S s; "
+                               "initial begin " + std::string(statement) +
                                " #1 $write(\"%h\", w); foreach (r[i]) $write(\" %h\", r[i]); $display; end endmodule");
     };
     const std::pair<std::string_view, std::string_view> cases[] = {
-        { "w = {>>{B3'(q)}};", "010203\n" },       { "w = {<<8{B3'(q)}};", "030201\n" },
-        { "r = {B3'(q)};", "000000 01 02 03\n" },  { "r <= B3'(q);", "000000 01 02 03\n" },
-        { "w = $countones(B3'(q));", "000004\n" }, { "s = S'(q); w = {>>{s}};", "010203\n" },
+        { "w = {>>{B3'(q)}};", "010203\n" },
+        { "w = {<<8{B3'(q)}};", "030201\n" },
+        { "r = {B3'(q)};", "000000 01 02 03\n" },
+        { "r <= B3'(q);", "000000 01 02 03\n" },
+        { "w = $countones(B3'(q));", "000004\n" },
+        { "s = S'(q); w = {>>{s}};", "010203\n" },
     };
     for (const auto& [statement, out] : cases) {
         CAPTURE(statement);

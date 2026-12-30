@@ -81,12 +81,13 @@ std::optional<Path> path_of(const Expression& e) {
             const auto&         select = e.as<slang::ast::ElementSelectExpression>();
             std::optional<Path> path   = path_of(select.value());
             bool                calls  = false;
-            auto scan = slang::ast::makeVisitor([&](auto&, const slang::ast::CallExpression&) { calls = true; },
-                                                [&](auto&, const slang::ast::AssignmentExpression&) { calls = true; },
-                                                [&](auto& v, const slang::ast::UnaryExpression& n) {
-                                                    calls |= slang::ast::OpInfo::isLValue(n.op);
-                                                    v.visitDefault(n);
-                                                });
+            auto                scan   = slang::ast::makeVisitor(
+              [&](auto&, const slang::ast::CallExpression&) { calls = true; },
+              [&](auto&, const slang::ast::AssignmentExpression&) { calls = true; },
+              [&](auto& v, const slang::ast::UnaryExpression& n) {
+                  calls |= slang::ast::OpInfo::isLValue(n.op);
+                  v.visitDefault(n);
+              });
             select.selector().visit(scan);
             if (!path || calls) {
                 return std::nullopt;
@@ -110,7 +111,8 @@ bool same_index(const Expression& a, const Expression& b, const Symbol& scope) {
     const slang::ConstantValue x = a.eval(context);
     const slang::ConstantValue y = b.eval(context);
     if (x || y) {
-        return x && y && x.isInteger() && y.isInteger() && bool(x.integer() == y.integer());
+        return x && y && x.isInteger() && y.isInteger() &&
+               bool(x.integer() == y.integer());
     }
     return a.isEquivalentTo(b);
 }

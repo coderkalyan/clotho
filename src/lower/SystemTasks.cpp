@@ -1084,8 +1084,8 @@ ir::Index Lowerer::lower_bit_query(std::string_view      name,
     const bool          streamed = !arg.type->isIntegral();
     const StreamOperand operand =
       streamed ? stream_operand(arg, b) : StreamOperand{ .bits = lower_expr(arg, b), .type = arg.type };
-    const ir::Index val   = streamed ? ir::kNoIndex : std::get<ir::Index>(operand.bits);
-    const auto      count = [&](uint32_t mask) -> ir::Index {
+    const ir::Index val = streamed ? ir::kNoIndex : std::get<ir::Index>(operand.bits);
+    const auto count = [&](uint32_t mask) -> ir::Index {
         if (!streamed) {
             return b.count_bits(val, mask, l);
         }

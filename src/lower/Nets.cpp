@@ -2590,7 +2590,7 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
     const ir::SourceLoc         l = loc(s);
 
     const std::vector<OverrideTarget> targets = override_targets(a.left());
-    std::vector<Override>             overrides;
+    std::vector<Override> overrides;
     for (const OverrideTarget& t : targets) {
         if (!s.isForce) {
             overrides.push_back(bind_procedural_assign(t));
@@ -2685,7 +2685,7 @@ void Lowerer::lower_proc_deassign(const ProceduralDeassignStatement& s, hir::Bui
     const ir::SourceLoc l = loc(s);
 
     const std::vector<OverrideTarget> targets = override_targets(s.lvalue);
-    std::vector<uint32_t>             released; // nets to resolve again, each once
+    std::vector<uint32_t> released; // nets to resolve again, each once
     for (const OverrideTarget& t : targets) {
         const Expression&  lv   = *t.expr;
         const ValueSymbol* root = lvalue_root(lv);

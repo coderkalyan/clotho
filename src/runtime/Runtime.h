@@ -1816,13 +1816,8 @@ void rt_queue_move(rt_queue* dst, rt_queue* src, const rt_elem_ops* ops);
 void rt_queue_append_range(rt_queue* dst, const rt_queue* src, const rt_elem_ops* ops,
                            uint64_t bound, int64_t lo, int64_t hi, const rt_alloc_site* site);
 // The same from a dynamic array.
-void rt_queue_append_dynarr(rt_queue*            dst,
-                            const rt_dynarr*     src,
-                            const rt_elem_ops*   ops,
-                            uint64_t             bound,
-                            int64_t              lo,
-                            int64_t              hi,
-                            const rt_alloc_site* site);
+void rt_queue_append_dynarr(rt_queue* dst, const rt_dynarr* src, const rt_elem_ops* ops,
+                            uint64_t bound, int64_t lo, int64_t hi, const rt_alloc_site* site);
 
 // The same for a queue, whose positions are those of the ring's logical order.
 void rt_queue_reverse(rt_queue* h, const rt_elem_ops* ops);
@@ -2316,19 +2311,19 @@ void rt_stream_put_array(const uint8_t*       data,
 // element of the run having `width` of them from bit `pos` on, whether it is there or not. Bits
 // past the end of the stream are zero. A 2-state element takes `must`, so an x or z bit of the
 // stream reads as 0, and `two_state` says that a 4-state one is filled as from such a reading.
-void rt_stream_fill(uint64_t pos,
-                    uint8_t* data,
-                    uint64_t head,
-                    uint64_t cap,
-                    uint64_t size,
-                    int64_t  first,
-                    uint64_t count,
-                    uint64_t stride,
-                    uint32_t width,
-                    uint32_t z_off,
-                    uint32_t four_state,
-                    uint32_t two_state);
-void rt_stream_reorder(uint32_t slice, const rt_alloc_site* site);
+void     rt_stream_fill(uint64_t pos,
+                        uint8_t* data,
+                        uint64_t head,
+                        uint64_t cap,
+                        uint64_t size,
+                        int64_t  first,
+                        uint64_t count,
+                        uint64_t stride,
+                        uint32_t width,
+                        uint32_t z_off,
+                        uint32_t four_state,
+                        uint32_t two_state);
+void     rt_stream_reorder(uint32_t slice, const rt_alloc_site* site);
 // Keeps the first `bits` bits of the top buffer, which holds as many, and undoes the reversal of
 // `slice`-bit blocks in them.
 void rt_stream_undo(uint64_t bits, uint32_t slice, const rt_alloc_site* site);

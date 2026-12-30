@@ -1700,8 +1700,8 @@ BodyEmitter::StreamElements BodyEmitter::stream_elements(Ref array) {
 }
 
 BodyEmitter::StreamElements BodyEmitter::stream_layout(Ref element) {
-    const Layout       lay    = mod_.pool.layout(element);
-    const FieldLayout& planes = layout_of(design_.agg_leaf_slot_ty(element));
+    const Layout       lay     = mod_.pool.layout(element);
+    const FieldLayout& planes  = layout_of(design_.agg_leaf_slot_ty(element));
     return { b_.getInt64(planes.extent().bytes),
              b_.getInt32(lay.width == 0 ? 1 : lay.width),
              b_.getInt32(planes.size() > 1 ? static_cast<uint32_t>(planes.offset(1)) : 0),

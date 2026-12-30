@@ -1140,9 +1140,9 @@ Lowerer::Fits Lowerer::append_array_elements(ir::Place               dst,
     const ir::SourceLoc l  = loc(item);
     const ir::Ref       er = std::get<ir::Type>(module_.pool.get(qty)).element;
     // What is left of a cast is one that regroups the bits, which is a value of its own.
-    const Expression&        array = unwrap_conversion(item);
-    const ir::Ref            sty   = lower_type(*array.type);
-    const ir::Type           st    = std::get<ir::Type>(module_.pool.get(sty));
+    const Expression& array = unwrap_conversion(item);
+    const ir::Ref     sty   = lower_type(*array.type);
+    const ir::Type    st    = std::get<ir::Type>(module_.pool.get(sty));
     const Checked<ir::Place> whole = lower_agg_eq_operand(array, b);
     const ir::Place          src   = whole.value;
     if ((st.kind == ir::Type::Kind::Queue || st.kind == ir::Type::Kind::DynArray) && st.element == er) {
@@ -1229,11 +1229,11 @@ bool Lowerer::is_looped_concat(const Expression& expr) {
 // fixed-size array of type `type`. Returns whether there are as many as `dst` has. Where there
 // are not, that is a run-time error and `dst` is left alone (LRM 10.10, 7.6).
 ir::Index Lowerer::fill_from_concat(ir::Place dst, ir::Ref type, const Expression& expr, hir::Builder& b) {
-    using T                        = hir::Inst::Tag;
-    const ir::SourceLoc      l     = loc(expr);
-    const ir::Type           t     = std::get<ir::Type>(module_.pool.get(type));
-    const uint32_t           n     = ir::types::array_dim(t);
-    const ir::Ref            qty   = element_queue_type(*unwrap_conversion(expr).type);
+    using T                  = hir::Inst::Tag;
+    const ir::SourceLoc l    = loc(expr);
+    const ir::Type      t    = std::get<ir::Type>(module_.pool.get(type));
+    const uint32_t      n    = ir::types::array_dim(t);
+    const ir::Ref       qty  = element_queue_type(*unwrap_conversion(expr).type);
     const Checked<ir::Place> all   = materialize_queue_rvalue(expr, b);
     const ir::Index          sized = holds_elements(all.value, n, b, l);
     emit_when(

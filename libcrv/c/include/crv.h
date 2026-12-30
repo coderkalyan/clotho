@@ -16,24 +16,24 @@ enum crv_status
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
   : uint32_t
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
-{
-    /**
-     * There are values.
-     */
-    CRV_STATUS_SOLVED,
-    /**
-     * No values satisfy the constraints.
-     */
-    CRV_STATUS_NO_SOLUTION,
-    /**
-     * Evaluating a constraint fails whatever the random variables are.
-     */
-    CRV_STATUS_INVALID_CONSTRAINT,
-    /**
-     * The arguments do not fit the model, or the library failed. The solver can then
-     * only be freed; crv_solver_error says what happened.
-     */
-    CRV_STATUS_INTERNAL_ERROR,
+ {
+  /**
+   * There are values.
+   */
+  CRV_STATUS_SOLVED,
+  /**
+   * No values satisfy the constraints.
+   */
+  CRV_STATUS_NO_SOLUTION,
+  /**
+   * Evaluating a constraint fails whatever the random variables are.
+   */
+  CRV_STATUS_INVALID_CONSTRAINT,
+  /**
+   * The arguments do not fit the model, or the library failed. The solver can then
+   * only be freed; crv_solver_error says what happened.
+   */
+  CRV_STATUS_INTERNAL_ERROR,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -403,14 +403,14 @@ struct crv_part {
  * A constraint of one part of a call.
  */
 struct crv_constraint {
-    /**
-     * The number of the part in the call, from 0.
-     */
-    uint32_t part;
-    /**
-     * The number of the constraint in that part's model.
-     */
-    uint32_t constraint;
+  /**
+   * The number of the part in the call, from 0.
+   */
+  uint32_t part;
+  /**
+   * The number of the constraint in that part's model.
+   */
+  uint32_t constraint;
 };
 
 /**
@@ -453,7 +453,7 @@ struct crv_result {
    * of variables, those that the most tries missed first. Valid until the next
    * call on the solver; null for no constraints.
    */
-  const struct crv_constraint* constraints;
+  const struct crv_constraint *constraints;
   /**
    * The number of elements of `constraints`.
    */
