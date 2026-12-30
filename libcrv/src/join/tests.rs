@@ -161,7 +161,7 @@ fn call(solver: &mut Solver, parts: &[Part], seed: u64) -> Result<Option<Vec<u64
     let mut random = move || generator.next();
     solver
         .solve(parts, &mut random)
-        .map(|values| values.map(|values| values.to_vec()))
+        .map(|solution| solution.map(|solution| solution.values.to_vec()))
 }
 
 /// The values of all variables of `joined` for a solution of its model.
@@ -254,7 +254,7 @@ fn split_problems_have_the_solutions_of_the_whole() {
                         "{values:?} is no solution\n{description}"
                     );
                 }
-                (Err(SolveError::LimitReached), Some(solutions)) if solutions.is_empty() => {}
+                (Err(SolveError::LimitReached { .. }), Some(solutions)) if solutions.is_empty() => {}
                 _ => panic!("{result:?} where {expected:?}\n{description}"),
             }
         }

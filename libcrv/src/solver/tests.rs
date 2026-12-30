@@ -21,12 +21,19 @@ fn seeded(seed: u64) -> impl FnMut() -> u64 {
     move || generator.next()
 }
 
+/// The values of a call that has to have drawn them exactly.
+fn exact(solution: Option<Solution<'_>>) -> &[u64] {
+    let solution = solution.expect("there are solutions");
+    assert_eq!(solution.approximate, None, "approximate");
+    solution.values
+}
+
 /// The result of one call, with its own copy of the values.
 fn solve(solver: &mut One, request: Request, seed: u64) -> Result<Option<Vec<u64>>, SolveError> {
     let mut random = seeded(seed);
     solver
         .solve(request, &mut random)
-        .map(|values| values.map(<[u64]>::to_vec))
+        .map(|solution| solution.map(|solution| solution.values.to_vec()))
 }
 
 /// A call may end with [`SolveError::LimitReached`] instead of `None` if there is no
@@ -55,7 +62,7 @@ fn random_problems_give_solutions_of_the_reference() {
                         "{values:?} is no solution\n{description}"
                     );
                 }
-                (Err(SolveError::LimitReached), Answer::Solutions(solutions))
+                (Err(SolveError::LimitReached { .. }), Answer::Solutions(solutions))
                     if solutions.is_empty() =>
                 {
                     // Another seed would only spend the limit again.
@@ -115,7 +122,7 @@ fn assert_uniform(model: Model, name: &str) {
     let mut random = seeded(1);
     for _ in 0..draws {
         let drawn = solver.solve(request, &mut random).expect("a small problem");
-        let drawn = drawn.expect("there are solutions");
+        let drawn = exact(drawn);
         let count = counts.get_mut(drawn);
         *count.unwrap_or_else(|| panic!("{name}: {drawn:?} is no solution")) += 1;
     }
@@ -195,7 +202,7 @@ fn a_split_group_is_drawn_alike_by_a_used_solver_and_a_new_one() {
     let mut twin = seeded(1);
     let solve = |solver: &mut One, random: &mut _| {
         let drawn = solver.solve(request, random).expect("within the limit");
-        drawn.expect("there are solutions").to_vec()
+        exact(drawn).to_vec()
     };
     for _ in 0..5 {
         let drawn = solve(&mut used, &mut random);
@@ -205,8 +212,8 @@ fn a_split_group_is_drawn_alike_by_a_used_solver_and_a_new_one() {
 }
 
 /// Calls a new solver of `model` with every variable random, 200 times for each of
-/// three seeds. All but at most `gave_up` of the calls have to give a solution, the
-/// others end at the limit of work. `class` of the solutions has to come out as often
+/// three seeds. All but at most `gave_up` of the calls have to give an exact solution,
+/// the others run out of work. `class` of the solutions has to come out as often
 /// as `solutions`, the number of solutions in each class, says.
 fn assert_classes(
     name: &str,
@@ -228,9 +235,13 @@ fn assert_classes(
         for _ in 0..calls {
             let drawn = match solver.solve(request, &mut random) {
                 Ok(drawn) => drawn.expect("there are solutions"),
-                Err(SolveError::LimitReached) => continue,
+                Err(SolveError::LimitReached { .. }) => continue,
                 Err(error) => panic!("{name}: {error}"),
             };
+            if drawn.approximate.is_some() {
+                continue;
+            }
+            let drawn = drawn.values;
             assert!(model.accepts(drawn), "{name}: {drawn:?}");
             counts[class(drawn)] += 1;
         }
@@ -440,7 +451,7 @@ fn every_group_of_a_component_gets_its_share_of_splitting() {
         let drawn = solver
             .solve(request, &mut random)
             .expect("within the limit");
-        let drawn = drawn.expect("there are solutions");
+        let drawn = exact(drawn);
         assert!(model.accepts(drawn), "{drawn:?}");
     }
 }
@@ -473,7 +484,7 @@ fn one_hit_in_the_trial_does_not_stop_splitting() {
         let drawn = solver
             .solve(request, &mut random)
             .expect("within the limit");
-        let drawn = drawn.expect("there are solutions");
+        let drawn = exact(drawn);
         assert!(model.accepts(drawn), "{drawn:?}");
     }
 }
@@ -504,7 +515,7 @@ fn problems_without_a_solution_give_none() {
         };
         let result = solve(&mut One::new(model), request, 1);
         assert!(
-            matches!(result, Ok(None) | Err(SolveError::LimitReached)),
+            matches!(result, Ok(None) | Err(SolveError::LimitReached { .. })),
             "{result:?}"
         );
     }
@@ -595,7 +606,7 @@ fn draws_of(model: Model) -> Vec<Vec<u64>> {
     (0..64)
         .map(|_| {
             let drawn = solver.solve(request, &mut random).expect("plain draws hit");
-            drawn.expect("there are solutions").to_vec()
+            exact(drawn).to_vec()
         })
         .collect()
 }
@@ -703,11 +714,7 @@ fn an_equation_of_a_sum_never_misses() {
                 used += 1;
                 words()
             };
-            let values = solver
-                .solve(request, &mut random)
-                .unwrap()
-                .unwrap()
-                .to_vec();
+            let values = exact(solver.solve(request, &mut random).unwrap()).to_vec();
             assert!(solver.model().accepts(&values));
         }
         // Each of the two draws takes one word, or rarely more to stay exact.
@@ -817,7 +824,7 @@ fn problem_beyond_plain_draws_reaches_the_limit() {
     };
     let result = solve(&mut solver, request, 1);
     match result {
-        Err(SolveError::LimitReached) => {}
+        Err(SolveError::LimitReached { .. }) => {}
         Ok(Some(values)) => assert_eq!(values[0].wrapping_mul(values[1]), number),
         other => panic!("{other:?}"),
     }
@@ -888,7 +895,7 @@ fn a_call_does_not_run_out_of_work_for_having_many_groups() {
     };
     with_limits_divided(200, || {
         let mut random = seeded(0);
-        let solution = solver.solve(request, &mut random).unwrap().unwrap();
+        let solution = exact(solver.solve(request, &mut random).unwrap());
         assert!(solution.chunks(2).all(|pair| pair[0] < pair[1]));
     });
 }
@@ -909,7 +916,7 @@ fn what_splitting_takes_is_not_taken_from_the_draws() {
         let drawn = solver
             .solve(request, &mut random)
             .expect("within the limit");
-        let drawn = drawn.expect("there are solutions");
+        let drawn = exact(drawn);
         assert!(model.accepts(drawn), "{drawn:?}");
     }
 }
@@ -954,7 +961,7 @@ fn a_split_that_costs_more_than_the_plan_is_not_kept() {
         let drawn = solver
             .solve(request, &mut random)
             .expect("within the limit");
-        let drawn = drawn.expect("there are solutions");
+        let drawn = exact(drawn);
         assert!(model.accepts(drawn), "{drawn:?}");
     }
 }
