@@ -592,6 +592,7 @@ fn solve_model(
         solution,
         approximate: None,
         shared: None,
+        stuck: None,
         // Each component sets its own.
         choosing: Budget::default(),
         choices,
