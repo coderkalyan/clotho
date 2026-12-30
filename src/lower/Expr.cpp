@@ -1844,10 +1844,24 @@ bool Lowerer::may_be_one_place(const Expression& a, const Expression& b) {
             if (variable == nullptr) {
                 return true;
             }
-            const auto* body = symbol->getParentScope()->asSymbol().as_if<slang::ast::InstanceBodySymbol>();
-            const bool  in_interface =
-              body != nullptr && body->getDefinition().definitionKind == slang::ast::DefinitionKind::Interface;
-            return variable->getFirstPortBackref() != nullptr || (in_interface && !interface);
+            return variable->getFirstPortBackref() != nullptr || (in_interface() && !interface);
+        }
+        // Whether the variable belongs to each instance of an interface, in its body or in a generate
+        // block, subroutine or block of it, so that hierarchical names and virtual interfaces reach it.
+        bool in_interface() const {
+            if (symbol->as<slang::ast::VariableSymbol>().lifetime == slang::ast::VariableLifetime::Automatic) {
+                return false;
+            }
+            const slang::ast::Scope* scope = symbol->getParentScope();
+            for (; scope != nullptr; scope = scope->asSymbol().getParentScope()) {
+                if (const auto* body = scope->asSymbol().as_if<slang::ast::InstanceBodySymbol>()) {
+                    return body->getDefinition().definitionKind == slang::ast::DefinitionKind::Interface;
+                }
+                if (scope->asSymbol().kind == SymbolKind::ClassType) {
+                    break;
+                }
+            }
+            return false;
         }
     };
     const auto holder = [](const Expression& of) -> Holder {

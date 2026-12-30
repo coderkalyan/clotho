@@ -1,0 +1,8 @@
+generate 02 '{10, 11}
+generate reversed 02 '{10, 11}
+nested 02 '{10, 11}
+nested reversed 02 '{10, 11}
+function 02 '{10, 11}
+function reversed 02 '{10, 11}
+position 02 00 00 0a 00
+inside 02 '{10, 11}

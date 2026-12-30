@@ -92,6 +92,28 @@ void dpi_oa_fill_sq(const svOpenArrayHandle h) {
     }
 }
 
+// Writes 1, 2, 3, 4 to `a`, then to `b` what it reads from `a`: each element of `a` times 10 plus its
+// mirror. Separate storage for the two keeps both.
+void dpi_oa_write_both(const svOpenArrayHandle a, const svOpenArrayHandle b) {
+    int* x = static_cast<int*>(svGetArrayPtr(a));
+    int* y = static_cast<int*>(svGetArrayPtr(b));
+    for (int i = 0; i < 4; ++i) {
+        x[i] = i + 1;
+    }
+    for (int i = 0; i < 4; ++i) {
+        y[i] = x[i] * 10 + x[3 - i];
+    }
+}
+
+// b[i] = a[3 - i] + 100. In place, the second half would read what the first wrote.
+void dpi_oa_reverse_add(const svOpenArrayHandle a, const svOpenArrayHandle b) {
+    const int* x = static_cast<const int*>(svGetArrayPtr(a));
+    int*       y = static_cast<int*>(svGetArrayPtr(b));
+    for (int i = 0; i < 4; ++i) {
+        y[i] = x[3 - i] + 100;
+    }
+}
+
 // input bit[63:0]: XOR-reduce, reading each element as two svBitVecVal chunks —
 // exercises the wide (33..64-bit) two-chunk marshal.
 long long dpi_oa_xor64(const svOpenArrayHandle h) {
@@ -452,6 +474,37 @@ TEST_CASE("DPI import: dynamic-array actual is zero-copy (runtime size)") {
           end
         endmodule)";
     CHECK(run_capture(src) == "150\n0 1 4 9 16\n");
+}
+
+// Two actuals that are one variable get storage of their own, copied out in the order of the formals
+// (docs/LRM_NOTES.md note 104), also where the variable is in a generate block of an interface and
+// one of its two names goes through a virtual interface.
+TEST_CASE("DPI import: one interface variable passed twice as a dynamic array") {
+    constexpr std::string_view src = R"(
+        interface ifc;
+          if (1) begin : g int arr[]; end
+        endinterface
+        module m;
+          import "DPI-C" function void dpi_oa_write_both(inout int a[], inout int b[]);
+          import "DPI-C" function void dpi_oa_reverse_add(input int a[], inout int b[]);
+          ifc i();
+          virtual ifc v = i;
+          initial begin
+            i.g.arr = '{1, 2, 3, 4};
+            dpi_oa_write_both(i.g.arr, v.g.arr);
+            $display("%p", i.g.arr);
+            i.g.arr = '{1, 2, 3, 4};
+            dpi_oa_write_both(v.g.arr, i.g.arr);
+            $display("%p", i.g.arr);
+            i.g.arr = '{1, 2, 3, 4};
+            dpi_oa_reverse_add(i.g.arr, v.g.arr);
+            $display("%p", i.g.arr);
+            i.g.arr = '{1, 2, 3, 4};
+            dpi_oa_reverse_add(v.g.arr, i.g.arr);
+            $display("%p", i.g.arr);
+          end
+        endmodule)";
+    CHECK(run_capture(src) == "'{14, 23, 32, 41}\n'{14, 23, 32, 41}\n'{104, 103, 102, 101}\n'{104, 103, 102, 101}\n");
 }
 
 // An unallocated / empty dynamic array (size 0, LRM 7.5): the descriptor carries
