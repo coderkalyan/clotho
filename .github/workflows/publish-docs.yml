@@ -2,7 +2,6 @@ name: Publish docs
 
 # The website builds pages from these directories on main (the fetch script in
 # coderkalyan/clotho.ksriram.dev), so a change there asks Netlify to rebuild.
-# Its own workflow because ci.yml ignores documentation-only pushes.
 on:
   push:
     branches: [main]
