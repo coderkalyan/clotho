@@ -7,11 +7,11 @@ use std::fmt;
 
 use crate::budget::{Budget, DRAW_LIMIT};
 use crate::join::{Joined, join};
-use crate::model::{ConstraintId, Model};
+use crate::model::{BinaryOperator, ConstraintId, Expr, Model, Node};
 use crate::prepare::{Layout, Prepared, Scratch, prepare};
 use crate::random::{RandomSource, Uniform};
 use crate::request::{ModelId, Part, Request, Value};
-use crate::settle::Unsettled;
+use crate::settle::{Unsettled, evaluate_states};
 use crate::steps::{Drawing, Drawn};
 
 /// Why [`Solver::solve`] has no answer.
@@ -47,6 +47,39 @@ impl fmt::Display for SolveError {
 
 impl Error for SolveError {}
 
+/// The value of an expression that known operands decide while another is random: a bit-wise
+/// and or or, and a select, as an implication is, whose arms agree.
+fn absorbed(model: &Model, expr: Expr, values: &[Value]) -> Option<Value> {
+    let node = &model.nodes()[expr.index()].0;
+    if let Node::Select {
+        condition,
+        then,
+        otherwise,
+    } = node
+    {
+        let value = values[then.index()];
+        let agree = matches!(value, Value::Known(_)) && value == values[otherwise.index()];
+        return (agree && values[condition.index()] != Value::Error).then_some(value);
+    }
+    let Node::Binary {
+        operator,
+        left,
+        right,
+    } = node
+    else {
+        return None;
+    };
+    let decides = match operator {
+        BinaryOperator::And => Value::Known(0),
+        BinaryOperator::Or => Value::Known(model.width(expr).max_value()),
+        _ => return None,
+    };
+    [(left, right), (right, left)]
+        .iter()
+        .any(|(one, other)| values[one.index()] == decides && values[other.index()] != Value::Error)
+        .then_some(decides)
+}
+
 /// Draws values that satisfy the constraints of models.
 #[derive(Clone, Debug, Default)]
 pub struct Solver {
@@ -60,6 +93,9 @@ pub struct Solver {
     values: Vec<Value>,
     enabled: Vec<bool>,
     joint: Vec<u64>,
+    /// What [`reach`](Self::reach) has to visit, and has visited.
+    stack: Vec<Expr>,
+    seen: Vec<usize>,
 }
 
 impl Solver {
@@ -83,6 +119,82 @@ impl Solver {
     pub fn model_id(&self, number: u32) -> Option<ModelId> {
         let number = number as usize;
         (number < self.models.len()).then_some(ModelId(number))
+    }
+
+    /// Calls `visit` with each variable that a constraint of an enabled block can depend
+    /// on, after that block, in a call that gives the model's variables `values`: one that
+    /// a walk from the constraint reaches through expressions that these values leave
+    /// random. A variable can come more than once.
+    ///
+    /// An expression is random as [`solve`](Self::solve) takes it (18.5.12), so that the
+    /// variables are those whose errors it can see. With `absorb`, the walk asks instead
+    /// whether an expression has one value whatever the random variables are: a known 0 then
+    /// also decides a bit-wise and, a known value of all ones a bit-wise or (Table 11-11),
+    /// and two arms that agree a `?:`. Of a `?:` with a known condition it takes the selected
+    /// operand.
+    ///
+    /// Panics unless there is one value per variable and one flag per block.
+    pub fn reach(
+        &mut self,
+        model: ModelId,
+        values: &[Value],
+        enabled: &[bool],
+        absorb: bool,
+        mut visit: impl FnMut(usize, usize),
+    ) {
+        self.evaluate(model, values, absorb);
+        let model = &self.models[model.0];
+        assert_eq!(enabled.len(), model.blocks(), "one flag per block");
+        let values = &self.values;
+        let known = |expr: Expr| match values[expr.index()] {
+            Value::Known(value) => Some(value),
+            _ => None,
+        };
+        // The constraint that last reached each expression, counted from 1.
+        self.seen.clear();
+        self.seen.resize(values.len(), 0);
+        for (constraint, root) in model.constraints() {
+            let block = model.block(constraint).0;
+            if !enabled[block] {
+                continue;
+            }
+            self.stack.push(root);
+            while let Some(expr) = self.stack.pop() {
+                let at = expr.index();
+                if self.seen[at] == constraint.0 + 1 || values[at] != Value::Random {
+                    continue;
+                }
+                self.seen[at] = constraint.0 + 1;
+                match &model.nodes()[at].0 {
+                    Node::Variable(number) => visit(block, *number),
+                    node => self.stack.extend(node.relevant_operands(known)),
+                }
+            }
+        }
+    }
+
+    /// Fills `values` with the value of every expression of the model, as
+    /// [`reach`](Self::reach) takes it.
+    fn evaluate(&mut self, model: ModelId, variables: &[Value], absorb: bool) {
+        let model = &self.models[model.0];
+        assert_eq!(
+            variables.len(),
+            model.variables().len(),
+            "one value per variable"
+        );
+        let count = model.nodes().len();
+        self.values.clear();
+        self.values.resize(count, Value::Random);
+        for index in 0..count {
+            let expr = model.expression(index);
+            evaluate_states(model, variables, std::iter::once(expr), &mut self.values);
+            if absorb
+                && self.values[index] == Value::Random
+                && let Some(decided) = absorbed(model, expr, &self.values)
+            {
+                self.values[index] = decided;
+            }
+        }
     }
 
     /// Values for every variable of the parts that satisfy the enabled constraints of

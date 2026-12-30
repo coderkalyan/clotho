@@ -1,0 +1,4 @@
+k=2 fails=0 size=3 changes=0 x=01010100
+k=1 fails=0 size=3 changes=0 x=00010100
+k=2 fails=0 size=4 changes=0 x=01000100
+k=2 fails=0 size=4 changes=0 x=00001100

@@ -1410,13 +1410,20 @@ Index BasicBuilder<I>::rand_model(RandOp                   op,
         words.insert(words.end(), w.begin(), w.end());
     }
     const ExtraSlice   constraints = add_u32_slice(words);
-    const CrvModelInfo info{ .model       = add_bytes(model.model),
-                             .model_size  = static_cast<uint32_t>(model.model.size()),
-                             .class_name  = add_bytes(model.class_name),
-                             .class_size  = static_cast<uint32_t>(model.class_name.size()),
-                             .variables   = model.variables,
-                             .blocks      = model.blocks,
-                             .constraints = ExtraRun<CrvConstraintInfo>{ constraints } };
+    std::string        names;
+    for (const std::string_view name : model.names) {
+        names.append(name).push_back('\0');
+    }
+    const CrvModelInfo info{ .model         = add_bytes(model.model),
+                             .model_size    = static_cast<uint32_t>(model.model.size()),
+                             .class_name    = add_bytes(model.class_name),
+                             .class_size    = static_cast<uint32_t>(model.class_name.size()),
+                             .variables     = model.variables,
+                             .blocks        = model.blocks,
+                             .constraints   = ExtraRun<CrvConstraintInfo>{ constraints },
+                             .names         = add_bytes(names),
+                             .names_size    = static_cast<uint32_t>(names.size()),
+                             .chooses_sizes = model.chooses_sizes ? 1u : 0u };
     const ExtraIndex   extra = add_extra(RandInfo{ run, type, op, add_extra(info) });
     const Tag          tag   = type == Ref::Invalid ? Tag::RandCtl : Tag::RandQuery;
 

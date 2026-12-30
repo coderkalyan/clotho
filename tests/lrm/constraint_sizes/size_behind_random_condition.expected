@@ -1,0 +1,8 @@
+fails=0 violations=0
+size 0: ok
+size 1: ok
+size 2: ok
+size 3: ok
+size 4: ok
+size 5: ok
+b = 1: ok

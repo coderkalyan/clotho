@@ -700,6 +700,29 @@ void crv_solver_free(struct crv_solver *solver);
 const char *crv_solver_error(const struct crv_solver *solver);
 
 /**
+ * Calls `visit` with `context`, a block of a model and a variable, for each variable that
+ * a constraint of an enabled block can depend on in a call that gives the model's
+ * variables `values`, as `crv::Solver::reach` says, which also says what `absorb` does.
+ * `enabled` has a flag, 0 or 1, for each block. Returns false, and calls nothing, if the
+ * solver cannot be used.
+ *
+ * # Safety
+ *
+ * `solver` is null or from crv_solver_new, not yet freed and not in use. `values`
+ * points to `value_count` values and `enabled` to `block_count` flags. `visit` may be
+ * called with `context`. It must not unwind or use the solver.
+ */
+bool crv_solver_reach(struct crv_solver *solver,
+                      uint32_t model,
+                      const struct crv_value *values,
+                      size_t value_count,
+                      const uint8_t *enabled,
+                      size_t block_count,
+                      bool absorb,
+                      void (*visit)(void*, uint32_t, uint32_t),
+                      void *context);
+
+/**
  * Draws values that satisfy the enabled constraints of all parts together, all
  * solutions equally likely. The parts and their arrays are read before the first call
  * of `next_random`, which returns 64 uniform random bits. It must not unwind or use

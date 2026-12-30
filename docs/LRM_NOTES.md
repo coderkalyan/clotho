@@ -4914,3 +4914,61 @@ Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`. Tests: `tests/lrm/co
 Ruled by the LRM judges, two independent rulings agreeing. Maintainer question open: whether the
 scoped form `A::s.constraint_mode(0)` is accepted (accepted here), since 18.9's syntax line does
 not name it. Code: `src/lower/Random.cpp`. Tests: `tests/lrm/constraint_mode`.
+
+## 272. Sizes of rand dynamic arrays and queues in constraints (18.4, 18.5.7.1, 18.5.11, 18.5.12, 18.3)
+
+- The sizes are chosen by the constraints that do not depend on the elements of an array without a
+  size. A constraint depends on the elements when it iterates the array or names one of them, and an
+  `if` or `->` over a braced set is one constraint for each member (18.5.6). Inferred.
+- Only the sizes are kept. The other variables of that solve are chosen again with the elements,
+  under all constraints (18.3; 18.5.7.1 makes only the size state). Inferred.
+- A chosen size that leaves no solution fails `randomize()`, without another size being tried, and
+  the arrays keep their sizes and elements (18.5.7.1, 18.6.3). Inferred.
+- A size has the probability of its share of the solutions of the solve that chooses it; the number
+  of element values does not count. Inferred.
+- A constraint over elements, as `a[0] == 5`, waits for the size and does not influence it: inside
+  it the size of that array is state, and an index past the end is an evaluation error. Inferred.
+- A size is constrained where a constraint in force uses it with `size()` as a random variable.
+  With the state of the call, and all random variables and sizes unknown, a use counts when it is
+  reached from the root of the constraint through nodes that are undecided: a decided node, such as
+  a guard or a term of `&&` that is false, a term of `||` that is true, the arm of a `?:` that state
+  does not take or a constraint that is true, uses nothing below it (18.5.12; Inferred). So do a
+  block that is off and the array's own `foreach` (18.4, 18.5.7.1, 18.9). With `g` 0,
+  `g && a.size() > 3`, `!g || a.size() > 3` and `(g && a.size() > 3) || n == 4` use no size. With
+  `m` random, `m -> a.size() == 3` uses it, also where `m` can be 0.
+- The elements a constraint reads are those a solve evaluates, also in a part that is true
+  whatever they are: in `(x == 1) -> ((a[0] == 5) -> g)` with `g` 1, an index past the end of `a`
+  is still an error of the constraint (18.5.12, Figure 18-3), so `a` is sized first. Inferred.
+- Members of one `if`, `->` or braced set that name elements of the same arrays are taken as one
+  constraint: an element that one of them reads makes the size state in all of them.
+- A size waits for an array where a constraint in force reads elements of that array and uses the
+  size. A block that is off or a false guard makes nothing wait. A guard inside a `foreach` body
+  does not lift the wait of what the body uses, since its iterations are not known while the array
+  has no size. Inferred.
+- A size that shares a constraint with one that waits is chosen with it, so that the discarded value
+  of the one does not decide the other, unless another size waits for it (18.5.7.1). Inferred.
+- Resizing keeps the elements in front; new ones start at the default (18.4, 7.5.1, 7.10).
+- With the array's `rand_mode` off, or left out of `randomize(x)`, size and elements are state
+  (18.8, 18.11; Inferred for `rand_mode`).
+- The solver chooses only sizes the array can have: 0 to 2^31-1, or to the bound of a queue
+  (7.10.1). Inferred.
+- A constraint over the elements of one array that uses the size of another leaves that size random
+  until the first array's size is fixed, then chooses it with that constraint. Inferred. Clotho does
+  not support sizes that wait for each other (E0419), also where each has constraints of its own.
+  Where only the values of a call make them wait, that call fails with an error.
+- An array listed in `randomize(x)` is random for the call, size included, also when it is not
+  declared `rand` (18.11; Inferred). Clotho refuses such an argument (E0223).
+- The query functions `$size`, `$high`, `$right` and `$bits` are state: they constrain no size and
+  make none random (18.4 constrains a size "using the size method"; 18.5.11 makes function results
+  state). They read the size the call has chosen, so a constraint with one waits for that size.
+  Against it, 7.5.2 and 20.7 call `$size` equivalent to `size()`. Inferred; the judges did not agree.
+  Clotho refuses a query of part of such an array, or of
+  a value that holds one, such as `$size(q[1:$])` (E0412).
+- The number of elements of a `rand` dynamic array or queue of another object is not state to a
+  call, which may choose it (18.5.8), through a handle that is not `rand` too. Clotho refuses it
+  (E0409). Of an array of class handles it is state: Clotho chooses no such count (E0412).
+
+The LRM sets no limit on a size; Clotho stops the run with an error on one above 2^24.
+
+Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`, `src/runtime/Constraints.cpp`. Tests:
+`tests/lrm/constraint_sizes`.

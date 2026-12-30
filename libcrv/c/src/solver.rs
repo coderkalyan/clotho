@@ -214,6 +214,70 @@ pub unsafe extern "C" fn crv_solver_error(solver: *const CrvSolver) -> *const c_
     }
 }
 
+/// Calls `visit` with `context`, a block of a model and a variable, for each variable that
+/// a constraint of an enabled block can depend on in a call that gives the model's
+/// variables `values`, as `crv::Solver::reach` says, which also says what `absorb` does.
+/// `enabled` has a flag, 0 or 1, for each block. Returns false, and calls nothing, if the
+/// solver cannot be used.
+///
+/// # Safety
+///
+/// `solver` is null or from crv_solver_new, not yet freed and not in use. `values`
+/// points to `value_count` values and `enabled` to `block_count` flags. `visit` may be
+/// called with `context`. It must not unwind or use the solver.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_solver_reach(
+    solver: *mut CrvSolver,
+    model: u32,
+    values: *const CrvValue,
+    value_count: usize,
+    enabled: *const u8,
+    block_count: usize,
+    absorb: bool,
+    visit: Option<unsafe extern "C" fn(*mut c_void, u32, u32)>,
+    context: *mut c_void,
+) -> bool {
+    // SAFETY: the caller's guarantee about the solver, the arrays and `visit`.
+    let reached = unsafe {
+        enter(solver, |handle| {
+            let visit = visit.expect("there is nothing to call");
+            let id = handle
+                .solver
+                .model_id(model)
+                .expect("no model has this number");
+            handle.values.clear();
+            handle
+                .values
+                .extend(array(values, value_count).iter().map(value_of));
+            handle.enabled.clear();
+            handle
+                .enabled
+                .extend(array(enabled, block_count).iter().map(|&flag| flag != 0));
+            handle.solver.reach(
+                id,
+                &handle.values,
+                &handle.enabled,
+                absorb,
+                |block, variable| visit(context, block as u32, variable as u32),
+            );
+        })
+    };
+    reached.is_some()
+}
+
+/// The value that `value` says. Panics for a kind that is none.
+fn value_of(value: &CrvValue) -> Value {
+    const RANDOM: u32 = CrvValueKind::Random as u32;
+    const KNOWN: u32 = CrvValueKind::Known as u32;
+    const ERROR: u32 = CrvValueKind::Error as u32;
+    match value.kind {
+        RANDOM => Value::Random,
+        KNOWN => Value::Known(value.value),
+        ERROR => Value::Error,
+        kind => panic!("{kind} is not a kind of value"),
+    }
+}
+
 /// Draws values that satisfy the enabled constraints of all parts together, all
 /// solutions equally likely. The parts and their arrays are read before the first call
 /// of `next_random`, which returns 64 uniform random bits. It must not unwind or use
@@ -254,9 +318,6 @@ impl CrvSolver {
     ///
     /// The arrays of the parts have as many elements as their counts say.
     unsafe fn load(&mut self, parts: &[CrvPart]) {
-        const RANDOM: u32 = CrvValueKind::Random as u32;
-        const KNOWN: u32 = CrvValueKind::Known as u32;
-        const ERROR: u32 = CrvValueKind::Error as u32;
         self.values.clear();
         self.enabled.clear();
         self.links.clear();
@@ -270,13 +331,7 @@ impl CrvSolver {
                     array(part.links, part.link_count),
                 )
             };
-            self.values
-                .extend(values.iter().map(|value| match value.kind {
-                    RANDOM => Value::Random,
-                    KNOWN => Value::Known(value.value),
-                    ERROR => Value::Error,
-                    kind => panic!("{kind} is not a kind of value"),
-                }));
+            self.values.extend(values.iter().map(value_of));
             self.enabled.extend(enabled.iter().map(|&flag| flag != 0));
             self.links.extend(links.iter().map(|link| Link {
                 variable: link.variable as usize,
