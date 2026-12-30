@@ -98,8 +98,7 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   `rand_mode` for the called object (18.11).
 - A link of the walk is an element of a variable of an object, never an address,
   so that the storage of a handle may move.
-- A variable that no constraint reads is assigned by straight-line
-  `if active[k]: <field rule k>` in ordinal order.
+- A variable is assigned `if active[k]: <field rule k>` in ordinal order.
 - Hooks are not chained by the caller: `find_rand_hook` walks the class chain
   most-derived-first and calls the first *user* declaration (slang's synthesized
   empty built-in is filtered out). Reaching a base's hook is the override's job
@@ -136,8 +135,8 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   the blocks of its whole chain; a later declaration of a name replaces an
   earlier one (18.5.2). Expressions are translated from the HIR that ordinary
   lowering gives them, so widths and signs are decided in one place.
-- A model's variables are the scalar `rand` variables that its constraints read,
-  named directly or as `this.x` (the object's own variable). Every largest
+- A model's variables are the scalar `rand` variables and the elements of fixed-size `rand`
+  arrays that its constraints read, named directly or as `this.x` (the object's own). Every largest
   subexpression without a random variable or a connective is an
   input, computed by the generated code of each solve in an `attempt` region: a
   fault or an x or z bit there leaves it without a value, which the solver treats
@@ -165,9 +164,22 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   body's model. One that reads none is a model of its own, which the runtime solves once
   before the loop, and the loop runs only if it holds. So the guards before it in an `if` /
   `else if` chain are not evaluated again in the loop.
-- Parts share a random variable by naming it: the object, the variable and the element. The
-  class's model is the first part and has a variable for each random variable that any
-  `foreach` reads, so results are read from it.
+- A call identifies a random variable by its object, its property and its element, a scalar
+  being element 0 and an array element its position in draw order. Each variable of a part
+  says which one it stands for, and those that say the same one are one variable. The index
+  of an element is computed by the generated code of the call, in an `attempt`, so `a[k]`,
+  `a[i - 1]` and `a[0]` are resolved as they run. An index that is out of range, unknown or
+  not computed leaves the variable unsaid and therefore without a value, which is an
+  evaluation error unless a guard discards it (18.5.12, 18.5.7.1).
+- The results are read by the same identity, so which random variables a call constrains is
+  decided by the parts it has. An element or variable that some constraint of the class names
+  but no part of this call had, as `a[7]` under `foreach (b[i]) a[i] < 4` with a short `b`,
+  is drawn in the assign step like any unconstrained variable, from the same generator: that
+  of the object `randomize()` was called on. So is every element that no constraint refers to.
+  A `foreach` over a `rand` array does refer to all the elements that its body reads.
+- A variable that a constraint names is assigned by the same walk over its elements as any
+  other, in the same draw order; each element takes its solved value where the solve had it,
+  and is drawn otherwise. A variable that no constraint names is only drawn.
 - In the model around a `foreach`, the `foreach` itself holds if its array can be reached,
   under the same guards. An error in a guard is therefore an error also when the array is
   empty, and a null handle or invalid index on the way to the array is an error where no
@@ -233,12 +245,13 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 ## Refusal surface
 
 A constraint form that the solver does not support is refused at its construct by
-`unsupported`: `foreach` over a random array, `unique`, `dist`, `soft`, `disable soft`,
+`unsupported`: `unique`, `dist`, `soft`, `disable soft`,
 `solve … before`, `**`, tolerance ranges, `inside` over an array, a queue or a string, a real value in a constraint such as
-`if (r)` with a real `r`, array reductions, random array elements, random indexes, the size of a
-random dynamic array or queue, `randc` and
-`static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
-through a handle that is not the object's own, and inline `with` constraints. A function call is refused too, except a cast (LRM 6.24.1)
+`if (r)` with a real `r`, array reductions, random indexes, a `rand` array or sub-array read
+as a whole, a `rand` dynamic array or queue named outside a query (its size or elements,
+E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
+through a handle that is not the object's own, and inline
+`with` constraints. A function call is refused too, except a cast (LRM 6.24.1)
 and `$countones`, `$onehot` and `$onehot0` (LRM 20.9), which are translated also
 over random variables; a bit-vector or size system function, and the size method of
 an array, that reads no random variable is an input, and a user function is refused.

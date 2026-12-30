@@ -1,0 +1,3 @@
+ok=1
+Base::a=1 2 3
+Derived::a=5 6

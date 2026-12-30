@@ -928,7 +928,10 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
             "  class N; rand int v; endclass\n"
             "  class C;\n"
             "    rand bit [3:0] x, y; rand N h; int q[$]; randc bit [1:0] r; rand int dyn[]; rand int dq[$];\n"
-            "    rand bit [3:0] a[2]; static rand bit [3:0] s; rand bit [64:0] w; int st[2]; bit kk; string str; rand bit signed [3:0] sg; int sv; int unsigned us; logic [3:0] la[2]; logic [3:0] lq[$]; real rv;\n"
+            "    rand bit [3:0] a[2]; static rand bit [3:0] s; rand bit [64:0] w; int st[2]; bit kk; string str; rand "
+            "bit signed [3:0] sg; int sv; int unsigned us; logic [3:0] la[2]; logic [3:0] lq[$]; real rv;\n"
+            "    static rand bit [3:0] sa[2]; rand N hs[2]; rand bit [64:0] wa[2]; rand bit [3:0] m[2][2]; static rand "
+            "int sd[];\n"
             "    constraint k { ") +
           std::string(item) +
           " }\n    function bit f(); return 1; endfunction\n  endclass\n"
@@ -936,7 +939,7 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
         CAPTURE(item);
         const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Unsupported, message);
         CHECK(d.code == code);
-        CHECK(d.rendered.find(":6:") != std::string::npos);
+        CHECK(d.rendered.find(":7:") != std::string::npos);
     };
     refused("soft x == 1;", "soft constraints are not supported", "E0405");
     refused("x dist {1 := 1, 2 := 2};", "dist constraints are not supported", "E0405");
@@ -975,7 +978,6 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("y inside {[0 : (x inside {[4 +/- 1]})]};", "a tolerance range in a constraint is not supported", "E0405");
     refused(
       "if (x == 1) x inside {[4 +/- 1]}; else y == 2;", "a tolerance range in a constraint is not supported", "E0405");
-    refused("foreach (a[i]) a[i] < 4;", "a random array in a constraint is not supported", "E0412");
     refused("foreach (st[i]) soft x == 1;", "soft constraints are not supported", "E0405");
     refused("unique { x, y };", "unique constraints are not supported", "E0405");
     refused("x == (y ** 2);", "** in a constraint is not supported", "E0406");
@@ -984,21 +986,35 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("$isunknown(x) == 0;", "a function call in a constraint is not supported", "E0407");
     refused("$countbits(x, 1'b1) == 2;", "a function call in a constraint is not supported", "E0407");
     refused("x == st[kk ? 0 : 1];", "this expression is not supported in a constraint", "E0415");
+    refused("a[kk inside {1'b1}] == 1;", "this expression is not supported in a constraint", "E0415");
+    refused("foreach (a[i]) a[(i inside {0, kk}) ? 1 : 0] == 1;",
+            "this expression is not supported in a constraint",
+            "E0415");
     refused("y == (x matches 1 ? 1 : 2);", "a pattern in a constraint is not supported", "E0408");
     refused("y == (kk matches 1 ? 1 : 2);", "a pattern in a constraint is not supported", "E0408");
     refused("r < 3;", "a randc variable in a constraint is not supported", "E0410");
     refused("s < 3;", "a static rand variable in a constraint is not supported", "E0411");
     refused("h.v == x;", "a constraint that reads a rand variable through a handle is not supported", "E0409");
-    refused("a[0] == 1;", "a random array in a constraint is not supported", "E0412");
-    // A dynamic array or queue is a random array too: its elements are no variables of the model (LRM 18.4),
-    // and its size is read by no method (the method is a call, as for any array).
-    refused("dyn[0] == 1;", "a random array in a constraint is not supported", "E0412");
-    refused("dyn.size() == 3;", "a function call in a constraint is not supported", "E0407");
-    refused("dq.size() > 0;", "a function call in a constraint is not supported", "E0407");
-    refused("dyn.sum() == 3;", "a function call in a constraint is not supported", "E0407");
-    refused("x inside {dyn};", "inside over an array, queue or string is not supported in a constraint", "E0405");
+    refused("a == a;", "a whole random array in a constraint is not supported", "E0412");
     refused("x == a[y];", "a random index in a constraint is not supported", "E0412");
+    refused("a[y] == 1;", "a random index in a constraint is not supported", "E0412");
+    refused("foreach (st[i]) a[y] > i;", "a random index in a constraint is not supported", "E0412");
     refused("x[y] == 1;", "a random index in a constraint is not supported", "E0412");
+    refused("x == a[a[0]];", "a random index in a constraint is not supported", "E0412");
+    refused("foreach (a[i]) a[a[i]] == i;", "a random index in a constraint is not supported", "E0412");
+    refused("m[0] == m[1];", "a whole random array in a constraint is not supported", "E0412");
+    refused("wa[0] == 1;", "a constraint over a vector wider than 64 bits is not supported", "E0416");
+    refused("x inside {a};", "inside over an array, queue or string is not supported in a constraint", "E0405");
+    refused("a.sum() == 4'd1;", "a function call in a constraint is not supported", "E0407");
+    refused("unique {a};", "unique constraints are not supported", "E0405");
+    refused("sa[0] == x;", "a static rand variable in a constraint is not supported", "E0411");
+    refused("foreach (sa[i]) x != i;", "a static rand variable in a constraint is not supported", "E0411");
+    refused("foreach (hs[i]) hs[i].v < 4;",
+            "a constraint that reads a rand variable through a handle is not supported",
+            "E0409");
+    refused("sd[0] == 1;", "a static rand variable in a constraint is not supported", "E0411");
+    refused("sd.size() == 1;", "a static rand variable in a constraint is not supported", "E0411");
+    refused("foreach (sd[i]) x != i;", "a static rand variable in a constraint is not supported", "E0411");
     refused("w == 1;", "a constraint over a vector wider than 64 bits is not supported", "E0416");
     {
         const LowerResult r = lower_text(R"(module m;
@@ -1007,6 +1023,17 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
 endmodule
 )");
         CHECK(r.diagnostic_text().find("'string' type is not valid in a constraint expression") != std::string::npos);
+    }
+
+    {
+        const LowerResult r = lower_text(R"(module m;
+  class C; randc bit [1:0] ca[2]; constraint k { foreach (ca[i]) ca[i] < 2; } endclass
+  initial begin automatic C c = new(); end
+endmodule
+)");
+        const Diagnostic& d =
+          clotho::test::check_error(r, ErrorReason::Unsupported, "randc is supported on an integral property only");
+        CHECK(d.code == "E0220");
     }
 
     CHECK(reject(R"(
@@ -1212,8 +1239,8 @@ TEST_CASE("randc on a dynamic array or queue is refused at the property (LRM 18.
     }
 }
 
-// The size method of a random dynamic array, reached through a handle, is a function call (LRM 7.5.2): it is
-// refused, not read as state, as it is on the object's own array.
+// A random dynamic array reached through a handle is one of another object (LRM 18.4): its size is not
+// read as state.
 TEST_CASE("the size method of a rand array reached through a handle is refused in a constraint") {
     const LowerResult r = lower_text(R"(
         module m;
@@ -1223,6 +1250,58 @@ TEST_CASE("the size method of a rand array reached through a handle is refused i
         endmodule
     )");
     CHECK(clotho::test::check_error(r, ErrorReason::Unsupported, "through a handle").code == "E0409");
+}
+
+// The dynamic arrays and queues of a base class, those that rand_mode turns off and those of another
+// object are refused like the object's own: a constraint reads neither their size nor their elements.
+TEST_CASE("a rand dynamic array or queue of a base class or another object is refused in a constraint") {
+    const std::pair<std::string_view, std::string_view> cases[] = {
+        { "d.size() == 3;", "E0412" },
+        { "d[0] == 3;", "E0412" },
+        { "y == q[0];", "E0412" },
+        { "foreach (d[i]) d[i] < 3;", "E0412" },
+        { "foreach (d[i]) y != i;", "E0412" },
+        { "d.sum() == 3;", "E0407" },
+        { "y inside {d};", "E0405" },
+        { "h.d.size() == 3;", "E0409" },
+        { "h.d[0] == 3;", "E0409" },
+        { "foreach (h.d[i]) y != i;", "E0409" },
+        // The size of an array of handles is random too.
+        { "hd.size() == 1;", "E0412" },
+        { "hd[0] == null;", "E0412" },
+        { "foreach (hd[i]) y != i;", "E0412" },
+    };
+    for (const auto& [item, code] : cases) {
+        const LowerResult r = lower_text(std::string(R"(
+            module m;
+                class D; rand int d[]; endclass
+                class B; rand int d[]; rand int q[$]; rand D hd[]; endclass
+                class C extends B; D h = new; rand int y; constraint k { )") +
+                                         std::string(item) + R"( } endclass
+                initial begin automatic C p = new; p.d.rand_mode(0); void'(p.randomize()); end
+            endmodule
+        )");
+        CAPTURE(item);
+        CHECK(clotho::test::check_error(r, ErrorReason::Unsupported, "not supported").code == code);
+    }
+}
+
+// An array of rand handles is state, as a single handle is: randomize() assigns it no value (LRM 18.4),
+// and a constraint reads what its elements refer to.
+TEST_CASE("a constraint reads state through an array of rand handles") {
+    CHECK(run_capture(R"(
+        class P; int x = 3; endclass
+        class C;
+            rand P c[2];
+            rand bit [3:0] v, w[2];
+            constraint k { c[0] != null; v == c[1].x; foreach (c[i]) w[i] == c[i].x + i; }
+            function new(); foreach (c[i]) c[i] = new; endfunction
+        endclass
+        module top;
+            C p = new;
+            initial if (p.randomize()) $display("v=%0d w=%0d %0d", p.v, p.w[0], p.w[1]);
+        endmodule
+    )") == "v=3 w=3 4\n");
 }
 
 // A query of a random array reads its type or its size, not a value (LRM 20.6.2, 20.7): `$size` and `$bits`
@@ -1433,8 +1512,9 @@ TEST_CASE("rand_mode on an element of an array is refused at the call (LRM 18.8)
     for (const char* call : calls) {
         CAPTURE(call);
         const std::string src = std::string("module m;\n  ") + call + "\n  C c = new;\n  initial c.f();\nendmodule\n";
-        const LowerResult r = lower_text(src);
-        const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Unsupported, "rand_mode is supported on a whole");
+        const LowerResult r   = lower_text(src);
+        const Diagnostic& d =
+          clotho::test::check_error(r, ErrorReason::Unsupported, "rand_mode is supported on a whole");
         CHECK(d.code == "E0225");
         CHECK(d.rendered.find(":2:") != std::string::npos);
     }
@@ -1449,7 +1529,8 @@ TEST_CASE("rand_mode on an element of an array is refused at the call (LRM 18.8)
             initial begin D e = new; e.g(); end
         endmodule
     )");
-    CHECK(clotho::test::check_error(other, ErrorReason::Unsupported, "rand_mode is supported on a whole").code == "E0225");
+    CHECK(clotho::test::check_error(other, ErrorReason::Unsupported, "rand_mode is supported on a whole").code ==
+          "E0225");
     // In a module, the element is no longer the object-handle error (E0267).
     const LowerResult m = lower_text(R"(
         module m;

@@ -1,0 +1,5 @@
+fails=0
+a[0] seen=1000
+a[1] seen=1111
+a[2] seen=1111
+a[3] seen=1111

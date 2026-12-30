@@ -6103,3 +6103,18 @@ TEST_CASE("%p prints a slice of an array") {
     }
     CHECK((pattern == "'{2,3}" || pattern == "'{1:2,2:3}"));
 }
+
+// The values of a solve reach the generated code as results of calls. An address of a frame
+// variable handed to the runtime keeps LLVM from splitting up the frame of randomize(), and the
+// compile time of a class then grows faster than the number of its rand variables.
+TEST_CASE("the assignment of solved values keeps no frame in randomize()") {
+    const std::string ll = emit(R"(
+        module top;
+            class C; rand bit [7:0] x, y; rand bit [7:0] a[2]; constraint k { x < 100; a[0] < x; } endclass
+            initial begin automatic C c = new; void'(c.randomize()); end
+        endmodule
+    )",
+                                {});
+    CHECK(ll.find("C.randomize") != std::string::npos);
+    CHECK(ll.find("alloca %top.fn.C.randomize.frame") == std::string::npos);
+}

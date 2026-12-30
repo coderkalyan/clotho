@@ -1,0 +1,3 @@
+fails=0 a[0]=8000000100000003 a[1]=8000000100000004
+a[2] bits seen as 1: ffffffffffffffff
+a[2] bits seen as 0: ffffffffffffffff
