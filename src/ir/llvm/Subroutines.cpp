@@ -807,7 +807,7 @@ void BodyEmitter::lower_ret_void() {
         b_.CreateBr(leave_blocks(0, coro().exit_bb));
         return;
     }
-    b_.CreateBr(fn_exit_->copyout_bb);
+    b_.CreateBr(leave_blocks(0, fn_exit_->copyout_bb));
 }
 
 // Whether the string, container or aggregate of `value`, at `src`, can be moved into a
@@ -848,7 +848,7 @@ void BodyEmitter::lower_ret(Index value) {
         } else {
             assign_value(type, out, src, { .at = loc_text(value), .name = cur_fn_->name + " result" });
         }
-        b_.CreateBr(fn_exit_->copyout_bb);
+        b_.CreateBr(leave_blocks(0, fn_exit_->copyout_bb));
         return;
     }
     Plane pl = value_of(value);
@@ -863,7 +863,7 @@ void BodyEmitter::lower_ret(Index value) {
         b_.CreateStore(pl.mm, b_.CreateStructGEP(rty, fn_exit_->result, 0));
         b_.CreateStore(pl.z, b_.CreateStructGEP(rty, fn_exit_->result, 1));
     }
-    b_.CreateBr(fn_exit_->copyout_bb);
+    b_.CreateBr(leave_blocks(0, fn_exit_->copyout_bb));
 }
 
 void BodyEmitter::lower_call_inst(Index i) {
