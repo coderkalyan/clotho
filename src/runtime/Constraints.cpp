@@ -348,11 +348,11 @@ uint64_t failed(const crv::SolveResult& result) {
             return 0;
         case crv::Status::LimitReached:
             // solve_parts gives an approximate result this status too.
-            fatal_report({ .kind     = ReportKind::Fatal,
-                           .headline = fmt::format("randomize() of class {}: the solver reached its limit {}",
-                                                   model->class_name,
-                                                   result.approximate ? "for exact random values"
-                                                                      : "without a solution") });
+            fatal_report(
+              { .kind     = ReportKind::Fatal,
+                .headline = fmt::format("randomize() of class {}: the solver reached its limit {}",
+                                        model->class_name,
+                                        result.approximate ? "for exact random values" : "without a solution") });
         case crv::Status::Solved:
         case crv::Status::InternalError:
             break;
