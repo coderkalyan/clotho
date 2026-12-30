@@ -1056,6 +1056,24 @@ struct crv_list crv_builder_list(struct crv_builder *builder,
                                  size_t count);
 
 /**
+ * crv_builder_list on the members of list `other`, a crv_list::index: each part that is
+ * a member of that list is one of this list too, so that several constraints over one
+ * array take its members once. CRV_LIST_OPERATION_ELEMENT is only over a list of it.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use.
+ * `operands` points to `count` expressions.
+ */
+struct crv_list crv_builder_list_over(struct crv_builder *builder,
+                                      uint32_t other,
+                                      uint32_t operation,
+                                      uint32_t width_bits,
+                                      struct crv_expr present,
+                                      const struct crv_expr *operands,
+                                      size_t count);
+
+/**
  * Makes `value` an output of the model, what a part with it gives to a list, after
  * the outputs made before. Returns its number, from 0.
  *

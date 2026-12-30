@@ -105,10 +105,11 @@ impl Model {
                 }
                 Node::List {
                     operation,
+                    number,
                     operands,
-                    ..
                 } => {
                     out.push(*operation as u8);
+                    put_length(&mut out, self.list_members(*number as usize));
                     put_length(&mut out, operands.len());
                     for &operand in operands {
                         put_expr(&mut out, operand);
@@ -449,13 +450,32 @@ impl Reader<'_> {
             },
             UNIQUE => Node::Unique(self.list(|input| input.operand(builder))),
             SUM => Node::Sum(self.list(|input| input.operand(builder))),
-            LIST => Node::List {
-                operation: *ListOperation::ALL
+            LIST => {
+                let operation = *ListOperation::ALL
                     .get(usize::from(self.u8()))
-                    .expect(NOT_A_MODEL),
-                number: builder.model().lists(),
-                operands: self.list(|input| input.operand(builder)),
-            },
+                    .expect(NOT_A_MODEL);
+                let number = builder.model().lists();
+                let members = self.u32() as usize;
+                // Its own number, or that of an earlier list with members of its own.
+                require(
+                    members == number
+                        || members < number && builder.model().list_members(members) == members,
+                );
+                let operands: Box<[Expr]> = self.list(|input| input.operand(builder));
+                require(!operands.is_empty());
+                let list = builder.add_list(members, operation, width, operands[0], &operands[1..]);
+                let number = u32::try_from(number).expect(NOT_A_MODEL);
+                let node = Node::List {
+                    operation,
+                    number,
+                    operands,
+                };
+                require(
+                    list.expr().index() == start
+                        && builder.model().nodes()[start..] == [(node, width)],
+                );
+                return;
+            }
             _ => panic!("{NOT_A_MODEL}"),
         };
         let expr = builder.rebuild(&node, width);

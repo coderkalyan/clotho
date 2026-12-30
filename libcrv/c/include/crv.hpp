@@ -345,6 +345,12 @@ public:
             std::span<const Expr> operands) {
     return crv_builder_list(get(), operation, width, present, operands.data(), operands.size());
   }
+  // A list on the members of `other` (crv_builder_list_over).
+  List list_over(const List &other, ListOperation operation, std::uint32_t width, Expr present,
+                 std::span<const Expr> operands) {
+    return crv_builder_list_over(get(), other.index, operation, width, present, operands.data(),
+                                 operands.size());
+  }
   std::uint32_t output(Expr value) { return crv_builder_output(get(), value); }
 
   // Why the builder cannot be used, or null if it can. The text is valid while the

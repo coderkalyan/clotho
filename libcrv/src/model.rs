@@ -289,7 +289,7 @@ pub(crate) enum Node {
     /// what its members give.
     List {
         operation: ListOperation,
-        number: usize,
+        number: u32,
         /// The Boolean `present`, then the operands of the operation.
         operands: Box<[Expr]>,
     },
@@ -552,8 +552,9 @@ pub struct Model {
     /// What a part with the model gives to a list, in the order of
     /// [`ModelBuilder::output`].
     outputs: Vec<Expr>,
-    /// Each list's expression, in the order of the lists' numbers.
-    lists: Vec<Expr>,
+    /// Each list's expression and the number of the list whose members it takes, in the
+    /// order of the lists' numbers.
+    lists: Vec<(Expr, usize)>,
     /// The number of blocks.
     blocks: usize,
 }
@@ -660,7 +661,7 @@ impl Model {
     /// The operation, width and operands of list `number`, which the model has to have,
     /// the Boolean `present` left out.
     pub(crate) fn list(&self, number: usize) -> (ListOperation, Width, &[Expr]) {
-        let expr = self.lists[number];
+        let expr = self.lists[number].0;
         let Node::List {
             operation,
             operands,
@@ -670,6 +671,12 @@ impl Model {
             unreachable!("a list");
         };
         (*operation, self.width(expr), &operands[1..])
+    }
+
+    /// The number of the list whose members list `number` takes: its own, or that of
+    /// the list it was made [over](ModelBuilder::list_over).
+    pub(crate) fn list_members(&self, number: usize) -> usize {
+        self.lists[number].1
     }
 
     /// The number of blocks.
@@ -830,6 +837,13 @@ impl ModelBuilder {
         ((number as usize) < count).then_some(Expr(number))
     }
 
+    /// The list with this [`List::index`], or `None` if the builder has none.
+    pub fn list_at(&self, index: u32) -> Option<List> {
+        let number = index as usize;
+        let &(expr, _) = self.model.lists.get(number)?;
+        Some(List { number, expr })
+    }
+
     /// The model as far as it is made.
     pub(crate) fn model(&self) -> &Model {
         &self.model
@@ -869,14 +883,7 @@ impl ModelBuilder {
             Node::Table { index, ref entries } => self.table(index, width, entries),
             Node::Unique(ref operands) => self.unique(operands),
             Node::Sum(ref operands) => self.sum(width, operands),
-            Node::List {
-                operation,
-                ref operands,
-                ..
-            } => {
-                let present = operands[0];
-                self.list(operation, width, present, &operands[1..]).expr
-            }
+            Node::List { .. } => unreachable!("a list is made with its members"),
         }
     }
 
@@ -914,6 +921,43 @@ impl ModelBuilder {
         present: Expr,
         operands: &[Expr],
     ) -> List {
+        let own = self.model.lists.len();
+        self.add_list(own, operation, width, present, operands)
+    }
+
+    /// [`list`](Self::list) on the members of `other`: each part that is a member of
+    /// `other` is one of this list too, so that several constraints over one array take
+    /// its members once. The members have to have the outputs that both operations take,
+    /// so `Element` is only over `Element`.
+    ///
+    /// Panics as [`list`](Self::list) does, if `other` is a list of another builder or if
+    /// one of the two operations is `Element` and the other is not.
+    #[track_caller]
+    pub fn list_over(
+        &mut self,
+        other: List,
+        operation: ListOperation,
+        width: Width,
+        present: Expr,
+        operands: &[Expr],
+    ) -> List {
+        let found = self.model.lists.get(other.number);
+        let found = found.filter(|&&(expr, _)| expr == other.expr);
+        let &(_, members) = found.expect("`list_over`: a list of another builder");
+        self.add_list(members, operation, width, present, operands)
+    }
+
+    /// The list with the next number on the members of list `members`, which is that
+    /// number for members of its own.
+    #[track_caller]
+    pub(crate) fn add_list(
+        &mut self,
+        members: usize,
+        operation: ListOperation,
+        width: Width,
+        present: Expr,
+        operands: &[Expr],
+    ) -> List {
         use ListOperation::*;
         self.require("list", 0, present, Width::BOOLEAN);
         let allowed = match operation {
@@ -937,14 +981,22 @@ impl ModelBuilder {
             self.require_all("list", operands, width);
         }
         let number = self.model.lists.len();
+        if members != number {
+            let (other, ..) = self.model.list(members);
+            assert!(
+                (operation == Element) == (other == Element),
+                "`list_over`: {operation:?} over the members of {other:?}"
+            );
+        }
         let operands = [&[present], operands].concat().into();
         let node = Node::List {
             operation,
-            number,
+            // There are no more lists than expressions.
+            number: u32::try_from(number).expect("too many lists"),
             operands,
         };
         let expr = self.push(node, width);
-        self.model.lists.push(expr);
+        self.model.lists.push((expr, members));
         List { number, expr }
     }
 

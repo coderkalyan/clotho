@@ -148,6 +148,8 @@ fn format_number_follows_the_encoding() {
         };
         m.list(*operation, of, p, operands);
     }
+    let shared = m.list(ListOperation::Sum, width(4), p, &[]);
+    m.list_over(shared, ListOperation::Product, width(4), p, &[]);
     m.output(a);
     m.output(p);
     let first = m.block();
@@ -176,7 +178,7 @@ fn format_number_follows_the_encoding() {
         });
     assert_eq!(
         (FORMAT, hash),
-        (4, 0xc3a2_9eb1_e47a_932a),
+        (4, 0xb5f4_589e_c1e9_9a0d),
         "the bytes of a model changed: increase FORMAT in bytes.rs, then update this value"
     );
 }

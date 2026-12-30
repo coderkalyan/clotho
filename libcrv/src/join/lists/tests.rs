@@ -73,8 +73,12 @@ impl Call {
 
     /// The parts that are members of list `list` of part `part`.
     fn members(&self, part: usize, list: usize) -> impl Iterator<Item = usize> {
-        let wanted = Some(Member { part, list });
-        (0..self.specs.len()).filter(move |&at| self.specs[at].member == wanted)
+        let model = &self.specs[part].model;
+        let group = model.list_members(list);
+        (0..self.specs.len()).filter(move |&at| {
+            let member = self.specs[at].member;
+            member.is_some_and(|m| m.part == part && model.list_members(m.list) == group)
+        })
     }
 
     fn operation(&self, part: usize, list: usize) -> (ListOperation, Width) {
@@ -440,7 +444,27 @@ impl Generator {
         for _ in 0..self.below(4) {
             self.member(depth, member, operation, width);
         }
-        list.expr()
+        if self.below(4) != 0 {
+            return list.expr();
+        }
+        // Another list over the same members, with a result of the same width.
+        use ListOperation::*;
+        let other = match operation {
+            Element => Element,
+            Unique if self.below(2) == 0 => Unique,
+            Unique | Contains => Contains,
+            _ => [Sum, Product, And, Or, Xor][self.below(5) as usize],
+        };
+        let operands: Vec<Expr> = match other {
+            Contains => vec![shared.variable(self, owner, width)],
+            Element => {
+                let width = Width::new(1 + self.below(3) as u32).unwrap();
+                vec![shared.variable(self, owner, width)]
+            }
+            _ => Vec::new(),
+        };
+        let second = owner.list_over(list, other, result, present, &operands);
+        owner.xor(list.expr(), second.expr())
     }
 
     /// A sum of members, of the part that `shared` is of.
@@ -936,6 +960,25 @@ fn a_part_that_is_no_member_is_refused() {
     silent.model = ModelBuilder::new().finish();
     silent.values.clear();
     assert!(refused(silent));
+    // Its output is no variable, so `unique` could not count it once.
+    let mut computed = ModelBuilder::new();
+    let variable = computed.variable(width).expr();
+    let double = computed.add(variable, variable);
+    computed.output(double);
+    let mut member = element(Member { part: 0, list: 0 }, width, None);
+    member.model = computed.finish();
+    assert!(refused(member));
+}
+
+#[test]
+#[should_panic(expected = "over the members of")]
+fn a_list_by_position_takes_the_members_of_no_other_operation() {
+    let width = Width::new(2).unwrap();
+    let mut builder = ModelBuilder::new();
+    let present = builder.constant(Width::BOOLEAN, 1);
+    let position = builder.variable(width).expr();
+    let sum = builder.list(ListOperation::Sum, width, present, &[]);
+    builder.list_over(sum, ListOperation::Element, width, present, &[position]);
 }
 
 /// A `soft`, a `disable soft` and a `dist` act on a constraint over a list as on any
