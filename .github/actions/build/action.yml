@@ -71,7 +71,13 @@ runs:
       run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} tests/corpus/fetch.py tests/corpus
 
     # -- caches ------------------------------------------------------------------
-    # prune-caches.sh deletes all but the newest entry of each name before the `/`.
+    # Only the pinned versions decide what is fetched. CMake applies the current patches to
+    # slang after the restore (cmake/ApplySlangPatch.cmake).
+    - name: Find the versions of the dependencies
+      id: pins
+      shell: bash
+      run: echo "hash=$(grep GIT_TAG CMakeLists.txt | cat - libcrv/Cargo.lock | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
+
     - name: Restore fetched dependencies
       id: deps
       uses: actions/cache/restore@v4
@@ -80,7 +86,7 @@ runs:
           build-ci/_deps/*-src
           build-ci/_deps/*-subbuild
           ~/.cargo/registry
-        key: deps-${{ inputs.name }}/${{ hashFiles('CMakeLists.txt', 'libcrv/Cargo.lock') }}
+        key: deps-${{ inputs.name }}/${{ steps.pins.outputs.hash }}
 
     - name: Restore the Zig cache
       id: zig
@@ -89,6 +95,7 @@ runs:
         path: .zig-cache
         key: zig-${{ inputs.name }}/${{ hashFiles('.github/scripts/setup-toolchain.sh') }}_${{ env.LIBSVA_REF }}
 
+    # prune-caches.sh deletes the entries that a newer one replaces.
     - name: Restore ccache
       uses: actions/cache/restore@v4
       with:
