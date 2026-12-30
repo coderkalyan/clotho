@@ -1114,6 +1114,21 @@ private:
                 }
                 return whole;
             }
+            case T::StreamReverse: {
+                // The blocks from the right, the last one short, are the result from the left.
+                const Term     x     = sub(payload.op_imm.op);
+                const uint32_t slice = payload.op_imm.imm;
+                Term           whole{};
+                for (uint32_t low = 0; low < x.width; low += slice) {
+                    const uint32_t  bits = std::min(slice, x.width - low);
+                    const crv::Expr moved =
+                      low == 0 ? x.expr : model_.shift_right(x.expr, model_.constant(x.width, low));
+                    const crv::Expr block = bits == x.width ? moved : model_.truncate(moved, bits);
+                    whole =
+                      low == 0 ? Term{ block, bits } : Term{ model_.concat(whole.expr, block), whole.width + bits };
+                }
+                return whole;
+            }
             case T::ZExt:
             case T::SExt:
             case T::Trunc:

@@ -265,6 +265,26 @@ TEST_CASE("a null handle that a false side of || does not discard is reported wi
 }
 #endif
 
+// A cast of a stream is an integral expression (LRM 11.4.14, 18.3). The last block of three bits is
+// a short one.
+TEST_CASE("a cast of a stream in a constraint") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class C;
+                rand bit [15:0] a, b;
+                rand bit [7:0] v;
+                bit [15:0] state = 16'h1234;
+                constraint c { b == 16'(shortint'({<<8{a}})); a == state; byte'({<<3{v}}) == 8'h55; }
+            endclass
+            initial begin
+                automatic C c = new();
+                $display("%0d %h %b", c.randomize(), c.b, c.v);
+            end
+        endmodule
+    )");
+    CHECK(run.out == "1 3412 01101010\n");
+}
+
 // The iteration that a report names is counted from the start of the loop's run, so an inner
 // foreach counts from 0 again in each iteration of the outer one.
 TEST_CASE("an evaluation error in a nested foreach reports the iteration of the inner loop") {

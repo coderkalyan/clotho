@@ -140,7 +140,7 @@ force statement and the backend never looks at them.
 |---|---|---|
 | `ForceState`, `AssignState` | a variable's `force_site` or `assign_site`: a site's id, zero for `release` and `deassign` | `lower_proc_assign`, `lower_proc_deassign` |
 | `SiteState` | the mask of a net's forced bits, which a `force` sets and a `release` clears | `lower_proc_assign`, `release_net` |
-| `ForceApply`, `AssignApply` | the variable, by the statement and by the process that re-evaluates its right-hand side (`state`: the layer's state) | `lower_proc_assign`, `add_pca_reeval` |
+| `ForceApply`, `AssignApply` | the variable, by the statement and by the process that re-evaluates its right-hand side (`state`: the layer's state) | `lower_proc_assign`, `add_override_reeval` |
 | `Resolve` | the net, by its resolver: the one store of the fold with the forced bits laid over it (`state`: their mask; `shadow`: their value) | `emit_wire_resolvers` |
 
 **Events.** One after each marked store (`override_state`, `override_apply`,

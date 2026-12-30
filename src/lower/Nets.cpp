@@ -1,5 +1,6 @@
 // Nets: multi-driver resolution, continuous assignment, force/release, PCA and gate primitives.
 
+#include "lower/ForEachTarget.h"
 #include "lower/Lowerer.h"
 
 #include <bit>
@@ -447,31 +448,21 @@ ir::Place Lowerer::select_base_lvalue(const Expression& base, hir::Builder& b, i
     return lower_lvalue(base, b, Access::Read);
 }
 
-// Record the net-driver coverage of one continuous-assignment lvalue. A
-// concatenation drives each operand; any other rooted lvalue drives the
-// bits net_bits gives.
+// Record the net-driver coverage of one continuous-assignment lvalue. Each operand
+// of a concatenation or assignment pattern is driven, at the bits net_bits gives.
 void Lowerer::record_net_driver(const Expression& lhs) {
-    switch (lhs.kind) {
-        case ExpressionKind::Concatenation:
-            for (const Expression* op : lhs.as<ConcatenationExpression>().operands()) {
-                record_net_driver(*op);
-            }
+    const auto drive = [&](const Expression& place) {
+        const ValueSymbol* root = lvalue_root(place);
+        if (root == nullptr || root->kind != SymbolKind::Net) {
+            // Non-net or shapes rejected by lower_lvalue: nothing to track.
             return;
-        case ExpressionKind::Conversion:
-            record_net_driver(lhs.as<ConversionExpression>().operand());
-            return;
-        default:
-            break;
-    }
-    const ValueSymbol* root = lvalue_root(lhs);
-    if (root == nullptr || root->kind != SymbolKind::Net) {
-        // Non-net or shapes rejected by lower_lvalue: nothing to track.
-        return;
-    }
-    // A contribution through an aliasing port is full width (contribute), so
-    // it overlaps every other driver of the net, and a net with one is resolved
-    // the moment it has a second driver, disjoint or not.
-    record_net_driver_region(*root, contribution_port(lhs) != nullptr ? whole_net() : net_bits(lhs, *root));
+        }
+        // A contribution through an aliasing port is full width (contribute), so
+        // it overlaps every other driver of the net, and a net with one is resolved
+        // the moment it has a second driver, disjoint or not.
+        record_net_driver_region(*root, contribution_port(place) != nullptr ? whole_net() : net_bits(place, *root));
+    };
+    for_each_target(lhs, drive, [](const Expression&) {});
 }
 
 namespace {
@@ -1032,21 +1023,13 @@ ir::Index Lowerer::build_driver_slot_value(ir::Signal        net,
 // V1 (a concat driver spans several nets at once), so storing it directly
 // would race the resolver — fail loudly instead.
 void Lowerer::reject_concat_resolved_driver(const Expression& lhs) {
-    switch (lhs.kind) {
-        case ExpressionKind::Concatenation:
-            for (const Expression* op : lhs.as<ConcatenationExpression>().operands()) {
-                reject_concat_resolved_driver(*op);
-            }
-            return;
-        case ExpressionKind::Conversion:
-            reject_concat_resolved_driver(lhs.as<ConversionExpression>().operand());
-            return;
-        default:
-            if (resolved_net_of(lhs)) {
-                // TODO: split a concatenation driver into per-net slot stores.
-                unsupported(E(196), "concatenation driver of a multiply-driven net is not supported");
-            }
-    }
+    const auto reject = [&](const Expression& place) {
+        if (resolved_net_of(place)) {
+            // TODO: split a concatenation driver into per-net slot stores.
+            unsupported(E(196), "concatenation driver of a multiply-driven net is not supported");
+        }
+    };
+    for_each_target(lhs, reject, [](const Expression&) {});
 }
 
 // Stage one driver's full-width value into its slot, honouring a per-driver
@@ -1422,6 +1405,133 @@ ir::FunctionId Lowerer::net_resolver_fn(uint32_t net) {
     return it->second;
 }
 
+bool Lowerer::writes_force_target(const Expression& lhs) {
+    bool forced = false;
+    for_each_target(
+      lhs,
+      [&](const Expression& place) {
+          const ValueSymbol* root = lvalue_root(place);
+          forced                  = forced || (root != nullptr && force_state_of(*root) != nullptr);
+      },
+      [](const Expression&) {});
+    return forced;
+}
+
+// A delayed continuous assignment (LRM 10.3.3) of `rhs`, of type `type`, to a target that the
+// delayed store cannot write, which `bind` binds: a select, a concatenation, a stream, or a
+// value that is not packed bits. The delay is inertial and of the whole right-hand side: only
+// the value that it still has when the delay is up arrives, and the target is not written
+// before the first one does.
+template<typename Bind>
+void Lowerer::add_delayed_assign(const Expression&       rhs,
+                                 const slang::ast::Type& type,
+                                 const Expression&       delay,
+                                 ir::SourceLoc           l,
+                                 Bind                    bind) {
+    using T                  = hir::Inst::Tag;
+    const std::string name   = prefix_ + "$delay" + std::to_string(next_temp_id());
+    const auto        hidden = [&](const char* suffix, ir::Ref ty) {
+        ir::SignalInfo info;
+        info.name = name + suffix;
+        info.type = ty;
+        info.dir  = ir::SignalInfo::Direction::Internal;
+        return register_hidden_signal(std::move(info));
+    };
+    const auto on = [](ir::Signal s) { return ir::WaitEvent{ .signal = s, .edge = ir::Edge::Any }; };
+
+    // A stream of targets takes a stream as it is, which has no type.
+    const bool stream_source = type.isVoid();
+    if (stream_source && !stream_shape(rhs.as<StreamingConcatenationExpression>()).fixed()) {
+        unsupported(E(198),
+                    "continuous assignment delay is not supported from a streaming concatenation of "
+                    "dynamically sized operands to a streaming concatenation");
+    }
+    if (stream_source || type.isIntegral()) {
+        // Packed bits go through the delay themselves, above a bit that is 1 in every value
+        // that has arrived. It differs from the hidden signal's initial value, so the first
+        // evaluation is always scheduled.
+        hir::Builder ib(module_, this);
+        ir::Index    value;
+        if (stream_source) {
+            const auto& nested = rhs.as<StreamingConcatenationExpression>();
+            const auto  bits   = static_cast<uint32_t>(stream_shape(nested).bits);
+            value = lower_streaming_concat(nested, make_int_type(bits, is_four_state_stream(nested)), ib, l);
+        } else {
+            value = lower_expr(rhs, ib);
+        }
+        const ir::ValueType            vt      = ib.type_of(value);
+        const ir::Ref                  bit     = make_int_type(1, vt.four_state);
+        const std::array<ir::Index, 2> parts   = { iconst(bit, 1, ib, l), value };
+        const ir::Index                tagged  = ib.concat(parts, l);
+        const ir::Signal               delayed = hidden("", make_int_type(vt.width + 1, vt.four_state));
+        const ir::Index                ticks   = scaled_delay(delay, ib);
+        ib.store_inertial_delay(ib.signal(delayed, l), tagged, ticks, l);
+        add_continuous_process(continuous_events(rhs), l, ib);
+
+        hir::Builder    ob(module_, this);
+        const ir::Index top     = iconst(make_int_type(32, false), vt.width, ob, l);
+        const ir::Index arrived = ob.load(ob.bit_select(ob.signal(delayed, l), top, l), l);
+        emit_when(ob.binary(T::CaseEq, arrived, iconst(bit, 1, ob, l), l), ob, l, [&] {
+            const AssignTarget target = bind(ob);
+            const ir::Index    bits   = ob.load(ob.part_select(ob.signal(delayed, l), vt.width - 1, 0, l), l);
+            write_target(target, bits, ob, l);
+        });
+        add_continuous_process({ on(delayed) }, l, ob);
+        return;
+    }
+
+    // Any other value has no deferred record. What goes through the delay is a number that
+    // stands for the value scheduled last, and the value is kept beside it, so that values are
+    // compared here (LRM 10.3.3 b to d).
+    const ir::Ref    ty        = lower_type(type);
+    const ir::Ref    i32       = make_int_type(32, false);
+    const ir::Signal next      = hidden("$next", ty);       // the value of the last evaluation
+    const ir::Signal evals     = hidden("$evals", i32);     // evaluations that gave a value
+    const ir::Signal latest    = hidden("$latest", ty);     // the pending value, or the one arrived
+    const ir::Signal driven    = hidden("$driven", ty);     // the value the target was given
+    const ir::Signal scheduled = hidden("$scheduled", i32); // updates scheduled so far
+    const ir::Signal due       = hidden("$due", i32);       // the number of the update that arrived
+    const ir::Signal done      = hidden("$done", i32);      // the number of the update written
+
+    hir::Builder sb(module_, this);
+    // A right-hand side that gives no value, a concatenation of the wrong size, schedules
+    // nothing (LRM 7.6).
+    const Fits fits = emit_checked_store(Dest::Existing, sb.signal(next, l), ty, rhs, sb, l);
+    emit_where_fits(fits, sb, l, [&] {
+        const ir::Index count = sb.load(sb.signal(evals, l), l);
+        const ir::Index more  = sb.binary(T::Add, count, iconst(i32, 1, sb, l), l);
+        sb.assign(sb.signal(evals, l), more, l);
+    });
+    add_continuous_process(continuous_events(rhs), l, sb);
+
+    hir::Builder ob(module_, this);
+    const auto   load = [&](ir::Signal s) { return ob.load(ob.signal(s, l), l); };
+    const auto   same = [&](ir::Signal x, ir::Signal y) {
+        return ob.agg_eq(ob.signal(x, l), ob.signal(y, l), ty, ir::AggEqMode::Case, l);
+    };
+    // What has arrived is written before a later value takes its place in `latest`.
+    emit_when(ob.binary(T::Ne, load(due), load(done), l), ob, l, [&] {
+        ob.assign(ob.signal(done, l), load(due), l);
+        const AssignTarget target = bind(ob);
+        write_target_from(target, ob.signal(latest, l), type, ob, l);
+        emit_agg_copy(ob.signal(driven, l), ob.signal(latest, l), ty, ob, l);
+    });
+    const ir::Index zero      = iconst(i32, 0, ob, l);
+    const ir::Index evaluated = ob.binary(T::Ne, load(evals), zero, l);
+    const ir::Index pending   = ob.binary(T::Land, ob.binary(T::Ne, load(scheduled), zero, l), same(next, latest), l);
+    emit_when(ob.binary(T::Land, evaluated, ob.unary(T::Lnot, pending, l), l), ob, l, [&] {
+        emit_agg_copy(ob.signal(latest, l), ob.signal(next, l), ty, ob, l);
+        ob.assign(ob.signal(scheduled, l), ob.binary(T::Add, load(scheduled), iconst(i32, 1, ob, l), l), l);
+        // A value the target already has deschedules the pending update and schedules
+        // nothing: storing the number that has arrived does that.
+        const ir::Index back  = ob.binary(T::Land, ob.binary(T::Ne, load(done), zero, l), same(next, driven), l);
+        const ir::Index value = ob.select(back, load(done), load(scheduled), l);
+        const ir::Index ticks = scaled_delay(delay, ob);
+        ob.store_inertial_delay(ob.signal(due, l), value, ticks, l);
+    });
+    add_continuous_process({ on(evals), on(due) }, l, ob);
+}
+
 void Lowerer::lower_continuous_assign(const ContinuousAssignSymbol& sym) {
     const uint16_t    strength = pack_strength(sym.getDriveStrength());
     const Expression& e        = sym.getAssignment();
@@ -1478,33 +1588,35 @@ void Lowerer::lower_continuous_assign(const ContinuousAssignSymbol& sym) {
     reject_concat_resolved_driver(left);
 
     if (delay != nullptr) {
-        // Only a whole integral scalar / packed net lvalue is lowered — the
-        // deferred record is monomorphized per whole signal (like `x <= #d`),
-        // so a select / concat / aggregate target has no record shape.
-        // TODO: inertial delay on a bit/part-select, concat, or aggregate net.
+        if (writes_force_target(left)) {
+            // TODO: a delayed continuous assignment onto a force-target variable (#108).
+            // The delayed store of a whole signal commits from the timing wheel with no
+            // force gate, so it would land over an active force (LRM 10.6.2: the force
+            // overrides a continuous assignment until released), and what a release does
+            // with the delay is not settled: 10.6.2 has it "reestablish that assignment
+            // and schedule a reevaluation in the continuous assignment's scheduling
+            // region", 10.3.3 delays every update of the assignment, and iverilog 13
+            // takes the driver's value at once. Every other target is refused alike. A
+            // net with a delayed driver is unaffected: its driver stores into a slot the
+            // resolver folds under the force.
+            unsupported(E(199), "continuous assignment delay on a force-target variable is not supported");
+        }
+        // The delayed store writes a whole packed signal. Every other target takes the value
+        // from a hidden signal that the delayed store can write.
         const bool whole_scalar =
           (left.kind == ExpressionKind::NamedValue || left.kind == ExpressionKind::HierarchicalValue) &&
           left.type->isIntegral() && !left.type->isUnpackedArray() && !is_aggregate(*left.type);
         if (!whole_scalar) {
-            unsupported(E(198),
-                        "continuous assignment delay is only supported for a whole integral "
-                        "scalar target");
+            const bool stream = left.kind == ExpressionKind::Streaming;
+            add_delayed_assign(a.right(), stream ? *a.right().type : *left.type, *delay, l, [&](hir::Builder& tb) {
+                return bind_target(left, tb);
+            });
+            return;
         }
-        if (const ValueSymbol* root = lvalue_root(left); root != nullptr && force_state_of(*root) != nullptr) {
-            // TODO: a delayed continuous assignment onto a force-target variable. The
-            // delayed store commits from the timing wheel with no force gate, so it
-            // lands over an active force (LRM 10.6.2: the force overrides a continuous
-            // assignment until released), and what a release does with the delay is
-            // not settled: 10.6.2 has it "reestablish that assignment and schedule a
-            // reevaluation in the continuous assignment's scheduling region", 10.3.3
-            // delays every update of the assignment, and iverilog 13 takes the driver's
-            // value at once. A net with a delayed driver is unaffected: its driver
-            // stores into a slot the resolver folds under the force.
-            unsupported(E(199), "continuous assignment delay on a force-target variable is not supported");
-        }
+        const AssignTarget target = bind_target(left, b);
         const ir::Index rhs   = lower_expr(a.right(), b);
         const ir::Index ticks = scaled_delay(*delay, b);
-        b.store_inertial_delay(lower_lvalue(left, b, Access::Write), rhs, ticks, l);
+        b.store_inertial_delay(std::get<ir::Place>(target.storage), rhs, ticks, l);
         add_continuous_process(continuous_events(e), l, b);
         return;
     }
@@ -1659,7 +1771,9 @@ void Lowerer::scan_pca_targets(const RootSymbol& root, PcaTargets& out) {
         }
         void handle(const ProceduralAssignStatement& s) {
             if ((in_block || (subroutines && !s.isForce)) && s.assignment.kind == ExpressionKind::Assignment) {
-                note(s.assignment.as<AssignmentExpression>().left(), !s.isForce);
+                for (const OverrideTarget& t : override_targets(s.assignment.as<AssignmentExpression>().left())) {
+                    note(*t.expr, !s.isForce);
+                }
             }
             visitDefault(s);
         }
@@ -1761,24 +1875,24 @@ ir::Signal Lowerer::new_pca_state(const char* tag, ir::Signal target, ir::Instan
     return register_hidden_signal_in(*node, std::move(info));
 }
 
-// Route one force statement to the net registration path. A variable target was
-// found before anything lowered (scan_pca_targets).
+// Route each net target of one force statement to the net registration path. A variable target
+// was found before anything lowered (scan_pca_targets).
 void Lowerer::register_pca_site(const ProceduralAssignStatement& s) {
-    const Expression&  lhs    = s.assignment.as<AssignmentExpression>().left();
-    const ValueSymbol* root   = lvalue_root(lhs);
-    const bool         is_net = root != nullptr && canonical_value_symbol(*root).kind == SymbolKind::Net;
-    if (is_net && s.isForce) {
-        register_net_force_site(s, lhs, *root); // whole or const select; `assign` on a net is illegal
+    if (!s.isForce) {
+        return; // `assign` on a net is illegal
+    }
+    for (const OverrideTarget& t : override_targets(s.assignment.as<AssignmentExpression>().left())) {
+        const ValueSymbol* root = lvalue_root(*t.expr);
+        if (root != nullptr && canonical_value_symbol(*root).kind == SymbolKind::Net) {
+            register_net_force_site(*t.expr, *root); // whole or const select
+        }
     }
 }
 
-// Register one net `force` statement: the bits its select refers to, and that the net
-// resolves through a resolver (emit_wire_resolvers), which lays the forced bits over
-// it. A dynamic / non-constant select, or a concat, is left unregistered and guarded
-// at lowering.
-void Lowerer::register_net_force_site(const ProceduralAssignStatement& s,
-                                      const Expression&                lhs,
-                                      const ValueSymbol&               root) {
+// Register one net target of a `force` statement: the bits its select refers to, and that the
+// net resolves through a resolver (emit_wire_resolvers), which lays the forced bits over
+// it. A dynamic / non-constant select is left unregistered and guarded at lowering.
+void Lowerer::register_net_force_site(const Expression& lhs, const ValueSymbol& root) {
     const auto sit = sigmap_.find(&canonical_value_symbol(root));
     if (sit == sigmap_.end()) {
         return; // a target in another top: lower_proc_assign refuses it (kUnregisteredForce)
@@ -1798,13 +1912,13 @@ void Lowerer::register_net_force_site(const ProceduralAssignStatement& s,
         return; // guarded loud at lowering
     }
     if (bits.kind == NetBits::Kind::None) {
-        stmt_force_site_[&s] = std::nullopt;
+        target_force_site_[&lhs] = std::nullopt;
         return;
     }
-    ForcedNet& forced    = forced_nets_[net_u];
-    forced.type          = &root.getType();
-    const auto idx       = static_cast<uint32_t>(forced.sites.size());
-    stmt_force_site_[&s] = std::pair{ net_u, idx };
+    ForcedNet& forced        = forced_nets_[net_u];
+    forced.type              = &root.getType();
+    const auto idx           = static_cast<uint32_t>(forced.sites.size());
+    target_force_site_[&lhs] = std::pair{ net_u, idx };
     NetForceSite site{ .bits = bits, .leaf = force_leaf(forced, sit->second, bits.lo) };
     site.rhs = companion_signal(sit->second,
                                 "$force_rhs" + std::to_string(idx),
@@ -2082,63 +2196,291 @@ void Lowerer::copy_forced_bits(const NetForceLeaf& leaf,
     b.cond(all, whole_r, part_r, l);
 }
 
-void Lowerer::add_net_force_reeval(const AssignmentExpression& a,
-                                   const NetForceLeaf&         leaf,
-                                   const NetForceSite&         site,
-                                   uint32_t                    id,
-                                   ir::SourceLoc               l) {
+namespace {
+// What a force the Classify scan did not register is refused with. The scan sees every
+// `force` in an initial / always / final block of the top, whatever the order of the
+// instances it names. It cannot meet a target in another top (each top lowers with its own
+// signals, docs/TODO.md "Cross-top hierarchical reference"), and it does not read a task or
+// function body: a net site is registered per force statement, so a net force inside a
+// subroutine is never registered, and a variable is forceable only if some block forces it.
+// TODO: a force inside a task or function (LRM 10.6.2) -- needs the scan to read the bodies
+// of the subroutines a procedural block can reach, the package and class ones included.
+constexpr const char* kUnregisteredForce =
+  "force that this top's procedural-block scan did not register is not supported (a cross-top "
+  "hierarchical reference; inside a task or function, a force of a net or of a variable that no "
+  "procedural block forces)";
+
+// A bit-select or part-select of a packed value, as opposed to an element of an
+// unpacked array or a member.
+bool selects_packed_bits(const Expression& e) {
+    switch (e.kind) {
+        case ExpressionKind::ElementSelect:
+            return e.as<ElementSelectExpression>().value().type->isIntegral();
+        case ExpressionKind::RangeSelect:
+            return e.as<RangeSelectExpression>().value().type->isIntegral();
+        default:
+            return false;
+    }
+}
+} // namespace
+
+// The targets of a force, release, assign or deassign of `lhs`: `lhs` itself, or the operands
+// of a concatenation or streaming concatenation of targets, nested ones included, from the
+// least significant (LRM 10.6.1, 10.6.2, 11.4.14.3).
+std::vector<Lowerer::OverrideTarget> Lowerer::override_targets(const Expression& lhs) {
+    std::vector<OverrideTarget> targets;
+    for_each_target(
+      lhs, [&](const Expression& place) { targets.push_back({ .expr = &place }); }, [](const Expression&) {});
+    if (lhs.kind == ExpressionKind::Concatenation || lhs.kind == ExpressionKind::Streaming) {
+        std::ranges::reverse(targets);
+        uint32_t at = 0;
+        for (OverrideTarget& t : targets) {
+            t.at = at;
+            at += t.expr->type->getBitWidth();
+        }
+    }
+    return targets;
+}
+
+// One target of a `force`, or nothing for a select that has no bit of its net (LRM 11.5.1).
+std::optional<Lowerer::Override> Lowerer::bind_force(const OverrideTarget& target) {
+    const Expression&  lhs    = *target.expr;
+    bool               is_net = false;
+    const ValueSymbol* sym    = force_target(lhs, &is_net);
+    const auto         site   = target_force_site_.find(&lhs);
+    if (sym == nullptr && site == target_force_site_.end()) {
+        check_force_target_singular(lhs, "force");
+        if (selects_packed_bits(lhs)) {
+            const ValueSymbol* root = lvalue_root(lhs);
+            const bool         net  = root != nullptr && canonical_value_symbol(*root).kind == SymbolKind::Net;
+            if (!net || net_bits(lhs, *root).kind == NetBits::Kind::RunTime) {
+                illegal(E(203),
+                        "force of a bit-select or part-select of a variable, or of a non-constant one of a "
+                        "net, is illegal: the left-hand side \"shall not be a bit-select or a part-select "
+                        "of a variable\", and a net's select is \"a constant bit-select\" or \"a constant "
+                        "part-select\" (LRM 10.6.2)");
+            }
+        }
+        unsupported(E(204),
+                    "force is only supported on a whole variable/net, a constant bit/part-select of a net, or a "
+                    "concatenation of these (LRM 10.6.2); an aggregate and other types are not yet supported");
+    }
+    if (is_net || site != target_force_site_.end()) {
+        if (site == target_force_site_.end()) {
+            // A select with no site was refused above, so this is a whole net.
+            unsupported(E(205), kUnregisteredForce);
+        }
+        if (!site->second) {
+            return std::nullopt;
+        }
+        const auto [net, index] = *site->second;
+        return Override{ .target = target, .id = index + 1, .where = Override::Net{ .net = net, .site = index } };
+    }
+    const ir::ForceState* fs = force_state_of(*sym);
+    if (fs == nullptr) {
+        // The Classify scan registers every target of a force statement in this
+        // top's procedural blocks. What is left is a target that scan never met.
+        unsupported(E(205), kUnregisteredForce);
+    }
+    if (is_externally_driven_port(*sym)) {
+        unsupported(E(202), "force on an input or inout port variable is not supported");
+    }
+    const ir::Signal v = signal_of(*sym);
+    return Override{ .target = target,
+                     .id     = ++pca_->ids[static_cast<uint32_t>(v)].force,
+                     .where  = Override::Variable{ .signal = v, .state = fs->force_site } };
+}
+
+// One target of a procedural continuous `assign` (LRM 10.6.1) -- variables only.
+Lowerer::Override Lowerer::bind_procedural_assign(const OverrideTarget& target) {
+    const ValueSymbol*    sym = pca_target_var(*target.expr, "procedural continuous assign");
+    const ir::ForceState* fs  = force_state_of(*sym);
+    if (fs == nullptr) {
+        unsupported(E(206),
+                    "procedural continuous assign on a hierarchical or cross-scope target "
+                    "is not supported");
+    }
+    if (!fs->assign_site) {
+        internal_error("internal: scan_pca_targets missed a procedural assign");
+    }
+    const ir::Signal v = signal_of(*sym);
+    return Override{ .target = target,
+                     .id     = ++pca_->ids[static_cast<uint32_t>(v)].assign,
+                     .where  = Override::Variable{ .signal = v, .state = *fs->assign_site, .above = fs->force_site } };
+}
+
+// The value a force or procedural `assign` gives its targets: the right-hand side, or, for a
+// stream of targets, what unpacking it gives each of them (LRM 11.4.14.3), joined as the
+// operands of a concatenation are.
+ir::Index Lowerer::override_value(const AssignmentExpression&     a,
+                                  std::span<const OverrideTarget> targets,
+                                  hir::Builder&                   b,
+                                  ir::SourceLoc                   l) {
+    const auto* stream = a.left().as_if<StreamingConcatenationExpression>();
+    if (stream == nullptr) {
+        return lower_expr(a.right(), b);
+    }
+    std::vector<StreamItem> items;
+    std::vector<ir::Place>  unpacked;
+    // In source order, the most significant first.
+    for (const OverrideTarget& t : std::views::reverse(targets)) {
+        const slang::ast::Type& type = *t.expr->type;
+        const ir::Place         temp = make_arg_temp(lower_type(type), b, l);
+        unpacked.push_back(temp);
+        items.push_back({ .operand = t.expr,
+                          .range   = nullptr,
+                          .checked = false,
+                          .shape   = stream_shape(type),
+                          .target  = AssignTarget{ .expr = t.expr, .storage = temp } });
+    }
+    unpack_expression(a.right(), items, *stream, b, l, {});
+    std::vector<ir::Index> parts;
+    parts.reserve(unpacked.size());
+    for (const ir::Place p : unpacked) {
+        parts.push_back(b.load(p, l));
+    }
+    return parts.size() == 1 ? parts.front() : b.concat(parts, l);
+}
+
+// The part of the statement's value that `target` takes.
+ir::Index Lowerer::override_bits(ir::Index value, const OverrideTarget& target, hir::Builder& b, ir::SourceLoc l) {
+    return target.at ? operand_bits(value, *target.at, *target.expr->type, b, l) : value;
+}
+
+// One process for the whole statement, so that a change on the right-hand side evaluates it
+// once, however many targets the statement has. Each target takes its part only while the
+// statement still holds it, and once it holds none the right-hand side is not evaluated.
+void Lowerer::add_override_reeval(const AssignmentExpression&     a,
+                                  std::span<const OverrideTarget> targets,
+                                  std::span<const Override>       overrides,
+                                  ir::SourceLoc                   l) {
+    // The re-eval runs as its own continuous process with no frame locals,
+    // so clear fn_ctx_ and expose any mirrored static formals as signals.
+    FnCtx* const                    saved_fn = fn_ctx_;
+    const Restore<FnCtx*>           no_fn(fn_ctx_, nullptr);
+    std::vector<const ValueSymbol*> added_mirrors;
+    struct RestoreMirrors {
+        ankerl::unordered_dense::map<const ValueSymbol*, ir::Signal>& map;
+        std::vector<const ValueSymbol*>&                              added;
+        ~RestoreMirrors() {
+            for (const ValueSymbol* vs : added) {
+                map.erase(vs);
+            }
+        }
+    } restore_mirrors{ sigmap_, added_mirrors };
+    if (saved_fn != nullptr) {
+        for (const auto& [fa, sig] : saved_fn->formal_mirrors) {
+            if (sigmap_.try_emplace(fa, sig).second) {
+                added_mirrors.push_back(fa);
+            }
+        }
+    }
+
     hir::Builder  rb(module_, this);
-    const ir::Ref i32   = make_int_type(32, false);
-    const auto    first = static_cast<uint32_t>(site.bits.lo - leaf.lo);
-    const auto    count = static_cast<uint32_t>(site.bits.width);
-    const auto    owns  = [&](ir::Index i) {
+    const ir::Ref i32 = make_int_type(32, false);
+    // The leaf of a net target, and the run of its bits that the statement forces.
+    const auto run_of = [&](const Override::Net& target) {
+        const ForcedNet&    fn   = forced_nets_.at(target.net);
+        const NetForceSite& site = fn.sites[target.site];
+        const NetForceLeaf& leaf = fn.leaves[site.leaf];
+        return std::tuple<const NetForceSite&, const NetForceLeaf&, uint32_t, uint32_t>{
+            site, leaf, static_cast<uint32_t>(site.bits.lo - leaf.lo), static_cast<uint32_t>(site.bits.width)
+        };
+    };
+    const auto owns = [&](const NetForceLeaf& leaf, ir::Index i, uint32_t id) {
         const ir::Index who = rb.load(rb.elem_select(rb.signal(leaf.owner, l), i, leaf.owner_type, l), l);
         return rb.binary(hir::Inst::Tag::CaseEq, who, site_const(id, rb, l), l);
     };
-    const auto when = [&](ir::Index pred, auto then) {
-        rb.open_region();
-        then();
-        const ir::ExtraSlice then_r = rb.close_region();
-        rb.open_region();
-        const ir::ExtraSlice else_r = rb.close_region();
-        rb.cond(pred, then_r, else_r, l);
+    // Whether a variable target is still held. `state_lv` receives the state its store is
+    // guarded by.
+    const auto holds_variable = [&](const Override::Variable& v, uint32_t id, std::optional<ir::Place>* state_lv) {
+        const ir::Index mine = site_is(v.state, id, rb, l, state_lv);
+        return v.above ? rb.binary(hir::Inst::Tag::Land, mine, site_is(*v.above, 0, rb, l), l) : mine;
     };
 
-    // Whether this statement still forces a bit: once it does not, its right-hand
-    // side is not evaluated.
-    rb.assign(rb.signal(leaf.found, l), iconst(i32, 0, rb, l), l);
-    for_each_bit(
-      leaf,
-      first,
-      count,
-      [&](ir::Index i) {
-          const ir::Index forced = rb.load(rb.bit_select(rb.signal(leaf.forced, l), i, l), l);
-          when(rb.binary(hir::Inst::Tag::Land, owns(i), forced, l),
-               [&] { rb.assign(rb.signal(leaf.found, l), iconst(i32, 1, rb, l), l); });
-      },
-      rb,
-      l);
-    const ir::Index found =
-      rb.binary(hir::Inst::Tag::CaseEq, rb.load(rb.signal(leaf.found, l), l), iconst(i32, 1, rb, l), l);
-    when(found, [&] {
-        const auto      select_w = static_cast<uint32_t>(a.left().type->getBitWidth());
-        const ir::Index value    = landing_bits(lower_expr(a.right(), rb), select_w, site.bits, rb, l);
-        rb.assign(rb.signal(site.rhs, l), value, l);
+    // Whether the statement still holds any target.
+    std::optional<ir::Signal> found; // for the bits of net targets, which take a loop
+    for (const Override& o : overrides) {
+        const auto* net = std::get_if<Override::Net>(&o.where);
+        if (net == nullptr) {
+            continue;
+        }
+        const auto [site, leaf, first, count] = run_of(*net);
+        if (!found) {
+            found = leaf.found;
+            rb.assign(rb.signal(*found, l), iconst(i32, 0, rb, l), l);
+        }
         for_each_bit(
           leaf,
           first,
           count,
           [&](ir::Index i) {
-              when(owns(i), [&] {
-                  const ir::Index from = rb.binary(hir::Inst::Tag::Sub, i, iconst(i32, first, rb, l), l);
-                  const ir::Index bit  = rb.load(rb.bit_select(rb.signal(site.rhs, l), from, l), l);
-                  rb.assign(rb.bit_select(rb.signal(leaf.val, l), i, l), bit, l);
+              const ir::Index forced = rb.load(rb.bit_select(rb.signal(leaf.forced, l), i, l), l);
+              emit_when(rb.binary(hir::Inst::Tag::Land, owns(leaf, i, o.id), forced, l), rb, l, [&] {
+                  rb.assign(rb.signal(*found, l), iconst(i32, 1, rb, l), l);
               });
           },
           rb,
           l);
+    }
+    std::optional<ir::Index> held;
+    std::optional<ir::Place> state_lv;
+    if (found) {
+        held = rb.binary(hir::Inst::Tag::CaseEq, rb.load(rb.signal(*found, l), l), iconst(i32, 1, rb, l), l);
+    }
+    for (const Override& o : overrides) {
+        if (const auto* v = std::get_if<Override::Variable>(&o.where)) {
+            const ir::Index mine = holds_variable(*v, o.id, &state_lv);
+            held                 = held ? rb.binary(hir::Inst::Tag::Lor, *held, mine, l) : mine;
+        }
+    }
+
+    emit_when(*held, rb, l, [&] {
+        const ir::Index value = override_value(a, targets, rb, l);
+        for (const Override& o : overrides) {
+            const ir::Index bits = override_bits(value, o.target, rb, l);
+            if (const auto* net = std::get_if<Override::Net>(&o.where)) {
+                const auto [site, leaf, first, count] = run_of(*net);
+                const auto select_w                   = static_cast<uint32_t>(o.target.expr->type->getBitWidth());
+                rb.assign(rb.signal(site.rhs, l), landing_bits(bits, select_w, site.bits, rb, l), l);
+                for_each_bit(
+                  leaf,
+                  first,
+                  count,
+                  [&](ir::Index i) {
+                      emit_when(owns(leaf, i, o.id), rb, l, [&] {
+                          const ir::Index from = rb.binary(hir::Inst::Tag::Sub, i, iconst(i32, first, rb, l), l);
+                          const ir::Index bit  = rb.load(rb.bit_select(rb.signal(site.rhs, l), from, l), l);
+                          rb.assign(rb.bit_select(rb.signal(leaf.val, l), i, l), bit, l);
+                      });
+                  },
+                  rb,
+                  l);
+                continue;
+            }
+            const auto& v     = std::get<Override::Variable>(o.where);
+            const auto  store = [&] {
+                const ir::Index mark = rb.assign(rb.signal(v.signal, l), bits, l);
+                rb.mark_override(
+                  mark, v.above ? ir::OverrideKind::AssignApply : ir::OverrideKind::ForceApply, state_lv);
+            };
+            if (overrides.size() == 1) {
+                store();
+            } else {
+                const ir::Index mine = holds_variable(v, o.id, &state_lv);
+                emit_when(mine, rb, l, store);
+            }
+        }
     });
-    add_continuous_process(continuous_events(a.right()), l, rb);
+
+    std::vector<ir::WaitEvent> events = continuous_events(a.right());
+    for (const Override& o : overrides) {
+        // A `release` reestablishes an `assign` (LRM 10.6.2).
+        if (const auto* v = std::get_if<Override::Variable>(&o.where); v != nullptr && v->above) {
+            events.push_back(ir::WaitEvent{ .signal = *v->above, .edge = ir::Edge::Any });
+        }
+    }
+    add_continuous_process(std::move(events), l, rb);
 }
 
 // `force_site === id` (CaseEq never yields x; the site is 2-state anyway). `state_lv`, when
@@ -2209,42 +2551,14 @@ const ValueSymbol* Lowerer::pca_target_var(const Expression& lhs, const char* ve
                                         "(LRM 10.6.1)");
         }
         unsupported(E(201),
-                    std::string(verb) + " is only supported on a whole integral or real variable "
-                                        "(LRM 10.6.1); a concatenation and other types are not yet supported");
+                    std::string(verb) + " is only supported on a whole integral or real variable or a "
+                                        "concatenation of them (LRM 10.6.1); other types are not yet supported");
     }
     if (is_externally_driven_port(*sym)) {
         unsupported(E(202), std::string(verb) + " on an input or inout port variable is not supported");
     }
     return sym;
 }
-
-namespace {
-// What a force the Classify scan did not register is refused with. The scan sees every
-// `force` in an initial / always / final block of the top, whatever the order of the
-// instances it names. It cannot meet a target in another top (each top lowers with its own
-// signals, docs/TODO.md "Cross-top hierarchical reference"), and it does not read a task or
-// function body: a net site is registered per force statement, so a net force inside a
-// subroutine is never registered, and a variable is forceable only if some block forces it.
-// TODO: a force inside a task or function (LRM 10.6.2) -- needs the scan to read the bodies
-// of the subroutines a procedural block can reach, the package and class ones included.
-constexpr const char* kUnregisteredForce =
-  "force that this top's procedural-block scan did not register is not supported (a cross-top "
-  "hierarchical reference; inside a task or function, a force of a net or of a variable that no "
-  "procedural block forces)";
-
-// A bit-select or part-select of a packed value, as opposed to an element of an
-// unpacked array or a member.
-bool selects_packed_bits(const Expression& e) {
-    switch (e.kind) {
-        case ExpressionKind::ElementSelect:
-            return e.as<ElementSelectExpression>().value().type->isIntegral();
-        case ExpressionKind::RangeSelect:
-            return e.as<RangeSelectExpression>().value().type->isIntegral();
-        default:
-            return false;
-    }
-}
-} // namespace
 
 // LRM 10.6.2: the left-hand side of a force or release is "a reference to a singular
 // variable, a net" or a select of a net, so an unpacked aggregate is a legal target
@@ -2262,6 +2576,9 @@ void Lowerer::check_force_target_singular(const Expression& lhs, const char* ver
     }
 }
 
+// `force` (LRM 10.6.2) has the highest priority. A procedural continuous `assign` (10.6.1)
+// overrides ordinary procedural writes and is itself overridden by `force`. Both apply now and
+// then follow their right-hand side (add_override_reeval).
 void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder& b) {
     if (s.assignment.kind != ExpressionKind::Assignment) {
         internal_error("internal: a force/assign statement whose expression is not an assignment");
@@ -2269,49 +2586,34 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
     const AssignmentExpression& a = s.assignment.as<AssignmentExpression>();
     const ir::SourceLoc         l = loc(s);
 
-    if (s.isForce) {
-        bool               is_net = false;
-        const ValueSymbol* sym    = force_target(a.left(), &is_net);
-        if (sym == nullptr && !stmt_force_site_.contains(&s)) {
-            check_force_target_singular(a.left(), "force");
-            if (selects_packed_bits(a.left())) {
-                const ValueSymbol* root = lvalue_root(a.left());
-                const bool         net  = root != nullptr && canonical_value_symbol(*root).kind == SymbolKind::Net;
-                if (!net || net_bits(a.left(), *root).kind == NetBits::Kind::RunTime) {
-                    illegal(E(203),
-                            "force of a bit-select or part-select of a variable, or of a non-constant one of a "
-                            "net, is illegal: the left-hand side \"shall not be a bit-select or a part-select "
-                            "of a variable\", and a net's select is \"a constant bit-select\" or \"a constant "
-                            "part-select\" (LRM 10.6.2)");
-                }
-            }
-            unsupported(E(204),
-                        "force is only supported on a whole variable/net or a constant bit/part-select of a "
-                        "net (LRM 10.6.2); a concatenation, an aggregate and other types are not yet supported");
+    const std::vector<OverrideTarget> targets = override_targets(a.left());
+    std::vector<Override> overrides;
+    for (const OverrideTarget& t : targets) {
+        if (!s.isForce) {
+            overrides.push_back(bind_procedural_assign(t));
+        } else if (const std::optional<Override> o = bind_force(t)) {
+            overrides.push_back(*o);
         }
-        if (is_net || stmt_force_site_.contains(&s)) {
-            // Net force (LRM 10.6.2), whole or a constant select: the statement writes
-            // the value of its bits, marks them forced and itself their owner; the net's
-            // resolver lays them over the drivers' value, and reverts them on release
-            // (emit_wire_resolvers).
-            const auto it = stmt_force_site_.find(&s);
-            if (it == stmt_force_site_.end()) {
-                // A select with no site was refused above, so this is a whole net.
-                unsupported(E(205), kUnregisteredForce);
-            }
-            if (!it->second) {
-                // A select of no bit of the net: a write of none (LRM 11.5.1).
-                lower_expr(a.right(), b);
-                return;
-            }
-            const auto [net_u, idx]      = *it->second;
-            const ForcedNet&    fn       = forced_nets_.at(net_u);
-            const NetForceSite& site     = fn.sites[idx];
+    }
+    // The right-hand side is evaluated once, before any target is written, so that a target it
+    // reads has its old value.
+    const ir::Index value = override_value(a, targets, b, l);
+
+    std::vector<uint32_t> nets; // forced, each once
+    bool                  stored = false;
+    for (const Override& o : overrides) {
+        const ir::Index bits = override_bits(value, o.target, b, l);
+        if (const auto* net = std::get_if<Override::Net>(&o.where)) {
+            // Net force, whole or a constant select: the statement writes the value of its
+            // bits, marks them forced and itself their owner; the net's resolver lays them
+            // over the drivers' value, and reverts them on release (emit_wire_resolvers).
+            const ForcedNet&    fn       = forced_nets_.at(net->net);
+            const NetForceSite& site     = fn.sites[net->site];
             const NetForceLeaf& leaf     = fn.leaves[site.leaf];
             const auto          first    = static_cast<uint32_t>(site.bits.lo - leaf.lo);
             const auto          count    = static_cast<uint32_t>(site.bits.width);
-            const auto          select_w = static_cast<uint32_t>(a.left().type->getBitWidth());
-            const ir::Index     rhs      = landing_bits(lower_expr(a.right(), b), select_w, site.bits, b, l);
+            const auto          select_w = static_cast<uint32_t>(o.target.expr->type->getBitWidth());
+            const ir::Index     rhs      = landing_bits(bits, select_w, site.bits, b, l);
             const ir::Place     val      = b.signal(leaf.val, l);
             b.assign(count == leaf.width ? val : b.part_select(val, first + count - 1, first, l), rhs, l);
             // The force executed last has each bit.
@@ -2320,7 +2622,7 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
               first,
               count,
               [&](ir::Index i) {
-                  b.assign(b.elem_select(b.signal(leaf.owner, l), i, leaf.owner_type, l), site_const(idx + 1, b, l), l);
+                  b.assign(b.elem_select(b.signal(leaf.owner, l), i, leaf.owner_type, l), site_const(o.id, b, l), l);
               },
               b,
               l);
@@ -2334,113 +2636,83 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
             if (fn.type->isIntegral()) {
                 b.mark_override(mark, ir::OverrideKind::SiteState);
             }
-            // The net takes the value at once, so that a read in the same instant
-            // (`force n = v; if (n === v)`) sees it.
-            b.call(net_resolver_fn(net_u), {}, l);
-            add_net_force_reeval(a, leaf, site, idx + 1, l);
-            return;
+            if (std::ranges::find(nets, net->net) == nets.end()) {
+                nets.push_back(net->net);
+            }
+            continue;
         }
-        const ir::ForceState* fs = force_state_of(*sym);
-        if (fs == nullptr) {
-            // The Classify scan registers every target of a force statement in this
-            // top's procedural blocks. What is left is a target that scan never met.
-            unsupported(E(205), kUnregisteredForce);
+        // Apply now (an `assign` only while no force holds), then track the RHS while this
+        // statement is the active one of its layer (the last one wins).
+        const auto&     v       = std::get<Override::Variable>(o.where);
+        const ir::Place site_lv = b.signal(v.state, l);
+        const ir::Index id      = site_const(o.id, b, l);
+        b.mark_override(b.assign(site_lv, id, l),
+                        v.above ? ir::OverrideKind::AssignState : ir::OverrideKind::ForceState);
+        const auto apply = [&](ir::OverrideKind kind) {
+            const ir::Place dst = b.signal(v.signal, l);
+            b.mark_override(b.assign(dst, bits, l), kind, site_lv);
+        };
+        if (v.above) {
+            const ir::Index pred = site_is(*v.above, 0, b, l);
+            b.open_region();
+            apply(ir::OverrideKind::AssignApply);
+            const ir::ExtraSlice then_r = b.close_region();
+            b.open_region();
+            const ir::ExtraSlice else_r = b.close_region();
+            b.cond(pred, then_r, else_r, l);
+        } else {
+            apply(ir::OverrideKind::ForceApply);
         }
-        if (is_externally_driven_port(*sym)) {
-            unsupported(E(202), "force on an input or inout port variable is not supported");
-        }
-        // Variable force: highest priority. Apply now unconditionally, then track
-        // the RHS while this site stays the active force (last-force-wins).
-        const ir::Signal v       = signal_of(*sym);
-        const uint32_t   id      = ++pca_->ids[static_cast<uint32_t>(v)].force;
-        const ir::Signal site    = fs->force_site;
-        const ir::Place  site_lv = b.signal(site, l);
-        const ir::Index  id_val  = site_const(id, b, l);
-        b.mark_override(b.assign(site_lv, id_val, l), ir::OverrideKind::ForceState);
-        const ir::Place dst = b.signal(v, l);
-        const ir::Index rhs = lower_expr(a.right(), b);
-        b.mark_override(b.assign(dst, rhs, l), ir::OverrideKind::ForceApply, site_lv);
-        if (fn_ctx_ != nullptr && !fn_ctx_->formal_mirrors.empty()) {
-            sync_formal_mirrors(b, l);
-        }
-        std::optional<ir::Place> reeval_state;
-        add_pca_reeval(a, v, l, {}, ir::OverrideKind::ForceApply, reeval_state, [&](hir::Builder& rb) {
-            return site_is(site, id, rb, l, &reeval_state);
-        });
-        return;
+        stored = true;
     }
-
-    // Procedural continuous `assign` (LRM 10.6.1) — variables only.
-    const ValueSymbol*    sym = pca_target_var(a.left(), "procedural continuous assign");
-    const ir::ForceState* fs  = force_state_of(*sym);
-    if (fs == nullptr) {
-        unsupported(E(206),
-                    "procedural continuous assign on a hierarchical or cross-scope target "
-                    "is not supported");
+    // A net takes its value at once, so that a read in the same instant
+    // (`force n = v; if (n === v)`) sees it, and only after all of its targets are marked.
+    for (const uint32_t net : nets) {
+        b.call(net_resolver_fn(net), {}, l);
     }
-    const ir::Signal v          = signal_of(*sym);
-    const ir::Signal force_site = fs->force_site;
-    if (!fs->assign_site) {
-        internal_error("internal: scan_pca_targets missed a procedural assign");
-    }
-    const ir::Signal assign_site = *fs->assign_site;
-
-    // Procedural continuous `assign` (LRM 10.6.1): overrides ordinary procedural
-    // writes, is itself overridden by force. assign_site was allocated by the
-    // scan. Apply now while not force-overridden, then track the RHS; the
-    // re-eval also wakes on force_site so `release` reestablishes this assign.
-    const uint32_t  id      = ++pca_->ids[static_cast<uint32_t>(v)].assign;
-    const ir::Place site_lv = b.signal(assign_site, l);
-    const ir::Index id_val  = site_const(id, b, l);
-    b.mark_override(b.assign(site_lv, id_val, l), ir::OverrideKind::AssignState);
-    {
-        const ir::Index pred = site_is(force_site, 0, b, l);
-        b.open_region();
-        const ir::Place dst = b.signal(v, l);
-        const ir::Index rhs = lower_expr(a.right(), b);
-        b.mark_override(b.assign(dst, rhs, l), ir::OverrideKind::AssignApply, site_lv);
-        const ir::ExtraSlice then_r = b.close_region();
-        b.open_region();
-        const ir::ExtraSlice else_r = b.close_region();
-        b.cond(pred, then_r, else_r, l);
-    }
-    if (fn_ctx_ != nullptr && !fn_ctx_->formal_mirrors.empty()) {
+    if (stored && fn_ctx_ != nullptr && !fn_ctx_->formal_mirrors.empty()) {
         sync_formal_mirrors(b, l);
     }
-    std::optional<ir::Place> reeval_state;
-    add_pca_reeval(a,
-                   v,
-                   l,
-                   { ir::WaitEvent{ .signal = force_site, .edge = ir::Edge::Any } },
-                   ir::OverrideKind::AssignApply,
-                   reeval_state,
-                   [&](hir::Builder& rb) {
-                       const ir::Index assigned = site_is(assign_site, id, rb, l, &reeval_state);
-                       const ir::Index unforced = site_is(force_site, 0, rb, l);
-                       return rb.binary(hir::Inst::Tag::Land, assigned, unforced, l);
-                   });
+    if (!overrides.empty()) {
+        add_override_reeval(a, targets, overrides, l);
+    }
 }
 
 void Lowerer::lower_proc_deassign(const ProceduralDeassignStatement& s, hir::Builder& b) {
-    const Expression&   lv     = s.lvalue;
-    const ValueSymbol*  root   = lvalue_root(lv);
-    const bool          is_net = root != nullptr && canonical_value_symbol(*root).kind == SymbolKind::Net;
-    const ir::SourceLoc l      = loc(s);
+    const ir::SourceLoc l = loc(s);
 
-    if (is_net) {
+    const std::vector<OverrideTarget> targets = override_targets(s.lvalue);
+    std::vector<uint32_t> released; // nets to resolve again, each once
+    for (const OverrideTarget& t : targets) {
+        const Expression&  lv   = *t.expr;
+        const ValueSymbol* root = lvalue_root(lv);
+        if (root == nullptr || canonical_value_symbol(*root).kind != SymbolKind::Net) {
+            release_variable(lv, s.isRelease, b, l);
+            continue;
+        }
         if (!s.isRelease) {
             illegal(E(207),
                     "deassign of a net is not legal: \"The deassign procedural statement shall end an assign "
                     "procedural continuous assignment to a variable\" (LRM 10.6.1)");
         }
-        release_net(lv, *root, b, l);
-        return;
+        const std::optional<uint32_t> net = release_net(lv, *root, b, l);
+        if (net && std::ranges::find(released, *net) == released.end()) {
+            released.push_back(*net);
+        }
     }
+    // LRM 10.6.2: "when released, the net shall immediately be assigned the
+    // value determined by the drivers of the net". Run the resolver's fold
+    // now rather than leave it to the process the release only wakes.
+    for (const uint32_t net : released) {
+        b.call(net_resolver_fn(net), {}, l);
+    }
+}
 
-    // Variable release / deassign.
+// `release` or `deassign` of a variable.
+void Lowerer::release_variable(const Expression& lv, bool release, hir::Builder& b, ir::SourceLoc l) {
     const ValueSymbol* sym = force_target_var(lv);
     if (sym == nullptr) {
-        if (s.isRelease) {
+        if (release) {
             check_force_target_singular(lv, "release");
         } else if (!lv.type->isSingular()) {
             illegal(E(200),
@@ -2448,9 +2720,9 @@ void Lowerer::lower_proc_deassign(const ProceduralDeassignStatement& s, hir::Bui
                     "takes \"a singular variable reference or a concatenation of variables\" (LRM 10.6.1)");
         }
         unsupported(E(208),
-                    std::string(s.isRelease ? "release" : "deassign") +
-                      " is only supported on a whole variable/net or a constant bit/part-"
-                      "select of a net (LRM 10.6)");
+                    std::string(release ? "release" : "deassign") +
+                      " is only supported on a whole variable/net, a constant bit/part-select of a net, or a "
+                      "concatenation of these (LRM 10.6)");
     }
     const ir::ForceState* fs = force_state_of(*sym);
     if (fs == nullptr) {
@@ -2458,7 +2730,7 @@ void Lowerer::lower_proc_deassign(const ProceduralDeassignStatement& s, hir::Bui
         // (LRM 10.6): no site state to clear, and the value already holds.
         return;
     }
-    if (s.isRelease) {
+    if (release) {
         // Clear the force. Storing force_site services its wait queue and wakes
         // everything gated on it: a variable's active assign / continuous driver
         // reestablishes, otherwise the value holds (LRM 10.6.2).
@@ -2477,14 +2749,17 @@ void Lowerer::lower_proc_deassign(const ProceduralDeassignStatement& s, hir::Bui
 // `release net` / `release net[hi:lo]` (LRM 10.6.2): every force site of the net
 // gives up the bits the release names; the resolver reverts them to the driver
 // value.
-void Lowerer::release_net(const Expression& lv, const ValueSymbol& root, hir::Builder& b, ir::SourceLoc l) {
+std::optional<uint32_t> Lowerer::release_net(const Expression&  lv,
+                                             const ValueSymbol& root,
+                                             hir::Builder&      b,
+                                             ir::SourceLoc      l) {
     const auto sit = sigmap_.find(&canonical_value_symbol(root));
     if (sit == sigmap_.end()) {
-        return; // never registered (hierarchical): a release with no force is a no-op
+        return std::nullopt; // never registered (hierarchical): a release with no force is a no-op
     }
     const auto net_u = static_cast<uint32_t>(sit->second);
     if (!forced_nets_.contains(net_u)) {
-        return; // net never forced: no-op
+        return std::nullopt; // net never forced: no-op
     }
     const NetBits bits = net_bits(lv, root);
     if (bits.kind == NetBits::Kind::RunTime) {
@@ -2504,7 +2779,7 @@ void Lowerer::release_net(const Expression& lv, const ValueSymbol& root, hir::Bu
     // driver change still in flight lands as a no-op when it matches, and a later one goes
     // through the net delay as usual: the inertial store compares with `$delayed`. Only
     // the forced bits move; releasing what is not forced leaves the delay alone. The
-    // resolver call below folds the drivers once more and stores the net once.
+    // resolver call of the caller folds the drivers once more and stores the net once.
     const ForcedNet& fn       = forced_nets_.at(net_u);
     bool             released = false;
     for (const NetForceLeaf& leaf : fn.leaves) {
@@ -2533,12 +2808,7 @@ void Lowerer::release_net(const Expression& lv, const ValueSymbol& root, hir::Bu
         }
         released = true;
     }
-    if (released) {
-        // LRM 10.6.2: "when released, the net shall immediately be assigned the
-        // value determined by the drivers of the net". Run the resolver's fold
-        // now rather than leave it to the process the store above only wakes.
-        b.call(net_resolver_fn(static_cast<uint32_t>(sit->second)), {}, l);
-    }
+    return released ? std::optional(net_u) : std::nullopt;
 }
 
 // A net declaration assignment (`wire w = expr;`) is a continuous assignment
@@ -2560,25 +2830,38 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
         return;
     }
     const bool resolved = resolved_nets_.contains(static_cast<uint32_t>(signal_of(ns)));
-    if (is_aggregate(ns.getType())) {
+    std::optional<std::reference_wrapper<const Expression>> delay;
+    if (const TimingControl* control = ns.getDelay()) {
+        const Expression* single = single_delay_expr(*control);
+        if (single == nullptr) {
+            // TODO: net declaration assignment rise/fall/turn-off delays
+            // (`wire #(a,b,c) w = ...;`) — same gap as `assign #(a,b,c)`.
+            unsupported(E(194),
+                        "net declaration assignment rise/fall/turn-off delays (wire #(a,b,c) w = ...) "
+                        "are not supported");
+        }
+        delay = *single;
+    }
+    // The delayed store writes packed bits, so a delayed unpacked array takes the path of
+    // the other unpacked values.
+    if (is_aggregate(ns.getType()) || (delay && is_unpacked_array_type(ns.getType()))) {
         if (resolved) {
             // TODO: multi-driver resolution of an unpacked-aggregate net —
             // WireRes folds packed planes only.
             unsupported(E(186), "multiple drivers on an aggregate net are not supported");
         }
-        if (ns.getDelay() != nullptr) {
-            // TODO: net declaration assignment delay on an unpacked
-            // aggregate — emit_agg_store has no inertial-delay counterpart
-            // (that needs a leaf-wise replay, like the intra-assignment
-            // aggregate commit does for `<= #d`).
-            unsupported(E(210), "a delay on an aggregate net declaration assignment is not supported");
+        if (delay) {
+            add_delayed_assign(*init, ns.getType(), delay->get(), to_source_loc(ns.location), [&](hir::Builder& tb) {
+                return AssignTarget{ init, value_lvalue(ns, tb, loc(*init)) };
+            });
+            return;
         }
         // A whole unpacked-struct / aggregate net initializer is a whole-object
         // continuous copy (one process on the source's sensitivity), the same
         // as a bare `assign n = ...` on a struct.
         hir::Builder        ab(module_, this);
         const ir::SourceLoc al = loc(*init);
-        emit_agg_store(value_lvalue(ns, ab, al), lower_type(ns.getType()), *init, ab, al);
+        emit_agg_store(Dest::Existing, value_lvalue(ns, ab, al), lower_type(ns.getType()), *init, ab, al);
         add_continuous_process(continuous_events(*init), to_source_loc(ns.location), ab);
         return;
     }
@@ -2588,15 +2871,6 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
     // exactly like a bare `assign #d`. The LHS is always the whole net here —
     // a net_decl_assignment forbids any indexing (LRM 10.3.1) — so unlike
     // lower_continuous_assign there is no "whole scalar" shape to check.
-    const TimingControl* delay_tc = ns.getDelay();
-    const Expression*    delay    = delay_tc != nullptr ? single_delay_expr(*delay_tc) : nullptr;
-    if (delay_tc != nullptr && delay == nullptr) {
-        // TODO: net declaration assignment rise/fall/turn-off delays
-        // (`wire #(a,b,c) w = ...;`) — same gap as `assign #(a,b,c)`.
-        unsupported(E(194),
-                    "net declaration assignment rise/fall/turn-off delays (wire #(a,b,c) w = ...) "
-                    "are not supported");
-    }
     hir::Builder        b(module_, this);
     const ir::SourceLoc l = loc(*init);
     if (resolved) {
@@ -2604,9 +2878,9 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
         // initializer into this driver's slot (emit_wire_resolvers folds it).
         const ir::Signal slot = alloc_driver_slot(signal_of(ns), l, pack_strength(ns.getDriveStrength()));
         const ir::Index  val  = b.convert(lower_expr(*init, b), lower_type(ns.getType()), ns.getType().isSigned(), l);
-        if (delay != nullptr) {
+        if (delay) {
             const ir::Place dst   = b.signal(slot, l);
-            const ir::Index ticks = scaled_delay(*delay, b);
+            const ir::Index ticks = scaled_delay(delay->get(), b);
             b.store_inertial_delay(dst, val, ticks, l);
         } else {
             b.assign(b.signal(slot, l), val, l);
@@ -2614,10 +2888,10 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
         add_continuous_process(continuous_events(*init), to_source_loc(ns.location), b);
         return;
     }
-    if (delay != nullptr) {
+    if (delay) {
         const ir::Place dst   = value_lvalue(ns, b, l);
         const ir::Index rhs   = lower_expr(*init, b);
-        const ir::Index ticks = scaled_delay(*delay, b);
+        const ir::Index ticks = scaled_delay(delay->get(), b);
         b.store_inertial_delay(dst, rhs, ticks, l);
         add_continuous_process(continuous_events(*init), to_source_loc(ns.location), b);
         return;
@@ -3119,25 +3393,16 @@ void Lowerer::lower_cmos_switch(const PrimitiveInstanceSymbol& gi) {
     emit_half(TriGate{ .active_high = false, .invert = false }, pctrl);
 }
 
-// Record that `lhs` is driven at a weak strength: every net it names, through
-// concatenations and conversions like record_net_driver.
+// Record that `lhs` is driven at a weak strength: every net it writes, as
+// record_net_driver finds them.
 void Lowerer::note_weak_driver(const Expression& lhs) {
-    switch (lhs.kind) {
-        case ExpressionKind::Concatenation:
-            for (const Expression* op : lhs.as<ConcatenationExpression>().operands()) {
-                note_weak_driver(*op);
-            }
-            return;
-        case ExpressionKind::Conversion:
-            note_weak_driver(lhs.as<ConversionExpression>().operand());
-            return;
-        default:
-            break;
-    }
-    const ValueSymbol* root = lvalue_root(lhs);
-    if (root != nullptr && canonical_value_symbol(*root).kind == SymbolKind::Net) {
-        weak_driven_nets_.insert(static_cast<uint32_t>(signal_of(canonical_value_symbol(*root))));
-    }
+    const auto note = [&](const Expression& place) {
+        const ValueSymbol* root = lvalue_root(place);
+        if (root != nullptr && canonical_value_symbol(*root).kind == SymbolKind::Net) {
+            weak_driven_nets_.insert(static_cast<uint32_t>(signal_of(canonical_value_symbol(*root))));
+        }
+    };
+    for_each_target(lhs, note, [](const Expression&) {});
 }
 
 // What a MOS switch instance (nmos, pmos, cmos and their resistive forms) drives

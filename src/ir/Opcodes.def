@@ -84,7 +84,7 @@ OPCODE(QueueDeleteIdx,        "queue_delete_idx",         OpExtra,     fx::none,
 // Nonblocking `dst <= src` of a whole queue, dynamic array or associative array (LRM 10.4.2). The
 // Active region deep-copies the source into a staging handle and the NBA region MOVES it into the
 // live one, so the commit costs no second copy and the prior elements are freed exactly once.
-OPCODE(HandleCopyNb,          "handle_copy_nb",           Binary,      fx::none,    ty::none)
+OPCODE(HandleCopyNb,          "handle_copy_nb",           OpExtra,     fx::none,    ty::none,      HandleCopyNbInfo)
 OPCODE(QueueAppendRange,      "queue_append_range",       OpExtra,     fx::none,    ty::none,      QueueSliceInfo)
 
 // -- Any container: a queue, a dynamic array or an associative array --

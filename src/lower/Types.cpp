@@ -1,5 +1,6 @@
 // SystemVerilog types to IR types, constants, and signal and storage registration.
 
+#include "lower/ForEachTarget.h"
 #include "lower/Lowerer.h"
 
 namespace clotho::lower {
@@ -1225,18 +1226,11 @@ bool Lowerer::needs_port_coercion(const PortConnection& pc, const PortSymbol& p)
         !net_is_read(inner)) {
         return false;
     }
-    const auto shared = [&](auto&& self, const Expression& lhs) -> bool {
-        if (lhs.kind == ExpressionKind::Concatenation) {
-            for (const Expression* op : lhs.as<ConcatenationExpression>().operands()) {
-                if (self(self, *op)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        return other_driver_of(lhs);
-    };
-    return shared(shared, e.as<AssignmentExpression>().left());
+    const Expression& out = e.as<AssignmentExpression>().left();
+    bool shared = false;
+    for_each_target(
+      out, [&](const Expression& place) { shared = shared || other_driver_of(place); }, [](const Expression&) {});
+    return shared;
 }
 
 namespace {
@@ -1254,40 +1248,17 @@ struct NetUseScan : ScopeConditionVisitor<NetUseScan> {
     ankerl::unordered_dense::map<const Expression*, const InstanceBodySymbol*>* in     = nullptr;
     const InstanceBodySymbol*                                                   body   = nullptr;
 
-    // `whole` is the target as written, which a select or conversion only narrows.
-    void target(const Expression& e, const Expression& whole) {
-        switch (e.kind) {
-            case ExpressionKind::NamedValue:
-                (*writes)[&canonical_value_symbol(e.as<NamedValueExpression>().symbol)].push_back(&whole);
-                return;
-            case ExpressionKind::HierarchicalValue:
-                (*writes)[&canonical_value_symbol(e.as<HierarchicalValueExpression>().symbol)].push_back(&whole);
-                return;
-            case ExpressionKind::ElementSelect:
-                target(e.as<ElementSelectExpression>().value(), whole);
-                e.as<ElementSelectExpression>().selector().visit(*this);
-                return;
-            case ExpressionKind::RangeSelect:
-                target(e.as<RangeSelectExpression>().value(), whole);
-                e.as<RangeSelectExpression>().left().visit(*this);
-                e.as<RangeSelectExpression>().right().visit(*this);
-                return;
-            case ExpressionKind::MemberAccess:
-                target(e.as<MemberAccessExpression>().value(), whole);
-                return;
-            case ExpressionKind::Conversion:
-                target(e.as<ConversionExpression>().operand(), whole);
-                return;
-            case ExpressionKind::Concatenation:
-                for (const Expression* op : e.as<ConcatenationExpression>().operands()) {
-                    (*in)[op] = body;
-                    target(*op, *op);
-                }
-                return;
-            default:
-                e.visit(*this);
-                return;
-        }
+    // Each place that the target writes is a write of the variable or net at its root.
+    void target(const Expression& lhs) {
+        const auto write = [&](const Expression& place) {
+            (*in)[&place] = body;
+            if (const ValueSymbol* root = Lowerer::lvalue_root(place)) {
+                (*writes)[&canonical_value_symbol(*root)].push_back(&place);
+            } else {
+                place.visit(*this);
+            }
+        };
+        for_each_target(lhs, write, [&](const Expression& read) { read.visit(*this); });
     }
 
     void handle(const AssignmentExpression& a) {
@@ -1295,8 +1266,7 @@ struct NetUseScan : ScopeConditionVisitor<NetUseScan> {
             visitDefault(a);
             return;
         }
-        (*in)[&a.left()] = body;
-        target(a.left(), a.left());
+        target(a.left());
         a.right().visit(*this);
     }
 
@@ -2187,7 +2157,7 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
             // handle-aware path a module-level declaration initializer takes
             // (lower_var_initializer). A plain scalar `assign` would bit-blast the
             // container's handle instead.
-            emit_agg_store(pb.signal(sig, il), pty, *init, pb, il);
+            emit_agg_store(Dest::New, pb.signal(sig, il), pty, *init, pb, il);
         } else if (prop.getType().getCanonicalType().isString()) {
             // A string assigns as a whole handle, never through coerce: an integer
             // conversion rejects a string value outright. Mirrors emit_class_property_inits' string case.

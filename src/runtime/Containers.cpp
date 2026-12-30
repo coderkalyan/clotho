@@ -370,14 +370,16 @@ extern "C" void rt_dynarr_shuffle(rt_dynarr* h, const rt_elem_ops* ops, uint64_t
 // also built as bitcode for the backend to link into a design; what is here works on a
 // whole queue.
 
-extern "C" void rt_queue_append_range(rt_queue*            dst,
-                                      const rt_queue*      src,
-                                      const rt_elem_ops*   ops,
-                                      uint64_t             bound,
-                                      int64_t              lo,
-                                      int64_t              hi,
-                                      const rt_alloc_site* site) {
-    assert(dst != src && "the source is not changed while it is read");
+namespace {
+
+template<typename Src>
+void append_range(rt_queue*            dst,
+                  const Src*           src,
+                  const rt_elem_ops*   ops,
+                  uint64_t             bound,
+                  int64_t              lo,
+                  int64_t              hi,
+                  const rt_alloc_site* site) {
     const auto first = static_cast<uint64_t>(std::max<int64_t>(lo, 0));
     const auto end   = static_cast<uint64_t>(std::min(hi, static_cast<int64_t>(src->len) - 1) + 1);
     if (hi < 0 || first >= end) {
@@ -393,6 +395,29 @@ extern "C" void rt_queue_append_range(rt_queue*            dst,
     dst->len = len;
     apply_bound(dst, ops, bound, site);
     ++dst->epoch;
+}
+
+} // namespace
+
+extern "C" void rt_queue_append_range(rt_queue*            dst,
+                                      const rt_queue*      src,
+                                      const rt_elem_ops*   ops,
+                                      uint64_t             bound,
+                                      int64_t              lo,
+                                      int64_t              hi,
+                                      const rt_alloc_site* site) {
+    assert(dst != src && "the source is not changed while it is read");
+    append_range(dst, src, ops, bound, lo, hi, site);
+}
+
+extern "C" void rt_queue_append_dynarr(rt_queue*            dst,
+                                       const rt_dynarr*     src,
+                                       const rt_elem_ops*   ops,
+                                       uint64_t             bound,
+                                       int64_t              lo,
+                                       int64_t              hi,
+                                       const rt_alloc_site* site) {
+    append_range(dst, src, ops, bound, lo, hi, site);
 }
 
 extern "C" void rt_queue_delete_all(rt_queue* h, const rt_elem_ops* ops) {

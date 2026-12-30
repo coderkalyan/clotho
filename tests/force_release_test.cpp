@@ -840,6 +840,136 @@ endmodule
 )") == "15\n13 4\n13 5\n77 9\n71\n");
 }
 
+// LRM 10.6.1, 10.6.2: each operand of a concatenation is overridden and released on its own,
+// and the force executed last has each variable and bit.
+TEST_CASE("force: the operands of a forced concatenation are overridden and released one by one") {
+    CHECK(run_capture_finish(R"(
+module top;
+  logic [3:0] a, b;
+  logic [7:0] x = 8'h12, y = 8'h34;
+  wire [3:0] w;
+  wire v;
+  assign w = 4'b0000;
+  assign v = 1'b0;
+
+  initial begin
+    force {a, b} = x;
+    force b = 4'h7;
+    x = 8'h56;
+    #1 $display("%h %h", a, b);
+    force {b, a} = y;
+    y = 8'h89;
+    x = 8'hab;
+    #1 $display("%h %h", a, b);
+    release b;
+    y = 8'hcd;
+    #1 $display("%h %h", a, b);
+
+    force {w[3:2], v, w[1:0]} = 5'b11111;
+    #1 $display("%b %b", w, v);
+    force w[2:1] = 2'b00;
+    #1 $display("%b %b", w, v);
+    release {w[1:0], v};
+    #1 $display("%b %b", w, v);
+    release {w[3:2]};
+    #1 $display("%b %b", w, v);
+    $finish;
+  end
+endmodule
+)") == "5 7\n9 8\nd 8\n1111 1\n1001 1\n1000 0\n0000 0\n");
+}
+
+// LRM 10.6.2: a force overrides an `assign`, and a release reestablishes the `assign` that
+// is active on the variable, operand by operand.
+TEST_CASE("force: a release reestablishes the assign of a concatenation") {
+    CHECK(run_capture_finish(R"(
+module top;
+  logic [3:0] p, q;
+  logic [7:0] x = 8'h12;
+
+  initial begin
+    force p = 4'hf;
+    assign {p, q} = x;
+    #1 $display("%h %h", p, q);
+    x = 8'h34;
+    #1 $display("%h %h", p, q);
+    release p;
+    #1 $display("%h %h", p, q);
+    force {p, q} = 8'h99;
+    x = 8'h56;
+    #1 $display("%h %h", p, q);
+    release {p, q};
+    #1 $display("%h %h", p, q);
+    deassign {p, q};
+    x = 8'h78;
+    #1 $display("%h %h", p, q);
+    $finish;
+  end
+endmodule
+)") == "f 2\nf 4\n3 4\n9 9\n5 6\n5 6\n");
+}
+
+// LRM 10.6: the right-hand side of one statement is evaluated once when it executes, before
+// a target is written, and once for each change while a target is still held.
+TEST_CASE("force: the right-hand side of a concatenation is evaluated once for all of it") {
+    CHECK(run_capture_finish(R"(
+module top;
+  logic [3:0] a = 4'h1, b = 4'h2;
+  logic [7:0] x = 8'h12;
+  int calls = 0;
+  function automatic logic [7:0] f(input logic [7:0] v);
+    calls++;
+    return v;
+  endfunction
+
+  initial begin
+    force {a, b} = {b, 4'h0};
+    $display("%h %h", a, b);
+    #1 force {a, b} = f(x);
+    #1 $display("%h %h %0d", a, b, calls);
+    x = 8'h34;
+    #1 $display("%h %h %0d", a, b, calls);
+    release a;
+    x = 8'h56;
+    #1 $display("%h %h %0d", a, b, calls);
+    release b;
+    x = 8'h78;
+    #1 $display("%h %h %0d", a, b, calls);
+    assign {a, b} = f(x);
+    #1 $display("%h %h %0d", a, b, calls);
+    x = 8'h9a;
+    #1 $display("%h %h %0d", a, b, calls);
+    $finish;
+  end
+endmodule
+)") == "2 0\n1 2 1\n3 4 2\n3 6 3\n3 6 3\n7 8 4\n9 a 5\n");
+}
+
+// Each instance holds its own force of its concatenation.
+TEST_CASE("force: a concatenation in two instances of a module") {
+    CHECK(run_capture_finish(R"(
+module sub (input logic [7:0] x, input logic frees);
+  logic [3:0] a, b;
+  initial begin
+    force {a, b} = x;
+    #2 if (frees) release a;
+  end
+endmodule
+module top;
+  logic [7:0] x = 8'h12, y = 8'h34;
+  sub u (.x(x), .frees(1'b1));
+  sub v (.x(y), .frees(1'b0));
+  initial begin
+    #1 $display("%h%h %h%h", u.a, u.b, v.a, v.b);
+    #2 x = 8'h56;
+    y = 8'h78;
+    #1 $display("%h%h %h%h", u.a, u.b, v.a, v.b);
+    $finish;
+  end
+endmodule
+)") == "12 34\n16 78\n");
+}
+
 // LRM 13.3.1, 13.4.2, 10.6.2: a formal of a static task or function is a static
 // variable, so it may appear on the right-hand side of `force` and procedural `assign`.
 TEST_CASE("force: static subroutine formal on the right-hand side") {
