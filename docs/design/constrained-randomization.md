@@ -181,6 +181,8 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   array (11.4.13) and a select with a random index (18.5.7.1). The model has a *list* for each,
   and after the model's part the generated code runs a loop that gives one *member part* per
   element, a small model whose output is what the element gives: the `with` expression of a
+  reduction, or for a random index the selected value. An element with no value, as one with an x
+  bit or behind a null handle, is one that a random index cannot select.
   Joining the parts replaces each list with operators on the members' outputs, so random and
   state arrays take one path and the solver has no case of its own for them. The value of
   `x inside {a}` is translated once, and `unique` counts a variable once however often the
@@ -306,7 +308,7 @@ A constraint form that the solver does not support is refused at its construct b
 `unsupported`: `dist`, `soft`, `disable soft`,
 `solve … before`, a tolerance
 range with a random operand that takes real arithmetic, a real value in a constraint such as
-`if (r)` with a real `r`, a reduction, `unique` or `inside` over an associative array, a random
+`if (r)` with a real `r`, a random index in a `unique` constraint, a reduction, `unique` or `inside` over an associative array, a random
 index of a packed value or an associative array, a random bound of a slice, a `rand` array or
 sub-array compared or otherwise read as a whole, the size of a `rand` dynamic array or queue of class handles (E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
 through a handle that is not the object's own, and inline
