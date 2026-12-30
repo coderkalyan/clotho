@@ -235,11 +235,8 @@ struct Stream {
         stale = stale || code != 0;
     }
 
-    // The next character, or EOF.
+    // The next character of a readable stream, or EOF.
     int get() {
-        if (!readable) {
-            return std::fgetc(file); // fails
-        }
         enter(Access::Read);
         if (!pushed.empty()) {
             const auto c = static_cast<unsigned char>(pushed.back());

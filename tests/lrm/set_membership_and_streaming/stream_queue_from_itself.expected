@@ -6,3 +6,5 @@ packed 4
   22
   11
   22
+grown 3: 11 22 33
+shrunk 2: 33 11

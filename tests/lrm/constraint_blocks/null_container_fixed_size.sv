@@ -1,7 +1,7 @@
 // A fixed-size array behind a null handle is an evaluation error, although the
 // body does not read it. The bounds are known from the type, so the LRM could
 // also be read as giving three iterations; the expected failure records the
-// ruling in LRM_NOTES 270.
+// ruling in LRM_NOTES 274.
 module top;
   class Cfg;
     int f[3];
