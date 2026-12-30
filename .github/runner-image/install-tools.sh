@@ -10,6 +10,9 @@ export GITHUB_ENV=/opt/clotho/env GITHUB_PATH=/opt/clotho/path
 
 mkdir -p /opt/clotho/bin
 cp "$(command -v zstd)" /opt/python/cp312-cp312/bin/ninja /opt/clotho/bin/
+# The names under which actions/cache runs it.
+ln -s zstd /opt/clotho/bin/zstdmt
+ln -s zstd /opt/clotho/bin/unzstd
 echo /opt/clotho/bin >> "$GITHUB_PATH"
 echo RUSTUP_HOME=/opt/clotho/.rustup >> "$GITHUB_ENV"
 

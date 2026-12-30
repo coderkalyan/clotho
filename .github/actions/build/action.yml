@@ -27,6 +27,23 @@ runs:
           cat /opt/clotho/env >> "$GITHUB_ENV"
           cat /opt/clotho/path >> "$GITHUB_PATH"
           echo "TOOLS_INSTALLED=true" >> "$GITHUB_ENV"
+          # Missing in the first image.
+          ln -sf zstd /opt/clotho/bin/zstdmt
+          ln -sf zstd /opt/clotho/bin/unzstd
+          if [ "$PRELOAD_TOOLS" = true ]; then
+            # A block of a new machine's disk is slow the first time it is read. Many reads at
+            # the same time hide that.
+            cat > /opt/clotho/preload.sh <<'EOF'
+        cd /opt/clotho/clotho-llvm || exit
+        start=$(date +%s.%N)
+        find bin/clang-[0-9]* bin/lld lib -type f -size +0 | while read -r f; do
+          n=$(( ($(stat -c %s "$f") + 8388607) / 8388608 ))
+          for ((i = 0; i < n; i++)); do echo "$i $f"; done
+        done | xargs -P 64 -L 1 sh -c 'dd if="$1" of=/dev/null bs=8M count=1 skip="$0" 2> /dev/null'
+        echo "read in $(echo "$(date +%s.%N) - $start" | bc 2> /dev/null || echo '?') s, ended $(date +%T)"
+        EOF
+            nohup setsid bash /opt/clotho/preload.sh > /opt/clotho/preload.log 2>&1 &
+          fi
         fi
 
     - name: Prepare the Linux container
@@ -154,6 +171,11 @@ runs:
         [ "$out" = "Hello, world!" ]
 
     # -- save the caches, also when a test failed --------------------------------
+    - name: Show when the tools were read
+      if: env.PRELOAD_TOOLS == 'true'
+      shell: bash
+      run: cat /opt/clotho/preload.log
+
     - name: Show the ccache statistics
       if: ${{ !cancelled() && steps.configure.outcome == 'success' }}
       shell: bash
