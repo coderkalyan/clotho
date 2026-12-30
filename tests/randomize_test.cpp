@@ -1409,7 +1409,7 @@ TEST_CASE("an approximate result of the solver stops the run") {
         endmodule
     )");
     CHECK(run.out.empty());
-    CHECK(run.err.find("class Band: the solver reached its limit without a solution") != std::string::npos);
+    CHECK(run.err.find("class Band: the solver reached its limit for exact random values") != std::string::npos);
 }
 
 // Where a false guard lets a constraint through at compile time, sizes that wait for each other

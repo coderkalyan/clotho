@@ -323,7 +323,7 @@ crv::SolveResult solve_parts(std::span<const uint8_t> flags, uint64_t* rng) {
     }
     crv::SolveResult result = g_solver->solve(g_solved, [rng] { return xoshiro_next(rng); });
     // A run that took an approximate result would have to say so (LRM 18.5.9 asks for equal
-    // probabilities), which it cannot yet: it ends as one without a result does.
+    // probabilities), which it cannot yet: it ends instead.
     if (result.status == crv::Status::Solved && result.approximate) {
         result.status = crv::Status::LimitReached;
     }
@@ -347,10 +347,12 @@ uint64_t failed(const crv::SolveResult& result) {
             report_invalid(result.part, result.constraint.index);
             return 0;
         case crv::Status::LimitReached:
+            // solve_parts gives an approximate result this status too.
             fatal_report({ .kind     = ReportKind::Fatal,
-                           .headline = fmt::format("randomize() of class {}: the solver reached its limit without "
-                                                   "a solution",
-                                                   model->class_name) });
+                           .headline = fmt::format("randomize() of class {}: the solver reached its limit {}",
+                                                   model->class_name,
+                                                   result.approximate ? "for exact random values"
+                                                                      : "without a solution") });
         case crv::Status::Solved:
         case crv::Status::InternalError:
             break;
