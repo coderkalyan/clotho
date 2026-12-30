@@ -309,7 +309,8 @@ A constraint form that the solver does not support is refused at its construct b
 `solve … before`, a tolerance
 range with a random operand that takes real arithmetic, a real value in a constraint such as
 `if (r)` with a real `r`, a random index in a `unique` constraint, a reduction, `unique` or `inside` over an associative array, a random
-index of a packed value or an associative array, a random bound of a slice, a `rand` array or
+index of a packed value or an associative array, a slice bound that is random or holds `?:`,
+a logical operator or a reduction, a `rand` array or
 sub-array compared or otherwise read as a whole, the size of a `rand` dynamic array or queue of class handles (E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
 through a handle that is not the object's own, and inline
 `with` constraints. A function call is refused too, except a cast (LRM 6.24.1)

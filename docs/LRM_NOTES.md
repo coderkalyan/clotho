@@ -4245,8 +4245,8 @@ Ruled by the LRM judges (Inferred). Code: `src/runtime/NumberText.h` (`RealReade
   conjunction that a false item can discard: an error in one fails the call even when another item is
   false (18.5.5, 18.5.12, Inferred). So `r -> { f; k.n == x; }` with a null `k` fails for either value
   of `r`, as `r -> f; r -> k.n == x;` does. A state guard that is false leaves the body out.
-- An element reached through a random index is read only for the chosen index, so an x in it
-  excludes that index value (docs/lrm/1005.md). In a reduction only what the `with` expression reads
+- An element reached through a random index is read only for the chosen index, so an x in it, a
+  null handle in it or an x in the row it selects excludes that index value (docs/lrm/1005.md). In a reduction only what the `with` expression reads
   counts, so `with (item.index)` over x elements is no error. The operators that discard an error
   also do so inside `with` (7.12.3, 18.5.7.2; Inferred).
 Ruled by the LRM judges (Inferred). Code: `src/lower/Constraints.cpp`. Tests:
