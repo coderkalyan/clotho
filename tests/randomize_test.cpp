@@ -927,7 +927,7 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
             "module m;\n"
             "  class N; rand int v; endclass\n"
             "  class C;\n"
-            "    rand bit [3:0] x, y; rand N h; int q[$]; randc bit [1:0] r;\n"
+            "    rand bit [3:0] x, y; rand N h; int q[$]; randc bit [1:0] r; rand int dyn[]; rand int dq[$];\n"
             "    rand bit [3:0] a[2]; static rand bit [3:0] s; rand bit [64:0] w; int st[2]; bit kk; string str; rand bit signed [3:0] sg; int sv; int unsigned us; logic [3:0] la[2]; logic [3:0] lq[$]; real rv;\n"
             "    constraint k { ") +
           std::string(item) +
@@ -990,6 +990,13 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("s < 3;", "a static rand variable in a constraint is not supported", "E0411");
     refused("h.v == x;", "a constraint that reads a rand variable through a handle is not supported", "E0409");
     refused("a[0] == 1;", "a random array in a constraint is not supported", "E0412");
+    // A dynamic array or queue is a random array too: its elements are no variables of the model (LRM 18.4),
+    // and its size is read by no method (the method is a call, as for any array).
+    refused("dyn[0] == 1;", "a random array in a constraint is not supported", "E0412");
+    refused("dyn.size() == 3;", "a function call in a constraint is not supported", "E0407");
+    refused("dq.size() > 0;", "a function call in a constraint is not supported", "E0407");
+    refused("dyn.sum() == 3;", "a function call in a constraint is not supported", "E0407");
+    refused("x inside {dyn};", "inside over an array, queue or string is not supported in a constraint", "E0405");
     refused("x == a[y];", "a random index in a constraint is not supported", "E0412");
     refused("x[y] == 1;", "a random index in a constraint is not supported", "E0412");
     refused("w == 1;", "a constraint over a vector wider than 64 bits is not supported", "E0416");
@@ -1192,18 +1199,96 @@ TEST_CASE("-> inside the second operand of ?: in a constraint (LRM 11.4.11)") {
     }
 }
 
+// LRM 18.4.2: randc is for integral properties, so a dynamic array or queue of them is refused at the
+// property, as a fixed array is (E0220).
+TEST_CASE("randc on a dynamic array or queue is refused at the property (LRM 18.4.2)") {
+    for (const char* decl : { "randc int d[];", "randc int q[$];" }) {
+        CAPTURE(decl);
+        const LowerResult r = lower_text(std::string("module m;\n  class C;\n    ") + decl +
+                                         "\n  endclass\n  initial begin automatic C c = new(); end\nendmodule\n");
+        const Diagnostic& d =
+          clotho::test::check_error(r, ErrorReason::Unsupported, "randc is supported on an integral");
+        CHECK(d.code == "E0220");
+    }
+}
+
+// The size method of a random dynamic array, reached through a handle, is a function call (LRM 7.5.2): it is
+// refused, not read as state, as it is on the object's own array.
+TEST_CASE("the size method of a rand array reached through a handle is refused in a constraint") {
+    const LowerResult r = lower_text(R"(
+        module m;
+            class D; rand int dyn[]; endclass
+            class C; D h; rand int x; constraint k { x == h.dyn.size(); } endclass
+            module top; C p = new; endmodule
+        endmodule
+    )");
+    CHECK(clotho::test::check_error(r, ErrorReason::Unsupported, "through a handle").code == "E0409");
+}
+
+// A query of a random array reads its type or its size, not a value (LRM 20.6.2, 20.7): `$size` and `$bits`
+// of an array in the object's constraint are accepted, static or not. The size is not random, so 34 here.
+TEST_CASE("queries of a random array in a constraint read no value (LRM 20.7)") {
+    CHECK(run_capture(R"(
+        class C;
+            rand int d[];
+            rand int x;
+            constraint k { x == $size(d) + $bits(d[0]); }
+        endclass
+        module top;
+            C p = new;
+            initial begin
+                p.d = new[2];
+                if (p.randomize()) $display("x=%0d", p.x);
+            end
+        endmodule
+    )") == "x=34\n");
+    CHECK(run_capture(R"(
+        class C;
+            static rand int d[];
+            rand int x;
+            constraint k { x == $size(d) + $bits(d[0]); }
+        endclass
+        module top;
+            C p = new;
+            initial begin
+                C::d = new[2];
+                if (p.randomize()) $display("x=%0d", p.x);
+            end
+        endmodule
+    )") == "x=34\n");
+    // Nor of an array of another object.
+    CHECK(run_capture(R"(
+        class D; rand int d[]; endclass
+        class C; D h = new; rand int x; constraint k { x == $size(h.d); } endclass
+        module top;
+            C p = new;
+            initial begin
+                p.h.d = new[3];
+                if (p.randomize()) $display("x=%0d", p.x);
+            end
+        endmodule
+    )") == "x=3\n");
+}
+
 // A rand property of a type step 1 cannot draw (LRM 18.3 / 18.4), one case per kind,
 // is refused at the property, naming the property and its type.
 TEST_CASE("rand properties of an undrawable type are refused at the property") {
-    const char* const decls[] = {
-        "rand real r;", "rand int q[];", "rand int q[$];", "rand int q[string];", "rand struct { int a; } s;",
+    // Each refusal names its reason: the element type, or the nesting of arrays.
+    const std::pair<const char*, const char*> decls[] = {
+        { "rand real r;", "rand real properties are not supported" },
+        { "rand real q[];", "rand real properties are not supported" },
+        { "rand int q[$][2];", "an array inside a dynamic array or queue is not supported" },
+        { "rand int d[][4];", "an array inside a dynamic array or queue is not supported" },
+        { "rand int d[2][];", "a dynamic array or queue inside another array is not supported" },
+        { "rand int q[string];", "rand properties of this type are not supported" },
+        { "rand struct { int a; } s;", "rand properties of this type are not supported" },
     };
-    for (const char* decl : decls) {
+    for (const auto& [decl, reason] : decls) {
         CAPTURE(decl);
         const std::string err = reject(std::string("module m;\n  class C;\n    ") + decl +
                                        "\n  endclass\n  initial begin automatic C c = new(); end\nendmodule\n");
         CHECK(err.find("rand property") != std::string::npos);
-        CHECK(err.find("is not supported") != std::string::npos);
+        CHECK(err.find(reason) != std::string::npos);
         CHECK(err.find(":3:") != std::string::npos);
     }
 }
@@ -1329,6 +1414,68 @@ TEST_CASE("only a class used for randomization draws from the creating thread at
         endmodule
     )";
     CHECK(run_capture(src) == "1 0\n");
+}
+
+// LRM 18.8 allows rand_mode on an element of an array; Clotho switches only whole properties, so an element
+// is refused at the call, whether the array is dynamic, a queue or fixed, and whether the call is in its
+// class, on another object or in a module.
+TEST_CASE("rand_mode on an element of an array is refused at the call (LRM 18.8)") {
+    const char* const calls[] = {
+        "class C; rand int d[]; function void f(); d[0].rand_mode(0); endfunction endclass",
+        "class C; rand int d[]; function void f(); this.d[1].rand_mode(1); endfunction endclass",
+        "class C; rand int q[$]; function void f(); q[1].rand_mode(0); endfunction endclass",
+        "class C; rand int a[2]; function void f(); a[0].rand_mode(0); endfunction endclass",
+        "class C; rand int d[]; function int f(); return d[0].rand_mode(); endfunction endclass",
+        "class C; rand int a[2][3]; function void f(); a[1][2].rand_mode(0); endfunction endclass",
+        "class L; endclass class C; rand L h[]; function void f(); h[0].rand_mode(0); endfunction endclass",
+        "class L; endclass class C; rand L h[2]; function void f(); this.h[1].rand_mode(0); endfunction endclass",
+    };
+    for (const char* call : calls) {
+        CAPTURE(call);
+        const std::string src = std::string("module m;\n  ") + call + "\n  C c = new;\n  initial c.f();\nendmodule\n";
+        const LowerResult r = lower_text(src);
+        const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Unsupported, "rand_mode is supported on a whole");
+        CHECK(d.code == "E0225");
+        CHECK(d.rendered.find(":2:") != std::string::npos);
+    }
+    // Another object's element, from a method of a class that holds it.
+    const LowerResult other = lower_text(R"(
+        module m;
+            class C; rand int d[]; endclass
+            class D;
+                C c = new;
+                function void g(); c.d[0].rand_mode(0); endfunction
+            endclass
+            initial begin D e = new; e.g(); end
+        endmodule
+    )");
+    CHECK(clotho::test::check_error(other, ErrorReason::Unsupported, "rand_mode is supported on a whole").code == "E0225");
+    // In a module, the element is no longer the object-handle error (E0267).
+    const LowerResult m = lower_text(R"(
+        module m;
+            class C; rand int d[]; endclass
+            C c = new;
+            initial c.d[0].rand_mode(0);
+        endmodule
+    )");
+    const Diagnostic& d = clotho::test::check_error(m, ErrorReason::Unsupported, "rand_mode is supported on a whole");
+    CHECK(d.code == "E0225");
+}
+
+// An element of an array of handles that is not `rand` has no mode: the call is for its object (LRM 18.8).
+TEST_CASE("rand_mode on an element of a non-rand array of handles switches the object") {
+    CHECK(run_capture(R"(
+        class L; rand int v; endclass
+        class C; L h[]; endclass
+        module top;
+            C c = new;
+            initial begin
+                c.h = new[2]; foreach (c.h[i]) c.h[i] = new;
+                c.h[0].rand_mode(0);
+                $display("%0d %0d", c.h[0].v.rand_mode(), c.h[1].v.rand_mode());
+            end
+        endmodule
+    )") == "0 1\n");
 }
 
 // LRM 18.8: the nonvoid query form of rand_mode() only accepts singular variables.
