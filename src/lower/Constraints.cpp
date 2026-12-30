@@ -2521,7 +2521,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
                   over.length = naming.extent(*loop.resized, true);
               }
               // With no loop variable no dimension is iterated, and the body holds once (LRM
-              // 18.5.7.1, LRM_NOTES 270).
+              // 18.5.7.1, LRM_NOTES 274).
               if (std::ranges::none_of(over.dims, [](const auto& d) { return d.loopVar != nullptr; })) {
                   over.body(b);
               } else {

@@ -199,6 +199,8 @@ private:
             case Inst::Tag::QueueDeleteIdx:
             case Inst::Tag::QueuePopBack:
             case Inst::Tag::QueuePopFront:
+            case Inst::Tag::StreamPut:
+            case Inst::Tag::StreamFill:
             case Inst::Tag::Load:
             case Inst::Tag::Store:
             case Inst::Tag::AggEq:

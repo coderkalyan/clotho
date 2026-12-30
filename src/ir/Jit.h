@@ -10,11 +10,13 @@
 #include <string>
 #include <string_view>
 
-#include "Module.h"
 #include "SimConfig.h"
+#include "SourceLoc.h"
 #include "Timing.h"
 
 namespace clotho::ir {
+
+class Module;
 
 // Build, JIT-compile and run `m` on the host through rt_run. Returns the
 // process exit code of the run: 0, unless the run ended in a `$fatal` (1, LRM

@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include <llvm/ADT/ScopeExit.h>
 #include <llvm/ExecutionEngine/JITEventListener.h>
 #include <llvm/ExecutionEngine/Orc/AbsoluteSymbols.h>
 #include <llvm/ExecutionEngine/Orc/CompileUtils.h>
@@ -301,6 +302,13 @@ int run_jit(Module&                           m,
         llvm::errs() << "jit: " << llvm::toString(jit.takeError()) << "\n";
         return -1;
     }
+    // Wait for the compile threads before the JIT goes. RTDyldObjectLinkingLayer (COFF,
+    // and --perf-jitdump) wakes a lookup before the compiling thread has filed the
+    // object's memory under its resource tracker, and ending the session removes the
+    // trackers before it waits: a short run then reports "Resource tracker became
+    // defunct". Declared before everything that looks symbols up, so it runs after.
+    const llvm::scope_exit wait_for_compiles(
+      [&] { (*jit)->getExecutionSession().getExecutorProcessControl().getDispatcher().shutdown(); });
 
     // Every object the JIT links, the design's and a --dpi-lib one alike, passes
     // through the transform layer. On Windows on Arm, LLVM 23's RuntimeDyld mislinks a

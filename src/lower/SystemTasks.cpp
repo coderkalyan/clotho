@@ -1442,32 +1442,9 @@ ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, hir:
         if (et.isFixedSize()) {
             return b.binary(T::Mul, entries, count(et.getBitstreamWidth()), l);
         }
-        // Entries whose elements are dynamic are summed over a first / next key
-        // walk, the shape `foreach` over an associative array lowers to.
-        const ir::Ref  kr  = at.right != 0 ? make_int_type(64, false) : static_cast<ir::Ref>(at.fields_id);
         const TempCell acc = make_temp_cell(u64, "bits_acc");
-        const TempCell key = make_temp_cell(kr, "bits_key");
-        const TempCell ok  = make_temp_cell(bit1, "bits_ok");
         zeroed(acc);
-        const ir::Place ok_lv    = ok.lv(b, l);
-        const ir::Index ok_first = b.convert(b.assoc_traverse(lv, key.lv(b, l), Step::First, aty, l), bit1, false, l);
-        b.assign(ok_lv, ok_first, l);
-
-        b.open_region();
-        const ir::Index      pred = b.load(ok.lv(b, l), l);
-        const ir::ExtraSlice cond = b.close_region();
-
-        b.open_region();
-        add_into(acc, bitstream_width(b.assoc_select(lv, read(key.lv(b, l), kr, b, l), aty, l), et, b, l));
-        const ir::ExtraSlice body = b.close_region();
-
-        b.open_region();
-        const ir::Place ok_step = ok.lv(b, l);
-        const ir::Index ok_next = b.convert(b.assoc_traverse(lv, key.lv(b, l), Step::Next, aty, l), bit1, false, l);
-        b.assign(ok_step, ok_next, l);
-        const ir::ExtraSlice step = b.close_region();
-
-        b.loop(cond, pred, body, step, /*bottom_test=*/false, l);
+        emit_entry_loop(lv, aty, b, l, [&](ir::Place elem) { add_into(acc, bitstream_width(elem, et, b, l)); });
         return b.load(acc.lv(b, l), l);
     }
 
@@ -3075,13 +3052,12 @@ Lowerer::PrintArg Lowerer::lower_print_arg(const Expression& arg, hir::Builder& 
                        cur->type->isFixedSize() && cur->as<ConversionExpression>().operand().type->isFixedSize()) {
                     cur = &cur->as<ConversionExpression>().operand();
                 }
-                const ir::Index raw =
-                  is_agg_bitstream_operand(*cur)
-                    ? serialize_agg_lvalue(lower_agg_eq_operand(*cur, b), lower_type(*cur->type), b, l)
-                    : lower_expr(*cur, b);
+                const ir::Index raw = is_agg_bitstream_operand(*cur)
+                                        ? serialize_place(lower_agg_eq_operand(*cur, b), *cur->type, b, l)
+                                        : lower_expr(*cur, b);
                 const ir::Place tmp = make_canonical_agg_temp(ty, b, l);
-                StreamUnpack    u{ .src = raw, .pos = static_cast<uint32_t>(arg.type->getBitstreamWidth()) };
-                unpack_stream_agg(tmp, ty, u, b, l);
+                StreamSource    bits{ .from = StreamValue{ .value = raw, .pos = arg.type->getBitstreamWidth() } };
+                fill_from_stream(tmp, ty, *arg.type, bits, b, l);
                 return { tmp, ty, std::move(desc) };
             }
         }

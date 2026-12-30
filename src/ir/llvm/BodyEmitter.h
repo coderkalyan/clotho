@@ -2017,6 +2017,36 @@ private:
     llvm::Value* reverse_blocks(llvm::Value* v, uint32_t w, uint32_t slice);
 
     Plane lower_stream_reverse(Plane v, bool four, uint32_t slice);
+    void  lower_stream_op(Index i);
+    void  lower_stream_put(Index i);
+    void  lower_stream_get(Index i);
+    void  lower_stream_fill(Index i);
+
+    // How the elements of an array of packed values lie in memory, as rt_stream_put_array and
+    // rt_stream_fill take it (Runtime.h).
+    struct StreamElements {
+        llvm::Constant* stride;
+        llvm::Constant* width;
+        llvm::Constant* z_off;
+        llvm::Constant* four_state;
+    };
+    // `array` is the type of the storage, so the layout is that of the place read or written,
+    // with or without a z word.
+    StreamElements stream_elements(Ref array);
+    StreamElements stream_layout(Ref element);
+    // Appends the one element at `data`.
+    void put_stream_elements(llvm::Value* data, const StreamElements& e, llvm::Value* site);
+    // A stack buffer laid out as one stored value of `width` bits, `z` null without a z word.
+    struct StreamCell {
+        llvm::Value*   data;
+        llvm::Value*   z;
+        StreamElements layout;
+    };
+    StreamCell stream_cell(uint32_t width, bool four_state, bool has_z, const char* name);
+    // The run `info` names of an array of type `array`, as positions in its storage: the first as
+    // a signed i64, saturated, and their number.
+    std::pair<llvm::Value*, llvm::Value*> stream_run(const StreamInfo& info, Ref array);
+    void put_stream_array(Index place, Ref type, const StreamInfo& info, llvm::Value* site);
 
     // `count` copies of the `part_width`-bit value `v`, side by side, as one iW value.
     llvm::Value* replicate(llvm::Value* v, uint32_t part_width, uint32_t count);
@@ -2330,9 +2360,14 @@ private:
     // The function or task (in_subroutine).
     const Function* cur_fn_         = nullptr;
     uint32_t        cur_proc_scope_ = Process::no_scope;
-    // Set while lowering a PreInit process: its stores apply variable declaration
-    // initializers and must generate no events, so wait-queue servicing is skipped.
+    // Set while lowering a PreInit process, whose stores apply variable declaration
+    // initializers, and between the markers of a trial: they must generate no events, so
+    // wait-queue servicing is skipped.
     bool silent_stores_ = false;
+    // Between the two markers of a trial (stream_step), whose stores are silent too, and what
+    // silent_stores_ is outside it.
+    bool in_trial_      = false;
+    bool silent_before_ = false;
     bool runs_once_     = false;
     // LRM 24.3.
     bool in_program_body_ = false;

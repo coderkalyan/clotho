@@ -19,11 +19,14 @@
 
 #![feature(variant_count)]
 
+pub mod engine;
 mod reference;
+pub mod slot;
 
 use std::num::NonZeroU64;
 
-pub use reference::{Candidate, Choose, End, Error, Fifo, Limits, Run, Seeded, simulate};
+pub use engine::{Candidate, End, Error, Limits, Run};
+pub use reference::{Choose, Fifo, Seeded, simulate};
 pub use smallvec::SmallVec;
 
 /// A list that is almost always one or two long, kept inline up to two.
@@ -186,6 +189,20 @@ impl Region {
             _ => true,
         }
     }
+
+    /// The region an event queued in this one runs from: 4.5 moves the active
+    /// region set into Active and the reactive set into Reactive; the others
+    /// run where they are queued.
+    pub const fn runs_in(self) -> Region {
+        use Region::*;
+        match self {
+            Active | Inactive | PreNba | Nba | PostNba | PreObserved | Observed | PostObserved => {
+                Active
+            }
+            Reactive | ReInactive | PreReNba | ReNba | PostReNba => Reactive,
+            Preponed | PreActive | PrePostponed | Postponed => self,
+        }
+    }
 }
 
 /// The delay a scheduling site uses, as far as it is known statically.
@@ -253,12 +270,15 @@ pub struct Node {
     /// Events a run may report, each with every kind it may have.
     pub may_events: Few<(EventId, EdgeSet)>,
     /// Nodes a run may schedule, into which region, with which delays. A node of
-    /// a process may schedule only its own template's nodes: its continuation.
+    /// a process may schedule only its own template's nodes: its continuation,
+    /// in the template's region or, for `#0`, the inactive region of its set
+    /// (4.4.2.3, 4.4.2.7).
     pub may_schedule: Few<(NodeId, Region, Delay)>,
     /// Event controls a run may end waiting at.
     pub may_wait: Few<ControlId>,
-    /// Nodes a run may start a new instance at ([`Effects::spawn`]).
-    pub may_spawn: Few<NodeId>,
+    /// Nodes a run may start a new instance at ([`Effects::spawn`]), each
+    /// with how many one run may start there.
+    pub may_spawn: Few<(NodeId, Spawns)>,
     /// Nodes a run may move another instance to ([`Effects::interrupt`]).
     pub may_interrupt: Few<NodeId>,
     /// Templates whose instances a run may end ([`Effects::interrupt`]
@@ -269,6 +289,18 @@ pub struct Node {
     pub may_end: bool,
     /// Whether a run may call `$finish` ([`Effects::finish`]).
     pub may_finish: bool,
+}
+
+/// How many instances one run may start at a spawn target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Spawns {
+    /// Exactly one in every run that does not finish: `fork ... join_none`
+    /// on every path through the segment.
+    Always,
+    /// At most one: `fork ... join_none` reached at most once per run.
+    Once,
+    /// Any number: a fork in a loop with no timing control in its body.
+    Many,
 }
 
 /// An event control (9.4.2): the process resumes once, at `resume`, on the
@@ -287,11 +319,15 @@ impl Design {
     /// # Panics
     ///
     /// On an identifier out of range, a process region other than Active or
-    /// Reactive, a template with more than one initial node, an event a node
-    /// may report without `ANY` (every report has it), a node scheduling
-    /// another template's node, a spawn or interrupt target of no template, a
-    /// control resuming another template, a Preponed or Pre-Active schedule in
-    /// the current slot, or a final procedure that is a process segment.
+    /// Reactive, a template with more than one initial node, an event a node may
+    /// report without `ANY` (every report has it), a node scheduling another
+    /// template's node, a process segment scheduled outside its template's
+    /// region and the inactive region of that set (4.4.2.3, 4.4.2.7), a spawn or
+    /// interrupt target of no template, a spawn target listed twice, a control
+    /// resuming another template, a Preponed or Pre-Active schedule in the
+    /// current slot, or a final procedure that is a process segment or may spawn
+    /// (9.2.3: its statements are those allowed in a function, and 13.4.4 makes
+    /// `fork ... join_none` there an error).
     pub fn validate(&self) {
         let node = |n: NodeId| {
             self.nodes
@@ -333,15 +369,33 @@ impl Design {
                     t.process.is_none() || t.process == n.process,
                     "node {i} schedules {target:?} of another process"
                 );
+                if let Some(p) = t.process {
+                    let home = self.process_regions[p.0 as usize];
+                    let inactive = match home {
+                        Region::Active => Region::Inactive,
+                        _ => Region::ReInactive,
+                    };
+                    assert!(
+                        region == home || region == inactive,
+                        "node {i} continues a process of {home:?} at {target:?} in {region:?}"
+                    );
+                }
                 assert!(
                     !matches!(region, Region::Preponed | Region::PreActive) || !delay.may_be_zero(),
                     "node {i} may schedule {target:?} into the current slot's {region:?}"
                 );
             }
-            for &target in n.may_spawn.iter().chain(&n.may_interrupt) {
+            let spawns = n.may_spawn.iter().map(|&(m, _)| m);
+            for target in spawns.clone().chain(n.may_interrupt.iter().copied()) {
                 assert!(
                     node(target).process.is_some(),
                     "node {i} may start or move an instance at {target:?} of no process"
+                );
+            }
+            for (j, target) in spawns.enumerate() {
+                assert!(
+                    n.may_spawn[..j].iter().all(|&(m, _)| m != target),
+                    "node {i} lists spawn target {target:?} twice"
                 );
             }
             for &k in &n.may_wait {
@@ -360,6 +414,7 @@ impl Design {
                 node(n).process.is_none(),
                 "final {n:?} is a process segment"
             );
+            assert!(node(n).may_spawn.is_empty(), "final {n:?} may spawn");
         }
     }
 }
