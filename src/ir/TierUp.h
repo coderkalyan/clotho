@@ -9,7 +9,6 @@
 #include <thread>
 #include <vector>
 
-#include <llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h>
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
 
 #include "ir/Codegen.h"
@@ -20,15 +19,15 @@ class TierUp {
 public:
     // Ready to run beside the design `jit` has linked: the wake table, the first
     // compilation of each of `entries` and each owner's counters looked up.
-    // `target` generates the recompile's code; `bitcode` is every module's,
-    // unoptimized. Null, with the reason on errs(), when a lookup fails, which
-    // means the backend did not define what it promised.
-    static std::unique_ptr<TierUp> create(llvm::orc::LLJIT&                  jit,
-                                          llvm::orc::JITTargetMachineBuilder target,
-                                          std::vector<ModuleBitcode>         bitcode,
-                                          std::vector<SwapEntry>             entries,
-                                          const feedback::Map&               map,
-                                          const SimulationConfig&            config);
+    // `spec` is the first compilation's; `bitcode` is every module's, unoptimized.
+    // Null, with the reason on errs(), when a lookup fails, which means the backend
+    // did not define what it promised.
+    static std::unique_ptr<TierUp> create(llvm::orc::LLJIT&          jit,
+                                          const CodegenSpec&         spec,
+                                          std::vector<ModuleBitcode> bitcode,
+                                          std::vector<SwapEntry>     entries,
+                                          const feedback::Map&       map,
+                                          const SimulationConfig&    config);
 
     // Waits for a compile still running when the run ended.
     ~TierUp();
@@ -51,10 +50,7 @@ private:
 
     enum class State : uint8_t { Waiting, Compiling, Installed, Off };
 
-    TierUp(llvm::orc::LLJIT&                  jit,
-           llvm::orc::JITTargetMachineBuilder target,
-           const feedback::Map&               map,
-           const SimulationConfig&            config);
+    TierUp(llvm::orc::LLJIT& jit, const CodegenSpec& spec, const feedback::Map& map, const SimulationConfig& config);
 
     // Snapshot the counters, then compile: on a thread of its own, or under
     // stress here, so the swap lands at this boundary.
@@ -68,7 +64,8 @@ private:
     void alternate();
 
     llvm::orc::LLJIT&                  jit_;
-    llvm::orc::JITTargetMachineBuilder target_;
+    // LLVM O3 mode's code generation, linked as the first compilation is.
+    CodegenSpec                        spec_;
     std::vector<ModuleBitcode>         bitcode_;
     std::vector<SwapEntry>             entries_;
     const feedback::Map&               map_;

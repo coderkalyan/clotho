@@ -11,25 +11,21 @@
 #include <llvm/ADT/ScopeExit.h>
 #include <llvm/ExecutionEngine/JITEventListener.h>
 #include <llvm/ExecutionEngine/Orc/AbsoluteSymbols.h>
-#include <llvm/ExecutionEngine/Orc/CompileUtils.h>
 #include <llvm/ExecutionEngine/Orc/Core.h>
 #include <llvm/ExecutionEngine/Orc/ExecutionUtils.h>
-#include <llvm/ExecutionEngine/Orc/IRCompileLayer.h>
-#include <llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h>
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
 #include <llvm/ExecutionEngine/Orc/MapperJITLinkMemoryManager.h>
 #include <llvm/ExecutionEngine/Orc/MemoryMapper.h>
+#include <llvm/ExecutionEngine/Orc/ObjectLinkingLayer.h>
 #include <llvm/ExecutionEngine/Orc/ObjectTransformLayer.h>
 #include <llvm/ExecutionEngine/Orc/RTDyldObjectLinkingLayer.h>
 #include <llvm/ExecutionEngine/Orc/SelfExecutorProcessControl.h>
 #include <llvm/ExecutionEngine/Orc/Shared/ExecutorAddress.h>
 #include <llvm/ExecutionEngine/Orc/TaskDispatch.h>
-#include <llvm/ExecutionEngine/Orc/ThreadSafeModule.h>
 #include <llvm/ExecutionEngine/SectionMemoryManager.h>
 #include <llvm/IR/LLVMContext.h>
-#include <llvm/IR/Module.h>
-#include <llvm/Support/CodeGen.h>
 #include <llvm/Support/Error.h>
+#include <llvm/Support/ErrorHandling.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/SmallVectorMemoryBuffer.h>
 #include <llvm/Support/Threading.h>
@@ -69,32 +65,43 @@ namespace clotho::ir {
 
 namespace {
 
-// ORC's compiler for the unit modules: generate_object, the code generation `build`
-// runs, so `run` lays code out the same way. A target machine per module, as ORC's
-// ConcurrentIRCompiler makes, lets modules compile concurrently.
-class UnitCompiler final : public llvm::orc::IRCompileLayer::IRCompiler {
-public:
-    explicit UnitCompiler(llvm::orc::JITTargetMachineBuilder target)
-      : IRCompiler(llvm::orc::irManglingOptionsFromTargetOptions(target.getOptions()))
-      , target_(std::move(target)) {}
-
-    llvm::Expected<std::unique_ptr<llvm::MemoryBuffer>> operator()(llvm::Module& m) override {
-        auto tm = target_.createTargetMachine();
-        if (!tm) {
-            return tm.takeError();
+// The ORC layer for the linker that `link` says the objects are compiled for. `perf` adds
+// the listener that writes a jitdump, which only RuntimeDyld has.
+llvm::Expected<std::unique_ptr<llvm::orc::ObjectLayer>> linking_layer(CodegenSpec::Link                    link,
+                                                                      bool                                 perf,
+                                                                      llvm::orc::ExecutionSession&         es,
+                                                                      llvm::jitlink::JITLinkMemoryManager& memory) {
+    switch (link) {
+        case CodegenSpec::Link::JitLink:
+            assert(!perf && "a jitdump needs RuntimeDyld");
+            return std::make_unique<llvm::orc::ObjectLinkingLayer>(es, memory);
+        case CodegenSpec::Link::RuntimeDyld: {
+            auto layer = std::make_unique<llvm::orc::RTDyldObjectLinkingLayer>(
+              es, [](const llvm::MemoryBuffer&) { return std::make_unique<llvm::SectionMemoryManager>(); });
+            if (es.getTargetTriple().isOSBinFormatCOFF()) {
+                // As LLJIT sets them up: COFF objects have symbols that their IR did not.
+                layer->setOverrideObjectFlagsWithResponsibilityFlags(true);
+                layer->setAutoClaimResponsibilityForObjectSymbols(true);
+            }
+            if (!perf) {
+                return layer;
+            }
+            // Null unless LLVM was built with -DLLVM_USE_PERF=ON.
+            if (auto* const listener = llvm::JITEventListener::createPerfJITEventListener()) {
+                // Leaked deliberately: the listener must outlive the layer, and
+                // both live until process exit. LLVM offers no owning handle.
+                layer->registerJITEventListener(*listener);
+            } else {
+                llvm::errs() << "jit: perf jitdump requested but this LLVM lacks "
+                                "perf support (LLVM_USE_PERF); no symbols emitted\n";
+            }
+            return layer;
         }
-        auto object = generate_object(m, **tm);
-        if (!object) {
-            return object.takeError();
-        }
-        return std::make_unique<llvm::SmallVectorMemoryBuffer>(std::move(*object),
-                                                               m.getModuleIdentifier() + "-jitted-objectbuffer",
-                                                               /*RequiresNullTerminator=*/false);
+        case CodegenSpec::Link::Executable:
+            break;
     }
-
-private:
-    llvm::orc::JITTargetMachineBuilder target_;
-};
+    llvm_unreachable("a JIT does not link an executable");
+}
 
 // Write `text` to `path`, or say on stderr that `option`'s file cannot be opened.
 void write_text(const std::string& text, const std::string& path, const char* option) {
@@ -188,30 +195,26 @@ int run_jit(Module&                           m,
     // below, JIT codegen triggered by looking up clotho_main.
     const auto t_llvm = std::chrono::steady_clock::now();
 
-    // The one target both halves agree on: build_modules lays every struct out
-    // against its DataLayout, and the JIT generates code for it.
-    auto jtmb = host_target();
-    if (!jtmb) {
-        llvm::errs() << "jit: " << llvm::toString(jtmb.takeError()) << "\n";
+    auto host = host_target();
+    if (!host) {
+        llvm::errs() << "jit: " << llvm::toString(host.takeError()) << "\n";
         return -1;
     }
-    auto tm = jtmb->createTargetMachine();
+    const bool        jitlink = !config.perf_jitdump && !host->getTargetTriple().isOSBinFormatCOFF();
+    const CodegenSpec spec =
+      codegen_spec(*host, jitlink ? CodegenSpec::Link::JitLink : CodegenSpec::Link::RuntimeDyld, config);
+    // build_modules_unoptimized lays every struct out for the machine that code is generated for.
+    auto tm = target_machine(spec);
     if (!tm) {
         llvm::errs() << "jit: " << llvm::toString(tm.takeError()) << "\n";
         return -1;
     }
 
-    // Each run owns its context: the design modules are built into it, then
-    // for_each_optimized_module moves each into a context of its own (a bitcode
-    // round-trip) so unrelated modules can be optimized and codegen'd
-    // concurrently: LLVMContext is not thread-safe, and ORC's ThreadSafeContext
-    // lock serializes any modules that still share one.
+    // The design's modules are built into one context; compile_modules moves each into a
+    // context of its own to compile them concurrently.
     auto ctx = std::make_unique<llvm::LLVMContext>();
-    // The JIT needs runnable code: coroutine lowering is mandatory regardless
-    // of what the caller's config says (lower_coro=false is an emit_llvm
-    // inspection mode). Deferred (build_modules_unoptimized, not
-    // build_modules) so optimize_module can run per module after that context
-    // migration.
+    // The JIT needs runnable code, so the coroutines are lowered whatever the caller's config
+    // says (lower_coro = false is for looking at the IR).
     SimulationConfig jit_config = config;
     jit_config.lower_coro       = true;
     const bool stat             = stat_on(config.stats, Stat::Parallel);
@@ -225,22 +228,9 @@ int run_jit(Module&                           m,
 
     const unsigned n_jobs = llvm::hardware_concurrency(config.compile_jobs).compute_thread_count();
 
-    // Machine-code generation matches the IR pipeline: -O0 for baseline code (the
-    // backend pipeline already did the cheap cleanup; FastISel trades code quality
-    // for compile speed, the greedy allocator wins most of it back, block placement
-    // lays out the hot path) and Aggressive in LLVM O3 mode.
-    if (!select_codegen(config.o3, !config.feedback_use.empty())) {
-        return -1;
-    }
-    jtmb->setCodeGenOptLevel(config.o3 ? llvm::CodeGenOptLevel::Aggressive
-                                       : llvm::CodeGenOptLevel::None);
-    // An optimized recompile within the run generates its code as LLVM O3 mode does
-    // (docs/design/TIERING.md, "Swapping code").
-    llvm::orc::JITTargetMachineBuilder swap_target = *jtmb;
-    swap_target.setCodeGenOptLevel(llvm::CodeGenOptLevel::Aggressive);
-
     llvm::orc::LLJITBuilder builder;
-    builder.setJITTargetMachineBuilder(std::move(*jtmb));
+    // For the support module LLJIT compiles for itself.
+    builder.setJITTargetMachineBuilder(jit_machine_builder(spec));
 
     // Every unit's code and data in one reservation. Generated code reaches the
     // globals of other units PC-relatively (DesignEmitter::sym marks them dso_local),
@@ -256,10 +246,7 @@ int run_jit(Module&                           m,
         return llvm::orc::MapperJITLinkMemoryManager::CreateWithMapper<llvm::orc::InProcessMemoryMapper>(
           kJitReservationBytes);
     });
-    // ORC materializes the unit modules concurrently: each is migrated to its own
-    // LLVMContext below (bitcode round-trip), so UnitCompiler (a fresh
-    // TargetMachine per compile call) can dispatch per-module codegen onto the
-    // thread pool when lookup("clotho_main") transitively pulls in every unit.
+    // The objects link concurrently.
     auto epc = llvm::orc::SelfExecutorProcessControl::Create(
       nullptr, std::make_unique<llvm::orc::DynamicThreadPoolTaskDispatcher>(n_jobs));
     if (!epc) {
@@ -267,35 +254,10 @@ int run_jit(Module&                           m,
         return -1;
     }
     builder.setExecutorProcessControl(std::move(*epc));
-    builder.setSupportConcurrentCompilation(true);
-    builder.setCompileFunctionCreator([](llvm::orc::JITTargetMachineBuilder target)
-                                        -> llvm::Expected<std::unique_ptr<llvm::orc::IRCompileLayer::IRCompiler>> {
-        return std::make_unique<UnitCompiler>(std::move(target));
-    });
-
-    // Register the perf jitdump listener on the object-linking layer. The
-    // default LLJIT layer is RTDyldObjectLinkingLayer; supply our own so we can
-    // attach the listener. createPerfJITEventListener returns null unless LLVM
-    // was built -DLLVM_USE_PERF=ON; skip registration (no symbols in perf) then.
-    if (config.perf_jitdump) {
-        builder.setObjectLinkingLayerCreator(
-          [](llvm::orc::ExecutionSession& es, llvm::jitlink::JITLinkMemoryManager&)
-            -> llvm::Expected<std::unique_ptr<llvm::orc::ObjectLayer>> {
-              auto layer = std::make_unique<llvm::orc::RTDyldObjectLinkingLayer>(
-                es, [](const llvm::MemoryBuffer&) {
-                    return std::make_unique<llvm::SectionMemoryManager>();
-                });
-              if (auto* perf = llvm::JITEventListener::createPerfJITEventListener()) {
-                  // Leaked deliberately: the listener must outlive the layer, and
-                  // both live until process exit. LLVM offers no owning handle.
-                  layer->registerJITEventListener(*perf);
-              } else {
-                  llvm::errs() << "jit: perf jitdump requested but this LLVM lacks "
-                                  "perf support (LLVM_USE_PERF); no symbols emitted\n";
-              }
-              return layer;
-          });
-    }
+    builder.setObjectLinkingLayerCreator(
+      [&](llvm::orc::ExecutionSession& es, llvm::jitlink::JITLinkMemoryManager& memory) {
+          return linking_layer(spec.link, config.perf_jitdump, es, memory);
+      });
 
     auto jit = builder.create();
     if (!jit) {
@@ -503,26 +465,20 @@ int run_jit(Module&                           m,
     }
     jd.addGenerator(std::move(*process));
 
-    // Every module is optimized on the pool and handed to ORC, which compiles them
-    // when `clotho_main` is looked up below. A tier-up keeps their unoptimized
-    // bitcode to recompile from.
+    // A tier-up keeps the modules' unoptimized bitcode to recompile from.
     std::vector<ModuleBitcode> kept;
-    if (auto err = for_each_optimized_module(
-          built,
-          std::move(ctx),
-          config,
-          [&](size_t, OwnedModule&& unit) {
-              llvm::orc::ThreadSafeContext tsc(std::move(unit.ctx));
-              return (*jit)->addIRModule(llvm::orc::ThreadSafeModule(std::move(unit.module), std::move(tsc)));
-          },
-          config.tier_up_after.has_value() ? &kept : nullptr)) {
+    const auto                 link = [&](size_t, const std::string& name, llvm::SmallVector<char, 0>&& object) {
+        return (*jit)->addObjectFile(std::make_unique<llvm::SmallVectorMemoryBuffer>(
+          std::move(object), name + "-jitted-objectbuffer", /*RequiresNullTerminator=*/false));
+    };
+    if (auto err = compile_modules(
+          built, std::move(ctx), config, spec, link, config.tier_up_after.has_value() ? &kept : nullptr)) {
         llvm::errs() << "jit: " << llvm::toString(std::move(err)) << "\n";
         return -1;
     }
 
-    // Looking up `clotho_main` materializes the root module through the compile
-    // layer; its references to the unit modules' group functions materialize
-    // those in turn, i.e. eagerly compiles the whole design.
+    // Looking up `clotho_main` links the root object, and with it every object that root
+    // refers to, directly or through another.
     const auto t_lookup = std::chrono::steady_clock::now();
     auto       sym      = (*jit)->lookup("clotho_main");
     if (!sym) {
@@ -530,12 +486,11 @@ int run_jit(Module&                           m,
         return -1;
     }
     if (stat) {
-        fprintf(stderr, "PARALLEL_STAT lookup(clotho_main) [ORC codegen]: %.1f ms\n", ms_since(t_lookup));
+        fprintf(stderr, "PARALLEL_STAT lookup(clotho_main) [link]: %.1f ms\n", ms_since(t_lookup));
     }
     std::unique_ptr<TierUp> tier;
     if (config.tier_up_after.has_value()) {
-        tier = TierUp::create(
-          **jit, std::move(swap_target), std::move(kept), std::move(built.swap_entries), built.feedback, config);
+        tier = TierUp::create(**jit, spec, std::move(kept), std::move(built.swap_entries), built.feedback, config);
         if (tier == nullptr) {
             return -1;
         }

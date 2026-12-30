@@ -79,6 +79,45 @@ struct BuiltDesign {
 // features. Initializes LLVM's native target and its code generator on first use.
 llvm::Expected<llvm::orc::JITTargetMachineBuilder> host_target();
 
+// What decides the object code of a module, besides its bitcode and this build of Clotho.
+// Only what is in here reaches the compiler (compile_object), so two modules with the same
+// bitcode and equal specs have the same object.
+struct CodegenSpec {
+    // What links the objects, which decides how code may address what is in another one.
+    enum class Link : uint8_t {
+        // An executable, position-independent, with the platform's default code model.
+        Executable,
+        // JITLink, into one reservation of address space: the small code model.
+        JitLink,
+        // RuntimeDyld (COFF and `--perf-jitdump`), which may place objects any distance
+        // apart: LLVM's defaults for a JIT, which on x86-64 is the large code model.
+        RuntimeDyld,
+    };
+
+    std::string triple;
+    std::string cpu;
+    std::string features;
+    Link        link = Link::Executable;
+    // LLVM O3 mode: default<O3> and an Aggressive target machine instead of the baseline.
+    bool o3 = false;
+    // The branch weights are a profile's (`feedback_use`, or an optimized recompile): block
+    // placement orders blocks by ext-TSP over them.
+    bool profiled = false;
+
+    bool operator==(const CodegenSpec&) const = default;
+};
+
+// The spec for objects linked by `link`, for the triple, CPU and features of `target`.
+CodegenSpec codegen_spec(const llvm::orc::JITTargetMachineBuilder& target,
+                         CodegenSpec::Link                         link,
+                         const SimulationConfig&                   config);
+
+// LLJIT's description of the target machine of `spec`, whose `link` is one of a JIT.
+llvm::orc::JITTargetMachineBuilder jit_machine_builder(const CodegenSpec& spec);
+
+// A target machine for `spec`. It serves one thread.
+llvm::Expected<std::unique_ptr<llvm::TargetMachine>> target_machine(const CodegenSpec& spec);
+
 // Lower every process in `m` to llvm::Modules owned by `ctx`. Returns empty
 // modules on backend error or if any generated module fails verification. The
 // caller owns the returned modules and must keep `ctx` alive at least as long
@@ -107,8 +146,8 @@ void assert_static_allocas(const llvm::Module& m);
 
 // Same construction + first-verification pass as build_modules, but returns
 // before running optimize_module (coro intrinsics intact regardless of
-// `config.lower_coro`) and before the second verify. run_jit and the object
-// emitters use this and hand the result to for_each_optimized_module, which
+// `config.lower_coro`) and before the second verify. run_jit and emit_objects
+// use this and hand the result to compile_modules, which
 // migrates each module into its own LLVMContext (a bitcode round-trip) before
 // optimizing, so unrelated modules can be optimized and code-generated
 // concurrently -- LLVMContext is not thread-safe, so this can't happen while
@@ -134,18 +173,15 @@ bool optimize_module(llvm::Module& m, bool o3);
 void apply_profile(llvm::Module& m, const feedback::Weights& weights);
 
 // Configure LLVM's machine-code pipeline for the code about to be generated: under
-// `o3` (LLVM O3 mode), LLVM's defaults for an Aggressive target machine; otherwise
-// the baseline's -O0 code generation with the greedy register allocator and the
-// coalescer (generate_object adds block placement). `profiled` (a profile's
-// weights: `feedback_use`, or an optimized recompile) has block placement order
-// blocks by ext-TSP over the profile's counts. Process global (LLVM options), so
-// call it before each compilation that generates code and never while another one
-// is generating code. Returns false, with the reason on errs(), if this LLVM lacks
-// one of the options.
-bool select_codegen(bool o3, bool profiled);
+// `spec.o3`, LLVM's defaults for an Aggressive target machine; otherwise the baseline's
+// -O0 code generation with the greedy register allocator and the coalescer
+// (generate_object adds block placement). Process global (LLVM options), so call it before
+// each compilation that generates code and never while another one is generating code;
+// compile_object asserts that it was called for its spec. Returns false, with the reason on
+// errs(), if this LLVM lacks one of the options.
+bool select_codegen(const CodegenSpec& spec);
 
-// The object code of `module` for `tm`, in memory: `build` writes it to a file and
-// the JIT links it, so the two cannot lay code out differently. Baseline code and
+// The object code of the optimized `module` for `tm`, in memory. Baseline code and
 // LLVM O3 mode both run machine block placement on the branch weights the backend
 // emits (`!prof`), so a rare path (a store that changed its value, an X operand, a
 // failed check) is the taken jump and the common path falls through; LLVM runs it
@@ -153,17 +189,11 @@ bool select_codegen(bool o3, bool profiled);
 // a profile (a hack, documented at the definition).
 llvm::Expected<llvm::SmallVector<char, 0>> generate_object(llvm::Module& module, llvm::TargetMachine& tm);
 
-// A module and the LLVMContext it lives in. The context is declared first, so it
-// is destroyed after the module.
-struct OwnedModule {
-    std::unique_ptr<llvm::LLVMContext> ctx;
-    std::unique_ptr<llvm::Module>      module;
-};
-
-// What becomes of one module `for_each_optimized_module` has finished with: `index`
-// is its place in `BuiltDesign::modules` (root is 0). Called on a worker thread,
-// concurrently with the calls for other modules.
-using ModuleConsumer = llvm::function_ref<llvm::Error(size_t index, OwnedModule&& optimized)>;
+// Compile the unoptimized `module` to a relocatable object: optimize_module, verification
+// and generate_object, on the calling thread. All code of a design is compiled here,
+// whether it is run or written to an executable. The caller has called select_codegen for
+// `spec`.
+llvm::Expected<llvm::SmallVector<char, 0>> compile_object(llvm::Module& module, const CodegenSpec& spec);
 
 // A built module written to bitcode, under the identifier it goes by.
 struct ModuleBitcode {
@@ -171,23 +201,29 @@ struct ModuleBitcode {
     std::string                name;
 };
 
-// The per-module half of compilation, shared by `run` (the consumer hands the module
-// to the JIT) and `build` (it generates an object), so the two cannot drift. The
-// modules of `built`, an unoptimized build_modules_unoptimized result, are written
-// to bitcode on the calling thread (`build_ctx`, the context that holds them, is
-// not thread-safe) and both are released: `built` is left empty and `build_ctx`
-// is destroyed. Then, on `config.compile_jobs` worker threads (0 means the
-// machine's), each module is read back into a context of its own, run through
-// optimize_module (`config.o3`), verified, and passed to `consume`. The first
-// failure is returned, with its reason, and modules not yet started are
-// skipped. `config.stats` `parallel` reports the phase's timings on stderr.
-// `keep`, if given, receives the unoptimized bitcode, in module order, for a
-// recompile within the run.
-llvm::Error for_each_optimized_module(BuiltDesign&                       built,
-                                      std::unique_ptr<llvm::LLVMContext> build_ctx,
-                                      const SimulationConfig&            config,
-                                      ModuleConsumer                     consume,
-                                      std::vector<ModuleBitcode>*        keep = nullptr);
+// Takes the object of one module: `index` is the module's place in `BuiltDesign::modules`
+// (root is 0) and `name` its identifier. Called on a worker thread, concurrently with the
+// calls for other modules.
+using ObjectConsumer =
+  llvm::function_ref<llvm::Error(size_t index, const std::string& name, llvm::SmallVector<char, 0>&& object)>;
+
+// Compile the modules of `built`, an unoptimized build_modules_unoptimized result, to
+// relocatable objects, after select_codegen for `spec`.
+//
+// The modules are written to bitcode on the calling thread (`build_ctx`, the context that
+// holds them, is not thread-safe) and both are released: `built.modules` is left empty and
+// `build_ctx` is destroyed. Then, on `config.compile_jobs` worker threads (0 means the
+// machine's), each module is read back into a context of its own and compiled by
+// compile_object, and its object passed to `consume`. The first failure is returned, with
+// its reason, and modules not yet started are skipped. `config.stats` `parallel` reports the
+// phase's timings on stderr. `keep`, if given, receives the unoptimized bitcode, in module
+// order, for a recompile within the run.
+llvm::Error compile_modules(BuiltDesign&                       built,
+                            std::unique_ptr<llvm::LLVMContext> build_ctx,
+                            const SimulationConfig&            config,
+                            const CodegenSpec&                 spec,
+                            ObjectConsumer                     consume,
+                            std::vector<ModuleBitcode>*        keep = nullptr);
 
 // Turn `m`, a unit module read back from its unoptimized bitcode, into the code of
 // a recompile that replaces `entries` (docs/design/TIERING.md, "Swapping code"):
@@ -242,9 +278,8 @@ SharedCodeCheck check_shared_code(Module& m, const LocResolver& resolve = {});
 // Compile the design for `target`'s triple, CPU and features and write each
 // module as a relocatable object file of its own into the existing directory
 // `dir`, generated in parallel on `config.compile_jobs` threads
-// (for_each_optimized_module, so the same pool and pipeline `run` uses). Code
-// generation uses `config.o3` as run_jit does, the platform's default code model
-// and position-independent code, so the objects link into a PIE. `objects` is set
+// (compile_modules, which `run` uses too), for CodegenSpec::Link::Executable.
+// `objects` is set
 // to the files' paths, root first: the order a link takes them in. Between them
 // they define `clotho_main`, the entry rt_run takes, and `clotho_design`, the
 // rt_design an executable's main reads; every other definition is a `clotho.*`

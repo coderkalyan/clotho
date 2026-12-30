@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <expected>
 #include <mutex>
+#include <optional>
+#include <utility>
 
 #include <llvm/ADT/DenseMap.h>
 #include <llvm/ADT/SmallString.h>
@@ -20,6 +22,7 @@
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/PassManager.h>
 #include <llvm/Support/CommandLine.h>
+#include <llvm/Support/ErrorHandling.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/PGOOptions.h>
 #include <llvm/Support/Path.h>
@@ -168,7 +171,10 @@ bool optimize_module(llvm::Module& m, bool o3) {
     return true;
 }
 
-bool select_codegen(bool o3, bool profiled) {
+// What select_codegen last set LLVM's options for.
+static std::optional<CodegenSpec> selected_codegen;
+
+bool select_codegen(const CodegenSpec& spec) {
     // LLVM's regalloc flags are process-global; do not overlap baseline and O3 compiles in one process.
     static constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> kBaseline[] = {
         { "optimize-regalloc", "true" },
@@ -192,11 +198,15 @@ bool select_codegen(bool o3, bool profiled) {
         return true;
     };
     for (const auto& [name, value] : kBaseline) {
-        if (!set(name, value, !o3)) {
+        if (!set(name, value, !spec.o3)) {
             return false;
         }
     }
-    return set("enable-ext-tsp-block-placement", "true", profiled);
+    if (!set("enable-ext-tsp-block-placement", "true", spec.profiled)) {
+        return false;
+    }
+    selected_codegen = spec;
+    return true;
 }
 
 llvm::Expected<llvm::orc::JITTargetMachineBuilder> host_target() {
@@ -206,6 +216,67 @@ llvm::Expected<llvm::orc::JITTargetMachineBuilder> host_target() {
         llvm::InitializeNativeTargetAsmPrinter();
     });
     return llvm::orc::JITTargetMachineBuilder::detectHost();
+}
+
+CodegenSpec codegen_spec(const llvm::orc::JITTargetMachineBuilder& target,
+                         CodegenSpec::Link                         link,
+                         const SimulationConfig&                   config) {
+    llvm::Triple triple = target.getTargetTriple();
+#if defined(__APPLE__)
+    if (link == CodegenSpec::Link::Executable) {
+        const unsigned min = __ENVIRONMENT_OS_VERSION_MIN_REQUIRED__;
+        triple.setOSName("macosx" + std::to_string(min / 10000) + "." + std::to_string(min / 100 % 100));
+    }
+#endif
+    return { .triple   = triple.str(),
+             .cpu      = target.getCPU(),
+             .features = target.getFeatures().getString(),
+             .link     = link,
+             .o3       = config.o3,
+             .profiled = !config.feedback_use.empty() };
+}
+
+static llvm::CodeGenOptLevel codegen_level(const CodegenSpec& spec) {
+    return spec.o3 ? llvm::CodeGenOptLevel::Aggressive : llvm::CodeGenOptLevel::None;
+}
+
+llvm::orc::JITTargetMachineBuilder jit_machine_builder(const CodegenSpec& spec) {
+    llvm::orc::JITTargetMachineBuilder builder{ llvm::Triple(spec.triple) };
+    builder.setCPU(spec.cpu);
+    builder.setFeatures(spec.features);
+    builder.setCodeGenOptLevel(codegen_level(spec));
+    switch (spec.link) {
+        case CodegenSpec::Link::JitLink:
+            builder.setRelocationModel(llvm::Reloc::PIC_);
+            builder.setCodeModel(llvm::CodeModel::Small);
+            break;
+        case CodegenSpec::Link::RuntimeDyld:
+            // LLVM's defaults for a JIT.
+            break;
+        case CodegenSpec::Link::Executable:
+            llvm_unreachable("a JIT links the objects");
+    }
+    return builder;
+}
+
+llvm::Expected<std::unique_ptr<llvm::TargetMachine>> target_machine(const CodegenSpec& spec) {
+    if (spec.link != CodegenSpec::Link::Executable) {
+        return jit_machine_builder(spec).createTargetMachine();
+    }
+    // Not through JITTargetMachineBuilder: it sets options for a JIT, such as emulated
+    // thread-local storage, and on x86-64 its large code model does not link on macOS.
+    const llvm::Triple triple(spec.triple);
+    std::string        error;
+    const auto*        llvm_target = llvm::TargetRegistry::lookupTarget(triple, error);
+    if (llvm_target == nullptr) {
+        return llvm::createStringError(llvm::inconvertibleErrorCode(), error);
+    }
+    std::unique_ptr<llvm::TargetMachine> tm(llvm_target->createTargetMachine(
+      triple, spec.cpu, spec.features, llvm::TargetOptions(), llvm::Reloc::PIC_, std::nullopt, codegen_level(spec)));
+    if (tm == nullptr) {
+        return llvm::createStringError(llvm::inconvertibleErrorCode(), "cannot generate code for " + spec.triple);
+    }
+    return tm;
 }
 
 namespace {
@@ -373,11 +444,41 @@ static bool reload_modules(BuiltDesign& built, llvm::LLVMContext* shared,
     return true;
 }
 
-llvm::Error for_each_optimized_module(BuiltDesign&                       built,
-                                      std::unique_ptr<llvm::LLVMContext> build_ctx,
-                                      const SimulationConfig&            config,
-                                      ModuleConsumer                     consume,
-                                      std::vector<ModuleBitcode>*        keep) {
+llvm::Expected<llvm::SmallVector<char, 0>> compile_object(llvm::Module& module, const CodegenSpec& spec) {
+    assert(selected_codegen == spec && "select_codegen was called for this spec");
+    if (!optimize_module(module, spec.o3)) {
+        return llvm::createStringError(llvm::inconvertibleErrorCode(), "optimize failed");
+    }
+    if (llvm::verifyModule(module, &llvm::errs())) {
+        return llvm::createStringError(llvm::inconvertibleErrorCode(), "failed verification after optimize");
+    }
+    auto tm = target_machine(spec);
+    if (!tm) {
+        return tm.takeError();
+    }
+    return generate_object(module, **tm);
+}
+
+// compile_object, from bitcode and in a context of its own.
+static llvm::Expected<llvm::SmallVector<char, 0>> compile_bitcode(const ModuleBitcode& unit, const CodegenSpec& spec) {
+    llvm::LLVMContext           ctx;
+    const llvm::MemoryBufferRef buf(llvm::StringRef(unit.bytes.data(), unit.bytes.size()), unit.name);
+    auto                        parsed = llvm::parseBitcodeFile(buf, ctx);
+    if (!parsed) {
+        return parsed.takeError();
+    }
+    return compile_object(**parsed, spec);
+}
+
+llvm::Error compile_modules(BuiltDesign&                       built,
+                            std::unique_ptr<llvm::LLVMContext> build_ctx,
+                            const SimulationConfig&            config,
+                            const CodegenSpec&                 spec,
+                            ObjectConsumer                     consume,
+                            std::vector<ModuleBitcode>*        keep) {
+    if (!select_codegen(spec)) {
+        return llvm::createStringError(llvm::inconvertibleErrorCode(), "cannot set up LLVM's code generation");
+    }
     const bool stat = stat_on(config.stats, Stat::Parallel);
 
     const auto                       t_serialize = std::chrono::steady_clock::now();
@@ -407,26 +508,13 @@ llvm::Error for_each_optimized_module(BuiltDesign&                       built,
                 if (failed) {
                     return;
                 }
-                const auto t0 = std::chrono::steady_clock::now();
-                OwnedModule unit;
-                unit.ctx = std::make_unique<llvm::LLVMContext>();
-                const llvm::MemoryBufferRef buf(
-                  llvm::StringRef(bitcode[i].bytes.data(), bitcode[i].bytes.size()), bitcode[i].name);
-                auto parsed = llvm::parseBitcodeFile(buf, *unit.ctx);
-                if (!parsed) {
-                    fail("module '" + bitcode[i].name + "' reload failed: " + llvm::toString(parsed.takeError()));
+                const auto t0     = std::chrono::steady_clock::now();
+                auto       object = compile_bitcode(bitcode[i], spec);
+                if (!object) {
+                    fail("module '" + bitcode[i].name + "': " + llvm::toString(object.takeError()));
                     return;
                 }
-                unit.module = std::move(*parsed);
-                if (!optimize_module(*unit.module, config.o3)) {
-                    fail("module '" + bitcode[i].name + "' optimize failed");
-                    return;
-                }
-                if (llvm::verifyModule(*unit.module, &llvm::errs())) {
-                    fail("module '" + bitcode[i].name + "' failed verification after optimize");
-                    return;
-                }
-                if (auto err = consume(i, std::move(unit))) {
+                if (auto err = consume(i, bitcode[i].name, std::move(*object))) {
                     fail(llvm::toString(std::move(err)));
                     return;
                 }
@@ -580,34 +668,6 @@ bool emit_llvm_modules(Module&                 m,
     return true;
 }
 
-// Do not use target.createTargetMachine(): its x86-64 JIT large code model breaks macOS linking. One per thread.
-static llvm::Expected<std::unique_ptr<llvm::TargetMachine>>
-object_machine(const llvm::orc::JITTargetMachineBuilder& target, bool o3) {
-    llvm::Triple triple = target.getTargetTriple();
-#if defined(__APPLE__)
-    const unsigned min = __ENVIRONMENT_OS_VERSION_MIN_REQUIRED__;
-    triple.setOSName("macosx" + std::to_string(min / 10000) + "." + std::to_string(min / 100 % 100));
-#endif
-    std::string error;
-    const auto* llvm_target = llvm::TargetRegistry::lookupTarget(triple, error);
-    if (llvm_target == nullptr) {
-        return llvm::createStringError(llvm::inconvertibleErrorCode(), error);
-    }
-    std::unique_ptr<llvm::TargetMachine> tm(
-      llvm_target->createTargetMachine(triple,
-                                       target.getCPU(),
-                                       target.getFeatures().getString(),
-                                       llvm::TargetOptions(),
-                                       llvm::Reloc::PIC_,
-                                       std::nullopt,
-                                       o3 ? llvm::CodeGenOptLevel::Aggressive : llvm::CodeGenOptLevel::None));
-    if (tm == nullptr) {
-        return llvm::createStringError(llvm::inconvertibleErrorCode(),
-                                       "cannot generate code for " + target.getTargetTriple().str());
-    }
-    return tm;
-}
-
 llvm::Expected<llvm::SmallVector<char, 0>> generate_object(llvm::Module& module, llvm::TargetMachine& tm) {
     const bool baseline = tm.getOptLevel() == llvm::CodeGenOptLevel::None;
     if (baseline) {
@@ -658,10 +718,8 @@ bool emit_objects(Module&                                   m,
                   const LocResolver&                        resolve) {
     assert(config.lower_coro && "an object needs the coroutines lowered");
     const auto t_llvm = std::chrono::steady_clock::now();
-    if (!select_codegen(config.o3, !config.feedback_use.empty())) {
-        return false;
-    }
-    auto layout = object_machine(target, config.o3);
+    const CodegenSpec spec   = codegen_spec(target, CodegenSpec::Link::Executable, config);
+    auto layout = target_machine(spec);
     if (!layout) {
         llvm::errs() << "llvm backend: " << llvm::toString(layout.takeError()) << "\n";
         return false;
@@ -678,29 +736,22 @@ bool emit_objects(Module&                                   m,
         llvm::sys::path::append(path, "design." + std::to_string(i) + ".o");
         objects.emplace_back(path);
     }
-    if (auto err = for_each_optimized_module(built, std::move(ctx), config, [&](size_t i, OwnedModule&& unit) -> llvm::Error {
-            auto tm = object_machine(target, config.o3);
-            if (!tm) {
-                return tm.takeError();
-            }
-            auto object = generate_object(*unit.module, **tm);
-            if (!object) {
-                return object.takeError();
-            }
-            std::error_code      ec;
-            llvm::raw_fd_ostream file(objects[i], ec, llvm::sys::fs::OF_None);
-            if (ec) {
-                return llvm::createStringError(ec, "cannot open '" + objects[i] + "': " + ec.message());
-            }
-            file.write(object->data(), object->size());
-            file.close();
-            if (file.has_error()) {
-                ec = file.error();
-                file.clear_error();
-                return llvm::createStringError(ec, "cannot write '" + objects[i] + "': " + ec.message());
-            }
-            return llvm::Error::success();
-        })) {
+    const auto write = [&](size_t i, const std::string&, llvm::SmallVector<char, 0>&& object) -> llvm::Error {
+        std::error_code      ec;
+        llvm::raw_fd_ostream file(objects[i], ec, llvm::sys::fs::OF_None);
+        if (ec) {
+            return llvm::createStringError(ec, "cannot open '" + objects[i] + "': " + ec.message());
+        }
+        file.write(object.data(), object.size());
+        file.close();
+        if (file.has_error()) {
+            ec = file.error();
+            file.clear_error();
+            return llvm::createStringError(ec, "cannot write '" + objects[i] + "': " + ec.message());
+        }
+        return llvm::Error::success();
+    };
+    if (auto err = compile_modules(built, std::move(ctx), config, spec, write)) {
         llvm::errs() << "llvm backend: " << llvm::toString(std::move(err)) << "\n";
         return false;
     }
