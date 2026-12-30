@@ -11,6 +11,7 @@ module t;
 
   C aa[string], by_key[key_t], by_int[int], arr[2], q[$];
   string s = "a";
+  int i = 1;
   int bad;
 
   initial begin
@@ -35,6 +36,10 @@ module t;
       bad += arr[1].x != arr[1].y;
       void'(q[q.size() - 1].randomize() with { x == local::q[q.size() - 1].y; });
       bad += q[0].x != q[0].y;
+      void'(arr[$unsigned(i)].randomize() with { x == local::arr[$unsigned(i)].y; });
+      bad += arr[1].x != arr[1].y;
+      void'(arr[$signed(i)].randomize() with { x == local::arr[$signed(i)].y; });
+      bad += arr[1].x != arr[1].y;
     end
     $display("%0d", bad);
   end

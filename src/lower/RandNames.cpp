@@ -37,6 +37,7 @@ using Step = std::variant<const Symbol*, const Expression*>;
 struct Path {
     const Symbol*     root = nullptr;
     std::vector<Step> steps;
+    bool              cut = false; // the expression goes on past `steps`
 };
 
 bool is_shared(const ClassPropertySymbol& prop) {
@@ -52,19 +53,10 @@ bool is_this_variable(const Symbol& symbol) {
     return sub != nullptr && sub->thisVar == &symbol;
 }
 
-// Whether `call` gives the same value wherever in the statement it is evaluated: a system
-// function of the values or the sizes of its arguments.
-bool repeats(const slang::ast::CallExpression& call) {
-    if (!call.isSystemCall()) {
-        return false;
-    }
-    const std::string_view name = call.getSubroutineName();
-    return name == "size" || name == "$clog2" || Lowerer::is_query_sysfn(name) || Lowerer::is_pure_bitvec_sysfn(name);
-}
-
-// The path of `e`, or nullopt where it is no variable: a call, or an index that can
-// select something else each time it is evaluated.
-std::optional<Path> path_of(const Expression& e) {
+// The path of `e` as far as it can be followed, or nullopt where `e` begins with no
+// variable. It is cut before an index that may select something else each time it is
+// evaluated: one with a call that is refused, or with an assignment.
+std::optional<Path> spelled(const Expression& e) {
     switch (e.kind) {
         case ExpressionKind::NamedValue:
         case ExpressionKind::HierarchicalValue: {
@@ -83,19 +75,19 @@ std::optional<Path> path_of(const Expression& e) {
             if (const auto* prop = access.member.as_if<ClassPropertySymbol>(); prop != nullptr && is_shared(*prop)) {
                 return Path{ prop, {} };
             }
-            std::optional<Path> path = path_of(access.value());
-            if (path) {
+            std::optional<Path> path = spelled(access.value());
+            if (path && !path->cut) {
                 path->steps.emplace_back(&access.member);
             }
             return path;
         }
         case ExpressionKind::ElementSelect: {
             const auto&         select = e.as<slang::ast::ElementSelectExpression>();
-            std::optional<Path> path   = path_of(select.value());
+            std::optional<Path> path   = spelled(select.value());
             bool                calls  = false;
             auto                scan   = slang::ast::makeVisitor(
               [&](auto& v, const slang::ast::CallExpression& n) {
-                  calls |= !repeats(n);
+                  calls |= constraint_call(n) == ConstraintCall::Refused;
                   v.visitDefault(n);
               },
               [&](auto&, const slang::ast::AssignmentExpression&) { calls = true; },
@@ -104,19 +96,29 @@ std::optional<Path> path_of(const Expression& e) {
                   v.visitDefault(n);
               });
             select.selector().visit(scan);
-            if (!path || calls) {
-                return std::nullopt;
+            if (!path || path->cut) {
+                return path;
+            }
+            if (calls) {
+                path->cut = true;
+                return path;
             }
             path->steps.emplace_back(&select.selector());
             return path;
         }
         case ExpressionKind::Conversion: {
             const auto& conversion = e.as<slang::ast::ConversionExpression>();
-            return conversion.isImplicit() ? path_of(conversion.operand()) : std::nullopt;
+            return conversion.isImplicit() ? spelled(conversion.operand()) : std::nullopt;
         }
         default:
             return std::nullopt;
     }
+}
+
+// The path of `e`, or nullopt where it cannot be followed to its end.
+std::optional<Path> path_of(const Expression& e) {
+    std::optional<Path> path = spelled(e);
+    return path && !path->cut ? path : std::nullopt;
 }
 
 // Whether two indexes select one element: constants of one value, or expressions that are
@@ -153,16 +155,27 @@ std::optional<Path> receiver_path(const RandScope& scope) {
     return scope.receiver == nullptr ? std::optional(Path{}) : path_of(*scope.receiver);
 }
 
-enum class Under { No, Itself, Below };
+enum class Under { No, Itself, Below, Unknown };
 
 // Where `e` is with respect to the object of an inline block.
 Under under_object(const Expression& e, const RandScope& scope) {
-    const std::optional<Path> path = path_of(e);
+    const std::optional<Path> path = spelled(e);
     if (!path) {
         return Under::No;
     }
     if (path->root == scope.object) {
         return path->steps.empty() ? Under::Itself : Under::Below;
+    }
+    if (path->cut) {
+        // It may be the receiver where it agrees with it as far as both can be followed.
+        std::optional<Path> object = scope.receiver == nullptr ? std::optional(Path{}) : spelled(*scope.receiver);
+        if (!object) {
+            return Under::No;
+        }
+        Path known = *path;
+        known.steps.resize(std::min(known.steps.size(), object->steps.size()));
+        object->steps.resize(known.steps.size());
+        return starts_with(known, *object, *scope.object) ? Under::Unknown : Under::No;
     }
     const std::optional<Path> object = receiver_path(scope);
     if (!object || !starts_with(*path, *object, *scope.object)) {
@@ -171,26 +184,41 @@ Under under_object(const Expression& e, const RandScope& scope) {
     return path->steps.size() == object->steps.size() ? Under::Itself : Under::Below;
 }
 
-// Whether the object of an inline block has `prop`, as its own class or a base declares it.
-bool declared_in_class(const ClassPropertySymbol& prop, const RandScope& scope) {
-    const slang::ast::Symbol& owner = prop.getParentScope()->asSymbol();
-    for (const slang::ast::Type* at = scope.cls; at != nullptr;) {
-        const auto& cls = at->getCanonicalType().as<slang::ast::ClassType>();
-        if (static_cast<const Symbol*>(&cls) == &owner) {
-            return true;
-        }
-        at = cls.getBaseClass();
+} // namespace
+
+ConstraintCall constraint_call(const slang::ast::CallExpression& call) {
+    if (!call.isSystemCall()) {
+        return ConstraintCall::Refused;
     }
-    return false;
+    const std::string_view name = call.getSubroutineName();
+    if (name == "$signed" || name == "$unsigned") {
+        return ConstraintCall::Cast;
+    }
+    if (name == "$countones" || name == "$onehot" || name == "$onehot0") {
+        return ConstraintCall::Count;
+    }
+    if (name == "size") {
+        return ConstraintCall::Size;
+    }
+    if (Lowerer::is_query_sysfn(name)) {
+        return ConstraintCall::Query;
+    }
+    return name == "$clog2" || Lowerer::is_pure_bitvec_sysfn(name) ? ConstraintCall::State : ConstraintCall::Refused;
 }
 
-} // namespace
+std::optional<const Expression*> block_object(const Symbol& symbol) {
+    const auto* variable = symbol.as_if<slang::ast::VariableSymbol>();
+    if (variable == nullptr || !variable->flags.has(slang::ast::VariableFlags::RandomizeObject)) {
+        return std::nullopt;
+    }
+    return variable->getInitializer();
+}
 
 PropertyName property_name(const ClassPropertySymbol& symbol, const RandScope& scope) {
     // A static property is one variable under whatever name. A bare name of the caller's
     // is the object's only where the object is the caller's own.
     bool own = !scope.inlined;
-    if (!own && declared_in_class(symbol, scope)) {
+    if (!own && class_has(*scope.cls, symbol)) {
         const std::optional<Path> object = receiver_path(scope);
         own = is_shared(symbol) || (object && object->root == nullptr && object->steps.empty());
     }
@@ -212,7 +240,7 @@ std::optional<PropertyName> property_name(const Expression& e, const RandScope& 
         const bool  own   = value != nullptr && &value->symbol == scope.object;
         return PropertyName{ prop, own ? NameReach::Own : NameReach::Handle };
     }
-    if (is_shared(*prop) && declared_in_class(*prop, scope)) {
+    if (is_shared(*prop) && class_has(*scope.cls, *prop)) {
         return PropertyName{ prop, NameReach::Own };
     }
     switch (under_object(access->value(), scope)) {
@@ -220,6 +248,8 @@ std::optional<PropertyName> property_name(const Expression& e, const RandScope& 
             return PropertyName{ prop, NameReach::Own };
         case Under::Below:
             return PropertyName{ prop, NameReach::Handle };
+        case Under::Unknown:
+            return PropertyName{ prop, NameReach::Unknown };
         case Under::No:
             break;
     }

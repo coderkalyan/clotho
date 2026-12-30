@@ -1,6 +1,7 @@
 // Expressions, selects, patterns and lvalues.
 
 #include "lower/Lowerer.h"
+#include "lower/RandNames.h"
 
 namespace clotho::lower {
 
@@ -167,7 +168,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
                 unsupported(E(156), "unpacked struct as a whole-value rvalue is not supported here");
             }
             // The object of an inline block, evaluated where a process waits.
-            if (const std::optional<const Expression*> object = inline_receiver(sym)) {
+            if (const std::optional<const Expression*> object = block_object(sym)) {
                 return *object != nullptr ? lower_expr(**object, b) : implicit_this(b, l).first;
             }
             // `this` in a default argument value is the handle of the object the

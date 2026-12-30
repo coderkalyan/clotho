@@ -94,6 +94,9 @@ namespace clotho::lower {
 
 struct RandScope;
 
+// Whether class `type`, or a class it extends, declares `prop`.
+bool class_has(const slang::ast::Type& type, const slang::ast::ClassPropertySymbol& prop);
+
 using namespace slang::ast;
 
 // Raised when lowering cannot go on with a construct, for the reason it states.
@@ -719,10 +722,6 @@ struct RngClasses {
     // the compiler.
     ankerl::unordered_dense::set<const slang::ast::Symbol*> inline_named;
     ankerl::unordered_dense::set<const slang::ast::Symbol*> sized;
-    // The variable that stands for the object in each inline block, with the receiver of its
-    // call, null for `this`. A process that waits on what a block reads evaluates the
-    // receiver for it, outside the call.
-    ankerl::unordered_dense::map<const slang::ast::Symbol*, const Expression*> inline_objects;
     // A constraint_mode call through `super` or a class scope, in a method of a class that a class below it
     // replaces the name in (LRM 8.15, 18.5.2): those classes. The call is a run-time error in an object of one
     // of them, so only such a call is checked at run time (lower_constraint_mode_call).
@@ -877,9 +876,6 @@ struct SensitivityCollector : ASTVisitor<SensitivityCollector, VisitFlags::AllGo
     HandleReads handles;
     // Members of an interface that a function of it assigns by their own names.
     std::vector<VifRead> written_bare;
-    // The inline blocks walked: the variable that stands for the object in each, with the
-    // receiver of its call.
-    ankerl::unordered_dense::map<const slang::ast::Symbol*, const Expression*> inline_objects;
     // Members of interfaces written, through a handle or by name.
     ankerl::unordered_dense::set<const slang::ast::Symbol*> written_vif;
 
@@ -7490,15 +7486,6 @@ private:
     // Whether some call of the design is constraint_mode, so that the classes keep modes.
     bool design_modes() const {
         return rng_classes_ != nullptr && rng_classes_->constraint_modes;
-    }
-    // The receiver of the call where `sym` stands for the object in an inline block, null for
-    // `this`; nothing where `sym` is any other variable.
-    std::optional<const Expression*> inline_receiver(const slang::ast::Symbol& sym) const {
-        if (rng_classes_ == nullptr) {
-            return std::nullopt;
-        }
-        const auto it = rng_classes_->inline_objects.find(&sym);
-        return it != rng_classes_->inline_objects.end() ? std::optional(it->second) : std::nullopt;
     }
 
     // Whether an object of `clt` can be the one a call with inline constraints is made on, so

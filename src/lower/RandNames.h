@@ -3,6 +3,7 @@
 #include <optional>
 
 namespace slang::ast {
+class CallExpression;
 class ClassPropertySymbol;
 class ClassType;
 class Expression;
@@ -29,12 +30,31 @@ enum class NameReach {
     Own,    // a property of the object of the block
     Handle, // one reached through handles of the object's
     Other,  // one of the caller's, which the block reads as state
+    // One that begins as the receiver does and goes on in a way that cannot be followed:
+    // whose it is cannot be told, and the block is refused.
+    Unknown,
 };
 
 struct PropertyName {
     const slang::ast::ClassPropertySymbol* prop;
     NameReach                              reach;
 };
+
+// What a function call may be in a constraint. This is the one classification: what a block
+// accepts, what it reads as state, and which calls an index of a name may hold follow it.
+enum class ConstraintCall {
+    Cast,    // $signed, $unsigned
+    Count,   // $countones, $onehot, $onehot0: also of random variables
+    Size,    // the size method of an array
+    Query,   // of the type or declaration of its operand, which it does not read
+    State,   // of state variables only
+    Refused, // any other function
+};
+ConstraintCall constraint_call(const slang::ast::CallExpression& call);
+
+// The receiver of the call where `symbol` stands for the object in an inline block, null
+// where the receiver is `this`; nothing where `symbol` is any other variable.
+std::optional<const slang::ast::Expression*> block_object(const slang::ast::Symbol& symbol);
 
 // The class property that `symbol`, written bare, names in a block of `scope`.
 PropertyName property_name(const slang::ast::ClassPropertySymbol& symbol, const RandScope& scope);

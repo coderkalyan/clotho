@@ -313,10 +313,7 @@ public:
               if (const std::optional<uint32_t> prop = size_use(n)) {
                   found |= !in_state_ || !std::ranges::binary_search(kind_->needs, *prop);
               } else if (!is_query_call(n) && !counted_array(n)) {
-                  const std::string_view name        = n.getSubroutineName();
-                  const bool             takes_state = n.isSystemCall() && name != "$countones" && name != "$onehot" &&
-                                                       name != "$onehot0" &&
-                                                       (name == "$clog2" || Lowerer::is_pure_bitvec_sysfn(name));
+                  const bool                   takes_state = constraint_call(n) == ConstraintCall::State;
                   const Lowerer::Restore<bool> state(in_state_, in_state_ || takes_state);
                   v.visitDefault(n);
               }
@@ -1355,6 +1352,20 @@ private:
 
     // Refuse what a constraint may not or cannot yet hold. slang rejects assignments and `++`.
     void check(const Expression& e) {
+        // Before anything else, since not every part of an expression is walked below.
+        if (names_.inlined) {
+            auto untold = slang::ast::makeVisitor([&](auto& v, const slang::ast::MemberAccessExpression& n) {
+                const std::optional<PropertyName> name = property_name(n, names_);
+                if (name && name->reach == NameReach::Unknown) {
+                    refuse(E(415),
+                           n,
+                           "whether this names a variable of the object randomized cannot be told: it begins as the "
+                           "receiver of the call does, with an index that cannot be compared");
+                }
+                v.visitDefault(n);
+            });
+            e.visit(untold);
+        }
         auto scan = slang::ast::makeVisitor(
           [&](auto&, const slang::ast::IntegerLiteral& n) {
               if (n.getValue().hasUnknown()) {
@@ -1486,16 +1497,15 @@ private:
               if (is_query_call(n)) {
                   return;
               }
-              const std::string_view name  = n.getSubroutineName();
-              const bool             cast  = n.isSystemCall() && (name == "$signed" || name == "$unsigned");
-              const bool count = n.isSystemCall() && (name == "$countones" || name == "$onehot" || name == "$onehot0");
-              const bool             size  = n.isSystemCall() && name == "size";
+              const ConstraintCall kind  = constraint_call(n);
+              const bool           cast  = kind == ConstraintCall::Cast;
+              const bool           count = kind == ConstraintCall::Count;
+              const bool           size  = kind == ConstraintCall::Size;
               if (const std::optional<uint32_t> prop = counted_array(n); prop && size) {
                   check_random_property(*prop, n);
                   return;
               }
-              const bool state = n.isSystemCall() && !reads_random(n) &&
-                                 (Lowerer::is_pure_bitvec_sysfn(name) || name == "$clog2" || size);
+              const bool state = (kind == ConstraintCall::State || size) && !reads_random(n);
               // The size of a random array of handles is random (LRM 18.4), and nothing solves for it.
               if (size && resizable_of(*n.arguments()[0]) != nullptr) {
                   refuse(E(412),

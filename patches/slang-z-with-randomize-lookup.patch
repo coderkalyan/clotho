@@ -186,6 +186,26 @@ index 59fca361f..db2b46e18 100644
      };
  
      /// Additional context that applies to system subroutine calls.
+diff --git a/include/slang/ast/symbols/VariableSymbols.h b/include/slang/ast/symbols/VariableSymbols.h
+index 4e08542c8..66deb5006 100644
+--- a/include/slang/ast/symbols/VariableSymbols.h
++++ b/include/slang/ast/symbols/VariableSymbols.h
+@@ -42,9 +42,13 @@ enum class SLANG_EXPORT VariableFlags : uint16_t {
+     CheckerFreeVariable = 1 << 4,
+ 
+     /// The variable is a function port with direction 'ref static'.
+-    RefStatic = 1 << 5
++    RefStatic = 1 << 5,
++
++    /// The variable stands for the object in the inline block of a randomize call. Its
++    /// initializer is the receiver of the call, and it has none where that is `this`.
++    RandomizeObject = 1 << 6
+ };
+-SLANG_BITMASK(VariableFlags, RefStatic)
++SLANG_BITMASK(VariableFlags, RandomizeObject)
+ 
+ /// Represents a variable declaration.
+ class SLANG_EXPORT VariableSymbol : public ValueSymbol {
 diff --git a/source/ast/Compilation.cpp b/source/ast/Compilation.cpp
 index 6db2cbc97..8288c13ad 100644
 --- a/source/ast/Compilation.cpp
@@ -643,7 +663,7 @@ index f01fb3103..f51543019 100644
              ct = Lookup::getContainingClass(*context.scope).first;
  
 diff --git a/source/ast/expressions/CallExpression.cpp b/source/ast/expressions/CallExpression.cpp
-index 857fc4dfe..fe92bd3ef 100644
+index 857fc4dfe..244ff625d 100644
 --- a/source/ast/expressions/CallExpression.cpp
 +++ b/source/ast/expressions/CallExpression.cpp
 @@ -16,6 +16,7 @@
@@ -691,7 +711,7 @@ index 857fc4dfe..fe92bd3ef 100644
                  callInfo.extraInfo = randInfo;
              }
              else {
-@@ -698,14 +706,46 @@ Expression& CallExpression::createSystemCall(
+@@ -698,14 +706,49 @@ Expression& CallExpression::createSystemCall(
  
              auto& randInfo = std::get<2>(callInfo.extraInfo);
              randomizeDetails.nameRestrictions = randInfo.constraintRestrictions;
@@ -702,10 +722,13 @@ index 857fc4dfe..fe92bd3ef 100644
 +                auto& type = randomizeDetails.classType->asSymbol().as<ClassType>();
 +                // Static, so that whatever reads through it is not taken to be local to
 +                // the process that makes the call.
-+                auto var = compilation.emplace<VariableSymbol>("this", type.location,
++                // Not named `this`, so that nothing takes it for the `this` of a method.
++                auto var = compilation.emplace<VariableSymbol>("$object", type.location,
 +                                                               VariableLifetime::Static);
 +                var->setType(type);
-+                var->flags |= VariableFlags::Const | VariableFlags::CompilerGenerated;
++                var->flags |= VariableFlags::Const | VariableFlags::RandomizeObject;
++                if (firstArg && firstArg->type->isClass())
++                    var->setInitializer(*firstArg);
 +                var->setParent(*randomizeDetails.classType);
 +                randomizeDetails.objectVar = var;
 +                randInfo.objectVar = var;

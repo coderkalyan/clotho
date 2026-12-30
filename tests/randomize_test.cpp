@@ -925,8 +925,8 @@ TEST_CASE("a remainder by a random zero is not a solution and does not fail the 
 
 // Each construct that the solver does not support is a compile error at its own line,
 // whether or not the class is randomized, so that no constraint is dropped silently.
-// A receiver with a call that can give another value is not the receiver's path, so the
-// block's name is one that would evaluate the call, which a constraint cannot.
+// Whose variable a name is cannot be told where it begins as the receiver does and has an
+// index with a call that can give another value.
 TEST_CASE("a call that can give another value is refused in an index of the receiver") {
     for (const char* item : { "x == local::a[f()].y", "local::a[f()].q.size() == 2",
                               "foreach (local::a[f()].q[i]) local::a[f()].q[i] == 1" }) {
@@ -937,7 +937,7 @@ TEST_CASE("a call that can give another value is refused in an index of the rece
                 function int f(); return 0; endfunction
                 initial void'(a[f()].randomize() with { )") +
                                    item + "; }); endmodule";
-        CHECK(reject(design.c_str()).find("a function call in a constraint is not supported") != std::string::npos);
+        CHECK(reject(design.c_str()).find("cannot be told") != std::string::npos);
     }
 }
 

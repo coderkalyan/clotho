@@ -1144,7 +1144,6 @@ void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
         if (!scope_randomize && info != nullptr && info->inlineConstraints != nullptr) {
             inlined          = info;
             out->constraints = true;
-            out->inline_objects.emplace(info->objectVar, call.thisClass());
         }
     }
     if (!scope_randomize) {
@@ -1863,7 +1862,6 @@ void SensitivityCollector::handle(const CallExpression& c) {
         const auto* info =
           std::get_if<slang::ast::CallExpression::RandomizeCallInfo>(&std::get<1>(c.subroutine).extraInfo);
         if (info != nullptr && info->inlineConstraints != nullptr) {
-            inline_objects.emplace(info->objectVar, c.thisClass());
             in_inner_expression = false;
             info->inlineConstraints->visit(*this);
         }
@@ -2000,7 +1998,7 @@ const Expression* CalleeScope::evaluable(const Expression& h) const {
 }
 
 // Whether class `type`, or a class it extends, declares `prop`.
-static bool class_has(const slang::ast::Type& type, const slang::ast::ClassPropertySymbol& prop) {
+bool class_has(const slang::ast::Type& type, const slang::ast::ClassPropertySymbol& prop) {
     const slang::ast::Scope* owner = prop.getParentScope();
     for (const ClassType* k = type.getCanonicalType().as_if<ClassType>(); k != nullptr;) {
         if (static_cast<const slang::ast::Scope*>(k) == owner) {
@@ -2034,6 +2032,16 @@ HandleRef CalleeScope::resolve(const Expression& e) const {
     };
     if (h.kind == ExpressionKind::NamedValue) {
         const ValueSymbol& sym = h.as<NamedValueExpression>().symbol;
+        // The object of an inline block is what the receiver of its call holds here. Where
+        // that is the `this` of the waiting code, the test evaluates the name itself.
+        if (const std::optional<const Expression*> object = block_object(sym)) {
+            if (*object != nullptr) {
+                return resolve(**object);
+            }
+            if (in_callee) {
+                return self;
+            }
+        }
         if (in_callee) {
             if (sym.name == "this" || sym.name == "super") {
                 return self;
@@ -2204,9 +2212,9 @@ void SensitivityCollector::mark_stable_handles() {
                 return;
             }
             // The object of an inline block is what the receiver of its call holds.
-            if (const auto it = c->inline_objects.find(&sym); it != c->inline_objects.end()) {
-                if (it->second != nullptr) {
-                    it->second->visit(*this);
+            if (const std::optional<const Expression*> object = block_object(sym)) {
+                if (*object != nullptr) {
+                    (*object)->visit(*this);
                 }
                 return;
             }

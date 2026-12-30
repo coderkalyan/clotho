@@ -1,6 +1,7 @@
 // Timing controls: event and wait controls, triggers, and clocking blocks.
 
 #include "lower/Lowerer.h"
+#include "lower/RandNames.h"
 
 namespace clotho::lower {
 
@@ -1988,7 +1989,7 @@ static bool is_variable(const Expression& e) {
 // inline block the object stands for the receiver of the call.
 const Expression& Lowerer::waited_handle(const Expression& e) const {
     if (e.kind == ExpressionKind::NamedValue) {
-        if (const std::optional<const Expression*> object = inline_receiver(e.as<NamedValueExpression>().symbol);
+        if (const std::optional<const Expression*> object = block_object(e.as<NamedValueExpression>().symbol);
             object && *object != nullptr) {
             return **object;
         }
