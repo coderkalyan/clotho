@@ -1954,7 +1954,8 @@ private:
         // leaves the other exponents as solutions.
         const crv::Expr defined = model_.or_(model_.not_(negative), model_.not_equal(base.expr, zero));
         const crv::Expr value   = model_.select(negative, below, result);
-        return { model_.select(defined, value, undefined(defined, width)), width };
+        const crv::Expr conditions[] = { defined };
+        return { model_.defined_where(conditions, value), width };
     }
 
     // What `place` of the scratch builder holds: the stand-in it starts from and the
@@ -2131,13 +2132,8 @@ private:
             return { bits, width };
         }
         const crv::Expr in = model_.less_equal(amount, model_.constant(w, last));
-        return { model_.select(in, bits, undefined(in, width)), width };
-    }
-
-    // A value of `width` bits that is defined only where `defined` is 1.
-    crv::Expr undefined(crv::Expr defined, uint32_t width) {
-        static constexpr uint64_t zero[] = { 0 };
-        return model_.table(model_.logical_not(defined), width, zero);
+        const crv::Expr conditions[] = { in };
+        return { model_.defined_where(conditions, bits), width };
     }
 
     // `value inside {...}` (LRM 11.4.13). A member is alternative to the others, and it holds when its comparisons

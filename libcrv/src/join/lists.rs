@@ -47,7 +47,7 @@ impl ModelBuilder {
         if let Node::Constant(1) = self.model.node(present) {
             return value;
         }
-        self.only_where(present, value)
+        self.defined_where(&[present], value)
     }
 
     /// The member at `position` as [`ModelBuilder::list`] says for `Element`.
@@ -58,7 +58,8 @@ impl ModelBuilder {
         let wide = Width::new(bits.max(1)).expect("at most 64 bits");
         let position = self.zero_extend(position, wide);
         let limit = self.constant(wide, count);
-        let mut selectable = self.less(position, limit);
+        let within = self.less(position, limit);
+        let mut conditions = vec![within];
         let ok: Vec<Expr> = members.iter().map(|outputs| outputs[1]).collect();
         // A member that may not be selected is not read, so that an error in its value
         // is none.
@@ -72,19 +73,17 @@ impl ModelBuilder {
         let one = |ok: &Expr| matches!(self.model.node(*ok), Node::Constant(1));
         if !ok.iter().all(one) {
             let chosen = self.at(position, ok).expect("there are members");
-            // A position past the members is that whatever the flags are.
-            selectable = self.logical_and(selectable, chosen);
+            // A position past the members has no flag: the limit alone decides it.
+            // `chosen` is then another member's flag, which may be random, and the
+            // strict `and` of the conditions would be random with it: a position
+            // that state puts past the end would only be excluded, not be an error.
+            // The implication is a known 1 there.
+            conditions.push(self.implies(within, chosen));
         }
         // One choice between the values and one undefined value for all, so that a
         // member that may not be selected is only an error where its position is.
         let value = self.at(position, values).unwrap_or(none);
-        // Undefined by an index that reads the position and the flags: where either is
-        // random, what rules a member out excludes values of them, also if every value
-        // does, and is no error of the call (18.5.12).
-        let read = self.equal(position, position);
-        let read = self.or(read, selectable);
-        let undefined = self.table(read, width, &[0]);
-        self.select(selectable, value, undefined)
+        self.defined_where(&conditions, value)
     }
 
     /// The item at `position`, which the caller bounds, by the bits of the position from
@@ -106,14 +105,6 @@ impl ModelBuilder {
             bit += 1;
         }
         items.pop()
-    }
-
-    /// `value` where the Boolean `defined` is 1, and else undefined.
-    fn only_where(&mut self, defined: Expr, value: Expr) -> Expr {
-        let width = self.width(value);
-        let not = self.not(defined);
-        let undefined = self.table(not, width, &[0]);
-        self.select(defined, value, undefined)
     }
 
     /// The items combined by `combine` in pairs, pairs of pairs and so on, or

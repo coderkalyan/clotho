@@ -1000,6 +1000,27 @@ impl ModelBuilder {
         List { number, expr }
     }
 
+    /// `value` where each of the Booleans `conditions` is 1, and else undefined: the value
+    /// at an index that may name none, or of an array that may not be there. The
+    /// conditions are combined with the strict [`and`](Self::and), so that an error in one
+    /// is one of the result whatever the others are. A condition that depends on random
+    /// values excludes those that make it 0, which is no error (18.5.12). Without
+    /// conditions it is `value`.
+    ///
+    /// Panics if a condition is not a Boolean.
+    #[track_caller]
+    pub fn defined_where(&mut self, conditions: &[Expr], value: Expr) -> Expr {
+        self.require_all("defined_where", conditions, Width::BOOLEAN);
+        let Some(defined) = (conditions.iter().copied()).reduce(|all, next| self.and(all, next))
+        else {
+            return value;
+        };
+        let width = self.width(value);
+        let not = self.not(defined);
+        let undefined = self.table(not, width, &[0]);
+        self.select(defined, value, undefined)
+    }
+
     /// Makes `expr` an output of the model: what a part with it gives to a list, after
     /// the outputs made before. Returns its number, from 0.
     pub fn output(&mut self, expr: Expr) -> usize {
