@@ -2497,9 +2497,10 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
         std::optional<Restore<DefaultScope>> dflt;
         if (actuals[i] == formals[i]->getDefaultValue()) {
             bind_earlier_args(formals, actuals, args, i, b, l, bound);
-            dflt.emplace(
-              default_scope_,
-              DefaultScope{ .this_object = recv ? recv : default_scope_.this_object, .earlier_args = bound });
+            dflt.emplace(default_scope_,
+                         DefaultScope{ .this_object  = recv ? recv : default_scope_.this_object,
+                                       .earlier_args = bound,
+                                       .range        = default_scope_.range });
         }
         const auto dir = formals[i]->direction;
         const slang::ast::Type* formal_ty = &formals[i]->getType();
@@ -2908,7 +2909,7 @@ bool Lowerer::import_may_take_storage(std::span<const FormalArgumentSymbol* cons
                                       other.isUnpackedUnion() || other.as_if<slang::ast::DPIOpenArrayType>();
         const bool other_writes = formals[j]->direction != slang::ast::ArgumentDirection::In;
         if (j != i && ((writes && (other_writes || other_by_address)) || (other_by_address && other_writes)) &&
-            may_be_one_place(src, argument_source(*actuals[j]))) {
+            may_overlap(src, argument_source(*actuals[j]), Sharing::OneStorage)) {
             return false;
         }
     }

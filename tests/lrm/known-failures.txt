@@ -52,10 +52,8 @@ bug "selects_and_concatenation/string_repl_constant" #383 legal code rejected
 bug "set_membership_and_streaming/inside_member_width" #473 one sign and width for the whole set
 bug "set_membership_and_streaming/inside_range_mixed_sign" #473 one sign and width for the whole set
 bug "set_membership_and_streaming/inside_sign_per_member" #473 one sign and width for the whole set
+bug "set_membership_and_streaming/stream_with_range_appended_element" #164 a write to the element after the last is dropped
 bug "set_membership_and_streaming/stream_with_beyond_end_struct" #225 member initializers ignored in array elements
-bug "set_membership_and_streaming/stream_unpack_function_reads" #1275 a function in a range uses the unpacked values
-bug "set_membership_and_streaming/stream_unpack_range_writes" #1275 a function in a range uses the unpacked values
-bug "set_membership_and_streaming/stream_with_function_old_value" #1275 a function in a range uses the unpacked values
 refused "set_membership_and_streaming/stream_class_operand" #475 a class object in a stream
 refused "set_membership_and_streaming/stream_local_members_inside" #475 a class object in a stream
 bug "set_membership_and_streaming/stream_unpack_class" #383 legal code rejected

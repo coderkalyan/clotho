@@ -379,8 +379,7 @@ OPCODE(StrToPacked,           "str_to_packed",            OpType,      fx::none,
 // does not have being what a read outside it gives.
 //
 // stream_undo keeps the first `op` bits and undoes the reversal of `imm`-bit blocks in them (LRM
-// 11.4.14.3). stream_op also brackets the stores of a trial, which the same process takes back
-// before it can suspend, so they wake nothing.
+// 11.4.14.3).
 OPCODE(StreamOp,              "stream_op",                Imm,         fx::none,    ty::none)
 OPCODE(StreamPut,             "stream_put",               OpExtra,     fx::none,    ty::none,      StreamInfo)
 OPCODE(StreamLength,          "stream_length",            None,        fx::none,    ty::word)

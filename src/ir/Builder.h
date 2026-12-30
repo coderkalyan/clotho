@@ -253,8 +253,6 @@ public:
     Index stream_fill_string(Place string, Index pos, Index count, SourceLoc loc);
     Index stream_reorder(uint32_t slice, SourceLoc loc);
     Index stream_undo(Index length, uint32_t slice, SourceLoc loc);
-    Index stream_trial_begin(SourceLoc loc);
-    Index stream_trial_end(SourceLoc loc);
     Index stream_length(SourceLoc loc);
     Index stream_get(Index pos, Ref type, SourceLoc loc);
     // Resistive pull of a resolved tri0/tri1 net value: a still-Z bit becomes
