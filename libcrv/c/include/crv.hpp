@@ -328,6 +328,10 @@ public:
   Expr inside_signed(Expr value, std::span<const SignedRange> ranges) {
     return crv_builder_inside_signed(get(), value, ranges.data(), ranges.size());
   }
+  // `value` where every condition is 1, and else undefined (crv_builder_defined_where).
+  Expr defined_where(std::span<const Expr> conditions, Expr value) {
+    return crv_builder_defined_where(get(), conditions.data(), conditions.size(), value);
+  }
   Expr table(Expr index, std::uint32_t width, std::span<const std::uint64_t> entries) {
     return crv_builder_table(get(), index, width, entries.data(), entries.size());
   }

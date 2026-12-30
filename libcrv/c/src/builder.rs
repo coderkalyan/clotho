@@ -823,6 +823,32 @@ pub unsafe extern "C" fn crv_builder_inside_signed(
     }
 }
 
+/// `value` where each of the `count` Booleans `conditions` is 1, and else undefined: the
+/// value at an index that may name none. The conditions are combined with the strict
+/// bit-wise and, so that an error in one is one of the result whatever the others are; a
+/// condition that depends on random values excludes those that make it 0.
+///
+/// # Safety
+///
+/// `builder` is null or from crv_builder_new, not yet freed and not in use.
+/// `conditions` points to `count` expressions.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_defined_where(
+    builder: *mut CrvBuilder,
+    conditions: *const CrvExpr,
+    count: usize,
+    value: CrvExpr,
+) -> CrvExpr {
+    // SAFETY: the caller's guarantee about the builder and the array.
+    unsafe {
+        build(builder, |m| {
+            let conditions = exprs(m, "defined_where", array(conditions, count));
+            let value = expr(m, "defined_where", count, value);
+            made(m.defined_where(&conditions, value))
+        })
+    }
+}
+
 /// The entry of `width_bits` bits at the unsigned `index`.
 ///
 /// # Safety

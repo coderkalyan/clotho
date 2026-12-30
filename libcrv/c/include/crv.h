@@ -987,6 +987,22 @@ struct crv_expr crv_builder_inside_signed(struct crv_builder *builder,
                                           size_t count);
 
 /**
+ * `value` where each of the `count` Booleans `conditions` is 1, and else undefined: the
+ * value at an index that may name none. The conditions are combined with the strict
+ * bit-wise and, so that an error in one is one of the result whatever the others are; a
+ * condition that depends on random values excludes those that make it 0.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use.
+ * `conditions` points to `count` expressions.
+ */
+struct crv_expr crv_builder_defined_where(struct crv_builder *builder,
+                                          const struct crv_expr *conditions,
+                                          size_t count,
+                                          struct crv_expr value);
+
+/**
  * The entry of `width_bits` bits at the unsigned `index`.
  *
  * # Safety

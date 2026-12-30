@@ -2001,13 +2001,8 @@ private:
             return { bits, width };
         }
         const crv::Expr in = model_.less_equal(amount, model_.constant(w, last));
-        return { model_.select(in, bits, undefined(in, width)), width };
-    }
-
-    // A value of `width` bits that is defined only where `defined` is 1.
-    crv::Expr undefined(crv::Expr defined, uint32_t width) {
-        static constexpr uint64_t zero[] = { 0 };
-        return model_.table(model_.logical_not(defined), width, zero);
+        const crv::Expr conditions[] = { in };
+        return { model_.defined_where(conditions, bits), width };
     }
 
     // `value inside {...}` (LRM 11.4.13). A member is alternative to the others, and it holds when its comparisons
