@@ -75,7 +75,8 @@ void BodyEmitter::set_str(Index i, llvm::Value* handle) {
 
 // A waited-on string write must sit inside a str_chg_snapshot/str_chg_after bracket to avoid a missed notify.
 llvm::Value* BodyEmitter::lv_string_ptr(const Guarded& g, StringUse use) {
-    if (use == StringUse::Write && !g.in_entry && (g.chg != nullptr || str_signal_waited(g)) && str_chg_open_.empty()) {
+    if (use == StringUse::Write && !silent_stores_ && !g.in_entry && (g.chg != nullptr || str_signal_waited(g)) &&
+        str_chg_open_.empty()) {
         internal_error("internal: write to a waited-on string outside a change-notify "
                        "bracket (LRM 9.4.2)");
     }
@@ -392,7 +393,9 @@ void BodyEmitter::lower_inst(Index i) {
             }
             if (lv.is_string) {
                 // Must precede value_of because a string operand has no plane form.
-                lv.when_valid(b_, [&](const LValue& v) { log_string(v, rhs_i); });
+                lv.when_valid(b_, [&](const LValue& v) {
+                    fill_owned(v, rhs_i, /*last_use=*/false, i, [&](const LogLeaf& leaf) { return log_append(leaf); });
+                });
                 return;
             }
             Plane         rhs = value_of(rhs_i);
@@ -437,17 +440,11 @@ void BodyEmitter::lower_inst(Index i) {
 
         // `x <= #d y` (LRM 9.4.5): the value is sampled now, and its update created in `d`.
         case Inst::Tag::StoreNbDelay: {
-            const auto    info  = ir_->extra_data<StoreNbDelayInfo>(p.op_extra.extra);
-            const Guarded lv    = place(p.op_extra.op, Access::Create);
-            emit_bounds_reports(lv, /*is_write=*/true);
-            // Log the design-state card at arm time so a collection between arm and commit cannot miss it.
-            assert(lv.gc_owner == nullptr && "a deferred store targets a signal");
-            emit_gc_barrier_for(lv, design_.gc_store_bytes(lv));
-            const Plane   rhs   = value_of(info.value);
-            emit_encoding_check(rhs, type_of(info.value).four_state, i);
-            llvm::Value*  ticks = cast(must_of(info.delay), 64, false);
+            const auto info        = ir_->extra_data<StoreNbDelayInfo>(p.op_extra.extra);
+            const auto [lv, value] = deferred_store(i, p.op_extra.op, info.value, info.last_use != 0);
+            llvm::Value* ticks     = cast(must_of(info.delay), 64, false);
             // LRM 7.4.5, 11.5.1. Do not arm an invalid index.
-            lv.when_valid(b_, [&](const LValue& v) { store_nb_after(v, rhs, ticks, nba_hold_of(*ir_, i)); });
+            lv.when_valid(b_, [&](const LValue& v) { store_nb_after(v, value, ticks, nba_hold_of(*ir_, i)); });
             return;
         }
 
@@ -465,13 +462,8 @@ void BodyEmitter::lower_inst(Index i) {
 
         // LRM 9.4.5.
         case Inst::Tag::StoreNbEvent: {
-            const auto    info  = ir_->extra_data<StoreNbEventInfo>(p.op_extra.extra);
-            const Guarded lv    = place(p.op_extra.op, Access::Create);
-            emit_bounds_reports(lv, /*is_write=*/true);
-            assert(lv.gc_owner == nullptr && "a deferred store targets a signal");
-            emit_gc_barrier_for(lv, design_.gc_store_bytes(lv));
-            const Plane  rhs   = value_of(info.value);
-            emit_encoding_check(rhs, type_of(info.value).four_state, i);
+            const auto info                          = ir_->extra_data<StoreNbEventInfo>(p.op_extra.extra);
+            const auto [lv, value]                   = deferred_store(i, p.op_extra.op, info.value, info.last_use != 0);
             llvm::Value*                       count = cast(must_of(info.count), 64, false);
             llvm::SmallVector<llvm::Value*, 4> ids;
             for (const IntraTrigger& tr : ir_->intra_trigs(p.op_extra.extra)) {
@@ -486,7 +478,8 @@ void BodyEmitter::lower_inst(Index i) {
                 }
             }
             // Out-of-range variable index: register nothing.
-            lv.when_valid(b_, [&](const LValue& v) { store_nb_on(v, rhs, count, ids, traced, nba_hold_of(*ir_, i)); });
+            lv.when_valid(b_,
+                          [&](const LValue& v) { store_nb_on(v, value, count, ids, traced, nba_hold_of(*ir_, i)); });
             return;
         }
 
@@ -515,9 +508,17 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::QueueDeleteIdx:
             lower_queue_delete_idx(i);
             return;
-        case Inst::Tag::HandleCopyNb:
-            log_container(i);
+        case Inst::Tag::HandleCopyNb: {
+            const auto    info = ir_->extra_data<HandleCopyNbInfo>(p.op_extra.extra);
+            const Guarded lv   = place(p.op_extra.op, Access::Create);
+            emit_bounds_reports(lv, /*is_write=*/true);
+            assert(lv.gc_owner == nullptr && "a whole-container NBA targets a signal");
+            emit_gc_container_barrier(lv);
+            lv.when_valid(b_, [&](const LValue& v) {
+                fill_owned(v, info.src, info.last_use != 0, i, [&](const LogLeaf& leaf) { return log_append(leaf); });
+            });
             return;
+        }
         case Inst::Tag::QueueAppendRange:
             lower_queue_append_range(i);
             return;
@@ -984,21 +985,26 @@ void BodyEmitter::lower_inst(Index i) {
             str_chg_after(alv, snap);
             return;
         }
-        case Inst::Tag::StrAppendPacked: {
-            // The runtime keeps 0x00 bytes because a stream has a known bit count.
-            const ValueType t   = type_of(p.binary.r);
-            const uint32_t pb  = plane_bytes(t.width);
-            llvm::Value*    buf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), pb), "str.append");
-            b_.CreateAlignedStore(must_of(p.binary.r), buf, llvm::Align(1));
-            const Guarded alv  = place(p.binary.l, Access::Create);
-            llvm::Value*  snap = str_chg_snapshot(alv);
-            b_.CreateCall(RUNTIME_FN(rt_string_append_packed),
-                          { lv_string_ptr(alv, StringUse::Write), buf, b_.getInt32(t.width),
-                            alloc_site_global(loc_text(i), "string") });
-            str_chg_after(alv, snap);
+        case Inst::Tag::StreamOp:
+            lower_stream_op(i);
             return;
-        }
-
+        case Inst::Tag::StreamLength:
+            set_value(i, known_plane(b_.CreateCall(RUNTIME_FN(rt_stream_length), {}), false));
+            return;
+        case Inst::Tag::StreamPut:
+            lower_stream_put(i);
+            return;
+        case Inst::Tag::StreamGet:
+            lower_stream_get(i);
+            return;
+        case Inst::Tag::StreamUndo:
+            b_.CreateCall(
+              RUNTIME_FN(rt_stream_undo),
+              { must_of(p.op_imm.op), b_.getInt32(p.op_imm.imm), alloc_site_global(loc_text(i), "stream") });
+            return;
+        case Inst::Tag::StreamFill:
+            lower_stream_fill(i);
+            return;
         case Inst::Tag::Cond:
             lower_cond(i);
             return;
@@ -2086,7 +2092,7 @@ llvm::BasicBlock* BodyEmitter::leave_blocks(size_t floor, llvm::BasicBlock* to, 
     llvm::IRBuilderBase::InsertPointGuard guard(b_);
     b_.SetInsertPoint(landing);
     for (size_t n = open_sessions_.size(); n > session_floor; --n) {
-        emit_rand_end(b_.CreateLoad(b_.getInt64Ty(), open_sessions_[n - 1].token));
+        emit_rand_end(b_.CreateLoad(b_.getInt64Ty(), open_sessions_[n - 1].token), b_.getInt64(0));
     }
     b_.CreateBr(next);
     return landing;

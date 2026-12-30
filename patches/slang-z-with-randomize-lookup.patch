@@ -1,0 +1,564 @@
+Names in an inline constraint block, `randomize() with` (IEEE 1800-2023 18.7).
+
+A name bound in the object is a member access on a variable that stands for the
+object (RandomizeCallInfo::objectVar), so that it can be told from a property of
+the same class that the caller names. `this` and `super` are those of the object,
+wherever the call is. A name that does not resolve in the object as a whole, or
+only through a member that the caller may not access, is the caller's; a listed
+name that the object lacks is an error, and an empty list restricts like any
+other. Whether a dotted name resolves in the object is what the binder finds,
+up to its last identifier (23.6): the first error there is held back, and the name is the
+caller's, whose own error, if it lacks the name, is that one. Index expressions, call
+arguments and whatever follows the last identifier are not part of the name: their errors
+are the object's where the name resolves. The arguments of
+`super.randomize()` are properties of the base class (18.11). Only a name bound in
+the object is read without the caller having one: a non-static property named by
+the caller from a static method is an error (8.10). An operand of `==` in a block is not tried as an interface name, which
+crashed on `super.x`.
+
+diff --git a/include/slang/ast/ASTContext.h b/include/slang/ast/ASTContext.h
+index aacfdfdde..375590710 100644
+--- a/include/slang/ast/ASTContext.h
++++ b/include/slang/ast/ASTContext.h
+@@ -289,11 +289,18 @@ public:
+         /// the the class handle symbol.
+         const Symbol* thisVar = nullptr;
+ 
++        /// The object being randomized, as a variable: a name bound in the object is a
++        /// member access on it.
++        const Symbol* objectVar = nullptr;
++
+         /// A list of names to which class-scoped lookups are restricted.
+         /// If empty, the lookup is unrestricted and all names are first
+         /// tried in class-scope.
+         std::span<const std::string_view> nameRestrictions;
+ 
++        /// The call has an identifier list, which restricts the block also when empty.
++        bool restricted = false;
++
+         /// A set of variables for a scope randomize call that should be
+         /// treated as a rand variable.
+         flat_hash_set<const Symbol*> scopeRandVars;
+@@ -305,6 +312,10 @@ public:
+     /// for example.
+     const RandomizeDetails* randomizeDetails = nullptr;
+ 
++    /// The name being bound was found in the object of a randomize call, so it is read
++    /// through the object, also where the call is in a static method or outside any class.
++    bool boundInObject = false;
++
+     /// If this context is for creating an instantiation of a sequence or
+     /// property this points to information about that instantiation.
+     const AssertionInstanceDetails* assertionInstance = nullptr;
+diff --git a/include/slang/ast/Compilation.h b/include/slang/ast/Compilation.h
+index 4fed30f55..c515519b1 100644
+--- a/include/slang/ast/Compilation.h
++++ b/include/slang/ast/Compilation.h
+@@ -8,6 +8,7 @@
+ #pragma once
+ 
+ #include <memory>
++#include <optional>
+ 
+ #include "slang/ast/ASTDiagMap.h"
+ #include "slang/ast/InstanceCacheKey.h"
+@@ -826,6 +827,40 @@ public:
+ 
+     /// @}
+ 
++    /// A trial binding of a dotted name in the object of a randomize call. The name that has to
++    /// resolve ends at its last identifier (IEEE 1800-2023 23.6): neither its index
++    /// expressions and call arguments nor what follows that identifier is part of it. The first
++    /// error of the name is held back. Every other diagnostic is set aside, and is reported
++    /// if the name resolves.
++    struct NameTrial {
++        SourceRange range;
++        std::optional<Diagnostic> unresolved;
++        std::vector<Diagnostic> aside;
++        bool notName = false; // what is being bound is not the name
++        bool failed = false;  // an error was set aside
++    };
++    NameTrial* nameTrial = nullptr;
++
++    /// What is bound while this lives is not part of the name on trial.
++    class NotTheName {
++    public:
++        explicit NotTheName(NameTrial* trial) :
++            trial(trial), was(trial && std::exchange(trial->notName, true)) {}
++        NotTheName(const NotTheName&) = delete;
++        NotTheName& operator=(const NotTheName&) = delete;
++        ~NotTheName() {
++            if (trial)
++                trial->notName = was;
++        }
++
++    private:
++        NameTrial* trial;
++        bool was;
++    };
++
++    /// Issues a diagnostic that a trial held back.
++    void reissue(Diagnostic diag) { addDiag(std::move(diag)); }
++
+ private:
+     friend class Lookup;
+     friend class Scope;
+@@ -858,6 +893,7 @@ private:
+ 
+     Diagnostic& addDiag(Diagnostic diag);
+ 
++
+     const RootSymbol& getRoot(bool skipDefParamsAndBinds);
+     void elaborate();
+     void insertDefinition(Symbol& symbol, const Scope& scope);
+diff --git a/include/slang/ast/Lookup.h b/include/slang/ast/Lookup.h
+index df9b95f15..520f5835b 100644
+--- a/include/slang/ast/Lookup.h
++++ b/include/slang/ast/Lookup.h
+@@ -331,7 +331,8 @@ public:
+     /// it is expected that the caller will then perform a normal lookup in the local scope.
+     /// Returns true if the symbol is found and false otherwise.
+     static bool withinClassRandomize(const ASTContext& context, const syntax::NameSyntax& syntax,
+-                                     bitmask<LookupFlags> flags, LookupResult& result);
++                                     bitmask<LookupFlags> flags, LookupResult& result,
++                                     bool& mayFallBack);
+ 
+     /// Performs a lookup within an expanding sequence or property to try to find a
+     /// local variable matching the given name. If one is found, populates @a result
+diff --git a/include/slang/ast/expressions/CallExpression.h b/include/slang/ast/expressions/CallExpression.h
+index 59fca361f..db2b46e18 100644
+--- a/include/slang/ast/expressions/CallExpression.h
++++ b/include/slang/ast/expressions/CallExpression.h
+@@ -34,6 +34,13 @@ public:
+ 
+         /// Extra constraint restrictions that apply, if any.
+         std::span<const std::string_view> constraintRestrictions;
++
++        /// Whether there is an identifier list, which restricts the block also when empty.
++        bool restricted = false;
++
++        /// For an inline block of a class randomize call, the variable that stands for the
++        /// object in the block; null otherwise.
++        const Symbol* objectVar = nullptr;
+     };
+ 
+     /// Additional context that applies to system subroutine calls.
+diff --git a/source/ast/Compilation.cpp b/source/ast/Compilation.cpp
+index 6db2cbc97..c29bf84e1 100644
+--- a/source/ast/Compilation.cpp
++++ b/source/ast/Compilation.cpp
+@@ -1844,6 +1844,22 @@ Diagnostic& Compilation::addDiag(Diagnostic diag) {
+         return tempDiag;
+     }
+ 
++    if (nameTrial && diag.location.buffer() == nameTrial->range.start().buffer() &&
++        diag.location >= nameTrial->range.start() && diag.location < nameTrial->range.end()) {
++        const bool error = getDefaultSeverity(diag.code) >= DiagnosticSeverity::Error;
++        if (!error || nameTrial->notName) {
++            nameTrial->failed |= error;
++            nameTrial->aside.push_back(std::move(diag));
++            return nameTrial->aside.back();
++        }
++        if (nameTrial->unresolved) {
++            tempDiag = std::move(diag);
++            return tempDiag;
++        }
++        nameTrial->unresolved = std::move(diag);
++        return *nameTrial->unresolved;
++    }
++
+     auto isSuppressed = [](const Symbol* symbol) {
+         while (symbol) {
+             if (symbol->kind == SymbolKind::GenerateBlock)
+diff --git a/source/ast/Expression.cpp b/source/ast/Expression.cpp
+index ac1cdfdf2..7d9100c3f 100644
+--- a/source/ast/Expression.cpp
++++ b/source/ast/Expression.cpp
+@@ -1168,6 +1168,14 @@ Expression& Expression::bindName(Compilation& comp, const NameSyntax& syntax,
+                                  const InvocationExpressionSyntax* invocation,
+                                  const ArrayOrRandomizeMethodExpressionSyntax* withClause,
+                                  const ASTContext& context) {
++    // A name inside one that was bound in an object, as in an index of it, is looked up
++    // on its own.
++    if (context.boundInObject) {
++        ASTContext own = context;
++        own.boundInObject = false;
++        return bindName(comp, syntax, invocation, withClause, own);
++    }
++
+     bitmask<LookupFlags> flags = LookupFlags::None;
+     if (invocation && invocation->arguments)
+         flags |= LookupFlags::AllowDeclaredAfter | LookupFlags::AlwaysAllowUpward;
+@@ -1187,6 +1195,10 @@ Expression& Expression::bindName(Compilation& comp, const NameSyntax& syntax,
+         flags |= LookupFlags::AllowIncompleteForwardTypedefs | LookupFlags::TypeReference;
+     }
+ 
++    // The error of a name that the object of a randomize call does not resolve, to report
++    // if the caller does not have the name either.
++    std::optional<Diagnostic> unresolved;
++
+     // Special case scenarios: temporary variables, class-scoped randomize calls,
+     // and expanding sequences and properties.
+     if (context.firstTempVar || context.randomizeDetails || context.assertionInstance) {
+@@ -1204,13 +1216,49 @@ Expression& Expression::bindName(Compilation& comp, const NameSyntax& syntax,
+             // Inside a class-scoped randomize call, first do a lookup in the class scope.
+             // If it's not found, we proceed to do a normal lookup.
+             LookupResult result;
+-            if (Lookup::withinClassRandomize(context, syntax, flags, result)) {
++            bool mayFallBack = false;
++            bool found = Lookup::withinClassRandomize(context, syntax, flags, result, mayFallBack);
++
++            // A dotted name is the object's only if all of it resolves there (18.7). The
++            // lookup and the binder say whether it does: the name is bound with their errors
++            // held back, and is the caller's if there is one.
++            Compilation::NameTrial trial{syntax.sourceRange()};
++            auto outer = comp.nameTrial;
++            auto scoped = syntax.as_if<ScopedNameSyntax>();
++            const bool tried = mayFallBack && scoped && scoped->separator.kind == TokenKind::Dot;
++            if (found) {
++                if (tried)
++                    comp.nameTrial = &trial;
+                 result.reportDiags(context);
+-                return bindLookupResult(comp, result, invocation, withClause, context);
++
++                // A property found in the object is read through the object, which tells
++                // it from a property of the same class that the caller names.
++                Expression* object = nullptr;
++                auto var = context.randomizeDetails->objectVar;
++                if (var && result.found && result.found->kind == SymbolKind::ClassProperty &&
++                    result.found->as<ClassPropertySymbol>().lifetime == VariableLifetime::Automatic) {
++                    object = comp.emplace<NamedValueExpression>(var->as<ValueSymbol>(),
++                                                                result.nameRange);
++                }
++                ASTContext inObject = context;
++                inObject.boundInObject = true;
++                auto& expr = bindLookupResult(comp, result, invocation, withClause, inObject, object);
++                comp.nameTrial = outer;
++                if (!trial.unresolved) {
++                    for (auto& diag : trial.aside)
++                        comp.reissue(std::move(diag));
++                    return trial.failed ? badExpr(comp, &expr) : expr;
++                }
++                unresolved = std::move(trial.unresolved);
+             }
+             else if (result.hasError()) {
++                if (tried)
++                    comp.nameTrial = &trial;
+                 result.reportDiags(context);
+-                return badExpr(comp, nullptr);
++                comp.nameTrial = outer;
++                if (!trial.unresolved)
++                    return badExpr(comp, nullptr);
++                unresolved = std::move(trial.unresolved);
+             }
+         }
+ 
+@@ -1227,6 +1275,10 @@ Expression& Expression::bindName(Compilation& comp, const NameSyntax& syntax,
+     // Normal name lookup and resolution.
+     LookupResult result;
+     Lookup::name(syntax, context, flags, result);
++    if (unresolved && !result.found && !result.systemSubroutine) {
++        comp.reissue(std::move(*unresolved));
++        return badExpr(comp, nullptr);
++    }
+     result.reportDiags(context);
+ 
+     if (result.systemSubroutine) {
+@@ -1408,8 +1460,17 @@ Expression& Expression::bindLookupResult(Compilation& comp, LookupResult& result
+         }
+     }
+ 
+-    // Drill down into member accesses.
++    // Drill down into member accesses. What follows the last identifier of a name on trial is
++    // not part of it (see NameTrial).
++    std::optional<Compilation::NotTheName> pastName;
+     for (size_t i = 0; i < result.selectors.size(); i++) {
++        if (!pastName && std::ranges::none_of(
++                             std::span(result.selectors).subspan(i), [](const auto& s) {
++                                 return std::holds_alternative<LookupResult::MemberSelector>(s);
++                             })) {
++            pastName.emplace(comp.nameTrial);
++        }
++
+         auto& selector = result.selectors[i];
+         auto memberSelect = std::get_if<LookupResult::MemberSelector>(&selector);
+         if (memberSelect) {
+@@ -1457,6 +1518,8 @@ Expression& Expression::bindLookupResult(Compilation& comp, LookupResult& result
+         }
+     }
+ 
++    if (!pastName)
++        pastName.emplace(comp.nameTrial);
+     if (!expr->bad() && !errorIfInvoke())
+         return badExpr(comp, expr);
+ 
+@@ -1541,6 +1604,9 @@ Expression* Expression::tryBindInterfaceRef(const ASTContext& context,
+ 
+     // Try to look up that name.
+     LookupResult result;
++    if (context.randomizeDetails && !isInterfacePort)
++        return nullptr;
++
+     auto flags = isInterfacePort ? LookupFlags::IfacePortConn : LookupFlags::None;
+     Lookup::name(expr->as<NameSyntax>(), context, flags, result);
+ 
+diff --git a/source/ast/Lookup.cpp b/source/ast/Lookup.cpp
+index cabe5f883..4b60e6609 100644
+--- a/source/ast/Lookup.cpp
++++ b/source/ast/Lookup.cpp
+@@ -1632,6 +1632,7 @@ bool Lookup::ensureVisible(const Symbol& symbol, const ASTContext& context,
+ bool Lookup::ensureAccessible(const Symbol& symbol, const ASTContext& context,
+                               std::optional<SourceRange> sourceRange) {
+     if (context.randomizeDetails && context.randomizeDetails->classType &&
++        (!context.randomizeDetails->objectVar || context.boundInObject) &&
+         Lookup::isAccessibleFrom(symbol, context.randomizeDetails->classType->asSymbol())) {
+         return true;
+     }
+@@ -1693,7 +1694,8 @@ bool Lookup::findTempVar(const Scope& scope, const TempVarSymbol& symbol, const
+ }
+ 
+ bool Lookup::withinClassRandomize(const ASTContext& context, const NameSyntax& syntax,
+-                                  bitmask<LookupFlags> flags, LookupResult& result) {
++                                  bitmask<LookupFlags> flags, LookupResult& result,
++                                  bool& mayFallBack) {
+     int colonParts = 0;
+     SmallVector<NamePlusLoc, 4> nameParts;
+     const NameSyntax* first = &syntax;
+@@ -1704,16 +1706,9 @@ bool Lookup::withinClassRandomize(const ASTContext& context, const NameSyntax& s
+     auto& details = *context.randomizeDetails;
+     auto& classScope = *details.classType;
+ 
+-    auto findSuperScope = [&]() -> const Scope& {
+-        if (details.thisVar) {
+-            auto dt = details.thisVar->getDeclaredType();
+-            SLANG_ASSERT(dt);
+-            return dt->getType().getCanonicalType().as<ClassType>();
+-        }
+-
+-        return *context.scope;
+-    };
+-
++    // A name that the object does not resolve is looked up in the caller, unless the
++    // list of the call names it.
++    mayFallBack = false;
+     NameComponents name = *first;
+     result.nameRange = syntax.sourceRange();
+ 
+@@ -1724,10 +1719,9 @@ bool Lookup::withinClassRandomize(const ASTContext& context, const NameSyntax& s
+             if (name.text.empty())
+                 return false;
+ 
+-            // If the nameRestrictions list is not empty, we have to verify that the
+-            // first element is in the list. Otherwise, an empty list indicates that
+-            // the lookup is unrestricted.
+-            if (!details.nameRestrictions.empty()) {
++            // With an identifier list, even an empty one, the first element of the
++            // name has to be in it.
++            if (details.restricted) {
+                 if (std::ranges::find(details.nameRestrictions, name.text) ==
+                     details.nameRestrictions.end()) {
+                     return false;
+@@ -1735,6 +1729,24 @@ bool Lookup::withinClassRandomize(const ASTContext& context, const NameSyntax& s
+             }
+ 
+             result.found = classScope.find(name.text);
++            mayFallBack = !details.restricted;
++            if (!result.found && !mayFallBack) {
++                result.addDiag(*context.scope, diag::UnknownClassMember, name.range)
++                    << name.text << classScope.asSymbol().name;
++                return false;
++            }
++
++            // A member that the calling code may not access is not found (IEEE 1800-2023
++            // 8.18): the name is the caller's.
++            if (result.found && mayFallBack) {
++                const Symbol* member = result.found;
++                while (member->kind == SymbolKind::TransparentMember)
++                    member = &member->as<TransparentMemberSymbol>().wrapped;
++                if (!isVisibleFrom(*member, *context.scope)) {
++                    result.found = nullptr;
++                    return false;
++                }
++            }
+ 
+             // Warn if the same identifier is also declared as a value in an enclosing
+             // scope. This is a common source of bugs in testbench code: the programmer
+@@ -1752,21 +1764,23 @@ bool Lookup::withinClassRandomize(const ASTContext& context, const NameSyntax& s
+ 
+             break;
+         case SyntaxKind::ThisHandle:
+-            result.found = details.thisVar;
++            // In an inline block `this` is the object, wherever the call is.
++            result.found = details.objectVar;
+             if (!result.found)
+                 result.found = findThisHandle(*context.scope, flags, name.range, result);
+ 
+-            if (result.found && nameParts.back().kind == SyntaxKind::SuperHandle) {
++            if (result.found && !nameParts.empty() &&
++                nameParts.back().kind == SyntaxKind::SuperHandle) {
+                 // Handle "this.super.whatever" the same as if the user had just
+                 // written "super.whatever".
+                 name = nameParts.back().name;
+                 nameParts.pop_back();
+-                result.found = findSuperHandle(findSuperScope(), flags, name.range, result);
++                result.found = findSuperHandle(classScope, flags, name.range, result);
+                 colonParts = 1;
+             }
+             break;
+         case SyntaxKind::SuperHandle:
+-            result.found = findSuperHandle(findSuperScope(), flags, name.range, result);
++            result.found = findSuperHandle(classScope, flags, name.range, result);
+             colonParts = 1; // pretend we used colon access to resolve class scoped name
+             break;
+         default:
+@@ -2325,7 +2339,8 @@ void Lookup::qualified(const ScopedNameSyntax& syntax, const ASTContext& context
+             return;
+         case SyntaxKind::ThisHandle:
+             result.found = findThisHandle(scope, flags, first.range, result);
+-            if (result.found && nameParts.back().kind == SyntaxKind::SuperHandle) {
++            if (result.found && !nameParts.empty() &&
++                nameParts.back().kind == SyntaxKind::SuperHandle) {
+                 // Handle "this.super.whatever" the same as if the user had just
+                 // written "super.whatever".
+                 first = nameParts.back().name;
+diff --git a/source/ast/builtins/MiscSystemFuncs.cpp b/source/ast/builtins/MiscSystemFuncs.cpp
+index f01fb3103..f51543019 100644
+--- a/source/ast/builtins/MiscSystemFuncs.cpp
++++ b/source/ast/builtins/MiscSystemFuncs.cpp
+@@ -146,6 +146,8 @@ public:
+         const Scope* ct;
+         if (thisExpr)
+             ct = &thisExpr->type->getCanonicalType().as<ClassType>();
++        else if (context.randomizeDetails && context.randomizeDetails->classType)
++            ct = context.randomizeDetails->classType; // `super`'s, for super.randomize()
+         else
+             ct = Lookup::getContainingClass(*context.scope).first;
+ 
+diff --git a/source/ast/expressions/CallExpression.cpp b/source/ast/expressions/CallExpression.cpp
+index 857fc4dfe..3189fa6c4 100644
+--- a/source/ast/expressions/CallExpression.cpp
++++ b/source/ast/expressions/CallExpression.cpp
+@@ -16,6 +16,7 @@
+ #include "slang/ast/expressions/SelectExpressions.h"
+ #include "slang/ast/symbols/ClassSymbols.h"
+ #include "slang/ast/symbols/SubroutineSymbols.h"
++#include "slang/ast/symbols/VariableSymbols.h"
+ #include "slang/diagnostics/ConstEvalDiags.h"
+ #include "slang/diagnostics/ExpressionsDiags.h"
+ #include "slang/diagnostics/LookupDiags.h"
+@@ -73,6 +74,8 @@ Expression& CallExpression::fromLookup(Compilation& compilation, const Subroutin
+                                        const ArrayOrRandomizeMethodExpressionSyntax* withClause,
+                                        SourceRange range, const ASTContext& context,
+                                        const MethodPrototypeSymbol* modportProto) {
++    // The method has been found: the arguments of the call are not part of its name.
++    Compilation::NotTheName arguments(compilation.nameTrial);
+     if (subroutine.index() == 1) {
+         SLANG_ASSERT(!thisClass);
+         const SystemCallInfo& info = std::get<1>(subroutine);
+@@ -519,6 +522,8 @@ Expression& CallExpression::createSystemCall(
+     const ArrayOrRandomizeMethodExpressionSyntax* withClause, SourceRange range,
+     const ASTContext& context, const Scope* randomizeScope) {
+ 
++    // As in fromLookup.
++    Compilation::NotTheName arguments(compilation.nameTrial);
+     SystemCallInfo callInfo{&subroutine, context.scope, {}};
+     SmallVector<const Expression*> buffer;
+     if (firstArg)
+@@ -591,8 +596,10 @@ Expression& CallExpression::createSystemCall(
+                     }
+ 
+                     randInfo.constraintRestrictions = names.copy(argContext.getCompilation());
++                    randInfo.restricted             = true;
+                 }
+ 
++
+                 callInfo.extraInfo = randInfo;
+             }
+             else {
+@@ -698,11 +705,35 @@ Expression& CallExpression::createSystemCall(
+ 
+             auto& randInfo = std::get<2>(callInfo.extraInfo);
+             randomizeDetails.nameRestrictions = randInfo.constraintRestrictions;
++            randomizeDetails.restricted       = randInfo.restricted;
++
++            // Only now, as the arguments of the call are names of properties (18.11).
++            if (randomizeDetails.classType) {
++                auto& type = randomizeDetails.classType->asSymbol().as<ClassType>();
++                // Static, so that whatever reads through it is not taken to be local to
++                // the process that makes the call.
++                auto var = compilation.emplace<VariableSymbol>("this", type.location,
++                                                               VariableLifetime::Static);
++                var->setType(type);
++                var->flags |= VariableFlags::Const | VariableFlags::CompilerGenerated;
++                var->setParent(*randomizeDetails.classType);
++                randomizeDetails.objectVar = var;
++                randInfo.objectVar = var;
++            }
+             randInfo.inlineConstraints = &Constraint::bind(*withClause->constraints, argContext);
+         }
+     }
+ 
+-    const Type& type = subroutine.checkArguments(context, buffer, range, iterOrThis);
++    // The arguments of a randomize call without an object are properties of the class whose
++    // method was found, which is the base class for `super.randomize()`.
++    ASTContext checkContext = context;
++    ASTContext::RandomizeDetails calledClass;
++    if (!firstArg && randomizeScope && randomizeScope->asSymbol().kind == SymbolKind::ClassType) {
++        calledClass.classType = randomizeScope;
++        checkContext.randomizeDetails = &calledClass;
++    }
++
++    const Type& type = subroutine.checkArguments(checkContext, buffer, range, iterOrThis);
+     auto expr = compilation.emplace<CallExpression>(callInfo, type, nullptr,
+                                                     buffer.copy(compilation), context.getLocation(),
+                                                     range);
+diff --git a/source/ast/expressions/SelectExpressions.cpp b/source/ast/expressions/SelectExpressions.cpp
+index f58ae92fa..ec981c046 100644
+--- a/source/ast/expressions/SelectExpressions.cpp
++++ b/source/ast/expressions/SelectExpressions.cpp
+@@ -137,6 +137,11 @@ Expression& ElementSelectExpression::fromSyntax(Compilation& compilation, Expres
+     const Type& resultType = getIndexedType(compilation, context, valueType, syntax.sourceRange(),
+                                             value.sourceRange, false);
+ 
++    // An index is not part of a name that holds it (see NameTrial). Where the name is on
++    // trial, an index in error still gives an element, so that what follows it is looked up.
++    const bool onTrial = compilation.nameTrial != nullptr;
++    Compilation::NotTheName index(compilation.nameTrial);
++
+     // The selector expression is never an lvalue, even if we are otherwise
+     // in an lvalue context, and a select inside it is not itself a `with` range.
+     ASTContext selectorCtx = context;
+@@ -159,14 +164,19 @@ Expression& ElementSelectExpression::fromSyntax(Compilation& compilation, Expres
+         selector = &selfDetermined(compilation, syntax, selectorCtx, flags);
+         if (!selector->type->isUnbounded() && !value.bad() &&
+             !selectorCtx.requireIntegral(*selector)) {
+-            return badExpr(compilation, nullptr);
++            if (!onTrial)
++                return badExpr(compilation, nullptr);
++            return *compilation.emplace<ElementSelectExpression>(resultType, value, *selector,
++                                                                 fullRange);
+         }
+     }
+ 
+     auto result = compilation.emplace<ElementSelectExpression>(resultType, value, *selector,
+                                                                fullRange);
+-    if (value.bad() || selector->bad() || result->bad())
++    if (value.bad() || result->bad() || (selector->bad() && !onTrial))
+         return badExpr(compilation, result);
++    if (selector->bad())
++        return *result;
+ 
+     // If the selector is constant, and the underlying type has a fixed range,
+     // we can do checking at compile time that it's within bounds.
+@@ -495,8 +505,11 @@ Expression& RangeSelectExpression::fromSyntax(Compilation& comp, Expression& val
+     ASTContext selectorCtx = context;
+     selectorCtx.flags &= ~(ASTFlags::LValue | ASTFlags::StreamingWithRange);
+ 
++    // As in ElementSelectExpression::fromSyntax.
++    std::optional<Compilation::NotTheName> bounds(std::in_place, comp.nameTrial);
+     auto& left = bind(*syntax.left, selectorCtx, extraFlags);
+     auto& right = bind(*syntax.right, selectorCtx, extraFlags);
++    bounds.reset();
+ 
+     auto result = comp.emplace<RangeSelectExpression>(selectionKind, comp.getErrorType(), value,
+                                                       left, right, fullRange);

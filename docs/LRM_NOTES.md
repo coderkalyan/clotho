@@ -2,8 +2,9 @@
 
 Where IEEE 1800-2023 is ambiguous, contradicts itself, or Clotho deliberately departs from it, the decision is listed here and recorded in full at the code that implements it. Each entry names the clause, states Clotho's reading, and points to where the reasoning lives.
 
-A new note takes the number of its pull request and goes next to the notes on the same clause, not
-at the end, so that two pull requests do not pick the same number or edit the same lines.
+Get a new note's number from `.github/scripts/reserve-lrm-note.py`, which needs write access to the
+repository (without it, ask a maintainer to run it). Put the note next to the notes on the same
+clause, not at the end, so that two pull requests do not edit the same lines.
 
 ## 1. Integer-to-string conversion of a negative value (6.16.11-6.16.14)
 
@@ -103,7 +104,10 @@ Code: `src/lower/Containers.cpp` (`lower_array_iter_method`). Tests: `tests/arra
 A delayed continuous assignment updates its net in the Active region, not in the
 NBA region where a procedural `<= #d` commits. Clotho commits the delayed value
 when the timing wheel reaches that time step, before any Active-region process
-runs, so every process in that time step reads the new value.
+runs, so every process in that time step reads the new value of a whole signal. A
+target that a process writes from the committed value (a resolved net, a select, a
+concatenation, a stream, or a value that is not packed bits) takes it in the Active
+region, in no order with the other processes of the time step.
 
 - The "current left-hand side value" of 10.3.3 is what this assignment last drove, not the resolved
   net: with `assign #5 w = a;` beside a stronger driver, a change of `a` that the other driver hides
@@ -120,7 +124,7 @@ runs, so every process in that time step reads the new value.
 
 Ruled by the LRM judges (Inferred).
 
-Code: `src/ir/llvm/DesignEmitter.h` (`inertial_sigs_`), `src/ir/llvm/Scheduler.cpp` (`emit_active_run`). Tests: `tests/lrm/continuous_assignments` (`delay_after_cancel`, `delay_same_value`).
+Code: `src/ir/llvm/DesignEmitter.h` (`inertial_sigs_`), `src/ir/llvm/Scheduler.cpp` (`emit_active_run`), `src/lower/Nets.cpp` (`add_delayed_assign`). Tests: `tests/lrm/continuous_assignments` (`delay_after_cancel`, `delay_same_value`), `tests/continuous_assign_delay_test.cpp`.
 
 ## 10. Re-forcing a forced variable (10.6.2)
 
@@ -1669,7 +1673,8 @@ Ruled by the LRM judges (Inferred).
   011101.
 - A stream may be used wherever a value is assigned to an object of known type: ports, by-value
   arguments, `return`, assignment-pattern members and typed parameters. It is an error as an arm of
-  `?:`, as a `ref` or `inout` connection and where no type is stated, as in `$display`. 11.4.14
+  `?:`, as a `ref` argument, as the connection of a `ref` or `inout` port and where no type is
+  stated, as in `$display`. 11.4.14
   makes it "an error to use a streaming_concatenation as an operand in an expression without first
   casting it". Against it, 11.4.14 speaks of an "assignment", not of the wider assignment-like
   context.
@@ -1678,6 +1683,13 @@ Ruled by the LRM judges (Inferred).
   what a variable of the type "would hold after being assigned the expression". Against it, 11.4.14
   calls this a "bit-stream cast", and 6.24.3 makes unequal fixed sizes an error when a type is
   unpacked.
+- A stream may be the target of `force`, `release` and procedural `assign` and `deassign` where every
+  operand is a whole singular variable, which could be a target by itself. A select, an array and a
+  class handle are errors. The syntax of 10.6 takes any `variable_lvalue`, a stream included. Against
+  it, 10.6.1 and 10.6.2 name "a concatenation" and no stream.
+- `q <= {>>{x}}` and `{>>{q}} <= x` are legal for a queue that is not automatic. 10.4.2 bans
+  "elements of dynamically sized array variables", and the whole queue is none. Against it, 7.6
+  assigns an array "by assigning each element".
 - Streaming a base-class handle streams the whole object, derived members included, and unpack
   writes them. 11.4.14.1 streams "each data member of the referenced object", and 8.12 uses that
   term for the whole derived object. Against it, the first branch of 11.4.14.1 casts anything "of
@@ -3672,7 +3684,7 @@ illegal, and so is `$bits` of either. 11.2.2 lists only structures and arrays as
 aggregates, an untagged union has "no required representation", and 20.6.2 sends `$bits` to 6.24.3
 "for a definition of legal types", which has no union. A tagged union is compared with `matches`.
 Against it, 6.24.1 prints `$bits` and a cast of a structure with a union member. Deviation: Clotho
-accepts both (#504).
+accepts `==` (#504).
 
 Ruled by the LRM judges (Inferred).
 
@@ -4370,10 +4382,10 @@ Ruled by the LRM judges (Inferred).
 
 `$bits` gives the width that a bit-stream cast of its operand would have; note 59 has classes.
 
-- `$bits` of a `real`, a `shortreal` or an unpacked union is an error: 20.6.2 refers to 6.24.3
-"for a definition of legal types", which has none of them. A packed or `soft` union gives its
-largest member, plus its tag. Against it, the example of 6.24.1 takes `$bits` of a structure with
-such members. Deviation: accepted (#504).
+- `$bits` of a `real`, a `shortreal`, an `event`, a `chandle` or an unpacked union, or of an array
+or structure that holds one, is an error: 20.6.2 refers to 6.24.3 "for a definition of legal
+types", which has none of them. A packed or `soft` union gives its largest member, plus its tag.
+Against it, the example of 6.24.1 takes `$bits` of a structure with such members.
 - For `$bits` (note 981 has the array queries), strings, resizable arrays, class handles and
 anything that contains one are dynamically sized:
 `$bits` of such a type name is an error and of a variable is legal. Annex P includes "data types
@@ -4788,7 +4800,75 @@ Ruled by the LRM judges (Inferred).
 
 Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tests: `tests/task_test.cpp` ("copy-out: ...").
 
-## 270. `foreach` constraints over arrays that are not random (18.5.7.1, 18.5.12)
+## 270. How unpack sizes its operands (11.4.14, 11.4.14.3, 11.4.14.4, 6.24.3)
+
+```
+{<<byte{len, payload with [0 +: len], crc}} = q;  // C1 22 11 02: len 2, payload 11 22, crc C1
+{>>{b, n, a with [0 +: n]}} = 32'h05060107;       // b 05 06, n 1, a 07
+{>>{n, a with [0 +: n]}} <= 24'h021122;           // the new n, 2
+{>>{h, p}} = 32'h01020304;                        // byte h, shortint p[$]: an error
+```
+
+- **`<<` with a count from the stream itself.** The stream is the whole source, and bits left over
+  are a run-time error. The count is read from reversed bits, so how many bits to reverse would have
+  to be known before it, and several lengths can agree with the counts in them. This departs from
+  11.4.14.3, which lets a source have "more bits than are needed" and takes them "from its left (most
+  significant) end", and from the receiver in the example of 11.4.14.4, which works here only while
+  the queue holds one packet. Where no range reads its number of elements from the stream, the size
+  is known and the leftmost bits are taken, also if a range reads its position. A count is taken to
+  come from the stream if that cannot be ruled out: from an imported C function, through a `ref`
+  argument, or from the same property through another handle.
+- **An operand with a range is not greedy**, before or after one without a range, since 11.4.14.4
+  has the range "explicitly specify the extent". Where a range after the greedy operand depends on
+  its size, the largest size that fits is taken. The range is then evaluated for each size tried,
+  although 11.4.14.4 speaks of one evaluation "immediately before" the array is unpacked. Against
+  it, the array is still the first dynamically sized item.
+- **A range sees what the statement has unpacked before it**, also under `<=`, where the variable
+  still has its old value. 11.4.14.4 makes no exception. Against it, 4.9.4 uses "the values in
+  effect" when the update is scheduled.
+- **A range that selects nothing is legal**: `[0 +: n]` and `[0 : n-1]` with `n` 0, and `[3:1]`, which
+  7.10.1 has as an empty queue. A negative count, an unknown bound and an index below 0 of a queue or
+  dynamic array are errors of the run, also with constant bounds, because the range is evaluated just
+  before its array is streamed. Against it, zero is not one of the "positive values" 11.4.14.4 asks
+  for, but its own ranges start at 0; `d[3:1]` is no legal slice; and 11.5.1 lets a tool reject a
+  constant index when compiling. The rule is the same on both sides.
+- **A source range past the end** gives default values for the elements that are not there. For a
+  fixed-size array that is also a run-time error, since the values "shall" lie within its bounds.
+  Against it, the text on packing mentions no error.
+- **A range partly outside a fixed-size array takes all its bits.** Those of the elements that are
+  not there are dropped, the others are written, and it is a run-time error. Against it, "only the
+  range that lies within the array is unpacked" can mean that the range is cut first.
+- **Bits left over that do not fill an element of the greedy operand are an error**, at compile time
+  where the types give the sizes, and nothing is assigned. The operand is to "accept all the
+  available data", and 6.24.3 has the same case as an error for a cast. Against it, the example
+  `100'b11111` drops surplus bits, but all its targets have a fixed size. An assignment to one
+  variable, `p = {>>{24'h010203}}`, is widened with zeros instead (11.4.14).
+- **A dynamic array of elements that grow gets one element**, or none for an empty stream, and that
+  element takes everything: `byte q[$][$]` gets one queue. Its size is "the smallest number of
+  elements" that can hold the data. Against it, "any remaining dynamically sized items are left
+  empty" can include the inner queue.
+- **A stream assigned to a struct with a dynamic member** sizes the first one to hold the stream and
+  adds zeros at the right end, even if they land in a later member. Against it, 11.4.14 speaks of a
+  variable with a "number of elements".
+- **An associative array as an operand** has its present entries written in index order, is never
+  greedy, and gets no new entry. A string or queue in an entry can be the greedy item. `aa = {>>{v}}` is an error. Against it, 6.24.3 lists it among the
+  dynamically sized arrays, but its keys cannot come from the bits.
+- **A bounded queue** is filled as if it had no bound and then cut, with a warning. The dropped
+  elements do not move to later operands (7.10.5).
+- **The target does not widen the source**: `{>>{c, s}} = a + b` with 8-bit `a` and `b` is one bit
+  short. 11.4.14.3 calls `23'b1` too few bits for 96. Against it, 10.7 sizes a right-hand side by
+  its target.
+- **A concatenation as an operand** is the same as its parts, each an integral variable or a select
+  of one. Against it, 11.4.12 treats a concatenation as a value.
+- **`@*` leaves out a variable that is only unpacked into**, and includes the names in a range or an
+  index. Against it, the operands of a stream are expressions in the grammar, not lvalues.
+
+Ruled by the LRM judges (Inferred, and Open for the ranges that are not legal), except the bounded
+queue as the only target (Text). Code:
+`src/lower/StreamUnpack.cpp`. Tests: `tests/lrm/set_membership_and_streaming`,
+`tests/streaming_test.cpp`.
+
+## 274. `foreach` constraints over arrays that are not random (18.5.7.1, 18.5.12)
 
 - A guard around a `foreach` is evaluated whether or not the loop has elements, so an error in it
   fails `randomize()` also over an empty array (18.5.12, Inferred).
@@ -4885,8 +4965,8 @@ not name it. Code: `src/lower/Random.cpp`. Tests: `tests/lrm/constraint_mode`.
 - The query functions `$size`, `$high`, `$right` and `$bits` are state: they constrain no size and
   make none random (18.4 constrains a size "using the size method"; 18.5.11 makes function results
   state). They read the size the call has chosen, so a constraint with one waits for that size.
-  Against it, 7.5.2 and 20.7 call `$size` equivalent to `size()`. Inferred; the judges did not agree,
-  and the question is with the maintainer. Clotho refuses a query of part of such an array, or of
+  Against it, 7.5.2 and 20.7 call `$size` equivalent to `size()`. Inferred; the judges did not agree.
+  Clotho refuses a query of part of such an array, or of
   a value that holds one, such as `$size(q[1:$])` (E0412).
 - The number of elements of a `rand` dynamic array or queue of another object is not state to a
   call, which may choose it (18.5.8), through a handle that is not `rand` too. Clotho refuses it
@@ -4923,12 +5003,13 @@ Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`, `src/runtime/Constra
   Against it, Annex A does not let `ps_or_hierarchical_array_identifier` begin with it.
 - `obj.randomize(null) with` calls both hooks around the check, and no hook of a member object,
   which takes no part (18.6.2, 18.6.3, 18.11.1). Against it, a checker computes no new values.
-- A property that a name of the caller's reaches, as `local::x`, is a random variable of the call
-  only where its object is one that the call randomizes, and else a state variable (18.5.8,
-  18.7.1).
-- A `ref` formal in the block is such a variable where what it refers to is one, its elements
-  included, and else state: random is a property of the variable, not of its name (13.5.2,
-  18.5.8, 18.7). Against it, 18.7 presents the arguments of the calling subroutine as local state.
+- A name is a random variable of the call only where the code shows that it is one of the object
+  randomized: a name found in the object, or the receiver of the call followed by such a name, as
+  `local::obj.x` or, in a method of the object, `local::x`. Every other name of the caller's is a
+  state variable, also where it happens to refer to a variable of the object when the call runs,
+  as another handle to it or a `ref` formal can; such a constraint may be false of the values the
+  call leaves (13.5.2, 18.3, 18.7.1). Against it, 18.3 makes being random a property of the
+  variable, not of its name.
 - `super.randomize() with` is legal (A.8.2). Against it, 18.7 also writes the call as
   `class_variable_identifier . randomize`, and `super` is no object.
 - `super.randomize()` randomizes the whole object, with the derived class's variables and
@@ -4945,5 +5026,5 @@ Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`, `src/runtime/Constra
 
 Ruled by the LRM judges (Inferred).
 
-Code: `patches/slang-randomize-inline-lookup.patch`, `src/lower/Constraints.cpp`. Tests:
+Code: `patches/slang-z-with-randomize-lookup.patch`, `src/lower/Constraints.cpp`. Tests:
 `tests/lrm/inline_constraints`.

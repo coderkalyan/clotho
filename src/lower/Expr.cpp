@@ -34,27 +34,14 @@ ir::Index Lowerer::convert_lowered(ir::Index               v,
         if (operand.kind == ExpressionKind::StringLiteral) {
             return b.constant(string_value_ref(operand.as<StringLiteral>().getValue()), l);
         }
-        if (!operand.type->isIntegral()) {
-            unsupported(E(153), "unsupported conversion to string");
-        }
+        assert(operand.type->isIntegral() && "a cast from another type regroups_bits");
         return b.unary(hir::Inst::Tag::StrFromPacked, v, l);
     }
     if (from_str) {
         // string -> packed integral: characters pack MSB-first,
         // right-justified to the target width (LRM 6.16).
-        if (!to.isIntegral()) {
-            unsupported(E(153), "unsupported conversion from string");
-        }
+        assert(to.isIntegral() && "a cast to another type regroups_bits");
         return b.str_to_packed(v, lower_type(to), l);
-    }
-    if (is_handle_expr(operand) && !to.getCanonicalType().isUnpackedArray()) {
-        // TODO: bit-stream cast from a dynamic array / queue to a
-        // packed type (LRM 6.24.2) -- needs an element-wise pack of
-        // the runtime handle's heap contents, not a plain integer
-        // coerce/resize (which silently produced the wrong value
-        // for a variable operand, and crashed for a call operand's
-        // temporary return handle).
-        unsupported(E(154), "bit-stream cast from a dynamic array or queue to a packed type is not supported");
     }
     return coerce(v, *operand.type, lower_type(to), b, l, sign_extend);
 }
@@ -371,18 +358,8 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
         }
         case ExpressionKind::Conversion: {
             const ConversionExpression& cv = expr.as<ConversionExpression>();
-            // Tested first: slang wraps a streaming concatenation in a
-            // Conversion to the assignment target, and a Streaming operand has
-            // void type, so the string tests below would see "not integral" and
-            // reject `s = {>>{...}}` before ever reaching the stream path.
-            if (cv.conversionKind == ConversionKind::StreamingConcat) {
-                const auto& sc = cv.operand().as<StreamingConcatenationExpression>();
-                if (is_string_expr(expr)) {
-                    std::vector<StreamChunk> chunks;
-                    collect_stream_chunks(sc, chunks, b, l);
-                    return stream_to_string(chunks, b, l);
-                }
-                return lower_streaming_concat(sc, lower_type(*expr.type), b, l);
+            if (regroups_bits(cv)) {
+                return lower_regrouped(cv, b, l);
             }
             // A Propagated conversion is slang's record of LRM 11.8.2 step 3
             // pushing an operator's result type down onto a context-determined
@@ -1161,7 +1138,6 @@ ir::Index Lowerer::inside_assoc_pred(const Expression& m,
                                      hir::Builder&     b,
                                      ir::SourceLoc     l) {
     using T                    = hir::Inst::Tag;
-    using Step                 = hir::Builder::AssocStep;
     const slang::ast::Type& et = *m.type->getArrayElementType();
     if (et.getCanonicalType().isUnpackedArray() || is_agg_abi_type(et.getCanonicalType())) {
         // TODO: descend into a non-singular element, as for a queue or dynamic
@@ -1170,44 +1146,17 @@ ir::Index Lowerer::inside_assoc_pred(const Expression& m,
                     "inside operator with an associative-array member whose elements are "
                     "not singular is not supported");
     }
-    const ir::Ref  aty = lower_type(*m.type);
-    const ir::Type at  = std::get<ir::Type>(module_.pool.get(aty));
-    // A wildcard `[*]` index lowers to a synthetic u64 key (see build_assoc_p_string).
-    const ir::Ref   kr     = at.right != 0 ? make_int_type(64, false) : static_cast<ir::Ref>(at.fields_id);
-    const ir::Ref   log1   = make_int_type(1, true);
-    const ir::Ref   bit1   = make_int_type(1, false);
-    const ir::Place arr    = lower_lvalue(m, b, Access::Read);
-    const TempCell  hit    = make_temp_cell(log1, "inside_hit");
-    const TempCell  key    = make_temp_cell(kr, "inside_key");
-    const TempCell  ok     = make_temp_cell(bit1, "inside_ok");
-
-    const ir::Place hit_lv   = hit.lv(b, l);
-    const ir::Index hit_init = b.constant(module_.pool.put_int(log1, 0), l);
-    b.assign(hit_lv, hit_init, l);
-    const ir::Place ok_lv    = ok.lv(b, l);
-    const ir::Index ok_first = b.convert(b.assoc_traverse(arr, key.lv(b, l), Step::First, aty, l), bit1, false, l);
-    b.assign(ok_lv, ok_first, l);
-
-    b.open_region();
-    const ir::Index      pred = b.load(ok.lv(b, l), l);
-    const ir::ExtraSlice cond = b.close_region();
-
-    b.open_region();
-    const ir::Index elem     = b.load(b.assoc_select(arr, read(key.lv(b, l), kr, b, l), aty, l), l);
-    const ir::Place hit_slot = hit.lv(b, l);
-    const ir::Index seen     = b.load(hit.lv(b, l), l);
-    const ir::Index match    = inside_leaf_eq(sel, elem, et, ty, real, b, l);
-    b.assign(hit_slot, b.binary(T::Lor, seen, match, l), l);
-    const ir::ExtraSlice body = b.close_region();
-
-    b.open_region();
-    const ir::Place ok_step = ok.lv(b, l);
-    const ir::Index ok_next = b.convert(b.assoc_traverse(arr, key.lv(b, l), Step::Next, aty, l), bit1, false, l);
-    b.assign(ok_step, ok_next, l);
-    const ir::ExtraSlice step = b.close_region();
-
-    b.loop(cond, pred, body, step, /*bottom_test=*/false, l);
-    return b.load(hit.lv(b, l), l);
+    const ir::Ref   aty  = lower_type(*m.type);
+    const ir::Ref   log1 = make_int_type(1, true);
+    const ir::Place arr  = lower_lvalue(m, b, Access::Read);
+    const TempCell  hit  = make_temp_cell(log1, "inside_hit");
+    hit.set(b.constant(module_.pool.put_int(log1, 0), l), b, l);
+    emit_entry_loop(arr, aty, b, l, [&](ir::Place entry) {
+        const ir::Index seen  = hit.get(b, l);
+        const ir::Index match = inside_leaf_eq(sel, b.load(entry, l), et, ty, real, b, l);
+        hit.set(b.binary(T::Lor, seen, match, l), b, l);
+    });
+    return hit.get(b, l);
 }
 
 // The lowest or highest value of the comparison type `ty` as a constant. LRM
@@ -1525,7 +1474,7 @@ ir::Place Lowerer::lower_range_select(const RangeSelectExpression& rs,
         // A queue slice `q[a:b]` (LRM 7.10.4) yields a new queue: materialize
         // the source range into a fresh temp handle (usable in any rvalue
         // position — assignment RHS, method receiver, argument).
-        return materialize_queue_rvalue(rs, b);
+        return materialize_queue_rvalue(rs, b).value;
     }
     if (is_dyn_array(rs.value())) {
         // A dynamic-array slice (LRM 7.4.5/7.5.1 -- `da[a:b]`, `da[i +: n]`,
@@ -1806,11 +1755,51 @@ ir::Place Lowerer::materialize_indexed_slice(const RangeSelectExpression& rs, hi
 // slice (a fixed array's indexed part-select, or any slice of a dynamic
 // array) is materialized into a temp first. Read contexts only — a write
 // target must go through emit_indexed_slice_copy, or it would land in the temp.
-ir::Place Lowerer::lower_array_operand(const Expression& e, hir::Builder& b) {
+Lowerer::Checked<ir::Place> Lowerer::lower_array_operand(const Expression& e, hir::Builder& b) {
     if (is_positional_array_slice(e)) {
-        return materialize_indexed_slice(e.as<RangeSelectExpression>(), b, loc(e));
+        return { materialize_indexed_slice(e.as<RangeSelectExpression>(), b, loc(e)), {} };
     }
-    return lower_lvalue(e, b, Access::Read);
+    if (e.kind == ExpressionKind::ConditionalOp && is_agg_abi_type(*e.type)) {
+        const ir::SourceLoc l    = loc(e);
+        const ir::Ref       ty   = lower_type(*e.type);
+        const ir::Place     temp = make_canonical_agg_temp(ty, b, l);
+        const Fits          fits = emit_checked_store(Dest::New, temp, ty, e, b, l);
+        return { temp, fits };
+    }
+    if (e.kind == ExpressionKind::Conversion) {
+        return lower_conversion_place(e, b);
+    }
+    return { lower_lvalue(e, b, Access::Read), {} };
+}
+
+// The place of an unpacked value read through a conversion.
+Lowerer::Checked<ir::Place> Lowerer::lower_conversion_place(const Expression& expr, hir::Builder& b) {
+    const ir::SourceLoc l       = loc(expr);
+    const Expression&   e       = unwrap_conversion(expr);
+    const ir::Ref       ty      = lower_type(*expr.type);
+    const auto          kind_of = [&](ir::Ref t) { return std::get<ir::Type>(module_.pool.get(t)).kind; };
+    if (const auto* cast = e.as_if<ConversionExpression>()) {
+        const Checked<ir::Place> built   = regrouped_place(*cast, b);
+        const ir::Ref            cast_ty = lower_type(*cast->type);
+        if (is_agg_abi_ref(ty) || kind_of(ty) == kind_of(cast_ty)) {
+            return built;
+        }
+        // The cast gives another kind of array, whose elements are assigned to the kind
+        // asked for (LRM 7.5.1, 7.10.2).
+        const ir::Place temp = make_arg_temp(ty, b, l);
+        if (is_handle_ref(cast_ty)) {
+            b.container_copy(temp, built.value, l);
+        } else {
+            emit_fixed_place_into_container(temp, ty, built.value, cast_ty, b, l);
+        }
+        return { temp, built.fits };
+    }
+    if (is_agg_abi_ref(ty) || kind_of(ty) == kind_of(lower_type(*e.type))) {
+        return lower_agg_eq_operand(e, b);
+    }
+    const ir::Place temp = make_arg_temp(ty, b, l);
+    const Fits      fits = emit_container_store(Dest::New, temp, ty, expr, b, l);
+    return { temp, fits };
 }
 
 // Whether `e` selects a class property, which two different handles can both reach.
@@ -1832,31 +1821,161 @@ bool Lowerer::selects_property(const Expression& e) {
     }
 }
 
-// Whether the storage `a` and `b` name may overlap. Where that cannot be told it may:
+// Whether `a` and `b`, each a variable or a part of one, may be the same storage. This is
+// about the variable that holds the part, and not about the handles it is reached through: a
+// property of an object or a member of an interface is a variable of its own. Where it cannot be
+// told, they may:
 //
 //   - either names no variable (a concatenation, a value);
 //   - both are rooted at one variable, modport names seen through (LRM 25.5);
-//   - either is a `ref` formal (13.5.2) or goes through a virtual interface (25.9);
-//   - both select a class property;
+//   - both come from one declaration, of a property or of something in an interface: which object
+//     or instance a handle refers to is not known, and slang has a symbol for each instance;
+//   - either is a `ref` formal (13.5.2);
 //   - either is a port's variable or net, which can be its connection's storage (23.3.3),
 //     unless the other is declared beside it and is no port.
-bool Lowerer::may_share_storage(const Expression& a, const Expression& b) {
-    const ValueSymbol* ar = lvalue_root(a);
-    const ValueSymbol* br = lvalue_root(b);
-    if (ar == nullptr || br == nullptr || vif_member_access(a) != nullptr || vif_member_access(b) != nullptr) {
+bool Lowerer::may_be_one_place(const Expression& a, const Expression& b) {
+    struct Holder {
+        const slang::ast::Symbol* symbol    = nullptr;
+        bool                      interface = false; // a member of what a virtual interface refers to
+
+        // A static property is a variable like any other.
+        bool property() const {
+            const auto* p = symbol->as_if<slang::ast::ClassPropertySymbol>();
+            return p != nullptr && p->lifetime != slang::ast::VariableLifetime::Static;
+        }
+        // Whether it can be the storage of something that has another declaration: it has a port or
+        // modport, or is one.
+        bool port() const {
+            const auto* variable = symbol->as_if<slang::ast::VariableSymbol>();
+            return variable == nullptr || variable->getFirstPortBackref() != nullptr;
+        }
+    };
+    const auto holder = [](const Expression& of) -> Holder {
+        for (const Expression* e = &of;;) {
+            switch (e->kind) {
+                case ExpressionKind::NamedValue:
+                case ExpressionKind::HierarchicalValue:
+                    return { &e->as<ValueExpressionBase>().symbol };
+                case ExpressionKind::ElementSelect:
+                    e = &e->as<ElementSelectExpression>().value();
+                    break;
+                case ExpressionKind::RangeSelect:
+                    e = &e->as<RangeSelectExpression>().value();
+                    break;
+                case ExpressionKind::Conversion:
+                    e = &e->as<ConversionExpression>().operand();
+                    break;
+                case ExpressionKind::MemberAccess: {
+                    const auto& ma = e->as<MemberAccessExpression>();
+                    if (ma.value().type->getCanonicalType().isVirtualInterface()) {
+                        return { &ma.member, true };
+                    }
+                    if (ma.member.kind == SymbolKind::ClassProperty) {
+                        return { &ma.member };
+                    }
+                    e = &ma.value();
+                    break;
+                }
+                default:
+                    return {};
+            }
+        }
+    };
+    const Holder x = holder(a);
+    const Holder y = holder(b);
+    if (x.symbol == nullptr || y.symbol == nullptr || x.symbol == y.symbol) {
         return true;
     }
-    const ValueSymbol& x = canonical_value_symbol(*ar);
-    const ValueSymbol& y = canonical_value_symbol(*br);
+    const auto ref = [](const Holder& h) {
+        const auto* value = h.symbol->as_if<ValueSymbol>();
+        return value != nullptr && SpeculationScan::is_ref_formal(*value);
+    };
+    if (ref(x) || ref(y)) {
+        return true;
+    }
+    const bool one_declaration = x.symbol->getSyntax() == y.symbol->getSyntax();
+    if (x.property() && y.property()) {
+        return one_declaration;
+    }
+    if (x.interface || y.interface) {
+        return one_declaration || (!x.property() && x.port()) || (!y.property() && y.port());
+    }
+    return !x.property() && !y.property() &&
+           may_be_one_variable(x.symbol->as<ValueSymbol>(), y.symbol->as<ValueSymbol>());
+}
+
+// may_be_one_place for whole variables.
+bool Lowerer::may_be_one_variable(const ValueSymbol& a, const ValueSymbol& b) {
+    const ValueSymbol& x = canonical_value_symbol(a);
+    const ValueSymbol& y = canonical_value_symbol(b);
     if (&x == &y || SpeculationScan::is_ref_formal(x) || SpeculationScan::is_ref_formal(y)) {
-        return true;
-    }
-    if (selects_property(a) && selects_property(b)) {
         return true;
     }
     const bool x_port = x.getFirstPortBackref() != nullptr;
     const bool y_port = y.getFirstPortBackref() != nullptr;
     return (x_port || y_port) && !(x_port != y_port && x.getParentScope() == y.getParentScope());
+}
+
+// may_be_one_place for what the bodies of called subroutines read.
+bool Lowerer::may_read_storage(const CalleeReads& reads, const Expression& e) {
+    const ValueSymbol* root = lvalue_root(e);
+    if (root == nullptr || vif_member_access(e) != nullptr) {
+        return !reads.values.empty() || !reads.props.empty() || !reads.vif.empty();
+    }
+    return !reads.vif.empty() || (!reads.props.empty() && selects_property(e)) ||
+           std::ranges::any_of(reads.values,
+                               [&](const ValueSymbol* read) { return may_be_one_variable(*read, *root); });
+}
+
+ir::Index Lowerer::lower_select_bound(const Expression&             bound,
+                                      std::optional<QueueDollarCtx> dollar,
+                                      hir::Builder&                 b,
+                                      ir::SourceLoc                 l) {
+    const Restore<std::optional<QueueDollarCtx>> guard(queue_dollar_, dollar ? dollar : queue_dollar_);
+    const ir::Index                              v    = lower_expr(bound, b);
+    const ir::ValueType                          type = b.type_of(v);
+    const ir::Ref                                wide = make_int_type(std::max(type.width, 32u) + 2, type.four_state);
+    // `$` is a signed `int`.
+    return b.convert(v, wide, bound.type->isUnbounded() || bound.type->isSigned(), l);
+}
+
+ir::Index Lowerer::select_span(const RangeSelectExpression& rs,
+                               bool                         descending,
+                               ir::Index                    left,
+                               ir::Index                    right,
+                               hir::Builder&                b) {
+    const ir::SourceLoc l = loc(rs);
+    if (rs.getSelectionKind() != RangeSelectionKind::Simple) {
+        const ir::ValueType m   = b.type_of(right);
+        const ir::Ref       ty  = make_int_type(m.width, m.four_state);
+        const ir::Index     one = b.constant(module_.pool.put_int(ty, 1), l);
+        return b.binary(hir::Inst::Tag::Sub, right, one, l);
+    }
+    const ir::ValueType x    = b.type_of(left);
+    const ir::ValueType y    = b.type_of(right);
+    const ir::Ref       ty   = make_int_type(std::max(x.width, y.width), x.four_state || y.four_state);
+    const ir::Index     from = b.convert(left, ty, true, l);
+    const ir::Index     to   = b.convert(right, ty, true, l);
+    return b.binary(hir::Inst::Tag::Sub, descending ? from : to, descending ? to : from, l);
+}
+
+std::pair<ir::Index, ir::Index> Lowerer::select_ends(const RangeSelectExpression& rs,
+                                                     ir::Index                    left,
+                                                     ir::Index                    right,
+                                                     hir::Builder&                b) {
+    if (rs.getSelectionKind() == RangeSelectionKind::Simple) {
+        return { left, right };
+    }
+    const ir::SourceLoc l    = loc(rs);
+    const ir::ValueType p    = b.type_of(left);
+    const ir::ValueType m    = b.type_of(right);
+    const ir::Ref       ty   = make_int_type(std::max(p.width, m.width), p.four_state || m.four_state);
+    const ir::Index     base = b.convert(left, ty, true, l);
+    const ir::Index     span = select_span(rs, false, ir::kNoIndex, b.convert(right, ty, true, l), b);
+    if (rs.getSelectionKind() == RangeSelectionKind::IndexedUp) {
+        return { base, b.binary(hir::Inst::Tag::Add, base, span, l) };
+    }
+    return { b.binary(hir::Inst::Tag::Sub, base, span, l), base };
 }
 
 // Lower an element select on a packed place. A 1-bit
@@ -2387,6 +2506,24 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
                 return lower_call_place(expr.as<CallExpression>(), b);
             }
             unsupported(E(173), "unsupported assignment target kind=Call");
+        case ExpressionKind::Conversion: {
+            // An unpacked value read through a conversion. No conversion is a write target.
+            if (access != Access::Read || !(is_handle_expr(expr) || is_agg_abi_type(*expr.type))) {
+                unsupported(E(173), "unsupported assignment target kind=Conversion");
+            }
+            return lower_conversion_place(expr, b).value;
+        }
+        case ExpressionKind::Concatenation: {
+            // An unpacked array concatenation read as a whole queue or dynamic array, as an
+            // actual is (LRM 10.10): built in a temporary of its type.
+            if (access != Access::Read || !(is_dyn_array(expr) || is_queue(expr))) {
+                unsupported(E(173), "unsupported assignment target kind=Concatenation");
+            }
+            const ir::Ref   cty  = without_bound(lower_type(*expr.type));
+            const ir::Place temp = make_arg_temp(cty, b, l);
+            static_cast<void>(emit_container_store(Dest::New, temp, cty, expr, b, l));
+            return temp;
+        }
         case ExpressionKind::ConditionalOp: {
             // An aggregate `?:` in a position that structurally requires an
             // lvalue (LRM 11.4.11), for the same reason the aggregate call above
@@ -2412,10 +2549,7 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
                 // not assignable"), so none arrives.
                 internal_error("internal: a conditional operator as a write target");
             }
-            const ir::Ref   cty  = lower_type(*expr.type);
-            const ir::Place temp = make_canonical_agg_temp(cty, b, l);
-            emit_agg_store(temp, cty, expr, b, l);
-            return temp;
+            return lower_array_operand(expr, b).value;
         }
         default:
             unsupported(E(173), "unsupported assignment target kind=" + std::string(slang::ast::toString(expr.kind)));
@@ -2701,7 +2835,8 @@ ir::Place Lowerer::agg_return_operand(const Expression& src, hir::Builder& b, ir
         unsupported(E(175), "return of an unpacked-array slice is not supported");
     }
     const ir::Place rv = ret_var_ref(*fn_ctx_, l, b);
-    emit_agg_store(rv, fn_ctx_->ret_type, src, b, l);
+    // A static function's cell only stages the value (ret_var_ref).
+    emit_agg_store(fn_ctx_->ret_static ? Dest::New : Dest::Existing, rv, fn_ctx_->ret_type, src, b, l);
     return rv;
 }
 

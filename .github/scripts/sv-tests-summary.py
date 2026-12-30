@@ -161,7 +161,7 @@ def write_json(path, rows, counts, by_known):
         "sv_tests": os.environ.get("SV_TESTS_REF", ""),
         "run": "{}/{}/actions/runs/{}".format(
             os.environ.get("GITHUB_SERVER_URL", "https://github.com"),
-            os.environ.get("GITHUB_REPOSITORY", "coderkalyan/clotho"),
+            os.environ.get("GITHUB_REPOSITORY", "clotho-sim/clotho"),
             os.environ.get("GITHUB_RUN_ID", ""),
         ),
         "total": len(rows),

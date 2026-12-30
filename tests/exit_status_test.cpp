@@ -565,7 +565,127 @@ Cli run_cli(const Scratch& s, std::string_view source) {
     return Cli{ WIFEXITED(status) ? WEXITSTATUS(status) : -1, read(out), read(err) };
 }
 
+// The two factors of a 62-bit number, which no draw finds.
+constexpr std::string_view kHardMembers = "    rand bit [31:0] x, y;\n"
+                                          "    constraint c { 64'(x) * 64'(y) == 64'd1073741789 * 64'd1073741827;\n"
+                                          "                   x > 1; y > 1; }\n";
+constexpr std::string_view kQuickClass  = "  class Quick;\n"
+                                          "    rand bit [3:0] x;\n"
+                                          "    constraint c { x > 1; }\n"
+                                          "  endclass\n";
+
+std::string factors_class(std::string_view hooks) {
+    return std::format("  class Factors;\n{}{}  endclass\n", kHardMembers, hooks);
+}
+
+std::string calling(std::string_view type) {
+    return std::format("  initial begin\n"
+                       "    automatic {} f = new;\n"
+                       "    $display(\"solving\");\n"
+                       "    $fflush;\n"
+                       "    void'(f.randomize());\n"
+                       "  end\n",
+                       type);
+}
+
+// Runs a module of `classes`, which solve Factors, and checks that the first Ctrl-C names
+// that class and line `line` of the design, and that the second ends the run.
+void check_solving_message(const std::string& classes, int line) {
+    const Scratch  s;
+    const fs::path design = s.write("design.sv", "module top;\n" + classes + "endmodule\n");
+    Child          child(design, s.path("stdout.txt"), s.path("stderr.txt"));
+    REQUIRE(poll_until([&] { return read(s.path("stdout.txt")).find("solving") != std::string::npos; }, seconds(120)));
+    // The call follows that line at once; give it the time to start.
+    std::this_thread::sleep_for(milliseconds(300));
+
+    child.signal(SIGINT);
+    REQUIRE(poll_until([&] { return read(s.path("stderr.txt")).ends_with("\n"); }, seconds(60)));
+    const std::string err = read(s.path("stderr.txt"));
+    CAPTURE(err);
+    CHECK(err.starts_with("clotho: still in randomize() of class Factors at "));
+    CHECK(err.ends_with(std::format("design.sv:{}\n", line)));
+    CHECK(child.running());
+
+    child.signal(SIGINT);
+    const std::optional<int> status = child.wait(seconds(120));
+    REQUIRE_MESSAGE(status.has_value(), "the second SIGINT did not end the run");
+    REQUIRE(WIFSIGNALED(*status));
+    CHECK(WTERMSIG(*status) == SIGINT);
+}
+
 } // namespace
+
+// A call that takes long leaves a first Ctrl-C unanswered until the next time step, so the
+// handler says which call that is: the one whose constraints are being solved, also when
+// another call runs around it or ran inside it.
+TEST_CASE("sigint: the first Ctrl-C in a randomize() says which one it is, the second ends the run") {
+    check_solving_message(factors_class("") + calling("Factors"), 11);
+}
+
+TEST_CASE("sigint: a Ctrl-C after a hook's randomize() has returned names the call around it") {
+    const std::string hook = "    function void pre_randomize();\n"
+                             "      Quick q = new;\n"
+                             "      void'(q.randomize());\n"
+                             "    endfunction\n";
+    check_solving_message(std::string(kQuickClass) + factors_class(hook) + calling("Factors"), 19);
+}
+
+TEST_CASE("sigint: a Ctrl-C in a hook's randomize() names that call") {
+    const std::string holder = "  class Holder;\n"
+                               "    function void pre_randomize();\n"
+                               "      Factors f = new;\n"
+                               "      void'(f.randomize());\n"
+                               "    endfunction\n"
+                               "  endclass\n";
+    check_solving_message(factors_class("") + holder + calling("Holder"), 10);
+}
+
+TEST_CASE("sigint: a Ctrl-C after a randomize() has returned says nothing of it") {
+    const Scratch  s;
+    const fs::path design = s.write("design.sv",
+                                    "module top;\n"
+                                    "  class C;\n"
+                                    "    rand bit [3:0] x;\n"
+                                    "    constraint c { x > 1; }\n"
+                                    "  endclass\n"
+                                    "  class Never;\n"
+                                    "    rand bit [3:0] x;\n"
+                                    "    constraint c { x > 4'd15; }\n"
+                                    "  endclass\n"
+                                    "  class Dies;\n"
+                                    "    rand bit [3:0] x;\n"
+                                    "    constraint c { x > 1; }\n"
+                                    "    function void pre_randomize();\n"
+                                    "      process me = process::self();\n"
+                                    "      me.kill();\n"
+                                    "    endfunction\n"
+                                    "  endclass\n"
+                                    "  logic clk = 0;\n"
+                                    "  always #5 clk = ~clk;\n"
+                                    "  initial begin\n"
+                                    "    automatic C c = new;\n"
+                                    "    automatic Never n = new;\n"
+                                    "    void'(c.randomize());\n"
+                                    "    void'(n.randomize(x));\n"
+                                    "    fork begin\n"
+                                    "      automatic Dies d = new;\n"
+                                    "      void'(d.randomize());\n"
+                                    "    end join\n"
+                                    "    #1 $display(\"running\");\n"
+                                    "    $fflush;\n"
+                                    "  end\n"
+                                    "endmodule\n");
+    Child          child(design, s.path("stdout.txt"), s.path("stderr.txt"));
+    REQUIRE(poll_until([&] { return read(s.path("stdout.txt")).find("running") != std::string::npos; }, seconds(120)));
+
+    child.signal(SIGINT);
+    const std::optional<int> status = child.wait(seconds(120));
+    REQUIRE_MESSAGE(status.has_value(), "the run did not stop after SIGINT");
+    const std::string err = read(s.path("stderr.txt"));
+    CAPTURE(err);
+    CHECK(interrupted_at_ns(err).has_value());
+    CHECK(err.find("randomize") == std::string::npos);
+}
 
 TEST_CASE("exit status: `clotho run` exits 1 after a $fatal and 0 after $finish(2) and $error") {
     const Scratch s;

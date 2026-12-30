@@ -1,6 +1,6 @@
-// local::y is a property of the object whose method runs. It is a random variable if that is
-// also the object the call randomizes, and a state variable if not. One call can meet both
-// cases (18.5.8, 18.7.1).
+// local::y is a property of the object whose method runs, and the receiver of the call is
+// not written as `this`: the name is a state variable, also in a call that is made on that
+// same object and gives y a new value (18.3, 18.7.1).
 module t;
   class C;
     rand bit [15:0] x, y;
@@ -21,7 +21,7 @@ module t;
     ret = a.follow(b);
     $display("other object: %0d, x %0d, caller's y %0d", ret, b.x, a.y);
     ret = a.follow(a);
-    $display("same object: %0d, y in range %0d, x == y + 1 %0d", ret,
-             a.y >= 100 && a.y <= 200, a.x == a.y + 1);
+    $display("same object: %0d, y in range %0d, x %0d", ret,
+             a.y >= 100 && a.y <= 200, a.x);
   end
 endmodule

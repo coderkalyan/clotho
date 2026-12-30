@@ -52,13 +52,10 @@ bug "selects_and_concatenation/string_repl_constant" #383 legal code rejected
 bug "set_membership_and_streaming/inside_member_width" #473 one sign and width for the whole set
 bug "set_membership_and_streaming/inside_range_mixed_sign" #473 one sign and width for the whole set
 bug "set_membership_and_streaming/inside_sign_per_member" #473 one sign and width for the whole set
-bug "set_membership_and_streaming/stream_cast_operand" #383 legal code rejected
-bug "set_membership_and_streaming/stream_conditional_arm" #504 illegal code accepted
-bug "set_membership_and_streaming/stream_class_operand" #475 the handle is streamed
-bug "set_membership_and_streaming/stream_local_members_inside" #475 the handle is streamed
-bug "set_membership_and_streaming/stream_net_target" #504 illegal code accepted
+bug "set_membership_and_streaming/stream_with_beyond_end_struct" #225 member initializers ignored in array elements
+refused "set_membership_and_streaming/stream_class_operand" #475 a class object in a stream
+refused "set_membership_and_streaming/stream_local_members_inside" #475 a class object in a stream
 bug "set_membership_and_streaming/stream_unpack_class" #383 legal code rejected
-bug "set_membership_and_streaming/stream_unpack_excess" #383 legal code rejected
 bug "assignment_operators/illegal_enum_increment" #504 illegal code accepted
 bug "assignment_operators/illegal_module_initializer" #504 illegal code accepted
 bug "assignment_operators/target_assoc" #225 member initializers ignored in array elements
@@ -106,7 +103,7 @@ bug "intra_assignment_timing/nba_program_region" #484 the update comes in the NB
 bug "intra_assignment_timing/repeat_or_events_block" #492 two events at one time count once
 bug "event_control/selected_object_replaced" #457 a re-pointed handle is ignored
 bug "named_events/order_nonblocking" #456 an event is missed
-bug "continuous_assignments/delay_unpacked_net" #383 legal code rejected, and #487 and TODO: Continuous assignment delay on a select, concatenation or aggregate target
+bug "continuous_assignments/delay_unpacked_net" #383 legal code rejected, and #487
 bug "continuous_assignments/illegal_mixed_concat" #504 illegal code accepted
 bug "continuous_assignments/illegal_variable_strength" #504 illegal code accepted
 bug "continuous_assignments/nettype_whole" #383 legal code rejected, and TODO: User-defined nettypes
@@ -422,10 +419,10 @@ bug "covergroups/embedded_this" #383 legal code rejected, and TODO: Functional c
 bug "coverpoint_value_bins/bins_array_in_list" #383 legal code rejected
 bug "coverpoint_value_bins/bins_function_state" #504 illegal code accepted
 bug "coverpoint_value_bins/set_name_visibility" #383 legal code rejected, and TODO: Functional coverage beyond constant integral bins sampled by one event
-bug "coverage_options/cross_option_struct_order" #383 legal code rejected
+refused "coverage_options/cross_option_struct_order" TODO: Functional coverage beyond constant integral bins sampled by one event
 bug "coverage_options/illegal_assign_weight_real" #504 illegal code accepted
 bug "coverage_options/illegal_weight_real" #504 illegal code accepted
-bug "coverage_options/option_struct_order" #383 legal code rejected, and TODO: Bit-level stream buffer, and TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/option_struct_order" TODO: Functional coverage beyond constant integral bins sampled by one event
 bug "coverage_computation/illegal_one_count_argument" #504 illegal code accepted
 bug "coverage_computation/point_zero_denominator" #709 a type query of a coverpoint uses the declared weight
 bug "coverage_computation/stop_clocking_event" #659 a covergroup's clocking event samples in Observed, not at the event
@@ -452,7 +449,6 @@ bug "structures/default_array_member" #272 the default value of a type is comput
 bug "structures/packed_dimension_signed" #480 treated as signed
 bug "structures/default_of_structure_member" #272 the default value of a type is computed in eight places that disagree
 bug "unions_and_pattern_matching/binding_is_writable" #383 legal code rejected
-bug "unions_and_pattern_matching/bits_of_unpacked_union" #504 illegal code accepted
 bug "unions_and_pattern_matching/compare_unpacked_unions" #504 illegal code accepted
 bug "unions_and_pattern_matching/default_in_union" #504 illegal code accepted
 bug "unions_and_pattern_matching/if_z_is_no_wildcard" #383 legal code rejected
@@ -473,22 +469,17 @@ bug "assignment_patterns/illegal_lhs_typed_width" #504 illegal code accepted
 bug "assignment_patterns/queue_replication_zero" #383 legal code rejected, and #749 assigning a replication pattern to a queue ignores the count
 bug "assignment_patterns/queue_replication" #749 assigning a replication pattern to a queue ignores the count
 bug "assignment_patterns/queue_self_reference" #749 assigning a replication pattern to a queue ignores the count
-bug "type_compatibility_and_casting/bitstream_from_class" #757 a bit-stream cast of a class handle does not read the object
-bug "type_compatibility_and_casting/bitstream_from_this" #757 a bit-stream cast of a class handle does not read the object
-bug "type_compatibility_and_casting/bitstream_dynamic_elements" #744 a bit-stream cast between two aggregate types is refused or crashes
-refused "type_compatibility_and_casting/bitstream_nested" #744 a bit-stream cast between two aggregate types is refused or crashes
-refused "type_compatibility_and_casting/bitstream_greedy" #744 a bit-stream cast between two aggregate types is refused or crashes
-bug "type_compatibility_and_casting/bitstream_from_null" #757 a bit-stream cast of a class handle does not read the object
+refused "type_compatibility_and_casting/bitstream_from_class" #757 a bit-stream cast of a class handle does not read the object
+refused "type_compatibility_and_casting/bitstream_from_this" #757 a bit-stream cast of a class handle does not read the object
+refused "type_compatibility_and_casting/bitstream_from_null" #757 a bit-stream cast of a class handle does not read the object
 bug "type_compatibility_and_casting/chandle_event" #504 illegal code accepted
 bug "type_compatibility_and_casting/chandle_not" #504 illegal code accepted
 bug "type_compatibility_and_casting/match_packed_shape" #759 `type(logic)` and `type(logic [0:0])` compare equal
-refused "type_compatibility_and_casting/bitstream_wide" #744 a bit-stream cast between two aggregate types is refused or crashes
 bug "type_compatibility_and_casting/type_dynamic_element" #504 illegal code accepted
 bug "tasks_and_arguments/ref_nonexistent_fixed" #225 member initializers ignored in array elements
 bug "dynamic_arrays/read_invalid_struct_init" #225 member initializers ignored in array elements
 bug "array_assignment_and_arguments/assign_cast_size" #726 $cast to a fixed-size array reports success and stores wrong values
 bug "array_assignment_and_arguments/assign_overlap_queue" #720 an assignment to a queue slice is silently dropped
-bug "array_assignment_and_arguments/assign_nonblocking_converts" #733 `d <= f` from a fixed array crashes, and from a queue empties `d`, and TODO: Whole queue or dynamic array from a literal, a fixed array or another container kind
 bug "array_assignment_and_arguments/return_to_fixed" #725 a return between a fixed-size array and a queue or dynamic array fails
 bug "associative_arrays/alloc_inout_missing" #841 a missing associative element passed as `inout` is created only at the return
 bug "associative_arrays/alloc_ref" #225 member initializers ignored in array elements
@@ -602,12 +593,10 @@ bug "vcd_files/event_merge" #832 VCD: a dumped event keeps the object it named a
 bug "vcd_files/undone_change" #839 VCD: a variable that changes and returns in a step is not written
 bug "time_and_simulation_control/finish_out_of_range" #826 `$finish(3)` is accepted with a warning, not refused
 bug "time_and_simulation_control/timeformat_out_of_range" #576 `$timeformat` accepts units and precision numbers outside the legal range
-bug "query_functions/bits_class_nested" #383 legal code rejected, and TODO: Non-integral leaf or element in a streamed aggregate or container
+bug "query_functions/bits_class_nested" #383 legal code rejected, and TODO: Class object in a stream
 bug "query_functions/bits_class_name_illegal" #814 `$bits` of a class name is accepted
 bug "query_functions/bits_constant_string_illegal" #504 illegal code accepted
 bug "query_functions/bits_containers" #164 `$+1` as an index
-bug "query_functions/bits_real_illegal" #504 illegal code accepted
-bug "query_functions/bits_unpacked_union_illegal" #504 illegal code accepted
 bug "query_functions/bounds_part_select" #815 a part-select or slice keeps the selected indices as its range
 bug "query_functions/bounds_slice" #815 a part-select or slice keeps the selected indices as its range
 bug "query_functions/dimensions_element_nonarray" #816 array queries count a dimension for enum, packed struct or string elements
@@ -620,8 +609,7 @@ bug "query_functions/size_inner_dynamic_type_illegal" #504 illegal code accepted
 bug "query_functions/typename_constant_element_illegal" #504 illegal code accepted
 bug "query_functions/typename_enum_base" #818 `$typename` omits the base type of an enum
 bug "query_functions/typename_operator" #820 an operator on two operands of one type keeps that type, not `[n-1:0]`
-bug "math_and_bit_functions/bit_vector_associative" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
-bug "math_and_bit_functions/bit_vector_class" #784 `$countones` and `$countbits` do not count the bits of aggregate operands, and #475 the handle is streamed
+refused "math_and_bit_functions/bit_vector_class" TODO: Class object in a stream
 bug "math_and_bit_functions/discarded_without_cast" #843 no warning for a discarded system function result
 bug "math_and_bit_functions/rtoi_out_of_range" #754 infinity and NaN convert to numbers, not x
 bug "compiler_directives/argument_expanded_late" #786 macro arguments are expanded before substitution
@@ -678,31 +666,10 @@ refused "logic_operators/equality_size_and_keys" #109 `==` on associative arrays
 refused "selects_and_concatenation/function_select" #424 select of a call
 refused "selects_and_concatenation/legal_concat_inout_port" TODO: Net merging and aliasing below a whole net: `inout` / `ref` port that is a select, or connection that is a select or concatenation
 refused "set_membership_and_streaming/inside_dollar_parameter" #474 a `$` parameter as a bound
-refused "set_membership_and_streaming/stream_aggregate_target" TODO: By-value aggregate and container values: Whole-array or slice assignment from a concatenation or streaming result
-refused "set_membership_and_streaming/stream_assignment_contexts" #503 stream in a legal position
-refused "set_membership_and_streaming/stream_assoc_operand_order" TODO: Bit-level stream buffer: Associative-array operand or member
-refused "set_membership_and_streaming/stream_left_aligned" TODO: By-value aggregate and container values: Whole-array or slice assignment from a concatenation or streaming result
-refused "set_membership_and_streaming/stream_packet_little_endian" TODO: Bit-level stream buffer: Block reversal of a dynamically sized stream
-refused "set_membership_and_streaming/stream_string_reversed" TODO: Bit-level stream buffer: Block reversal of a dynamically sized stream
-refused "set_membership_and_streaming/stream_target_in_stream" TODO: Bit-level stream buffer: Unpack into a nested `{<<S{...}}` or with a slice size that does not divide the target
-refused "set_membership_and_streaming/stream_to_stream_swap" #503 stream in a legal position
-refused "set_membership_and_streaming/stream_unpack_array_source" TODO: By-value aggregate and container values: By-value read of a whole unpacked struct or array
-refused "set_membership_and_streaming/stream_unpack_greedy_reversed" TODO: Bit-level stream buffer: Unpack from a dynamically sized source
-refused "set_membership_and_streaming/stream_unpack_greedy_struct" #503 stream in a legal position
-refused "set_membership_and_streaming/stream_unpack_reversed" TODO: Bit-level stream buffer: Unpack into a nested `{<<S{...}}` or with a slice size that does not divide the target
-refused "set_membership_and_streaming/stream_with_later_length" TODO: Bit-level stream buffer: `with` clause on a stream operand
-refused "set_membership_and_streaming/stream_with_earlier_length" TODO: Bit-level stream buffer: `with` clause on a stream operand
-refused "set_membership_and_streaming/stream_with_multidimensional" TODO: Bit-level stream buffer: `with` clause on a stream operand
-refused "set_membership_and_streaming/stream_with_pack_beyond_end" TODO: Bit-level stream buffer: `with` clause on a stream operand
-refused "set_membership_and_streaming/stream_with_pack_forms" TODO: Bit-level stream buffer: `with` clause on a stream operand
-refused "set_membership_and_streaming/stream_with_unpack_partial" TODO: Bit-level stream buffer: `with` clause on a stream operand
-refused "set_membership_and_streaming/stream_with_unpack_resizes" TODO: Bit-level stream buffer: `with` clause on a stream operand
+refused "set_membership_and_streaming/stream_packet_little_endian" #475 a class object in a stream
 refused "assignment_operators/target_dynamic_elements" #164 `$+1` as an index
 refused "assignment_operators/value_queue" #343 the inner assignment is dropped
 refused "set_membership_and_streaming/inside_queue_of_arrays" TODO: By-value aggregate and container values: `inside` set member that is a container with non-singular elements
-refused "set_membership_and_streaming/stream_dynamic_target_partial" TODO: Bit-level stream buffer: Width not a multiple of the destination granule
-refused "set_membership_and_streaming/stream_queue_from_itself_reversed" TODO: Bit-level stream buffer: Block reversal of a dynamically sized stream
-refused "set_membership_and_streaming/stream_unpack_from_itself" TODO: Bit-level stream buffer: Unpack from a dynamically sized source
 refused "delays_and_wait/delay_1step" #454 `#1step` as a delay
 refused "delays_and_wait/wait_object_property_union" TODO: Unpacked union storage
 refused "event_control/iff_precedence" TODO: Event control that knows which term woke it and waits on storage that is not a static signal
@@ -724,29 +691,16 @@ refused "semaphores_and_mailboxes/typeless_mixed_types" #81 typeless mailbox
 refused "semaphores_and_mailboxes/typeless_try_get_mismatch" #81 typeless mailbox
 refused "named_events/nb_trigger_list" TODO: Event control that knows which term woke it and waits on storage that is not a static signal
 refused "named_events/nb_trigger_repeat_none" TODO: Event control that knows which term woke it and waits on storage that is not a static signal
-refused "intra_assignment_timing/block_aggregates" #483 the target is emptied, and TODO: Blocking intra-assignment onto a string, a whole unpacked array or an assignment-pattern lvalue
 refused "intra_assignment_timing/block_automatic_event" TODO: Event expression reading a subroutine's local or formal
-refused "intra_assignment_timing/block_nonintegral" TODO: Blocking intra-assignment onto a string, a whole unpacked array or an assignment-pattern lvalue
-refused "intra_assignment_timing/block_pattern_late" TODO: Blocking intra-assignment onto a string, a whole unpacked array or an assignment-pattern lvalue
-refused "intra_assignment_timing/block_slice_late" TODO: Blocking intra-assignment onto a string, a whole unpacked array or an assignment-pattern lvalue
-refused "intra_assignment_timing/block_stream_late" #503 stream in a legal position
 refused "intra_assignment_timing/legal_with_clocking" TODO: Cycle-delayed drive `cb.sig <= ##n expr`
-refused "intra_assignment_timing/nba_dynamic_aggregates" TODO: String or whole-container target of a timed form
 refused "intra_assignment_timing/nba_handle_early" TODO: Class property target
 refused "intra_assignment_timing/nba_keeps_object" TODO: Class property target
-refused "intra_assignment_timing/nba_nonintegral" TODO: String or whole-container target of a timed form, and TODO: Deferred record with an owned payload or a target that is not a signal
-refused "intra_assignment_timing/nba_repeat_string" TODO: String or whole-container target of a timed form
 refused "intra_assignment_timing/nba_slice_early" TODO: Indexed array-slice target in a timed form
 refused "intra_assignment_timing/repeat_iff" TODO: `iff` on a nonblocking intra-assignment event
 refused "semaphores_and_mailboxes/typeless_event" #81 typeless mailbox
-refused "intra_assignment_timing/nba_string" TODO: String or whole-container target of a timed form
-refused "intra_assignment_timing/nba_struct_string" TODO: String or whole-container target of a timed form
-refused "continuous_assignments/delay_concat" TODO: Continuous assignment delay on a select, concatenation or aggregate target
 refused "continuous_assignments/delay_scalar_three" TODO: Rise, fall and turn-off delays
-refused "continuous_assignments/delay_separate_assigns" TODO: Continuous assignment delay on a select, concatenation or aggregate target
-refused "continuous_assignments/delay_target_types" TODO: Continuous assignment delay on a select, concatenation or aggregate target
 refused "continuous_assignments/delay_scalar_two" TODO: Rise, fall and turn-off delays
-refused "continuous_assignments/delay_select_concat" TODO: Rise, fall and turn-off delays, and TODO: Continuous assignment delay on a select, concatenation or aggregate target
+refused "continuous_assignments/delay_select_concat" TODO: Rise, fall and turn-off delays
 refused "continuous_assignments/delay_vector_declaration" TODO: Rise, fall and turn-off delays
 refused "continuous_assignments/delay_vector_three" TODO: Rise, fall and turn-off delays
 refused "continuous_assignments/delay_vector_two" TODO: Rise, fall and turn-off delays
@@ -761,19 +715,14 @@ refused "nonblocking_assignments/nba_handle_at_execution" TODO: Class property t
 refused "nonblocking_assignments/nba_property_via_automatic_handle" TODO: Class property target
 refused "nonblocking_assignments/nba_property_via_queue" TODO: Class property target
 refused "nonblocking_assignments/nba_order_class_property" TODO: Class property target
-refused "procedural_continuous_assignments/assign_concat" TODO: Procedural `assign` / `deassign` of a concatenation of variables
-refused "procedural_continuous_assignments/deassign_concat" TODO: Procedural `assign` / `deassign` of a concatenation of variables
 refused "procedural_continuous_assignments/force_class_handle" #315 force of a string or class handle
 refused "procedural_continuous_assignments/force_delayed_assignment" #108 a delayed assignment to a force target
 refused "procedural_continuous_assignments/force_in_subroutines" TODO: `force` or procedural `assign` inside a task or function
 refused "procedural_continuous_assignments/force_input_port_and_always_comb" TODO: `force` of an input or inout port target
-refused "procedural_continuous_assignments/force_net_concat" TODO: `force` / `release` of a concatenation
 refused "procedural_continuous_assignments/force_second_execution" TODO: `force` or procedural `assign` inside a task or function
 refused "procedural_continuous_assignments/force_string" #315 force of a string or class handle
-refused "procedural_continuous_assignments/illegal_force_mixed_concat" #504 illegal code accepted
 refused "procedural_continuous_assignments/pca_in_automatic_task" TODO: `force` or procedural `assign` inside a task or function
 refused "procedural_continuous_assignments/release_gate_variable" #107 a gate on a force target
-refused "procedural_continuous_assignments/release_one_of_concat" TODO: `force` / `release` of a concatenation
 refused "procedural_continuous_assignments/release_trireg" TODO: `trireg` nets
 refused "nets_and_resolution/ambiguous_gap_filled" TODO: `%v` strength format
 refused "nets_and_resolution/ambiguous_known_values" TODO: Strength through MOS switches
@@ -865,7 +814,6 @@ refused "gates_and_switches/tranif_shared_control" TODO: Bidirectional pass swit
 refused "gates_and_switches/tranif_unknown_control" TODO: Bidirectional pass switches
 refused "gates_and_switches/tranif_unknown_delay" TODO: Bidirectional pass switches
 refused "gate_and_net_delays/and_two_delays" TODO: Rise, fall and turn-off delays
-refused "gate_and_net_delays/delayed_part_first_value" TODO: Continuous assignment delay on a select, concatenation or aggregate target
 refused "gate_and_net_delays/force_net_delay_rise_fall" TODO: Rise, fall and turn-off delays
 refused "gate_and_net_delays/gate_array" TODO: Rise, fall and turn-off delays, and TODO: Delayed gate with a bit-addressed output on a single-driver net
 refused "gate_and_net_delays/highz_strength_delay" TODO: Rise, fall and turn-off delays, and #488
@@ -892,7 +840,6 @@ refused "gate_and_net_delays/trireg_zero_decay" TODO: `trireg` nets
 refused "gate_and_net_delays/two_delays_minimum" TODO: Rise, fall and turn-off delays
 refused "gate_and_net_delays/udp_two_delays" TODO: User-defined primitives
 refused "gate_and_net_delays/unknown_and_negative_delay" TODO: Rise, fall and turn-off delays
-refused "gate_and_net_delays/variable_types_delay" #495 a delayed assignment to a real or string, and TODO: Continuous assignment delay on a select, concatenation or aggregate target
 refused "gate_and_net_delays/vector_assign_two_delays_to_z" TODO: Rise, fall and turn-off delays
 refused "gate_and_net_delays/vector_net_delay" TODO: Rise, fall and turn-off delays, and #498
 refused "gate_and_net_delays/wide_values_rise_fall" TODO: Rise, fall and turn-off delays
@@ -1012,7 +959,6 @@ refused "modports/forkjoin_concurrent" #426 extern methods of an interface, and 
 refused "modports/forkjoin_calls_every_exporter" #426 extern methods of an interface, and #79
 refused "modports/forkjoin_disable_by_module" #426 extern methods of an interface, and #79
 refused "modports/forkjoin_disable_by_interface" #426 extern methods of an interface, and #79
-refused "virtual_interfaces/array_concat_null" TODO: Whole-array or slice assignment from a concatenation or streaming result
 refused "virtual_interfaces/assign_instance_array" #585 an instance array assigned to handles
 refused "virtual_interfaces/assign_instance_slice" #585 an instance array assigned to handles
 refused "virtual_interfaces/clocking_cycle_delay" TODO: Cycle-delayed drive cb.sig <= ##n expr, and #437
@@ -1045,7 +991,6 @@ refused "programs/legal_udp_instance" TODO: User-defined primitives
 refused "programs/port_string_in_reactive" TODO: Port copies of strings, containers and aggregates
 refused "programs/top_level_references" TODO: One signal map across top-level modules
 refused "class_objects/object_kept_by_nonblocking" TODO: Deferred record with an owned payload or a target that is not a signal
-refused "class_objects/object_kept_pending_value" #557 a timed nonblocking assignment to a class handle
 refused "class_inheritance/super_new_initialized_local" #668 a local before `super.new` is refused
 refused "constraint_sizes/randomize_nonrand_array" TODO: randomize(x) naming a non-rand property
 refused "constraint_sizes/resized_struct_elements" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
@@ -1684,7 +1629,6 @@ refused "deferred_assertions/static_like_always_comb" TODO: Deferred immediate a
 refused "deferred_assertions/system_task_args_captured" TODO: Deferred immediate assertion reports
 refused "deferred_assertions/value_args_by_type" TODO: Deferred immediate assertion reports
 refused "deferred_assertions/task_action_with_delay" TODO: Deferred immediate assertion reports
-refused "literal_constants/string_to_resizable_byte_array" #365 a string literal cannot be assigned to a byte queue or dynamic array
 refused "strings/illegal_character_nonblocking" TODO: Nonblocking assignment to a string character
 refused "structures/array_slice" TODO: Struct-element array slice
 refused "structures/default_type_beside_union" TODO: Unpacked union with a non-integral member
@@ -1716,57 +1660,24 @@ refused "assignment_patterns/ctx_output_port" #747 an assignment pattern target 
 refused "assignment_patterns/ctx_return" TODO: Assignment pattern as a queue or dynamic-array actual or return value
 refused "assignment_patterns/illegal_inout_port" #504 illegal code accepted
 refused "assignment_patterns/lhs_queue_source" #349 an assignment pattern cannot be assigned from a queue or dynamic array, and TODO: Assignment-pattern lvalue over a container, handle or non-variable source
-refused "type_compatibility_and_casting/bitstream_dynamic" #744 a bit-stream cast between two aggregate types is refused or crashes, and TODO: Bit-stream casting
-refused "type_compatibility_and_casting/bitstream_descending" #744 a cast between a packed value and an unpacked array is refused
-refused "type_compatibility_and_casting/bitstream_assoc" TODO: Bit-stream casting
-refused "type_compatibility_and_casting/bitstream_string_source" TODO: Bit-stream casting
-refused "type_compatibility_and_casting/bitstream_string" #744 a bit-stream cast between two aggregate types is refused or crashes
-refused "type_compatibility_and_casting/bitstream_struct" #744 a bit-stream cast between two aggregate types is refused or crashes, and TODO: By-value read of a whole unpacked struct or array
-refused "type_compatibility_and_casting/bitstream_xz" #744 a bit-stream cast between two aggregate types is refused or crashes, and TODO: By-value read of a whole unpacked struct or array
 refused "type_compatibility_and_casting/dyncast_aggregate" #726 $cast to a fixed-size array reports success and stores wrong values
 refused "type_compatibility_and_casting/dyncast_struct" #726 $cast to a fixed-size array reports success and stores wrong values, and #744 a bit-stream cast between two aggregate types is refused or crashes
 refused "type_compatibility_and_casting/dyncast_task_unchecked" #726 $cast to a fixed-size array reports success and stores wrong values
 refused "type_compatibility_and_casting/equiv_conditional" TODO: ?: over a queue, dynamic array or associative array, or a fixed array of them
 refused "dynamic_arrays/elem_union" #728 an unpacked union cannot be a dynamic array, queue or associative element, and TODO: Table 7-1 default of an unpacked union
-refused "dynamic_arrays/new_declaration_block" #525 `new[n](q)` with a queue as the source is refused
-refused "dynamic_arrays/new_init_concatenation" #525 `new[n](q)` with a queue as the source is refused
-refused "dynamic_arrays/new_init_descending" #525 `new[n](q)` with a queue as the source is refused
-refused "dynamic_arrays/new_init_pad_x" #525 `new[n](q)` with a queue as the source is refused
-refused "dynamic_arrays/new_init_queue" #525 `new[n](q)` with a queue as the source is refused
-refused "dynamic_arrays/new_init_size" #525 `new[n](q)` with a queue as the source is refused
-refused "dynamic_arrays/new_init_slice" #525 `new[n](q)` with a queue as the source is refused
-refused "dynamic_arrays/new_self_alias" #525 `new[n](q)` with a queue as the source is refused
 refused "dynamic_arrays/read_invalid_union" #728 an unpacked union cannot be a dynamic array, queue or associative element, and TODO: Table 7-1 default of an unpacked union
 refused "array_assignment_and_arguments/arg_fixed_formal" TODO: Dynamic array or queue bound to a fixed-size formal, and a fixed-size array bound to an output or inout container formal
-refused "array_assignment_and_arguments/arg_concat_queue" #724 a concatenation is refused as a dynamic array value, argument or return value, and TODO: Dynamic or unpacked array spliced into a queue concatenation
 refused "array_assignment_and_arguments/arg_input_mismatch" TODO: Dynamic array or queue bound to a fixed-size formal, and a fixed-size array bound to an output or inout container formal
 refused "array_assignment_and_arguments/arg_output_fixed_actual" TODO: Dynamic array or queue bound to a fixed-size formal, and a fixed-size array bound to an output or inout container formal
 refused "array_assignment_and_arguments/arg_output_mismatch" TODO: Dynamic array or queue bound to a fixed-size formal, and a fixed-size array bound to an output or inout container formal
-refused "array_assignment_and_arguments/arg_ref_resize" #724 a concatenation is refused as a dynamic array value, argument or return value
 refused "array_assignment_and_arguments/assign_size_mismatch" TODO: Dynamic array or queue assigned to a fixed-size array
 refused "array_assignment_and_arguments/assign_to_fixed" TODO: Dynamic array or queue assigned to a fixed-size array
-refused "array_assignment_and_arguments/assign_wakes_dynamic" #724 a concatenation is refused as a dynamic array value, argument or return value
-refused "array_assignment_and_arguments/cast_packed_unpacked" #744 a cast between a packed value and an unpacked array is refused
-refused "array_assignment_and_arguments/concat_assoc_item" TODO: Dynamic or unpacked array spliced into a queue concatenation
-refused "array_assignment_and_arguments/concat_bounded_queue" TODO: Dynamic or unpacked array spliced into a queue concatenation
 refused "array_assignment_and_arguments/concat_conditional" TODO: ?: over a queue, dynamic array or associative array, or a fixed array of them
-refused "array_assignment_and_arguments/concat_element_convert" TODO: Dynamic or unpacked array spliced into a queue concatenation
-refused "array_assignment_and_arguments/concat_empty_dynamic" #724 a concatenation is refused as a dynamic array value, argument or return value
-refused "array_assignment_and_arguments/concat_item_order" TODO: Dynamic or unpacked array spliced into a queue concatenation
-refused "array_assignment_and_arguments/concat_null" TODO: Dynamic or unpacked array spliced into a queue concatenation
-refused "array_assignment_and_arguments/concat_self_dynamic" #724 a concatenation is refused as a dynamic array value, argument or return value, and TODO: Dynamic or unpacked array spliced into a queue concatenation
-refused "array_assignment_and_arguments/concat_size_mismatch" TODO: Whole-array or slice assignment from a concatenation or streaming result
-refused "array_assignment_and_arguments/concat_string_slices" #724 a concatenation is refused as a dynamic array value, argument or return value, and TODO: Dynamic or unpacked array spliced into a queue concatenation
-refused "array_assignment_and_arguments/concat_struct_items" TODO: Dynamic or unpacked array spliced into a queue concatenation
 refused "array_assignment_and_arguments/init_kinds" #732 a queue or dynamic array cannot be initialized by a function call
-refused "array_assignment_and_arguments/return_concat" #724 a concatenation is refused as a dynamic array value, argument or return value
-refused "array_assignment_and_arguments/return_converts" #725 a return between a fixed-size array and a queue or dynamic array fails
-refused "array_assignment_and_arguments/return_method" #724 a concatenation is refused as a dynamic array value, argument or return value, and TODO: Dynamic or unpacked array spliced into a queue concatenation
 refused "associative_arrays/default_queue" TODO: Associative-array literal with an aggregate value element
 refused "associative_arrays/eq_ambiguous" #109 `==` on associative arrays of 4-state elements
 refused "associative_arrays/literal_nested" TODO: Associative-array literal with an aggregate value element
 refused "associative_arrays/literal_typed" #723 a typed associative-array literal is refused as an operand
-refused "associative_arrays/wildcard_order" TODO: Associative-array operand or member
 refused "associative_arrays/wildcard_wide" #57 Associative-array wildcard `[*]` index wider than 64 bits is refused
 refused "associative_arrays/wildcard_wide_zeros" #57 Associative-array wildcard `[*]` index wider than 64 bits is refused
 refused "queues/append_compound" #164 `$+1` as an index
@@ -1775,7 +1686,6 @@ refused "queues/append_empty" #164 `$+1` as an index
 refused "queues/append_index" #164 `$+1` as an index
 refused "queues/append_new" #164 `$+1` as an index
 refused "queues/bounded_append_overflow" #164 `$+1` as an index
-refused "queues/bounded_assign_sources" #724 a concatenation is refused as a dynamic array value, argument or return value
 refused "queues/dollar_arithmetic_member" #164 `$+1` as an index
 refused "queues/dollar_arithmetic_nested" #164 `$+1` as an index
 refused "queues/dollar_arithmetic" #164 `$+1` as an index
@@ -1801,7 +1711,7 @@ refused "array_locator_methods/wildcard_unique_index_legal" #65 locator methods 
 refused "array_ordering_and_reduction/map_basic" #63 array `map` method is not lowered
 refused "array_ordering_and_reduction/map_assoc" #63 array `map` method is not lowered
 refused "array_ordering_and_reduction/map_compare" #63 array `map` method is not lowered
-refused "array_ordering_and_reduction/map_concatenated" #63 array `map` method is not lowered, and #724 a concatenation is refused as a dynamic array value, argument or return value
+refused "array_ordering_and_reduction/map_concatenated" #63 array `map` method is not lowered
 refused "array_ordering_and_reduction/map_default" #63 array `map` method is not lowered
 refused "array_ordering_and_reduction/map_empty" #63 array `map` method is not lowered
 refused "array_ordering_and_reduction/map_four_state" #63 array `map` method is not lowered
@@ -1874,12 +1784,12 @@ refused "vcd_files/net_trireg" #62 `$dumpvars` dumps only the whole design, and 
 refused "vcd_files/no_unmapped" TODO: Waveform dump of signals that are not packed vectors
 refused "vcd_files/several_calls" #62 `$dumpvars` dumps only the whole design
 refused "time_and_simulation_control/delay_step" #454 `#1step` as a delay
-refused "query_functions/bits_class_declared" TODO: Non-integral leaf or element in a streamed aggregate or container
-refused "query_functions/bits_class" TODO: Non-integral leaf or element in a streamed aggregate or container
-refused "query_functions/bits_implementing_class" TODO: Non-integral leaf or element in a streamed aggregate or container
-refused "query_functions/bits_local_property_illegal" TODO: Non-integral leaf or element in a streamed aggregate or container
-refused "query_functions/bits_null_handle" TODO: Non-integral leaf or element in a streamed aggregate or container
-refused "query_functions/bits_this" TODO: Non-integral leaf or element in a streamed aggregate or container
+refused "query_functions/bits_class_declared" TODO: Class object in a stream
+refused "query_functions/bits_class" TODO: Class object in a stream
+refused "query_functions/bits_implementing_class" TODO: Class object in a stream
+refused "query_functions/bits_local_property_illegal" TODO: Class object in a stream
+refused "query_functions/bits_null_handle" TODO: Class object in a stream
+refused "query_functions/bits_this" TODO: Class object in a stream
 refused "compiler_directives/default_nettype_trireg" TODO: trireg nets
 refused "compiler_directives/keywords_current" TODO: Constraint blocks
 refused "compiler_directives/unconnected_drive_port_types" #75 an undriven input of another kind
@@ -1909,14 +1819,11 @@ refused "constraint_mode/off_randc" TODO: Random variables in constraints
 refused "constraint_mode/off_soft" TODO: Constraint blocks
 refused "constraint_mode/unnamed_member_object" TODO: Random variables in constraints
 refused "inline_constraints/caller_array" TODO: Constraint blocks: inside over an array
+refused "inline_constraints/child_by_receiver" TODO: Random variables in constraints: a rand variable read through a handle
 refused "inline_constraints/caller_string" TODO: Constraint blocks: a string operand
-bug "inline_constraints/caller_inside_object" TODO: Random variables in constraints: a rand variable of another object of the call, read through a name of the caller's, stops the run
 bug "inline_constraints/unique_caller_variable" TODO: Constraint blocks: unique with a member that is not rand is rejected as illegal
 refused "inline_constraints/method_name_of_object" TODO: Constraint blocks
-bug "inline_constraints/unlisted_size" TODO: Random variables in constraints: the size of a queue of the object, read through a name of the caller's, stops the run
-bug "inline_constraints/unlisted_foreach" TODO: Random variables in constraints: the elements of a queue of the object, read through a name of the caller's, stop the run
-bug "inline_constraints/unlisted_element" TODO: Random variables in constraints: an element of a queue of the object, read through a name of the caller's, stops the run
-bug "inline_constraints/unlisted_randc" TODO: Random variables in constraints: a randc variable of the object, read through a name of the caller's, stops the run
+refused "inline_constraints/unlisted_randc" TODO: Random variables in constraints: randc in a constraint
 refused "inline_constraints/caller_wide_variable" TODO: Random variables in constraints: a variable wider than 64 bits
 refused "inline_constraints/loop_receiver_member" #1279
 refused "inline_constraints/function_names" TODO: Constraint blocks: a function call

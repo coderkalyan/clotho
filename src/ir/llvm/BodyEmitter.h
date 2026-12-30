@@ -46,8 +46,11 @@ public:
                            Plane                                            rhs,
                            const NbaHold&                                   hold,
                            llvm::function_ref<llvm::Value*(const LogLeaf&)> make);
-    void         log_string(const LValue& lv, Index rhs);
-    void         log_container(Index i);
+    llvm::Value* fill_owned(const LValue&                                    lv,
+                            Index                                            value,
+                            bool                                             last_use,
+                            Index                                            at,
+                            llvm::function_ref<llvm::Value*(const LogLeaf&)> make);
     // How the readers of the signal a record writes learn of its update.
     enum class LogWake : uint8_t {
         Edges,  // now, by the edges of its one packed value
@@ -1211,10 +1214,23 @@ private:
 
     llvm::Value* agg_arg_ptr(const Guarded& lv, Ref type, ArgDir dir);
 
-    void store_nb_after(const LValue& lv, Plane rhs, llvm::Value* ticks, const NbaHold& hold);
+    // A string or container that a deferred write copies.
+    struct OwnedValue {
+        Index value;    // the string, or the place of the container
+        bool  last_use; // the record may take what the place holds (HandleCopyNbInfo)
+        Index at;       // the store
+    };
+    // What a deferred write samples (LRM 9.4.5): the planes of a scalar, or else a value it owns.
+    using DeferredValue = std::variant<Plane, OwnedValue>;
+
+    // The target of the deferred store `i`, and the value it samples.
+    std::pair<Guarded, DeferredValue> deferred_store(Index i, Index target, Index value, bool last_use);
+    llvm::Value* wait_record(const LValue& lv, const DeferredValue& value, uint32_t events, const NbaHold& hold);
+
+    void store_nb_after(const LValue& lv, const DeferredValue& value, llvm::Value* ticks, const NbaHold& hold);
 
     void store_nb_on(const LValue&                lv,
-                     Plane                        rhs,
+                     const DeferredValue&         value,
                      llvm::Value*                 count,
                      llvm::ArrayRef<llvm::Value*> trig_ids,
                      llvm::ArrayRef<TraceTrigger> traced,
@@ -1498,7 +1514,7 @@ private:
     // The two randomize() session instructions (RandOp).
     void lower_rand(Index i);
 
-    void emit_rand_end(llvm::Value* session);
+    void emit_rand_end(llvm::Value* session, llvm::Value* succeeded);
 
     void lower_cover_query(Index i);
 
@@ -2017,6 +2033,36 @@ private:
     llvm::Value* reverse_blocks(llvm::Value* v, uint32_t w, uint32_t slice);
 
     Plane lower_stream_reverse(Plane v, bool four, uint32_t slice);
+    void  lower_stream_op(Index i);
+    void  lower_stream_put(Index i);
+    void  lower_stream_get(Index i);
+    void  lower_stream_fill(Index i);
+
+    // How the elements of an array of packed values lie in memory, as rt_stream_put_array and
+    // rt_stream_fill take it (Runtime.h).
+    struct StreamElements {
+        llvm::Constant* stride;
+        llvm::Constant* width;
+        llvm::Constant* z_off;
+        llvm::Constant* four_state;
+    };
+    // `array` is the type of the storage, so the layout is that of the place read or written,
+    // with or without a z word.
+    StreamElements stream_elements(Ref array);
+    StreamElements stream_layout(Ref element);
+    // Appends the one element at `data`.
+    void put_stream_elements(llvm::Value* data, const StreamElements& e, llvm::Value* site);
+    // A stack buffer laid out as one stored value of `width` bits, `z` null without a z word.
+    struct StreamCell {
+        llvm::Value*   data;
+        llvm::Value*   z;
+        StreamElements layout;
+    };
+    StreamCell stream_cell(uint32_t width, bool four_state, bool has_z, const char* name);
+    // The run `info` names of an array of type `array`, as positions in its storage: the first as
+    // a signed i64, saturated, and their number.
+    std::pair<llvm::Value*, llvm::Value*> stream_run(const StreamInfo& info, Ref array);
+    void put_stream_array(Index place, Ref type, const StreamInfo& info, llvm::Value* site);
 
     // `count` copies of the `part_width`-bit value `v`, side by side, as one iW value.
     llvm::Value* replicate(llvm::Value* v, uint32_t part_width, uint32_t count);
@@ -2330,9 +2376,14 @@ private:
     // The function or task (in_subroutine).
     const Function* cur_fn_         = nullptr;
     uint32_t        cur_proc_scope_ = Process::no_scope;
-    // Set while lowering a PreInit process: its stores apply variable declaration
-    // initializers and must generate no events, so wait-queue servicing is skipped.
+    // Set while lowering a PreInit process, whose stores apply variable declaration
+    // initializers, and between the markers of a trial: they must generate no events, so
+    // wait-queue servicing is skipped.
     bool silent_stores_ = false;
+    // Between the two markers of a trial (stream_step), whose stores are silent too, and what
+    // silent_stores_ is outside it.
+    bool in_trial_      = false;
+    bool silent_before_ = false;
     bool runs_once_     = false;
     // LRM 24.3.
     bool in_program_body_ = false;

@@ -1,0 +1,3 @@
+[hello] [ world]
+string item 4: [S1] [element 0] [element 1] [element 3 is S2]
+array item 3: [S1] [element 3 is ] [S2]

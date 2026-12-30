@@ -571,8 +571,7 @@ private:
     }
 
     // Copy the value at `src` to `dst`, both of `type`. A blocking copy is one instruction; a
-    // nonblocking one is a deferred store of each leaf, which lowering asks for only where no
-    // leaf is a container.
+    // nonblocking one is a deferred store of each leaf.
     void copy(ir::Place dst, ir::Place src, ir::Ref type) {
         switch (ir::types::storage_class(hir_.pool_, type)) {
             case ir::types::StorageClass::Aggregate: {
@@ -600,8 +599,12 @@ private:
                 return;
             }
             case ir::types::StorageClass::Container:
-                assert(when_ == When::Now && "lowering refuses a nonblocking copy of a container");
-                mir_.container_copy(dst, src, loc_);
+                // Nothing can hold one (LRM 10.6.2), so neither write tests `state_`.
+                if (when_ == When::Now) {
+                    mir_.container_copy(dst, src, loc_);
+                } else {
+                    mir_.handle_copy_nb(dst, src, loc_);
+                }
                 return;
             default:
                 break;

@@ -598,19 +598,29 @@ void BodyEmitter::lower_rand(Index i) {
         open_sessions_.push_back({ .token = token });
     };
     switch (info.op) {
-        case RandOp::Names: {
-            std::vector<llvm::Constant*> words;
-            words.reserve(args.size());
-            for (size_t k = 0; k < args.size(); ++k) {
-                words.push_back(llvm::cast<llvm::Constant>(word(k)));
+        case RandOp::Call: {
+            llvm::Constant* names = llvm::ConstantPointerNull::get(raw_ptr_ty());
+            if (!args.empty()) {
+                std::vector<llvm::Constant*> words;
+                words.reserve(args.size());
+                for (size_t k = 0; k < args.size(); ++k) {
+                    words.push_back(llvm::cast<llvm::Constant>(word(k)));
+                }
+                auto* const type = llvm::ArrayType::get(b_.getInt64Ty(), words.size());
+                names            = new llvm::GlobalVariable(env_->llmod,
+                                                            type,
+                                                            /*isConstant=*/true,
+                                                            llvm::GlobalValue::PrivateLinkage,
+                                                            llvm::ConstantArray::get(type, words),
+                                                            "rand.names");
             }
-            auto* const type  = llvm::ArrayType::get(b_.getInt64Ty(), words.size());
-            auto* const table = new llvm::GlobalVariable(env_->llmod,
-                                                         type,
-                                                         /*isConstant=*/true,
-                                                         llvm::GlobalValue::PrivateLinkage,
-                                                         llvm::ConstantArray::get(type, words),
-                                                         "rand.names");
+            auto* const record = llvm::ConstantStruct::getAnon({ loc_global(loc_text(i)), names });
+            auto* const table  = new llvm::GlobalVariable(env_->llmod,
+                                                          record->getType(),
+                                                          /*isConstant=*/true,
+                                                          llvm::GlobalValue::PrivateLinkage,
+                                                          record,
+                                                          "rand.call");
             set_value(i, two_val(b_.CreatePtrToInt(table, b_.getInt64Ty())));
             return;
         }
@@ -618,11 +628,11 @@ void BodyEmitter::lower_rand(Index i) {
             begin(RUNTIME_FN(rt_rand_begin), { b_.CreateIntToPtr(word(0), raw_ptr_ty()), word(1), addr(2) });
             return;
         case RandOp::BeginScope:
-            begin(RUNTIME_FN(rt_rand_begin_scope), { word(0) });
+            begin(RUNTIME_FN(rt_rand_begin_scope), { b_.CreateIntToPtr(word(0), raw_ptr_ty()), word(1) });
             return;
         case RandOp::End:
             assert(!open_sessions_.empty() && "a session is open");
-            emit_rand_end(word(0));
+            emit_rand_end(word(0), word(1));
             b_.CreateStore(b_.getInt64(0), open_sessions_.back().token);
             open_sessions_.pop_back();
             return;
@@ -658,54 +668,6 @@ void BodyEmitter::lower_rand(Index i) {
             return;
         case RandOp::Take:
             call(RUNTIME_FN(rt_rand_take), { word(0), addr(1) });
-            return;
-        case RandOp::AliasAsk: {
-            // 0 for an element that does not exist, which is no place.
-            llvm::AllocaInst* const slot = entry_alloca(b_.getInt64Ty(), "rand.alias");
-            b_.CreateStore(b_.getInt64(0), slot);
-            place(args[1], Access::Read).when_valid(b_, [&](const LValue& lv) {
-                b_.CreateStore(b_.CreatePtrToInt(slot_ptr(lv), b_.getInt64Ty()), slot);
-            });
-            call(RUNTIME_FN(rt_rand_alias_ask),
-                 { word(0), b_.CreateIntToPtr(b_.CreateLoad(b_.getInt64Ty(), slot), raw_ptr_ty()) });
-            return;
-        }
-        case RandOp::AliasOffer: {
-            const Guarded at = place(args[1], Access::Read);
-            const Type&   t  = std::get<Type>(mod_.pool.get(at.type));
-            if (t.kind == Type::Kind::DynArray || t.kind == Type::Kind::Queue) {
-                call(RUNTIME_FN(rt_rand_alias_offer_container),
-                     { word(0),
-                       lv_handle_ptr(at, HandleUse::Read),
-                       b_.getInt32(t.kind == Type::Kind::Queue),
-                       b_.getInt64(design_.dynarr_stride(design_.dynarr_elem(at.type))),
-                       word(2),
-                       word(3),
-                       word(5) });
-                return;
-            }
-            at.when_valid(b_, [&](const LValue& lv) {
-                llvm::Value* first = slot_ptr(lv);
-                int64_t      step  = 1;
-                uint64_t     count = 1;
-                // The innermost row of a fixed array, which is stored from its left bound:
-                // the elements are numbered from the lowest index.
-                if (t.kind == Type::Kind::UnpackedArray) {
-                    const llvm::DataLayout& dl = env_->llmod.getDataLayout();
-                    count                      = static_cast<uint64_t>(std::abs(int64_t{ t.left } - t.right)) + 1;
-                    step = static_cast<int64_t>(dl.getTypeAllocSize(design_.agg_storage_ty(t.element)));
-                    if (t.left > t.right) {
-                        first = b_.CreateInBoundsPtrAdd(first, b_.getInt64((count - 1) * step));
-                        step  = -step;
-                    }
-                }
-                call(RUNTIME_FN(rt_rand_alias_offer),
-                     { word(0), first, b_.getInt64(step), b_.getInt64(count), word(4), word(2), word(3), word(5) });
-            });
-            return;
-        }
-        case RandOp::Alias:
-            call(RUNTIME_FN(rt_rand_alias), { word(0), word(1) });
             return;
         case RandOp::Root:
             call(RUNTIME_FN(rt_rand_root), { word(0), word(1) });
@@ -755,23 +717,17 @@ void BodyEmitter::lower_rand(Index i) {
         case RandOp::CrvValue:
             call(RUNTIME_FN(rt_crv_value), { word(0) });
             return;
-        case RandOp::UseNames:
-            call(RUNTIME_FN(rt_rand_use_names), { word(0), b_.CreateIntToPtr(word(1), raw_ptr_ty()) });
-            return;
         case RandOp::UseRng:
             call(RUNTIME_FN(rt_rand_use_rng), { word(0), addr(1) });
             return;
         case RandOp::CrvForget:
             call(RUNTIME_FN(rt_crv_forget), { word(0) });
             return;
-        case RandOp::Member:
-            call(RUNTIME_FN(rt_rand_member), { word(0), word(1) });
-            return;
     }
 }
 
-void BodyEmitter::emit_rand_end(llvm::Value* session) {
-    b_.CreateCall(RUNTIME_FN(rt_rand_end), { session });
+void BodyEmitter::emit_rand_end(llvm::Value* session, llvm::Value* succeeded) {
+    b_.CreateCall(RUNTIME_FN(rt_rand_end), { session, succeeded });
 }
 
 void BodyEmitter::lower_cover_query(Index i) {

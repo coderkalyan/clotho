@@ -7,8 +7,8 @@ exists for thunks only ("Swapping code", `--tier-up`); no interpreter yet.
 
 ## Names
 
-The tiers are named by role, not by number (`docs/PRINCIPLES.md` numbers review
-tiers), so replacing what produces one does not rename it.
+The tiers are named by role, not by number, so replacing what produces one does not
+rename it.
 
 - **Baseline**: the code that runs first, fast to produce, counting when feedback
   is on (`feedback.md`). Today Clotho's own LLVM pipeline (`optimize_module`

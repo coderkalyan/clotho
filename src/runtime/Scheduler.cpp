@@ -6,9 +6,10 @@
 
 // Simulation kernel: time wheel, run loop, processes, nonblocking updates, finish.
 
+#include "Element.h"
 #include "Gc.h"
-#include "Trace.h"
 #include "RuntimeInternal.h"
+#include "Trace.h"
 
 using namespace rt_internal;
 
@@ -164,7 +165,7 @@ struct NbaWaiting {
             NbaWaiting* prev;
             NbaWaiting* next;
         } root;
-        // Of a continuous assignment (LRM 10.3.3), which is never a root.
+        // Of a continuous assignment (LRM 10.3.3), marked `delayed`, which is never a root.
         struct {
             uint64_t epoch;
             uint32_t site;
@@ -173,8 +174,9 @@ struct NbaWaiting {
     uint64_t count;       // of the occurrences left
     uint32_t bytes;       // of the block
     uint32_t seq;         // the order the statements executed in
-    uint32_t n_ids  : 31; // of the triggers
-    uint32_t rooted : 1;  // on the list
+    uint32_t n_ids   : 30; // of the triggers
+    uint32_t rooted  : 1;  // on the list
+    uint32_t delayed : 1;  // of a continuous assignment
 
     rt_nba_rec* update() {
         return reinterpret_cast<rt_nba_rec*>(this + 1);
@@ -267,6 +269,27 @@ void nba_unroot(NbaWaiting* w) {
     w->rooted = 0;
 }
 
+// Calls `visit` on every record of the log that is not performed yet, oldest first, but not on
+// the members of a batch.
+void nba_visit_log(void (*visit)(rt_nba_rec* rec)) {
+    for (size_t c = 0; c < nba_chunks.size(); ++c) {
+        uint8_t* const end = c + 1 == nba_chunks.size() ? rt_nba_log.at : nba_chunks[c].used;
+        for (uint8_t* rec = c == 0 ? rt_nba_log.start : nba_chunks[c].bytes.get(); rec != end;) {
+            auto* const header = reinterpret_cast<rt_nba_rec*>(rec);
+            visit(header);
+            rec += header->kind->size;
+        }
+    }
+}
+
+// Releases the memory of an update that is never performed.
+void nba_discard(rt_nba_rec* rec) {
+    const rt_nba_kind& kind = *rec->kind;
+    if (kind.ops != nullptr) {
+        destroy_element(kind.ops, reinterpret_cast<uint8_t*>(rec) + kind.offset);
+    }
+}
+
 void nba_free(NbaWaiting* w) {
     nba_unroot(w);
     nba_blocks_free[w->bytes / nba_block_step].push_back(w);
@@ -277,7 +300,7 @@ void trace_release(NbaWaiting* w, uint32_t path, uint32_t moment) {
     rt_nba_rec* const rec = w->update();
     if (rec->kind == &nba_event_kind) {
         rt_trace_pend(rec->owner, w->seq, moment);
-    } else {
+    } else if (rec->kind->ops == nullptr) { // the trace follows no string or container
         rt_trace_nba_release(rec, path, moment);
     }
 }
@@ -321,6 +344,10 @@ void sort_by_statement(std::span<NbaWaiting*> updates) {
     std::ranges::sort(updates, {}, &NbaWaiting::seq);
 }
 
+// Whether no later evaluation has descheduled the delayed update `w`. Defined with the
+// sites below.
+bool inertial_current(const NbaWaiting* w);
+
 void* perform_batch(void* rec, void*) {
     auto* const batch = static_cast<NbaBatch*>(rec);
     const auto  first = static_cast<size_t>(batch->first - nba_released_base);
@@ -331,6 +358,17 @@ void* perform_batch(void* rec, void*) {
         // An update can release others, which grows the list.
         NbaWaiting* const w = nba_released[first + k];
         ++nba_performed;
+        if (w->delayed != 0) {
+            // A delay of zero ticks: the update can be descheduled after its release too.
+            const bool current = inertial_current(w);
+#ifdef CLOTHO_EXTRA_ASSERTS
+            rt_trace_inertial_fire(w->update(), current ? 1 : 0);
+#endif
+            if (!current) {
+                nba_free(w);
+                continue;
+            }
+        }
         nba_perform(w);
     }
     return batch + 1;
@@ -393,6 +431,10 @@ std::vector<InertialState> inertial_states; // indexed by dense site id
 std::vector<std::unique_ptr<unsigned char[]>> inertial_bufs;      // indexed by dense site id
 std::vector<uint32_t>                         inertial_buf_bytes; // allocated size of each, parallel
 std::vector<NbaWaiting*>                      inertial_due;       // of this tick
+
+bool inertial_current(const NbaWaiting* w) {
+    return w->inertial.epoch == inertial_states[w->inertial.site].epoch;
+}
 
 } // namespace
 
@@ -607,7 +649,7 @@ namespace {
 
 void inertial_fired(rt_timer* timer, void*) {
     auto* const w       = reinterpret_cast<NbaWaiting*>(timer);
-    const bool  current = w->inertial.epoch == inertial_states[w->inertial.site].epoch;
+    const bool  current = inertial_current(w);
 #ifdef CLOTHO_EXTRA_ASSERTS
     rt_trace_inertial_fire(w->update(), current ? 1 : 0);
 #endif
@@ -625,9 +667,7 @@ extern "C" void rt_inertial_after(rt_wheel* wheel, void* rec, uint64_t ticks, ui
     w->inertial         = { .epoch = epoch, .site = idx };
     assert(w->update()->kind->roots == RT_NBA_NO_ROOTS && "a net holds no handle");
     if (ticks == 0) {
-#ifdef CLOTHO_EXTRA_ASSERTS
-        rt_trace_inertial_fire(rec, 1);
-#endif
+        w->delayed = 1;
         nba_release(w, 0);
         return;
     }
@@ -645,6 +685,26 @@ extern "C" void rt_inertial_commit(void) {
     inertial_due.clear();
     run_nba_wakes();
 }
+
+namespace {
+
+// Discards every update that is not performed, those in the log and those that wait. Only for the
+// end of a run, while the design's element descriptors still exist; rt_nba_reset forgets them.
+void nba_discard_pending() {
+    nba_visit_log(nba_discard);
+    ankerl::unordered_dense::set<const void*> free;
+    for (const std::vector<NbaWaiting*>& blocks : nba_blocks_free) {
+        free.insert(blocks.begin(), blocks.end());
+    }
+    // Every other block holds an update: waiting, or released and not yet performed.
+    for (const std::unique_ptr<uint8_t[]>& block : nba_blocks) {
+        if (!free.contains(block.get())) {
+            nba_discard(reinterpret_cast<NbaWaiting*>(block.get())->update());
+        }
+    }
+}
+
+} // namespace
 
 extern "C" void rt_nba_reset(void) {
     nba_chunks.clear();
@@ -670,14 +730,7 @@ extern "C" void rt_nba_reset(void) {
 }
 
 void rt_internal::nba_visit(void (*visit)(rt_nba_rec* rec)) {
-    for (size_t c = 0; c < nba_chunks.size(); ++c) {
-        uint8_t* const end = c + 1 == nba_chunks.size() ? rt_nba_log.at : nba_chunks[c].used;
-        for (uint8_t* rec = c == 0 ? rt_nba_log.start : nba_chunks[c].bytes.get(); rec != end;) {
-            auto* const header = reinterpret_cast<rt_nba_rec*>(rec);
-            visit(header);
-            rec += header->kind->size;
-        }
-    }
+    nba_visit_log(visit);
     for (size_t k = static_cast<size_t>(nba_performed - nba_released_base); k < nba_released.size(); ++k) {
         visit(nba_released[k]->update());
     }
@@ -1021,6 +1074,7 @@ void sim_teardown() {
     g_strobe_queue.clear();
     g_strobe_read = 0;
     deferred_reset();
+    nba_discard_pending();
     rt_nba_reset();
     // A stop time belongs to the run it was armed for.
     g_stop_tick = kNoStopTick;
@@ -1035,8 +1089,36 @@ void sim_teardown() {
     rt_cover_shutdown();
 }
 
+#if !defined(_WIN32)
+// A first Ctrl-C is acted on between two time steps, which a long solve keeps a run
+// from: this says at once which randomize() call it is in. It does only what a signal
+// handler may, on strings that are made already.
+void report_solving() {
+    const char* const   name = g_solving_class.load(std::memory_order_relaxed);
+    const rt_loc* const call = g_solving_call.load(std::memory_order_relaxed);
+    if (name == nullptr || call == nullptr) {
+        return;
+    }
+    const int  saved = errno;
+    const auto put   = [](const char* text, size_t length) { [[maybe_unused]] auto n = write(2, text, length); };
+    const auto text  = [&](const char* s) { put(s, std::strlen(s)); };
+    // "<file>:<line>:<column>", of which the column is left out.
+    const char* const column = std::strrchr(call->where, ':');
+    text("clotho: still in randomize() of class ");
+    text(name);
+    text(" at ");
+    put(call->where, column != nullptr ? static_cast<size_t>(column - call->where) : std::strlen(call->where));
+    text("\n");
+    errno = saved;
+}
+#endif
+
 void on_sigint(int) {
     g_interrupt = 1;
+#if !defined(_WIN32)
+    // On Windows a handler runs on a thread of its own, beside the one that solves.
+    report_solving();
+#endif
 }
 
 } // namespace
@@ -1394,6 +1476,7 @@ void event_gc_release_dead(bool (*reached)(void* handle)) {
         for (const NbaWait& wait : waits) {
             if (!nba_waits_elsewhere(wait.waiting, RT_TRIG_EVENT | trig)) {
                 assert(wait.waiting->rooted == 0 && "a record that is still a root waits for a signal too");
+                nba_discard(wait.waiting->update());
                 nba_free(wait.waiting);
             }
         }

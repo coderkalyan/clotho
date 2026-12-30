@@ -153,13 +153,14 @@ public:
     // storage, so a later write to the variable changes what it reads.
     Index load(Place place, SourceLoc loc);
     // A string method or stream target that writes the string at `dst` from `value`
-    // (StrItoa, StrHextoa, StrOctoa, StrBintoa, StrRealtoa, StrAppendPacked, StrAppendByte).
+    // (StrItoa, StrHextoa, StrOctoa, StrBintoa, StrRealtoa, StrAppendByte).
     Index str_write(Tag tag, Place dst, Index value, SourceLoc loc);
 
     // Nonblocking intra-assignment delay `lvalue <= #delay value` (LRM 9.4.5):
     // sample `value` now, store it to `lvalue` after `delay` ticks. As for hir::Builder::assign,
     // the update is dropped if a `force` or procedural `assign` owns the variable then.
-    Index store_nb_delay(Place lvalue, Index value, Index delay, SourceLoc loc);
+    // `last_use` is StoreNbDelayInfo's.
+    Index store_nb_delay(Place lvalue, Index value, Index delay, SourceLoc loc, bool last_use = false);
 
     // Inertial continuous-assignment delay `assign #delay lvalue = value` (LRM
     // 10.3.3): arm a detached epoch-stamped store of `value` for `now + delay`,
@@ -170,7 +171,12 @@ public:
     // (LRM 9.4.5): sample `value` and `count` now, store to `lvalue` after `count`
     // occurrences of `trig`'s `edge`, unless the variable is then owned, as for store_nb_delay.
     // `count` is a constant 1 for a plain `@e`.
-    Index store_nb_event(Place lvalue, Index value, Index count, ExtraRun<IntraTrigger> trigs, SourceLoc loc);
+    Index store_nb_event(Place                  lvalue,
+                         Index                  value,
+                         Index                  count,
+                         ExtraRun<IntraTrigger> trigs,
+                         SourceLoc              loc,
+                         bool                   last_use = false);
 
     // Record that the write `store` (as store() or hir::Builder::assign() returns it) is one
     // of the writes of a force, of a procedural `assign` or of a net's resolver, with the
@@ -233,6 +239,24 @@ public:
     // {<<slice{...}} block reversal of the built stream value `op` (LRM
     // 11.4.14.2). The result keeps op's width.
     Index stream_reverse(Index op, uint32_t slice, SourceLoc loc);
+    // The stream buffer operations; see Opcodes.def.
+    Index stream_begin(SourceLoc loc);
+    Index stream_end(SourceLoc loc);
+    Index stream_join(SourceLoc loc);
+    Index stream_put(Index value, SourceLoc loc);
+    Index stream_put_place(Place array, SourceLoc loc);
+    // The run of `count` elements from index `first`; see Opcodes.def.
+    Index stream_put_run(Place array, Index first, Index count, SourceLoc loc);
+    // `two_state`: no x or z bit can be in the stream.
+    Index stream_fill(Place array, Index pos, bool two_state, SourceLoc loc);
+    Index stream_fill_run(Place array, Index pos, Index first, Index count, bool two_state, SourceLoc loc);
+    Index stream_fill_string(Place string, Index pos, Index count, SourceLoc loc);
+    Index stream_reorder(uint32_t slice, SourceLoc loc);
+    Index stream_undo(Index length, uint32_t slice, SourceLoc loc);
+    Index stream_trial_begin(SourceLoc loc);
+    Index stream_trial_end(SourceLoc loc);
+    Index stream_length(SourceLoc loc);
+    Index stream_get(Index pos, Ref type, SourceLoc loc);
     // Resistive pull of a resolved tri0/tri1 net value: a still-Z bit becomes
     // `pull` (0 or 1), everything else is unchanged (LRM 6.6.4). Keeps op's width.
     Index net_pull(Index op, uint32_t pull, SourceLoc loc);
@@ -315,7 +339,8 @@ public:
     Index queue_delete(Place q, Index idx, Ref queue_type, SourceLoc loc);
     // dst <= src: nonblocking deep copy (staged in Active, moved into dst in the
     // NBA region).
-    Index handle_copy_nb(Place dst, Place src, SourceLoc loc);
+    // `last_use` is HandleCopyNbInfo's.
+    Index handle_copy_nb(Place dst, Place src, SourceLoc loc, bool last_use = false);
     // Append src[lo:hi] (inclusive, i64 values; full-queue append passes lo = 0,
     // hi = INT64_MAX) onto the dst handle — a queue slice / concatenation operand.
     Index queue_append_range(Place dst, Place src, Index lo, Index hi, Ref queue_type, SourceLoc loc);

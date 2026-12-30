@@ -20,6 +20,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -90,6 +91,10 @@
 #include "runtime/Format.h"
 
 namespace clotho::lower {
+
+struct RandScope;
+
+struct RandScope;
 
 using namespace slang::ast;
 
@@ -492,6 +497,9 @@ struct VifRead {
     bool inner = false;
 };
 
+// Whether `array` is a fixed-size array whose left index is the higher one.
+bool is_descending(const slang::ast::Type& array);
+
 // The instance body `sym` is declared in, or null when it is local to a subroutine or a
 // block of statements, or declared outside every instance.
 const slang::ast::InstanceBodySymbol* declaring_body(const slang::ast::Symbol& sym);
@@ -717,10 +725,6 @@ struct RngClasses {
     // call, null for `this`. A process that waits on what a block reads evaluates the
     // receiver for it, outside the call.
     ankerl::unordered_dense::map<const slang::ast::Symbol*, const Expression*> inline_objects;
-    // The types of the rand properties of the design, and of the `ref` formals that inline
-    // blocks read, each of which may refer to such a variable (LRM 13.5.2).
-    std::vector<const slang::ast::Type*> rand_types;
-    std::vector<const slang::ast::Type*> block_ref_types;
     // A constraint_mode call through `super` or a class scope, in a method of a class that a class below it
     // replaces the name in (LRM 8.15, 18.5.2): those classes. The call is a run-time error in an object of one
     // of them, so only such a call is checked at run time (lower_constraint_mode_call).
@@ -729,6 +733,7 @@ struct RngClasses {
 
 // Adds to `named` the rand properties that `c` names, and to `sized` those whose size() it uses.
 void collect_constraint_props(const slang::ast::Constraint&                            c,
+                              const RandScope&                                         scope,
                               ankerl::unordered_dense::set<const slang::ast::Symbol*>& named,
                               ankerl::unordered_dense::set<const slang::ast::Symbol*>& sized);
 
@@ -1205,8 +1210,7 @@ struct ReactiveSafetyChecker : ASTVisitor<ReactiveSafetyChecker, VisitFlags::All
     //    process instead of pending a body nothing would resume. That process is
     //    resumed exactly once and then destroyed (emit_run_once in
     //    ir/llvm/RootTables.cpp), and no later region exists to bring it back -- so a
-    //    suspension there drops everything after it without a word, which is the
-    //    one outcome PRINCIPLES.md forbids outright.
+    //    suspension there drops everything after it without a word.
     //
     // A nonblocking assignment and a nonblocking event trigger are the two
     // constructs that survive into the inlined copy while doing nothing there.
@@ -1660,6 +1664,10 @@ public:
     // Whether the system function `name` gives a property of its operand's type or declaration
     // and does not read its value (LRM 20.6.2, 20.7).
     static bool is_query_sysfn(std::string_view name);
+
+    // The variable or net at the root of a chain of selects and members, or null when `e`
+    // has no single named root.
+    static const ValueSymbol* lvalue_root(const Expression& e);
 
     // `tick_fs` is the femtoseconds-per-wheel-tick (design-wide smallest time
     // unit), or 0 when no design unit set a timescale (unitless ticks).
@@ -2174,20 +2182,16 @@ private:
     struct InlineCall {
         const slang::ast::Constraint* constraints = nullptr;
         const slang::ast::Symbol*     object      = nullptr; // what names the object in them
+        const slang::ast::ClassType*  cls         = nullptr; // of the handle
+        const Expression*             receiver    = nullptr; // of the call, null for `this`
         const TempCell*               self        = nullptr; // and holds it
-        // 1 where the property is random in the call, else 0, as 64 bits: of the object
-        // randomized, and of another object of the call, `held` of class `cls`.
+        // 1 where the property of the object is random in the call, else 0, as 64 bits.
         std::function<ir::Index(const slang::ast::ClassPropertySymbol&)> active;
-        std::function<
-          ir::Index(ir::Index held, const slang::ast::ClassType& cls, const slang::ast::ClassPropertySymbol&)>
-          active_of;
         // The steps of the object's $randomize: it describes the parts of its class, and
         // solves all of them, returning as rt_crv_solve does.
         std::function<void()>      describe;
         std::function<ir::Index()> solve;
         ir::Index                  session{}; // the call's
-        // Asks the call's objects which of their variables is at `place` (RandOp::Alias).
-        std::function<void(ir::Place place)> find;
     };
     ConstraintSolve emit_constraint_solve(const slang::ast::ClassType&                     clt,
                                           const ClassRand&                                 rd,
@@ -2224,6 +2228,7 @@ private:
     ConstraintScope* constraint_scope_ = nullptr;
     friend class ConstraintBuilder;
     friend void collect_constraint_props(const slang::ast::Constraint&,
+                                         const RandScope&,
                                          ankerl::unordered_dense::set<const slang::ast::Symbol*>&,
                                          ankerl::unordered_dense::set<const slang::ast::Symbol*>&);
     // The bit rand_mode keeps for one variable (get_mode, set_mode).
@@ -2495,6 +2500,23 @@ private:
     // Writes `value` to the single place `lv`, converted to the domain of its storage
     // (in_lvalue_domain).
     void assign_place(ir::Place lv, ir::Index value, hir::Builder& b, ir::SourceLoc l, WriteWhen when = {});
+    // The update of `lv` that `t` releases: `value` is a scalar or a string, or the place of a
+    // container, sampled now (LRM 9.4.5). With `last_use`, that place is a temporary with no
+    // further use, whose elements the update may take.
+    void defer_write(ir::Place            lv,
+                     ir::Index            value,
+                     const IntraNbTiming& t,
+                     hir::Builder&        b,
+                     ir::SourceLoc        l,
+                     bool                 last_use = false);
+    // Writes a copy of the queue, dynamic array or associative array at `src` to `dst`. With
+    // `last_use`, `src` is such a temporary, and `when` is nonblocking.
+    void copy_container(ir::Place     dst,
+                        ir::Place     src,
+                        hir::Builder& b,
+                        ir::SourceLoc l,
+                        WriteWhen     when,
+                        bool          last_use = false);
 
     static bool struct_has_field_defaults(const slang::ast::Type& t);
 
@@ -2510,45 +2532,124 @@ private:
 
     void emit_string_array_store(ir::Place lhs, ir::Ref type, ir::Index str, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_value(const Expression& expr, hir::Builder& b, WriteWhen when = {});
+    // Storage for a hidden compiler temporary: a loop counter, a once-evaluated
+    // bound, an iteration flag. Nothing in the source names one and nothing
+    // outside the construct that made it can read it, so its only requirement is
+    // one cell per *activation*.
+    //
+    // A descriptor rather than a ready-made place because a loop's cond /
+    // body / step are three separate instruction regions and each needs its own
+    // leaf; `lv` re-emits one wherever it is wanted.
+    struct TempCell {
+        ir::Ref    type     = ir::Ref::Invalid;
+        bool       is_local = false;
+        uint32_t   local    = 0;
+        ir::Signal sig{};
+
+        template<class Builder>
+        ir::Place lv(Builder& b, ir::SourceLoc l) const {
+            return is_local ? b.local(local, type, l) : b.signal(sig, l);
+        }
+
+        ir::Index get(hir::Builder& b, ir::SourceLoc l) const {
+            return b.load(lv(b, l), l);
+        }
+
+        void set(ir::Index value, hir::Builder& b, ir::SourceLoc l) const {
+            const ir::Place slot = lv(b, l);
+            b.assign(slot, value, l);
+        }
+    };
+
+    // The condition under which a value is written: every unpacked array concatenation that
+    // went into it has as many elements as its fixed-size array (fill_from_concat). Empty where
+    // none can have another number.
+    using Fits = std::optional<ir::Index>;
+
+    // A value, or the place that holds one, and the condition under which it is written.
+    template<typename T>
+    struct [[nodiscard]] Checked {
+        T    value;
+        Fits fits;
+    };
+
+    Fits both_fit(Fits a, Fits c, hir::Builder& b, ir::SourceLoc l);
+
+    // Runs `write` where `fits` holds, or always if it is empty.
+    template<typename Write>
+    void emit_where_fits(Fits fits, hir::Builder& b, ir::SourceLoc l, Write write) {
+        if (fits) {
+            emit_when(*fits, b, l, write);
+        } else {
+            write();
+        }
+    }
+
+    Checked<ir::Index> lower_value(const Expression& expr, hir::Builder& b);
 
     ir::Index lower_byte_array(const slang::ast::StringLiteral& literal, ir::Ref type, hir::Builder& b);
 
-    ir::Index lower_pattern_value(const Expression& expr, hir::Builder& b, WriteWhen when);
+    Checked<ir::Index> lower_pattern_value(const Expression& expr, hir::Builder& b);
 
-    ir::Index lower_container_value(const Expression& expr, hir::Builder& b, WriteWhen when);
+    Checked<ir::Index> lower_container_value(const Expression& expr, hir::Builder& b);
 
     ir::Place hold_value(ir::Index v, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
 
     void store_value(ir::Place lhs, ir::Index v, ir::Ref type, hir::Builder& b, ir::SourceLoc l, WriteWhen when);
 
-    ir::Index lower_whole_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when, bool value_used);
+    Checked<ir::Place> sample_value(const Expression& rhs, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_agg_store(ir::Place         lhs,
+    Checked<ir::Index> lower_whole_assign(const AssignmentExpression& a,
+                                          hir::Builder&               b,
+                                          WriteWhen                   when,
+                                          bool                        value_used);
+
+    ir::Operand lower_blocking_intra(const AssignmentExpression& a, hir::Builder& b);
+
+    void check_pattern_assign(const AssignmentExpression& a);
+
+    // What a store leaves in its destination where it is skipped (Fits).
+    enum class Dest : uint8_t {
+        Existing, // a variable, which keeps its value (LRM 7.6)
+        New,      // a new variable or temporary, which takes its type's default (LRM 6.21)
+    };
+
+    void emit_agg_store(Dest              dest,
+                        ir::Place         lhs,
                         ir::Ref           type,
                         const Expression& rhs,
                         hir::Builder&     b,
                         ir::SourceLoc     l,
                         WriteWhen         when = {});
 
+    // emit_agg_store for a caller that goes on to use what `lhs` holds, which also takes the
+    // condition under which that is the value of `rhs`.
+    [[nodiscard]] Fits emit_checked_store(Dest              dest,
+                                          ir::Place         lhs,
+                                          ir::Ref           type,
+                                          const Expression& rhs,
+                                          hir::Builder&     b,
+                                          ir::SourceLoc     l,
+                                          WriteWhen         when = {});
+
     const ConditionalExpression* as_agg_conditional(const Expression& rhs, ir::Ref type) const;
 
     bool conditions_may_be_ambiguous(std::span<const ConditionalExpression::Condition> conds);
 
-    void emit_agg_conditional(ir::Place                    lhs,
-                              ir::Ref                      type,
-                              const ConditionalExpression& c,
-                              hir::Builder&                b,
-                              ir::SourceLoc                l,
-                              WriteWhen                    when);
+    [[nodiscard]] Fits emit_agg_conditional(ir::Place                    lhs,
+                                            ir::Ref                      type,
+                                            const ConditionalExpression& c,
+                                            hir::Builder&                b,
+                                            ir::SourceLoc                l,
+                                            WriteWhen                    when);
 
-    void emit_agg_cond_ambiguous(ir::Place                    lhs,
-                                 ir::Ref                      type,
-                                 const slang::ast::Type&      sv_type,
-                                 const ConditionalExpression& c,
-                                 hir::Builder&                b,
-                                 ir::SourceLoc                l,
-                                 WriteWhen                    when);
+    [[nodiscard]] Fits emit_agg_cond_ambiguous(ir::Place                    lhs,
+                                               ir::Ref                      type,
+                                               const slang::ast::Type&      sv_type,
+                                               const ConditionalExpression& c,
+                                               hir::Builder&                b,
+                                               ir::SourceLoc                l,
+                                               WriteWhen                    when);
 
     void emit_agg_cond_elementwise(ir::Place               lhs,
                                    ir::Ref                 type,
@@ -2568,13 +2669,13 @@ private:
                                ir::SourceLoc           l,
                                WriteWhen               when);
 
-    void emit_handle_literal_init(ir::Place                          lhs,
-                                  ir::Ref                            type,
-                                  const ir::Type&                    t,
-                                  std::span<const Expression* const> elems,
-                                  uint32_t                           reps,
-                                  hir::Builder&                      b,
-                                  ir::SourceLoc                      l);
+    [[nodiscard]] Fits emit_handle_literal_init(ir::Place                          lhs,
+                                                ir::Ref                            type,
+                                                const ir::Type&                    t,
+                                                std::span<const Expression* const> elems,
+                                                uint32_t                           reps,
+                                                hir::Builder&                      b,
+                                                ir::SourceLoc                      l);
 
     void emit_assoc_literal_init(ir::Place lhs, ir::Ref type, const Expression& rhs, hir::Builder& b, ir::SourceLoc l);
 
@@ -2589,7 +2690,11 @@ private:
                        ir::SourceLoc l,
                        WriteWhen     when = {});
 
-    void emit_handle_member_copy(ir::Place lhs, const Expression& rhs, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
+    [[nodiscard]] Fits emit_handle_member_copy(ir::Place         lhs,
+                                               const Expression& rhs,
+                                               ir::Ref           type,
+                                               hir::Builder&     b,
+                                               ir::SourceLoc     l);
 
     static bool is_whole_array_lvalue(const Expression& e);
 
@@ -2612,7 +2717,7 @@ private:
 
     ir::Index lower_packed_pattern(const Expression& expr, hir::Builder& b);
 
-    ir::Place lower_agg_eq_operand(const Expression& e, hir::Builder& b);
+    Checked<ir::Place> lower_agg_eq_operand(const Expression& e, hir::Builder& b);
 
     ir::Index lower_struct_eq(const Expression& lhs,
                               const Expression& rhs,
@@ -2623,6 +2728,10 @@ private:
     void guard_agg_eq_members(ir::Ref type, ir::AggEqMode mode);
 
     static const Expression& unwrap_conversion(const Expression& e);
+    static bool              regroups_bits(const ConversionExpression& cv);
+    static bool              same_members(const slang::ast::Type& a, const slang::ast::Type& b);
+    static bool              varies_in_size(const slang::ast::Type& t);
+    static bool              copies_elements(const ConversionExpression& cv);
 
     static bool is_struct_lvalue_shape(const Expression& e);
 
@@ -2867,8 +2976,6 @@ private:
 
     void force_net_resolved(ir::Signal net);
 
-    static const ValueSymbol* lvalue_root(const Expression& e);
-
     static bool is_elaboration_constant(const ValueSymbol& s);
 
     std::optional<ir::Index> try_lower_constant_select(const Expression& expr, hir::Builder& b, ir::SourceLoc l);
@@ -3077,6 +3184,13 @@ private:
 
     void lower_continuous_assign(const ContinuousAssignSymbol& sym);
 
+    template<typename Bind>
+    void add_delayed_assign(const Expression&       rhs,
+                            const slang::ast::Type& type,
+                            const Expression&       delay,
+                            ir::SourceLoc           l,
+                            Bind                    bind);
+
     std::vector<ir::WaitEvent> continuous_events(const Expression& e);
 
     void add_continuous_process(std::vector<ir::WaitEvent> wait_events,
@@ -3143,10 +3257,10 @@ private:
     ankerl::unordered_dense::map<uint32_t, ir::FunctionId> net_resolver_fn_;
 
     ir::FunctionId net_resolver_fn(uint32_t net);
-    // A `force` statement -> (net handle, index into ForcedNet::sites) so the Emit
-    // lowering reuses the site the Classify scan (scan_force_targets) created, or
-    // nullopt when the statement's select has no bit of the net.
-    ankerl::unordered_dense::map<const void*, std::optional<std::pair<uint32_t, uint32_t>>> stmt_force_site_;
+    // A net target of a `force` statement -> (net handle, index into ForcedNet::sites) so the
+    // Emit lowering reuses the site the Classify scan (scan_force_targets) created, or
+    // nullopt when the target's select has no bit of the net.
+    ankerl::unordered_dense::map<const Expression*, std::optional<std::pair<uint32_t, uint32_t>>> target_force_site_;
 
     // The index in `forced.leaves` of the leaf of the net that holds bit `bit`,
     // made at the first force that reaches it.
@@ -3197,13 +3311,53 @@ private:
                           hir::Builder&       b,
                           ir::SourceLoc       l);
 
-    // The process that keeps the right-hand side of the net force `id` in the value
-    // of the bits it still owns.
-    void add_net_force_reeval(const AssignmentExpression& a,
-                              const NetForceLeaf&         leaf,
-                              const NetForceSite&         site,
-                              uint32_t                    id,
-                              ir::SourceLoc               l);
+    // One target of a force, release, assign or deassign: the statement's whole target, or an
+    // operand of a concatenation or streaming concatenation of targets.
+    struct OverrideTarget {
+        const Expression* expr;
+        // For an operand, where its bits begin in the value the statement assigns.
+        std::optional<uint32_t> at{};
+    };
+
+    // A target of one force or procedural `assign` statement, with what says whether the
+    // statement still holds it.
+    struct Override {
+        struct Variable {
+            ir::Signal signal{};
+            ir::Signal state{}; // of the statement's layer, force or `assign`
+            // For `assign`, the force state, which overrides it while it is not 0 (LRM 10.6.2).
+            std::optional<ir::Signal> above{};
+        };
+        struct Net {
+            uint32_t net  = 0; // handle
+            uint32_t site = 0; // the statement's index in ForcedNet::sites
+        };
+
+        OverrideTarget target;
+        // The statement's id: in Variable::state, or in the owners of a net's bits.
+        uint32_t                    id = 0;
+        std::variant<Variable, Net> where;
+    };
+
+    static std::vector<OverrideTarget> override_targets(const Expression& lhs);
+
+    std::optional<Override> bind_force(const OverrideTarget& target);
+
+    Override bind_procedural_assign(const OverrideTarget& target);
+
+    ir::Index override_value(const AssignmentExpression&     a,
+                             std::span<const OverrideTarget> targets,
+                             hir::Builder&                   b,
+                             ir::SourceLoc                   l);
+
+    ir::Index override_bits(ir::Index value, const OverrideTarget& target, hir::Builder& b, ir::SourceLoc l);
+
+    // The process that keeps the right-hand side of a force or procedural `assign` in the
+    // targets the statement still holds.
+    void add_override_reeval(const AssignmentExpression&     a,
+                             std::span<const OverrideTarget> targets,
+                             std::span<const Override>       overrides,
+                             ir::SourceLoc                   l);
 
     const ValueSymbol* force_target(const Expression& lhs, bool* is_net);
 
@@ -3223,7 +3377,7 @@ private:
 
     void register_pca_site(const ProceduralAssignStatement& s);
 
-    void register_net_force_site(const ProceduralAssignStatement& s, const Expression& lhs, const ValueSymbol& root);
+    void register_net_force_site(const Expression& lhs, const ValueSymbol& root);
 
     static const MemberAccessExpression* vif_member_access(const Expression& lhs);
 
@@ -3243,63 +3397,18 @@ private:
 
     void check_force_target_singular(const Expression& lhs, const char* verb);
 
-    // Build a continuous re-eval process that stores `a.right()` into `v` while
-    // `pred_fn(rb)` holds, sensitive to the RHS reads plus `extra` wait events. A store that
-    // applies an override to a variable (`apply` ForceApply or AssignApply) is marked with the
-    // state lvalue `state_lv` names, which `pred_fn` sets (site_is) when it reads the layer's
-    // state.
-    template<typename PredFn>
-    void add_pca_reeval(const AssignmentExpression&     a,
-                        ir::Signal                      v,
-                        ir::SourceLoc                   l,
-                        std::vector<ir::WaitEvent>      extra,
-                        std::optional<ir::OverrideKind> apply,
-                        const std::optional<ir::Place>& state_lv,
-                        PredFn                          pred_fn) {
-        // The re-eval runs as its own continuous process with no frame locals,
-        // so clear fn_ctx_ and expose any mirrored static formals as signals.
-        FnCtx* const                    saved_fn = fn_ctx_;
-        const Restore<FnCtx*>           no_fn(fn_ctx_, nullptr);
-        std::vector<const ValueSymbol*> added_mirrors;
-        struct RestoreMirrors {
-            ankerl::unordered_dense::map<const ValueSymbol*, ir::Signal>& map;
-            std::vector<const ValueSymbol*>&                              added;
-            ~RestoreMirrors() {
-                for (const ValueSymbol* vs : added) {
-                    map.erase(vs);
-                }
-            }
-        } restore_mirrors{ sigmap_, added_mirrors };
-        if (saved_fn != nullptr) {
-            for (const auto& [fa, sig] : saved_fn->formal_mirrors) {
-                if (sigmap_.try_emplace(fa, sig).second) {
-                    added_mirrors.push_back(fa);
-                }
-            }
-        }
-        hir::Builder    rb(module_, this);
-        const ir::Index pred = pred_fn(rb);
-        rb.open_region();
-        const ir::Place dst   = rb.signal(v, l);
-        const ir::Index rhs   = lower_expr(a.right(), rb);
-        const ir::Index store = rb.assign(dst, rhs, l);
-        if (apply) {
-            rb.mark_override(store, *apply, state_lv);
-        }
-        const ir::ExtraSlice then_r = rb.close_region();
-        rb.open_region();
-        const ir::ExtraSlice else_r = rb.close_region();
-        rb.cond(pred, then_r, else_r, l);
-        std::vector<ir::WaitEvent> ev = continuous_events(a.right());
-        ev.insert(ev.end(), extra.begin(), extra.end());
-        add_continuous_process(std::move(ev), l, rb);
-    }
-
     void lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder& b);
 
     void lower_proc_deassign(const ProceduralDeassignStatement& s, hir::Builder& b);
 
-    void release_net(const Expression& lv, const ValueSymbol& root, hir::Builder& b, ir::SourceLoc l);
+    void release_variable(const Expression& lv, bool release, hir::Builder& b, ir::SourceLoc l);
+
+    // Frees the bits of the net that `lv` refers to. Gives the net when it has to be
+    // resolved again.
+    std::optional<uint32_t> release_net(const Expression&  lv,
+                                        const ValueSymbol& root,
+                                        hir::Builder&      b,
+                                        ir::SourceLoc      l);
 
     void lower_net_initializer(const NetSymbol& ns);
 
@@ -4547,26 +4656,6 @@ private:
                                  hir::Builder&  b,
                                  ir::SourceLoc  l);
 
-    // Storage for a hidden compiler temporary: a loop counter, a once-evaluated
-    // bound, an iteration flag. Nothing in the source names one and nothing
-    // outside the construct that made it can read it, so its only requirement is
-    // one cell per *activation*.
-    //
-    // A descriptor rather than a ready-made place because a loop's cond /
-    // body / step are three separate instruction regions and each needs its own
-    // leaf; `lv` re-emits one wherever it is wanted.
-    struct TempCell {
-        ir::Ref    type     = ir::Ref::Invalid;
-        bool       is_local = false;
-        uint32_t   local    = 0;
-        ir::Signal sig{};
-
-        template<class Builder>
-        ir::Place lv(Builder& b, ir::SourceLoc l) const {
-            return is_local ? b.local(local, type, l) : b.signal(sig, l);
-        }
-    };
-
     TempCell make_temp_cell(ir::Ref type, std::string_view role, bool force_agg = false);
 
     // What the park of a wait takes from the test before it (plan_park_reads).
@@ -5242,8 +5331,6 @@ private:
 
     void lower_queue_slice_target(const RangeSelectExpression& rs, MemTarget& t, hir::Builder& b, Access access);
 
-    std::pair<ir::Index, ir::Index> lower_queue_bounds(const RangeSelectExpression& rs, hir::Builder& b);
-
     std::vector<char> scan_conversion_chars(std::string_view fmt);
 
     ir::Index lower_scanf(const CallExpression& call, bool is_sscanf, hir::Builder& b, ir::SourceLoc l);
@@ -5279,21 +5366,6 @@ private:
                               const CallExpression& call,
                               hir::Builder&         b,
                               const ir::SourceLoc   l);
-
-    // Adds to `acc` the bits of `lv`, of type `ty`, that `mask` counts (LRM 20.9, 6.24.3): a
-    // container is walked element by element, a string byte by byte, and a struct field by field, so
-    // the operand is never packed into one value. `ty` must pass counts_by_leaves.
-    void add_bit_count(ir::Place           lv,
-                       ir::Ref             ty,
-                       uint32_t            mask,
-                       const TempCell&     acc,
-                       hir::Builder&       b,
-                       const ir::SourceLoc l);
-    void add_string_bit_count(ir::Index           str,
-                              uint32_t            mask,
-                              const TempCell&     acc,
-                              hir::Builder&       b,
-                              const ir::SourceLoc l);
 
     // The dynamic array or queue whose number of elements `call` reads, and whether it does by the
     // size method (LRM 7.5.2, 7.10.2) and not by a query: `$size`, `$high` or `$right` of its first
@@ -5462,8 +5534,6 @@ private:
 
     static bool intra_nb_target_supported(const Expression& e);
 
-    static bool intra_nb_target_decomposes(const Expression& e);
-
     std::optional<IntraNbTiming> lower_intra_nb_event(const AssignmentExpression& a, hir::Builder& b);
 
     std::optional<IntraNbTiming> lower_intra_nb_timing(const AssignmentExpression& a, hir::Builder& b);
@@ -5478,11 +5548,11 @@ private:
     // assignment.
     ir::Operand lower_assign(const AssignmentExpression& a, hir::Builder& b, bool value_used = false);
 
-    void emit_dyn_array_new_expr(ir::Place                             dst,
-                                 const slang::ast::NewArrayExpression& na,
-                                 ir::Ref                               aty,
-                                 hir::Builder&                         b,
-                                 ir::SourceLoc                         l);
+    [[nodiscard]] Fits emit_dyn_array_new_expr(ir::Place                             dst,
+                                               const slang::ast::NewArrayExpression& na,
+                                               ir::Ref                               aty,
+                                               hir::Builder&                         b,
+                                               ir::SourceLoc                         l);
 
     void emit_fixed_place_into_dynarr(ir::Place     dst,
                                       ir::Place     src_lv,
@@ -5499,23 +5569,34 @@ private:
                                          hir::Builder& b,
                                          ir::SourceLoc l);
 
-    void emit_fixed_array_into_container(ir::Place         dst,
-                                         ir::Ref           dst_ty,
-                                         const Expression& src,
-                                         hir::Builder&     b,
-                                         ir::SourceLoc     l);
+    [[nodiscard]] Fits emit_fixed_array_into_container(ir::Place         dst,
+                                                       ir::Ref           dst_ty,
+                                                       const Expression& src,
+                                                       hir::Builder&     b,
+                                                       ir::SourceLoc     l);
 
-    ir::Place lower_dyn_array_assign(const AssignmentExpression& a, hir::Builder& b);
+    ir::Place lower_dyn_array_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when);
 
-    void emit_container_store(ir::Place dst, ir::Ref ty, const Expression& rhs, hir::Builder& b, ir::SourceLoc l);
+    // Assigns `rhs` to the queue, dynamic array or associative array `dst`, and returns the
+    // condition under which it is written.
+    [[nodiscard]] Fits emit_container_store(Dest              dest,
+                                            ir::Place         dst,
+                                            ir::Ref           ty,
+                                            const Expression& rhs,
+                                            hir::Builder&     b,
+                                            ir::SourceLoc     l);
 
-    void emit_dyn_array_store(ir::Place dst, ir::Ref aty, const Expression& rhs_expr, hir::Builder& b, ir::SourceLoc l);
+    [[nodiscard]] Fits emit_dyn_array_store(ir::Place         dst,
+                                            ir::Ref           aty,
+                                            const Expression& rhs_expr,
+                                            hir::Builder&     b,
+                                            ir::SourceLoc     l);
 
-    void emit_dyn_pattern_fill(ir::Place                                          dst,
-                               ir::Ref                                            aty,
-                               const slang::ast::AssignmentPatternExpressionBase& pat,
-                               hir::Builder&                                      b,
-                               ir::SourceLoc                                      l);
+    [[nodiscard]] Fits emit_dyn_pattern_fill(ir::Place                                          dst,
+                                             ir::Ref                                            aty,
+                                             const slang::ast::AssignmentPatternExpressionBase& pat,
+                                             hir::Builder&                                      b,
+                                             ir::SourceLoc                                      l);
 
     ir::Operand lower_dyn_array_method(std::string_view      name,
                                        const CallExpression& call,
@@ -5648,26 +5729,68 @@ private:
 
     ir::Place var_assoc_select(const ElementSelectExpression& es, ir::Place base, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Place materialize_queue_rvalue(const Expression& expr, hir::Builder& b);
+    Checked<ir::Place> materialize_queue_rvalue(const Expression& expr, hir::Builder& b);
 
-    void append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qty, hir::Builder& b, ir::SourceLoc l);
+    [[nodiscard]] Fits store_queue_rvalue(ir::Place dst, const Expression& rhs, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Place lower_queue_assign(const AssignmentExpression& a, hir::Builder& b);
+    static bool is_array_concat(const Expression& expr);
+
+    static bool splices_elements(const Expression& item, const slang::ast::Type& element);
+
+    [[nodiscard]] Fits append_array_elements(ir::Place               dst,
+                                             ir::Ref                 qty,
+                                             const Expression&       item,
+                                             const slang::ast::Type& element,
+                                             hir::Builder&           b);
+
+    ir::Ref element_queue_type(const slang::ast::Type& array);
+
+    bool is_looped_concat(const Expression& expr);
+
+    ir::Index fill_from_concat(ir::Place dst, ir::Ref type, const Expression& expr, hir::Builder& b);
+
+    ir::Index holds_elements(ir::Place from, uint32_t n, hir::Builder& b, ir::SourceLoc l);
+
+    void copy_elements_to_array(ir::Place     dst,
+                                ir::Ref       type,
+                                ir::Place     from,
+                                ir::Ref       from_ty,
+                                hir::Builder& b,
+                                ir::SourceLoc l);
+
+    [[nodiscard]] Fits append_queue_pieces(ir::Place         dst,
+                                           const Expression& e,
+                                           ir::Ref           qty,
+                                           hir::Builder&     b,
+                                           ir::SourceLoc     l);
+
+    ir::Place lower_queue_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when);
+
+    void lower_container_nba(const Expression& rhs,
+                             ir::Place         dst,
+                             ir::Ref           ty,
+                             hir::Builder&     b,
+                             ir::SourceLoc     l,
+                             WriteWhen         when);
 
     static bool is_plain_handle_place(const Expression& e);
 
-    void emit_queue_store(ir::Place dst, ir::Ref qty, const Expression& rhs_expr, hir::Builder& b, ir::SourceLoc l);
+    [[nodiscard]] Fits emit_queue_store(ir::Place         dst,
+                                        ir::Ref           qty,
+                                        const Expression& rhs_expr,
+                                        hir::Builder&     b,
+                                        ir::SourceLoc     l);
 
-    ir::Place lower_assoc_assign(const AssignmentExpression& a, hir::Builder& b);
+    ir::Place lower_assoc_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when);
 
     bool is_assoc_source_place(const Expression& e);
 
     void emit_assoc_store(ir::Place dst, ir::Ref aty, const Expression& rhs_expr, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Operand lower_container_element_value(const Expression& val,
-                                              ir::Ref           container_ty,
-                                              hir::Builder&     b,
-                                              ir::SourceLoc     l);
+    Checked<ir::Operand> lower_container_element_value(const Expression& val,
+                                                       ir::Ref           container_ty,
+                                                       hir::Builder&     b,
+                                                       ir::SourceLoc     l);
 
     ir::Operand lower_queue_method(std::string_view name, const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 
@@ -5681,6 +5804,8 @@ private:
                                    ir::SourceLoc           l);
 
     ir::Index lower_compound_assign(const AssignmentExpression& a, hir::Builder& b);
+
+    struct StreamItem;
 
     // What an assignment writes. bind_target evaluates the target expression, once, except for a
     // Slice; what follows reads and writes what it bound (AssignTarget.cpp).
@@ -5710,7 +5835,12 @@ private:
             ir::Place chr;
             ir::Place bits;
         };
-        using Storage = std::variant<ir::Place, Concat, StringChar, Slice, StringBits>;
+        // The operands of a streaming concatenation (LRM 11.4.14.3).
+        struct Stream {
+            const StreamingConcatenationExpression* stream;
+            std::vector<StreamItem>                 items;
+        };
+        using Storage = std::variant<ir::Place, Concat, StringChar, Slice, StringBits, Stream>;
 
         const Expression* expr;
         Storage           storage;
@@ -5731,6 +5861,16 @@ private:
     ir::Place string_char_bits(const Expression& e, ir::Place chr, hir::Builder& b);
 
     ir::Index read_target(const AssignTarget& target, hir::Builder& b, ir::SourceLoc l);
+
+    // Whether a `force` statement names a variable that the target `lhs` writes.
+    bool writes_force_target(const Expression& lhs);
+
+    // The bits of `value` from `at` that an operand of type `type` of a concatenation takes.
+    ir::Index operand_bits(ir::Index               value,
+                           uint32_t                at,
+                           const slang::ast::Type& type,
+                           hir::Builder&           b,
+                           ir::SourceLoc           l);
 
     void write_target(const AssignTarget& target,
                       ir::Index           value,
@@ -5774,72 +5914,250 @@ private:
 
     ir::Index lower_compound_rhs(const AssignmentExpression& a, const AssignTarget& target, hir::Builder& b);
 
-    ir::Index lower_pattern_assign(const Expression& target,
-                                   const Expression& rhs_expr,
-                                   hir::Builder&     b,
-                                   ir::SourceLoc     l,
-                                   WriteWhen         when = {});
+    Checked<ir::Index> lower_pattern_assign(const Expression&    target,
+                                            const Expression&    rhs_expr,
+                                            hir::Builder&        b,
+                                            ir::SourceLoc        l,
+                                            WriteWhen            when = {},
+                                            const TimingControl* wait = nullptr);
 
     // -- Expressions --
 
     bool is_agg_bitstream_operand(const Expression& e) const;
 
-    ir::Index serialize_agg_lvalue(ir::Place lv, ir::Ref ty, hir::Builder& b, ir::SourceLoc l);
+    ir::Index serialize_place(ir::Place lv, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_streaming_concat(const StreamingConcatenationExpression& sc,
                                      ir::Ref                                 target_ty,
                                      hir::Builder&                           b,
                                      ir::SourceLoc                           l);
 
-    // -- Streaming concatenation with a dynamically sized operand, or into a
-    // string / queue / dynamic-array destination (LRM 11.4.14) --
+    // -- Streams built in a runtime buffer (LRM 11.4.14, runtime/Stream.cpp) --
     //
-    // A fixed-size stream is one packed value, so lower_streaming_concat above
-    // builds it (block reversal included) and it arrives below as a single Fixed
-    // chunk. An operand that is a queue, dynamic array or string has no lower-time
-    // width at all -- neither does the stream then -- so those operands stay
-    // separate and the destination consumes them in order: bytes for a string,
-    // elements for a container. Every chunk contributes a whole number of
-    // destination granules; a stream that would split one is refused rather than
-    // silently misaligned.
-    struct StreamChunk {
-        enum class Kind : uint8_t { Fixed, Elems, Str };
-        Kind kind = Kind::Fixed;
-        // Fixed: the packed value. Str: the string value.
-        ir::Index value = ir::kNoIndex;
-        // Elems: the container's handle place.
-        std::optional<ir::Place> elems{};
-        // Elems: the interned queue / dynamic-array type of `elems`.
-        ir::Ref ty = ir::Ref::Invalid;
-        // Fixed: the value's bit width. Elems: one element's bit width, 0 when the
-        // element is itself a string.
-        uint32_t width       = 0;
-        bool     elem_is_str = false;
+    // A stream whose width is known only when it runs, one too wide to build as a value,
+    // and one that fills a string, queue or dynamic array is put into a buffer operand by
+    // operand, re-ordered there, and read out by its destination.
+
+    // The bits a type or a stream takes in a stream that do not depend on the run (LRM
+    // 11.4.14.1), and what adds to them when it runs.
+    struct StreamShape {
+        uint64_t bits         = 0;
+        bool     grows        = false; // holds a string, queue or dynamic array
+        bool     may_grow     = false; // or can hold one, in an entry or a range
+        bool     entries      = false; // holds an associative array
+        bool     counted      = false; // has a `with` range whose size is computed
+        bool     splits_bytes = false; // re-orders blocks that are not whole bytes
+        // What building the bits as one value emits: a term per operand, element or member,
+        // and those of each re-ordering (stream_reversal_terms).
+        uint64_t terms = 0;
+
+        bool fixed() const {
+            return !grows && !may_grow && !entries && !counted;
+        }
     };
 
-    uint32_t stream_granule_width(const ir::Type& ct);
+    // Whether a stream of a fixed size is built with integer operations, and not in a buffer.
+    // Each term is an operation on the whole value, so the code grows with their product: up to
+    // 1024 bits any stream is, and above that one of few terms, up to 32768 bits if it moves
+    // whole bytes and 8192 if not, since reversing the bits of a wide value compiles slowly.
+    static bool inline_stream(uint64_t bits, uint64_t terms, bool splits_bytes) {
+        const uint64_t limit = splits_bytes ? 8192 : 32768;
+        return bits != 0 && (bits <= 1024 || (bits <= limit && terms <= 16));
+    }
 
-    void collect_stream_chunks(const StreamingConcatenationExpression& sc,
-                               std::vector<StreamChunk>&               out,
-                               hir::Builder&                           b,
-                               ir::SourceLoc                           l,
-                               bool                                    dyn_slice_ok = false);
+    // The terms of re-ordering `bits` bits in blocks of `slice`: bits and whole bytes are
+    // reversed as a whole, and other blocks are moved one by one.
+    static uint64_t stream_reversal_terms(uint64_t bits, uint64_t slice) {
+        if (slice == 0 || slice >= bits) {
+            return 0;
+        }
+        return slice == 1 || slice % 8 == 0 ? 1 : (bits + slice - 1) / slice;
+    }
 
-    void collect_agg_stream_chunks(ir::Place                 lv,
-                                   ir::Ref                   ty,
-                                   std::vector<StreamChunk>& out,
-                                   hir::Builder&             b,
-                                   ir::SourceLoc             l);
+    StreamShape stream_shape(const slang::ast::Type& t);
+    StreamShape stream_shape(const StreamingConcatenationExpression& sc);
+
+    static bool is_four_state_stream(const StreamingConcatenationExpression& sc);
+
+    // The first member of an unpacked union, the one a stream takes (LRM 11.4.14.1).
+    static const slang::ast::Type& first_union_member(const slang::ast::Type& ct);
+
+    ir::Place union_stream_bits(ir::Place lv, const slang::ast::Type& ct, hir::Builder& b, ir::SourceLoc l);
+
+    // The elements a `with` range names (LRM 11.4.14.4), evaluated. `first` is the index of the
+    // first in stream order, a signed number that may lie outside the array, and `count` their
+    // number, a 64-bit value. `bad` holds where the range is not legal, and
+    // `count` is 0 then.
+    struct StreamRange {
+        ir::Index first;
+        ir::Index count;
+        ir::Index bad;
+        bool      down;
+    };
+
+    // A `with` range being evaluated: lower_stream_count evaluates what the number of elements
+    // depends on, and place_stream_range what is left, each expression once.
+    struct StreamBounds {
+        const Expression& range;
+        ir::Place         array;
+        ir::Index         left  = ir::kNoIndex; // `a`, `p` or `i`
+        ir::Index         right = ir::kNoIndex; // `b` or `m`
+    };
+
+    // The number of elements, a 64-bit value. `bad` holds where the bounds it depends on are not
+    // legal, and `count` is 0 then.
+    struct StreamCount {
+        ir::Index count;
+        ir::Index bad;
+    };
+
+    ir::Index lower_stream_bound(const Expression& bound, const StreamBounds& bounds, hir::Builder& b);
+
+    // `a`, `p` or `i`, evaluated at the first call.
+    ir::Index stream_left_bound(StreamBounds& bounds, hir::Builder& b);
+
+    StreamCount lower_stream_count(StreamBounds& bounds, hir::Builder& b);
+
+    // `count` is that of `bounds`.
+    StreamRange place_stream_range(StreamBounds& bounds, const StreamCount& count, hir::Builder& b);
+
+    // Evaluates a range whole, the left bound before the right one.
+    StreamRange lower_stream_range(const Expression& range, ir::Place array, hir::Builder& b);
+
+    // The size of a `with` range that is known without running it.
+    std::optional<uint64_t> const_stream_range(const Expression& range);
+
+    ir::Place stream_range_elem(ir::Place     array,
+                                ir::Ref       array_ty,
+                                ir::Index     first,
+                                ir::Index     offset,
+                                bool          down,
+                                hir::Builder& b,
+                                ir::SourceLoc l);
+
+    static constexpr std::string_view kBadStreamRange =
+      "the range of a streaming `with` is negative or unknown, or starts below index 0 (LRM 11.4.14.4)";
+
+    StreamRange lower_legal_range(const Expression& range, ir::Place array, hir::Builder& b);
+
+    void report_outside(const StreamRange&      r,
+                        const slang::ast::Type& array,
+                        const Expression&       range,
+                        std::string_view        effect,
+                        hir::Builder&           b,
+                        ir::SourceLoc           l);
+
+    // One operand, evaluated: a packed or string value, or the place of what has no value of its
+    // own.
+    struct StreamOperand {
+        std::variant<ir::Index, ir::Place> bits;
+        const slang::ast::Type*            type;
+        Fits                               fits{}; // under which it is the operand's value
+
+        ir::Place place() const {
+            return std::get<ir::Place>(bits);
+        }
+    };
+
+    StreamOperand stream_operand(const Expression& e, hir::Builder& b);
+
+    ir::Index stream_operand_bits(const StreamOperand& operand, hir::Builder& b, ir::SourceLoc l);
+
+    // Evaluates the operands of `sc` that have bits, from left to right, and passes each on before
+    // the next is evaluated: `nested(sc)` gets a stream, `whole(operand)` a whole operand, and
+    // `range(operand, range, bounds)` an array with its `with`, `bounds`.
+    template<typename Nested, typename Whole, typename Range>
+    void each_stream_operand(const StreamingConcatenationExpression& sc,
+                             hir::Builder&                           b,
+                             Nested                                  nested,
+                             Whole                                   whole,
+                             Range                                   range) {
+        for (const auto& stream : sc.streams()) {
+            const Expression& e = *stream.operand;
+            if (e.kind == ExpressionKind::Streaming) {
+                nested(e.as<StreamingConcatenationExpression>());
+            } else if (stream.withExpr != nullptr) {
+                const StreamOperand array = stream_operand(e, b);
+                range(array, lower_legal_range(*stream.withExpr, array.place(), b), *stream.withExpr);
+            } else if (const StreamShape shape = stream_shape(*e.type); !shape.fixed() || shape.bits != 0) {
+                whole(stream_operand(e, b));
+            }
+        }
+    }
+
+    void put_stream_operand(const StreamOperand& operand, hir::Builder& b, ir::SourceLoc l);
+
+    template<typename Leaf, typename Array>
+    void walk_stream_place(ir::Place               lv,
+                           ir::Ref                 ty,
+                           const slang::ast::Type& t,
+                           hir::Builder&           b,
+                           ir::SourceLoc           l,
+                           const Leaf&             leaf,
+                           const Array&            array);
+
+    void put_stream_place(ir::Place lv, ir::Ref ty, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l);
+
+    void add_value_bit_count(ir::Index       value,
+                             bool            string,
+                             uint32_t        mask,
+                             const TempCell& acc,
+                             hir::Builder&   b,
+                             ir::SourceLoc   l);
+
+    void add_bit_count(const StreamOperand& operand,
+                       bool                 string,
+                       uint32_t             mask,
+                       const TempCell&      acc,
+                       hir::Builder&        b,
+                       ir::SourceLoc        l);
+
+    // Leaves the stream of `sc` on top of the buffers; the caller ends it.
+    void build_stream(const StreamingConcatenationExpression& sc, hir::Builder& b, ir::SourceLoc l);
+
+    // Loop over 0 to `count` - 1, a 64-bit value, calling `body(index)` in the body region.
+    template<typename Body>
+    void emit_count_loop(ir::Index count, hir::Builder& b, ir::SourceLoc l, Body body) {
+        using T                  = hir::Inst::Tag;
+        const ir::Ref   u64      = make_int_type(64, false);
+        const TempCell  idx      = make_temp_cell(u64, "count_i");
+        const TempCell  bound    = make_temp_cell(u64, "count_n");
+        const ir::Place bound_lv = bound.lv(b, l);
+        b.assign(bound_lv, count, l);
+        const ir::Place idx_lv   = idx.lv(b, l);
+        const ir::Index idx_init = b.constant(module_.pool.put_int(u64, 0), l);
+        b.assign(idx_lv, idx_init, l);
+
+        b.open_region();
+        const ir::Index      cur  = b.load(idx.lv(b, l), l);
+        const ir::Index      lim  = b.load(bound.lv(b, l), l);
+        const ir::Index      pred = b.binary(T::ULt, cur, lim, l);
+        const ir::ExtraSlice cond = b.close_region();
+
+        b.open_region();
+        body(b.load(idx.lv(b, l), l));
+        const ir::ExtraSlice body_r = b.close_region();
+
+        b.open_region();
+        const ir::Place slot = idx.lv(b, l);
+        const ir::Index at   = b.load(idx.lv(b, l), l);
+        const ir::Index one  = b.constant(module_.pool.put_int(u64, 1), l);
+        const ir::Index next = b.binary(T::Add, at, one, l);
+        b.assign(slot, next, l);
+        const ir::ExtraSlice step = b.close_region();
+
+        b.loop(cond, pred, body_r, step, /*bottom_test*/ false, l);
+    }
 
     // The order of a fixed array's elements in emit_elem_loop: from its left bound (the order of a
     // foreach or a stream), or from its lowest index (the draw order of a random array, LRM 18.4).
     enum class ElemWalk : uint8_t { Left, Lowest };
 
     // Loop over the elements of a fixed array, queue or dynamic array, one dimension of it, calling
-    // `body(elem_lvalue, pos)` inside the loop's body region, where `pos` is the element's position in
-    // the walk, counted from 0. The bound is snapshotted once, like every other runtime-length walk
-    // here (LRM 12.7.3 leaves a mid-loop resize undefined), and each region re-emits its own leaves
-    // (see TempCell).
+    // `body(elem_lvalue, pos)`, or `body(elem_lvalue)`, inside the loop's body region, where `pos` is the
+    // element's position in the walk, counted from 0. The bound is snapshotted once, like every other runtime-length
+    // walk here (LRM 12.7.3 leaves a mid-loop resize undefined), and each region re-emits its own leaves (see
+    // TempCell).
     template<typename Body>
     void emit_elem_loop(ir::Place     elems,
                         ir::Ref       ty,
@@ -5875,7 +6193,12 @@ private:
             map = DeclIndexMap{ .first = std::min(t.left, t.right), .step = 1 };
         }
         const ir::Index pos = b.load(idx.lv(b, l), l);
-        body(b.elem_select(elems, decl_index_at(map, pos, i32, b, l), ty, l), pos);
+        const ir::Place elem = b.elem_select(elems, decl_index_at(map, pos, i32, b, l), ty, l);
+        if constexpr (std::is_invocable_v<Body&, ir::Place, ir::Index>) {
+            body(elem, pos);
+        } else {
+            body(elem);
+        }
         const ir::ExtraSlice body_r = b.close_region();
 
         b.open_region();
@@ -5887,6 +6210,37 @@ private:
         const ir::ExtraSlice step = b.close_region();
 
         b.loop(cond, pred, body_r, step, /*bottom_test*/ false, l);
+    }
+
+    // Loop over the entries of the associative array `arr` of type `ty` in index order, calling
+    // `body(elem_lvalue)` in the body region, which keeps the entries there are.
+    template<typename Body>
+    void emit_entry_loop(ir::Place arr, ir::Ref ty, hir::Builder& b, ir::SourceLoc l, Body body) {
+        using Step            = hir::Builder::AssocStep;
+        const ir::Type t      = std::get<ir::Type>(module_.pool.get(ty));
+        const ir::Ref  bit1   = make_int_type(1, false);
+        const ir::Ref  key_ty = t.right != 0 ? make_int_type(64, false) : static_cast<ir::Ref>(t.fields_id);
+        const TempCell key    = make_temp_cell(key_ty, "entry_key");
+        const TempCell more   = make_temp_cell(bit1, "entry_more");
+        const auto     step   = [&](Step which) {
+            const ir::Place slot = more.lv(b, l);
+            b.assign(slot, b.convert(b.assoc_traverse(arr, key.lv(b, l), which, ty, l), bit1, false, l), l);
+        };
+        step(Step::First);
+
+        b.open_region();
+        const ir::Index      pred = b.load(more.lv(b, l), l);
+        const ir::ExtraSlice cond = b.close_region();
+
+        b.open_region();
+        body(b.assoc_select(arr, read(key.lv(b, l), key_ty, b, l), ty, l));
+        const ir::ExtraSlice body_r = b.close_region();
+
+        b.open_region();
+        step(Step::Next);
+        const ir::ExtraSlice step_r = b.close_region();
+
+        b.loop(cond, pred, body_r, step_r, /*bottom_test=*/false, l);
     }
 
     // Loop over the bytes of a string value, calling `body(byte)` with an 8-bit
@@ -5927,155 +6281,334 @@ private:
         b.loop(cond, pred, body_r, step, /*bottom_test*/ false, l);
     }
 
-    void check_stream_byte_multiple(uint32_t w);
-
-    ir::Index stream_to_string(std::span<const StreamChunk> chunks, hir::Builder& b, ir::SourceLoc l);
-
-    // Feed the stream to a destination that takes `g`-bit granules, calling
-    // `emit(value)` with each one in stream order (most significant first within
-    // a chunk).
-    template<typename Emit>
-    void walk_stream_granules(std::span<const StreamChunk> chunks,
-                              uint32_t                     g,
-                              ir::Ref                      gty,
-                              hir::Builder&                b,
-                              ir::SourceLoc                l,
-                              Emit                         emit) {
-        using T          = hir::Inst::Tag;
-        const auto split = [&](ir::Index v, uint32_t w) {
-            if (w % g != 0) {
-                // TODO: a stream whose operand does not divide into whole
-                // destination elements. Realigning across a granule boundary needs
-                // a bit-level buffer, not this shift-and-resize walk.
-                unsupported(E(192),
-                            "streaming a " + std::to_string(w) + "-bit operand into " + std::to_string(g) +
-                              "-bit elements is not supported (not a whole number of elements)");
-            }
-            for (uint32_t k = 0; k < w / g; ++k) {
-                const uint32_t lsb  = w - (k + 1) * g;
-                ir::Index      part = v;
-                if (lsb != 0) {
-                    const ir::Index sh = b.constant(module_.pool.put_int(make_int_type(32, false), lsb), l);
-                    part = b.binary(T::Srl, v, sh, l);
-                }
-                emit(b.convert(part, gty, false, l));
-            }
-        };
-        for (const StreamChunk& c : chunks) {
-            switch (c.kind) {
-                case StreamChunk::Kind::Fixed:
-                    split(c.value, c.width);
-                    break;
-                case StreamChunk::Kind::Str:
-                    // A string is 8 bits/char (LRM 11.4.14); split() generalizes
-                    // this correctly for any g dividing 8 evenly (1/2/4/8 -- the
-                    // g==8 case reduces to exactly the old single emit, since
-                    // split's own loop then runs once with no shift) and refuses
-                    // g that does not (e.g. 3), with the same message every other
-                    // granule mismatch in this function uses.
-                    emit_stream_byte_loop(c.value, b, l, [&](ir::Index byte) { split(byte, 8); });
-                    break;
-                case StreamChunk::Kind::Elems:
-                    if (c.elem_is_str) {
-                        emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem, ir::Index) {
-                            emit_stream_byte_loop(b.load(elem, l), b, l, [&](ir::Index byte) { split(byte, 8); });
-                        });
-                    } else {
-                        emit_elem_loop(
-                          *c.elems, c.ty, b, l, [&](ir::Place elem, ir::Index) { split(b.load(elem, l), c.width); });
-                    }
-                    break;
-            }
-        }
+    // Runs `then` where `cond` holds.
+    // Runs `then` where `cond` does not hold.
+    template<typename Then>
+    void emit_unless(ir::Index cond, hir::Builder& b, ir::SourceLoc l, Then then) {
+        b.open_region();
+        const ir::ExtraSlice then_r = b.close_region();
+        b.open_region();
+        then();
+        const ir::ExtraSlice else_r = b.close_region();
+        b.cond(cond, then_r, else_r, l);
     }
 
-    ir::Index stream_granule_count(std::span<const StreamChunk> chunks, uint32_t g, hir::Builder& b, ir::SourceLoc l);
+    template<typename Then>
+    void emit_when(ir::Index cond, hir::Builder& b, ir::SourceLoc l, Then then, bool unlikely = false) {
+        b.open_region();
+        then();
+        const ir::ExtraSlice then_r = b.close_region();
+        b.open_region();
+        const ir::ExtraSlice else_r = b.close_region();
+        b.cond(cond, then_r, else_r, l, unlikely);
+    }
 
-    void stream_fill_queue(ir::Place                    dst,
-                           std::span<const StreamChunk> chunks,
-                           ir::Ref                      qty,
-                           hir::Builder&                b,
-                           ir::SourceLoc                l);
+    void fail_stream_if(ir::Index          bad,
+                        std::string_view   message,
+                        slang::SourceRange at,
+                        hir::Builder&      b,
+                        ir::SourceLoc      l);
 
-    void stream_fill_dynarr(ir::Place                    dst,
-                            std::span<const StreamChunk> chunks,
-                            ir::Ref                      aty,
-                            hir::Builder&                b,
-                            ir::SourceLoc                l);
-
-    ir::Index stream_reorder_pos(ir::Index     p,
-                                 ir::Index     w,
-                                 ir::Index     nfull,
-                                 ir::Index     leftover,
-                                 uint32_t      slice,
-                                 hir::Builder& b,
-                                 ir::SourceLoc l);
-
-    void check_stream_fits_fixed(ir::Index                               w,
-                                 uint32_t                                tw,
-                                 const StreamingConcatenationExpression& sc,
-                                 hir::Builder&                           b,
-                                 ir::SourceLoc                           l);
-
-    ir::Index stream_to_fixed(std::span<const StreamChunk>            chunks,
-                              const StreamingConcatenationExpression& sc,
+    ir::Index stream_to_fixed(const StreamingConcatenationExpression& sc,
                               ir::Ref                                 target_ty,
                               hir::Builder&                           b,
                               ir::SourceLoc                           l);
+
+    void check_stream_width(const StreamingConcatenationExpression& sc,
+                            uint64_t                                target_bits,
+                            hir::Builder&                           b,
+                            ir::SourceLoc                           l);
+
+    // -- Taking the bits of a stream (StreamUnpack.cpp) --
+
+    // One value, with the bits below `pos` left to take.
+    struct StreamValue {
+        ir::Index value;
+        uint64_t  pos;
+    };
+
+    // The stream on top of the buffers: `at` holds the position of the next bit, and `rest` how
+    // many bits the next string, queue or dynamic array takes, which are all that nothing else
+    // takes (LRM 11.4.14.4).
+    struct StreamCursor {
+        TempCell at;
+        TempCell rest;
+    };
+
+    StreamCursor make_stream_cursor();
+
+    // Where the bits of a stream are taken from, first to last.
+    struct StreamSource {
+        std::variant<StreamValue, StreamCursor> from;
+        // The bits are written to be read back, and taken away again (try_stream_items).
+        bool trial = false;
+        // An x or z bit can be in the stream: a source of it is 4-state.
+        bool four = true;
+
+        bool in_buffer() const {
+            return std::holds_alternative<StreamCursor>(from);
+        }
+
+        const StreamCursor& cursor() const {
+            return std::get<StreamCursor>(from);
+        }
+    };
+
+    // The numbers of bits a type that grows can take beyond the fixed ones: none, or `extra` and
+    // any number of whole units.
+    struct StreamGrowth {
+        uint64_t extra = 0;
+        uint64_t unit  = 0;
+    };
+
+    StreamGrowth stream_growth(const slang::ast::Type& t);
+
+    // Takes `count` elements of `width` bits off a buffer, and returns the position of the first.
+    ir::Index take_stream_elements(const StreamCursor& cursor,
+                                   ir::Index           count,
+                                   uint64_t            width,
+                                   hir::Builder&       b,
+                                   ir::SourceLoc       l);
+
+    // Appends the element at `element` to the queue `queue` of type `ty`.
+    void push_stream_element(ir::Place     queue,
+                             ir::Ref       ty,
+                             ir::Place     element,
+                             ir::Ref       element_ty,
+                             hir::Builder& b,
+                             ir::SourceLoc l);
+
+    ir::Index next_stream_bits(StreamSource& src, uint32_t width, ir::Ref ty, hir::Builder& b, ir::SourceLoc l);
+
+    void fill_elements(ir::Place     array,
+                       ir::Index     count,
+                       ir::Ref       element,
+                       StreamSource& src,
+                       hir::Builder& b,
+                       ir::SourceLoc l);
+
+    void fill_from_stream(ir::Place               lv,
+                          ir::Ref                 ty,
+                          const slang::ast::Type& t,
+                          StreamSource&           src,
+                          hir::Builder&           b,
+                          ir::SourceLoc           l,
+                          WriteWhen               when = {});
+
+    void fill_growing(ir::Place               lv,
+                      ir::Ref                 ty,
+                      const slang::ast::Type& t,
+                      StreamSource&           src,
+                      hir::Builder&           b,
+                      ir::SourceLoc           l);
+
+    void store_stream(ir::Place                               lv,
+                      ir::Ref                                 ty,
+                      const slang::ast::Type&                 t,
+                      const StreamingConcatenationExpression& sc,
+                      hir::Builder&                           b,
+                      ir::SourceLoc                           l,
+                      WriteWhen                               when = {});
+
+    void fill_from_value(ir::Place               lv,
+                         ir::Ref                 ty,
+                         const slang::ast::Type& t,
+                         ir::Index               bits,
+                         hir::Builder&           b,
+                         ir::SourceLoc           l,
+                         WriteWhen               when);
+
+    void fill_from_top(ir::Place               lv,
+                       ir::Ref                 ty,
+                       const slang::ast::Type& t,
+                       ir::Index               rest,
+                       bool                    four,
+                       hir::Builder&           b,
+                       ir::SourceLoc           l,
+                       WriteWhen               when);
+
+    // Whether `rest` bits, which the other parts leave, are not what a part of the StreamGrowth
+    // `extra` and `unit` can take.
+    ir::Index stream_misfit(ir::Index rest, ir::Index extra, ir::Index unit, hir::Builder& b, ir::SourceLoc l);
+
+    // -- Bit-stream casts (LRM 6.24.3) --
+    //
+    // A conversion that regroups_bits: its operand is put into a stream, which fills a variable of
+    // the type of the cast. Unlike a stream assigned to a variable, it has to have the exact size.
+
+    void put_cast_operand(const ConversionExpression& cv,
+                          const StreamOperand&        source,
+                          hir::Builder&               b,
+                          ir::SourceLoc               l);
+
+    [[nodiscard]] Fits copy_cast_elements(ir::Place                   lv,
+                                          ir::Ref                     ty,
+                                          const ConversionExpression& cv,
+                                          hir::Builder&               b,
+                                          ir::SourceLoc               l,
+                                          WriteWhen                   when);
+
+    [[nodiscard]] Fits store_regrouped(ir::Place                   lv,
+                                       ir::Ref                     ty,
+                                       const ConversionExpression& cv,
+                                       hir::Builder&               b,
+                                       ir::SourceLoc               l,
+                                       WriteWhen                   when = {});
+
+    ir::Index lower_regrouped(const ConversionExpression& cv, hir::Builder& b, ir::SourceLoc l);
+
+    Checked<ir::Place> regrouped_place(const ConversionExpression& cv, hir::Builder& b);
 
     // -- Streaming concatenation as an assignment target: unpack (LRM 11.4.14.3) --
     //
     // slang leaves the RHS self-determined here (AssignmentExpression::fromComponents
     // returns before convertAssignment for a streaming target), so the source keeps
     // its own width: bits are consumed from its LEFT and any low bits the
-    // destinations do not cover are discarded, which is legal precisely because a
-    // streaming RHS is refused below.
-    //
-    // What is unconsumed, as the walk hands bits out: `pos` is one past the highest
-    // bit not yet taken, counting from the trimmed source's LSB, so a destination of
-    // width w takes [pos-1 : pos-w].
-    struct StreamUnpack {
-        ir::Index src{};
-        uint32_t  pos       = 0;
-        // Bits reserved for the FIRST dynamically sized destination; LRM 11.4.14.3
-        // is greedy, so every later one is left empty.
-        uint32_t dyn_bits  = 0;
-        bool     dyn_taken = false;
+    // destinations do not cover are discarded.
+
+    // One operand of the target. `range` names the elements it takes of the array `operand`, by a
+    // `with` or as a slice with a computed position.
+    struct StreamItem {
+        const Expression* operand;
+        const Expression* range;
+        // An element outside the array is an error (LRM 11.4.14.4), as it is not for a slice.
+        bool                    checked;
+        StreamShape             shape{}; // of one element of a range
+        std::optional<uint64_t> const_count{};
+        bool                    down = false;
+        // The range of a later operand may read it (LRM 11.4.14.4).
+        bool read_early = false;
+        // How many bits its range takes may depend on an operand before it.
+        bool sized_by_stream = false;
+        // Its range is evaluated, and `first` and `count` have it.
+        bool placed = false;
+        // What the statement computes (bind_stream_items, lower_item_range).
+        std::optional<AssignTarget> target{};
+        TempCell                    first{};
+        TempCell                    count{};
     };
 
-    ir::Index take_stream_bits(StreamUnpack& u, uint32_t w, ir::Ref ty, hir::Builder& b, ir::SourceLoc l);
+    // The result of placing the operands of a target one after another.
+    struct StreamLayout {
+        TempCell need;        // how many bits they take without `share`
+        TempCell share;       // those of the first part that grows, which takes what the others leave
+        TempCell legal;       // whether every range is
+        bool     four = true; // StreamSource::four
+        // Whether a part that grows is met, and its StreamGrowth. An associative array or a range
+        // can hold one or not, so `first_growing` is the first operand that may.
+        TempCell grown{};
+        TempCell extra{};
+        TempCell unit{};
+        TempCell late{}; // whether a range may read an operand that `share` moves
+        size_t   first_growing;
+    };
 
-    std::optional<uint32_t> first_dynamic_dest_granule(const StreamingConcatenationExpression& sc);
+    std::vector<StreamItem> stream_items(const StreamingConcatenationExpression& sc);
 
-    void bind_stream_targets(const StreamingConcatenationExpression& sc,
-                             std::vector<AssignTarget>&              targets,
-                             hir::Builder&                           b);
+    void bind_stream_items(std::span<StreamItem> items, hir::Builder& b);
 
-    void unpack_stream_dest(const AssignTarget& target,
-                            StreamUnpack&       u,
-                            hir::Builder&       b,
-                            ir::SourceLoc       l,
-                            WriteWhen           when = {});
+    bool range_may_read(const Expression& range, const Expression& operand);
 
-    void unpack_stream_agg(ir::Place     lv,
-                           ir::Ref       ty,
-                           StreamUnpack& u,
-                           hir::Builder& b,
-                           ir::SourceLoc l,
-                           WriteWhen     when = {});
+    void measure_stream_place(ir::Place               lv,
+                              ir::Ref                 ty,
+                              const slang::ast::Type& t,
+                              const StreamLayout&     layout,
+                              hir::Builder&           b,
+                              ir::SourceLoc           l);
 
-    void unpack_stream_dynamic_dest(const AssignTarget& target,
-                                    uint32_t            bits,
-                                    StreamUnpack&       u,
-                                    hir::Builder&       b,
-                                    ir::SourceLoc       l);
+    void measure_stream_item(const StreamItem& item, const StreamLayout& layout, hir::Builder& b, ir::SourceLoc l);
+
+    void note_stream_growth(const StreamGrowth& growth, const StreamLayout& layout, hir::Builder& b, ir::SourceLoc l);
+
+    ir::Index lower_item_range(StreamItem& item, hir::Builder& b, ir::SourceLoc l);
+
+    void place_stream_items(std::span<StreamItem> items,
+                            size_t                from,
+                            const StreamLayout&   layout,
+                            StreamSource&         src,
+                            hir::Builder&         b,
+                            ir::SourceLoc         l);
+
+    void try_stream_items(std::span<StreamItem> items, const StreamLayout& layout, hir::Builder& b, ir::SourceLoc l);
+
+    ir::Index stream_extent(std::span<StreamItem>                   items,
+                            const StreamingConcatenationExpression& sc,
+                            hir::Builder&                           b,
+                            ir::SourceLoc                           l);
+
+    void unpack_in_order(std::span<StreamItem>                   items,
+                         const StreamingConcatenationExpression& sc,
+                         bool                                    exact,
+                         bool                                    four,
+                         hir::Builder&                           b,
+                         ir::SourceLoc                           l);
+
+    void find_stream_layout(std::span<StreamItem>                   items,
+                            const StreamLayout&                     layout,
+                            const StreamingConcatenationExpression& sc,
+                            hir::Builder&                           b,
+                            ir::SourceLoc                           l);
+
+    void store_stream_item(StreamItem& item, StreamSource& src, hir::Builder& b, ir::SourceLoc l, WriteWhen when);
+
+    void store_stream_range(StreamItem&   item,
+                            ir::Place     lv,
+                            ir::Ref       ty,
+                            StreamSource& src,
+                            hir::Builder& b,
+                            ir::SourceLoc l,
+                            WriteWhen     when);
+
+    void write_stream_range(StreamItem&   item,
+                            ir::Place     lv,
+                            ir::Ref       ty,
+                            StreamSource& src,
+                            hir::Builder& b,
+                            ir::SourceLoc l,
+                            WriteWhen     when);
+
+    bool check_stream_target(const StreamingConcatenationExpression& sc,
+                             std::span<const StreamItem>             items,
+                             const StreamShape&                      given);
+
+    void unpack_value(ir::Index                               all,
+                      std::span<StreamItem>                   items,
+                      const StreamingConcatenationExpression& sc,
+                      hir::Builder&                           b,
+                      ir::SourceLoc                           l,
+                      WriteWhen                               when);
+
+    void unpack_buffer(std::span<StreamItem>                   items,
+                       const StreamingConcatenationExpression& sc,
+                       const StreamShape&                      given,
+                       bool                                    four,
+                       hir::Builder&                           b,
+                       ir::SourceLoc                           l,
+                       WriteWhen                               when);
+
+    void unpack_stream(const AssignTarget::Stream& target,
+                       const StreamOperand&        source,
+                       const StreamShape&          given,
+                       hir::Builder&               b,
+                       ir::SourceLoc               l,
+                       WriteWhen                   when);
+
+    void unpack_expression(const Expression&                       rhs_expr,
+                           std::span<StreamItem>                   items,
+                           const StreamingConcatenationExpression& sc,
+                           hir::Builder&                           b,
+                           ir::SourceLoc                           l,
+                           WriteWhen                               when,
+                           const TimingControl*                    wait = nullptr);
 
     void store_stream_target(const StreamingConcatenationExpression& sc,
                              const Expression&                       rhs_expr,
-                             ir::Index                               rhs,
                              hir::Builder&                           b,
                              ir::SourceLoc                           l,
-                             WriteWhen                               when = {});
+                             WriteWhen                               when = {},
+                             const TimingControl*                    wait = nullptr);
+
+    std::array<ir::Place, 2> hold_stream(bool four_state, hir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_converted(const Expression&       operand,
                               const slang::ast::Type& to,
@@ -6169,11 +6702,17 @@ private:
 
     ir::Place materialize_indexed_slice(const RangeSelectExpression& rs, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Place lower_array_operand(const Expression& e, hir::Builder& b);
+    Checked<ir::Place> lower_array_operand(const Expression& e, hir::Builder& b);
+
+    Checked<ir::Place> lower_conversion_place(const Expression& expr, hir::Builder& b);
 
     static bool selects_property(const Expression& e);
 
-    bool may_share_storage(const Expression& a, const Expression& b);
+    static bool may_be_one_variable(const ValueSymbol& a, const ValueSymbol& b);
+
+    static bool may_be_one_place(const Expression& a, const Expression& b);
+
+    bool may_read_storage(const CalleeReads& reads, const Expression& e);
 
     ir::Place lower_packed_element_lvalue(const ElementSelectExpression& es,
                                           ir::Place                      base,
@@ -6553,6 +7092,37 @@ private:
         ir::Ref                  qty;
         std::optional<ir::Index> count; // else the queue's size, read at the `$`
     };
+
+    // What a select `[a:b]`, `[p +: m]`, `[p -: m]` or `[i]` names (LRM 11.5.1) is computed here for
+    // queue slices and streaming `with` ranges alike.
+    //
+    // One bound, evaluated: two bits wider than it is, and than an `int`, so that the sum or
+    // difference of two does not wrap. It keeps its value by its own signedness (LRM 11.8.3), and an
+    // x or z bit stays in it. `dollar` is the queue selected from, for `$`, when it is one.
+    ir::Index lower_select_bound(const Expression&             bound,
+                                 std::optional<QueueDollarCtx> dollar,
+                                 hir::Builder&                 b,
+                                 ir::SourceLoc                 l);
+
+    // The last index of a range select minus its first as the array is written: `b - a` of `[a:b]`,
+    // `a - b` when the array is `descending`, and `m - 1` of the indexed forms, which do not take
+    // `p`. `left` and `right` are the bounds as written.
+    ir::Index select_span(const RangeSelectExpression& rs,
+                          bool                         descending,
+                          ir::Index                    left,
+                          ir::Index                    right,
+                          hir::Builder&                b);
+
+    // `a` and `b` of `[a:b]`, and the lowest and highest index of the indexed forms.
+    std::pair<ir::Index, ir::Index> select_ends(const RangeSelectExpression& rs,
+                                                ir::Index                    left,
+                                                ir::Index                    right,
+                                                hir::Builder&                b);
+
+    // The ends of a slice of a queue, for a read and a load alike.
+    std::pair<ir::Index, ir::Index> lower_queue_bounds(const RangeSelectExpression& rs,
+                                                       const QueueDollarCtx&        queue,
+                                                       hir::Builder&                b);
 
     // Restore a saved piece of Lowerer state when the scope exits — on the throwing
     // path too. A lowering failure is an exception that `recover` catches per member
@@ -6964,23 +7534,6 @@ private:
         return it != rng_classes_->inline_objects.end() ? std::optional(it->second) : std::nullopt;
     }
 
-    // Whether a `ref` of type `type` can refer to a rand variable, or to an element of one: its
-    // type is that of the actual (LRM 13.5.2). A handle is followed instead.
-    bool may_alias_rand(const slang::ast::Type& type) const {
-        const slang::ast::Type& leaf = *rand_shape(type).leaf;
-        return rng_classes_ != nullptr && !leaf.isClass() &&
-               std::ranges::any_of(rng_classes_->rand_types,
-                                   [&](const auto* rand) { return rand_shape(*rand).leaf->isEquivalent(leaf); });
-    }
-    // Whether an inline block of the design reads such a `ref`, so that every class answers
-    // which of its variables is at an address.
-    bool asks_for_aliases() const {
-        return rng_classes_ != nullptr && std::ranges::any_of(rng_classes_->block_ref_types,
-                                                              [&](const auto* ref) { return may_alias_rand(*ref); });
-    }
-    // `$rand.alias(session)`: asks every object of the call about the address that the
-    // session was given (RandOp::AliasAsk).
-    ir::FunctionId rand_alias(ir::Ref any_ref);
     // Whether an object of `clt` can be the one a call with inline constraints is made on, so
     // that the class takes the steps of such a call.
     bool receives_inline(const slang::ast::ClassType& clt) const {
@@ -7259,14 +7812,12 @@ private:
 
     ir::Index lower_randomize_call(const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 
-    // `obj.randomize(...) with {...}` (LRM 18.7). `names` is the table of what the arguments
-    // of the call name, or 0 when it has none.
+    // `obj.randomize(...) with {...}` (LRM 18.7). `record` is the call's (rt_rand_call).
     ir::Index lower_inline_randomize(const CallExpression&                                call,
                                      const slang::ast::CallExpression::RandomizeCallInfo& info,
                                      const slang::ast::ClassType&                         clt,
                                      ir::Index                                            self,
-                                     ir::Index                                            names,
-                                     bool                                                 named,
+                                     ir::Index                                            record,
                                      hir::Builder&                                        b,
                                      ir::SourceLoc                                        l);
 
@@ -7288,13 +7839,12 @@ private:
                                     hir::Builder&                b,
                                     ir::SourceLoc                l);
 
-    ir::Index emit_randomize_dispatch(const slang::ast::ClassType& clt,
-                                      ir::Index                    self,
-                                      ir::Index                    names,
-                                      uint64_t                     step,
-                                      hir::Builder&                b,
-                                      ir::SourceLoc                l);
-
+    ir::Index                emit_randomize_dispatch(const slang::ast::ClassType& clt,
+                                                     ir::Index                    self,
+                                                     ir::Index                    record,
+                                                     uint64_t                     step,
+                                                     hir::Builder&                b,
+                                                     ir::SourceLoc                l);
     std::optional<ir::Index> lower_builtin_class_method(const CallExpression&   call,
                                                         const SubroutineSymbol& sub,
                                                         hir::Builder&           b);
@@ -7540,7 +8090,7 @@ private:
                                          EarlierArgs&                                 bound);
     const ir::Operand* earlier_arg(const ValueSymbol& vs) const;
 
-    ir::Place agg_input_actual(const Expression& src, ir::Ref pty, hir::Builder& b, ir::SourceLoc l);
+    Checked<ir::Place> agg_input_actual(const Expression& src, ir::Ref pty, hir::Builder& b, ir::SourceLoc l);
 
     void emit_call_copyouts(const std::vector<CopyOutArg>& outs, hir::Builder& b, ir::SourceLoc l);
 
@@ -7976,10 +8526,8 @@ private:
     static constexpr uint64_t kRandStepBind           = 7;  // give the session the object's generator
     static constexpr uint64_t kRandStepDescribe       = 8;  // describe the class's parts of the solve
     static constexpr uint64_t kRandStepSolveDescribed = 9;  // solve the parts described
-    static constexpr uint64_t kRandStepAlias          = 10; // offer each variable's address
-    static constexpr uint64_t kRandStepActive         = 11; // plus w: which of ordinals 32w.. are random
-    std::optional<ir::FunctionId>                                         rand_driver_;
-    std::optional<ir::FunctionId>                                         rand_alias_;
+    static constexpr uint64_t     kRandStepActive         = 10; // plus w: which of ordinals 32w.. are random
+    std::optional<ir::FunctionId> rand_driver_;
     std::optional<ir::FunctionId>                                         rand_gather_;
     std::optional<ir::FunctionId>                                         rand_finish_;
     std::optional<ir::FunctionId>                                         rand_check_;

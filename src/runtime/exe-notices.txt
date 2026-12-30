@@ -1,10 +1,10 @@
 This program is a SystemVerilog simulation compiled by Clotho
-(https://github.com/coderkalyan/clotho). Besides the code compiled from the
+(https://github.com/clotho-sim/clotho). Besides the code compiled from the
 design, it contains:
 
 - The Clotho runtime (src/runtime/ in the Clotho repository), licensed under
   the Mozilla Public License 2.0, reproduced in full below. Its source code is
-  available from https://github.com/coderkalyan/clotho, at the commit this
+  available from https://github.com/clotho-sim/clotho, at the commit this
   program's --version names.
 - unordered_dense (https://github.com/martinus/unordered_dense), licensed
   under the MIT license below.

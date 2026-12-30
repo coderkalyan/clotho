@@ -8,10 +8,21 @@
 /// reaches them runs to its end. They do not count toward [`DRAW_LIMIT`].
 pub(crate) const SPLIT_LIMIT: u64 = 75_000;
 
-/// The units that drawing the values of one component of a call may spend before it
-/// gives up: narrowing and every try. Preparing a component narrows it within this
-/// limit too, and what that took counts toward it.
+/// The units that drawing the values of one component of a call may spend: narrowing
+/// and every try. Preparing a component narrows it within this limit too, and what
+/// that took counts toward it. A group whose tries reach it is drawn by the
+/// [fallback](crate::fallback), and the groups after it, of any component, share one
+/// more such limit among their tries.
 pub(crate) const DRAW_LIMIT: u64 = 150_000;
+
+/// The units after which the guided draws of the groups of a call, which share them,
+/// start no further attempt: as much again. Each group has at least one, and an
+/// attempt that has started runs to its end.
+pub(crate) const GUIDED_LIMIT: u64 = DRAW_LIMIT;
+
+/// The run length of the first run of a [final search](crate::fallback): the units that
+/// it may always go on for without getting deeper. Each next run has twice as many.
+pub(crate) const SEARCH_RUN: u64 = DRAW_LIMIT;
 
 /// The work of a call or of a part of it, and the most it may be.
 #[derive(Debug)]
@@ -30,6 +41,16 @@ impl Default for Budget {
 #[cfg(test)]
 thread_local! {
     static DIVISOR: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+    static SPENT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The units that `run` spends from the budgets of this thread. Those spent from a
+/// part of a budget are spent from the budget too and count twice.
+#[cfg(test)]
+pub(crate) fn units_spent(run: impl FnOnce()) -> u64 {
+    SPENT.set(0);
+    run();
+    SPENT.get()
 }
 
 /// Runs `test` with every limit of a budget made on this thread divided by `by`, so
@@ -61,6 +82,15 @@ impl Budget {
         self.limit.saturating_sub(self.used)
     }
 
+    /// A budget for one of the `shares` that are still to be taken from this one: an
+    /// equal share of what is left. The caller spends here what is spent there.
+    pub(crate) fn part(&self, shares: u64) -> Budget {
+        Budget {
+            used: 0,
+            limit: self.left() / shares.max(1),
+        }
+    }
+
     /// Runs `part` with at most one of `shares` equal shares of what is left. What it
     /// spends is spent of this budget.
     pub(crate) fn share<T>(&mut self, shares: u64, part: impl FnOnce(&mut Budget) -> T) -> T {
@@ -71,12 +101,19 @@ impl Budget {
         result
     }
 
+    /// Allows, from here, as many units again as have been used, and `least` at least.
+    pub(crate) fn allow(&mut self, least: u64) {
+        self.limit = self.used.saturating_add(self.used.max(least));
+    }
+
     /// The units spent so far.
     pub(crate) fn used(&self) -> u64 {
         self.used
     }
 
     pub(crate) fn spend(&mut self, units: u64) {
+        #[cfg(test)]
+        SPENT.set(SPENT.get() + units);
         self.used = self.used.saturating_add(units);
     }
 

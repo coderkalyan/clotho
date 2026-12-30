@@ -555,11 +555,11 @@ TEST_CASE("gc: the frame-registration predicate misses no way a frame holds a ha
 
 // Worklist correctness. 256 links hang off one design-state handle, so marking
 // must traverse the whole chain from a single root: the mark phase is an
-// explicit bounded worklist and never recursion (TigerStyle,
-// garbage-collection.md), and a worklist with a fixed cap, a lost
+// explicit bounded worklist and never recursion
+// (garbage-collection.md), and a worklist with a fixed cap, a lost
 // grey-object push, or a depth limit collects the tail of this chain. The walk
 // is bounded at 4096 so a chain corrupted into a ring reports a wrong sum
-// instead of hanging the suite (TigerStyle).
+// instead of hanging the suite.
 TEST_CASE("gc: an object reachable only through a deep handle chain survives") {
     constexpr std::string_view src = R"(
         module m;
@@ -6761,4 +6761,107 @@ TEST_CASE("a sort whose clause allocates objects survives collection") {
     )";
     check_cadences(src, "a name on the heap 201, a name on the heap 400, 200\n");
     CHECK(run_stats(src, "a name on the heap 201, a name on the heap 400, 200\n", cadence_stress).collections > 0);
+}
+
+// A timed or nonblocking update of a queue, a dynamic array or an aggregate owns a copy (LRM
+// 9.4.5, 10.4.2), so the objects its elements name stay reachable while it waits: for a delay,
+// for a signal's edge, or for an event object alone, which the collector reaches it from.
+TEST_CASE("gc: objects held only by pending updates of containers survive") {
+    constexpr std::string_view src = R"(
+        module m;
+            class C; int v; function new(int x); v = x; endfunction endclass
+            class Junk; int v; endclass
+            typedef struct { C one; C many[$]; } rec_t;
+            Junk sink;
+            C by_delay[$], by_edge[], by_event[$], src[$];
+            C by_key[int], keyed[int];
+            event evs[$], fresh_evs[$];
+            rec_t rec, from;
+            logic clk = 0;
+            event ev;
+            function automatic void make(int base);
+                src = {};
+                for (int i = 0; i < 3; i++) begin
+                    C c = new(base + i);
+                    src.push_back(c);
+                end
+                from.one = src[0];
+                from.many = src;
+                keyed.delete();
+                keyed[base] = src[1];
+            endfunction
+            task churn();
+                for (int i = 0; i < 8; i++) begin sink = new; sink.v = 32'h5a5a5a5a; end
+                #1;
+            endtask
+            initial begin
+                make(10); by_delay <= #5 src;
+                make(20); by_edge <= @(posedge clk) src;
+                make(30); by_event <= @ev src;
+                make(40); rec <= #5 from;
+                make(50); by_key <= #5 keyed;
+                begin
+                    automatic event e;
+                    fresh_evs.push_back(e);
+                end
+                evs <= #5 fresh_evs;
+                fresh_evs = {};
+                keyed.delete();
+                src = {};
+                from.one = null;
+                from.many = {};
+                repeat (6) churn();
+                clk = 1;
+                -> ev;
+                churn();
+                $display("%0d %0d %0d %0d %0d %0d", by_delay[2].v, by_edge[2].v, by_event[2].v,
+                         rec.one.v, rec.many[2].v, by_key[50].v);
+                fork
+                    begin @(evs[0]); $display("woken"); end
+                    #1 -> evs[0];
+                join
+            end
+        endmodule
+    )";
+    check_cadences(src, "12 22 32 40 42 51\nwoken\n");
+}
+
+// Every end of an update that is never performed frees the string or container it owns: the
+// run's end, with it in the log or still waiting, and the collection of the last event it waits
+// for.
+TEST_CASE("gc: a pending update that is never performed frees what it owns") {
+    constexpr std::string_view src = R"(
+        module m;
+            class Junk; int v; endclass
+            Junk sink;
+            string s, t = "0123456789012345678901234567890123456789";
+            int q[$], r[$] = '{1, 2};
+            int aa[string], ab[string] = '{"0123456789012345678901234567890123456789": 1};
+            event dead, never;
+            initial begin
+                for (int i = 0; i < 20; i++) begin
+                    automatic event fresh;
+                    dead = fresh;
+                    s <= @dead t;
+                    q <= @dead r;
+                    sink = new;
+                    #1;
+                end
+                s <= @never t;
+                aa <= repeat (2) @never ab;
+                s <= #100 t;
+                q <= #100 r;
+                aa <= #100 ab;
+                s <= t;
+                q <= r;
+                aa <= ab;
+                $display("done");
+                $finish;
+            end
+        endmodule
+    )";
+    CHECK(run_stats(src, "done\n", cadence_ordinary).owned_bytes == 0u);
+    const rt_gc_stats ss = run_stats(src, "done\n", cadence_stress);
+    CHECK(ss.collections > 0u);
+    CHECK(ss.owned_bytes == 0u);
 }

@@ -211,48 +211,18 @@ void Lowerer::lower_queue_slice_target(const RangeSelectExpression& rs, MemTarge
     t.target    = lower_lvalue(rs.value(), b, access);
     t.base_type = lower_type(*rs.value().type);
     t.slice     = ir::kMemSliceQueue;
-    const Restore<std::optional<QueueDollarCtx>> dollar_guard(queue_dollar_, QueueDollarCtx{ *t.target, t.base_type });
-    std::tie(t.slice_base, t.slice_end) = lower_queue_bounds(rs, b);
+    std::tie(t.slice_base, t.slice_end) = lower_queue_bounds(rs, { *t.target, t.base_type }, b);
 }
 
 // The first and last index `q[a:b]`, `q[i +: n]` or `q[i -: n]` of a queue names (LRM 7.10.1,
-// 11.5.1), for a slice read and a load alike, with `$` resolved by the caller's queue_dollar_.
-// Each is a value wide enough to hold the bound, widened by its own signedness (11.8.3, `$` is a
-// signed `int`), so a negative or unsigned-narrow bound keeps its value; an x or z bit stays in
-// it, for the backend to make the slice empty. The far end of an indexed slice is computed in a
-// type that holds the sum of two operands.
-std::pair<ir::Index, ir::Index> Lowerer::lower_queue_bounds(const RangeSelectExpression& rs, hir::Builder& b) {
-    const ir::SourceLoc l = loc(rs);
-    struct Operand {
-        ir::Index     value;
-        bool          is_signed;
-        ir::ValueType type;
-    };
-    const auto operand = [&](const Expression& x) {
-        const ir::Index v = lower_expr(x, b);
-        return Operand{ v, x.type->isUnbounded() || x.type->isSigned(), b.type_of(v) };
-    };
-    // Two bits wider than `width`, which is no narrower than an `int`.
-    const auto widen = [&](const Operand& x, uint32_t width, bool four) {
-        return b.convert(x.value, make_int_type(width + 2, four), x.is_signed, l);
-    };
-
-    const Operand first = operand(rs.left());
-    const Operand last  = operand(rs.right());
-    if (rs.getSelectionKind() == RangeSelectionKind::Simple) {
-        return { widen(first, std::max(first.type.width, 32u), first.type.four_state),
-                 widen(last, std::max(last.type.width, 32u), last.type.four_state) };
-    }
-    const uint32_t  width = std::max({ first.type.width, last.type.width, 32u });
-    const bool      four  = first.type.four_state || last.type.four_state;
-    const ir::Ref   wide  = make_int_type(width + 2, four);
-    const ir::Index base  = widen(first, width, four);
-    const ir::Index count = widen(last, width, four);
-    const ir::Index nm1   = b.binary(hir::Inst::Tag::Sub, count, b.constant(module_.pool.put_int(wide, 1), l), l);
-    if (rs.getSelectionKind() == RangeSelectionKind::IndexedUp) {
-        return { base, b.binary(hir::Inst::Tag::Add, base, nm1, l) };
-    }
-    return { b.binary(hir::Inst::Tag::Sub, base, nm1, l), base };
+// 11.5.1), for a slice read and a load alike, with `$` the last index of `queue`. An x or z bit
+// stays in an index, for the backend to make the slice empty.
+std::pair<ir::Index, ir::Index> Lowerer::lower_queue_bounds(const RangeSelectExpression& rs,
+                                                            const QueueDollarCtx&        queue,
+                                                            hir::Builder&                b) {
+    const ir::Index left  = lower_select_bound(rs.left(), queue, b, loc(rs));
+    const ir::Index right = lower_select_bound(rs.right(), queue, b, loc(rs));
+    return select_ends(rs, left, right, b);
 }
 
 // $readmemh / $readmemb (LRM §21.4): load a file into an unpacked-array memory, and
@@ -1079,88 +1049,6 @@ ir::Index Lowerer::lower_array_query(const CallExpression& call,
     return result;
 }
 
-// Whether lower_lvalue addresses an operand: a variable, a select, a member, or an aggregate call
-// or conditional (which lower_lvalue stages in a temporary).
-static bool is_addressable(const Expression& e) {
-    switch (e.kind) {
-        case ExpressionKind::NamedValue:
-        case ExpressionKind::HierarchicalValue:
-        case ExpressionKind::ElementSelect:
-        case ExpressionKind::RangeSelect:
-        case ExpressionKind::MemberAccess:
-            return true;
-        case ExpressionKind::Call:
-        case ExpressionKind::ConditionalOp: {
-            const slang::ast::Type& ct = e.type->getCanonicalType();
-            return ct.isUnpackedStruct() || ct.as_if<slang::ast::FixedSizeUnpackedArrayType>() != nullptr;
-        }
-        default:
-            return false;
-    }
-}
-
-// Whether a bit query counts its operand leaf by leaf (add_bit_count): every leaf is integral or a
-// string, so the operand's stream (LRM 6.24.3, 20.9) is the concatenation of its leaves. An
-// associative array or a class handle keeps the value path, as Clotho does not stream them yet
-// (LRM 11.4.14.1).
-static bool counts_by_leaves(const slang::ast::Type& t) {
-    const slang::ast::Type& ct = t.getCanonicalType();
-    if (ct.isIntegral() || ct.isString()) {
-        return true;
-    }
-    if (ct.isAssociativeArray() || ct.isClass()) {
-        return false;
-    }
-    if (ct.isUnpackedArray()) {
-        return counts_by_leaves(*ct.getArrayElementType());
-    }
-    if (ct.isUnpackedStruct()) {
-        return std::ranges::all_of(ct.as<slang::ast::UnpackedStructType>().fields,
-                                   [](const slang::ast::FieldSymbol* f) { return counts_by_leaves(f->getType()); });
-    }
-    return false;
-}
-
-void Lowerer::add_string_bit_count(ir::Index           str,
-                                   uint32_t            mask,
-                                   const TempCell&     acc,
-                                   hir::Builder&       b,
-                                   const ir::SourceLoc l) {
-    emit_stream_byte_loop(str, b, l, [&](ir::Index byte) {
-        const ir::Index term = b.count_bits(byte, mask, l);
-        b.assign(acc.lv(b, l), b.binary(hir::Inst::Tag::Add, b.load(acc.lv(b, l), l), term, l), l);
-    });
-}
-
-void Lowerer::add_bit_count(ir::Place           lv,
-                            ir::Ref             ty,
-                            uint32_t            mask,
-                            const TempCell&     acc,
-                            hir::Builder&       b,
-                            const ir::SourceLoc l) {
-    using T = hir::Inst::Tag;
-    if (storage_class(ty) == StorageClass::String) {
-        add_string_bit_count(b.load(lv, l), mask, acc, b, l);
-        return;
-    }
-    const ir::Type t = std::get<ir::Type>(module_.pool.get(ty));
-    if (t.kind == ir::Type::Kind::UnpackedArray || t.kind == ir::Type::Kind::Queue ||
-        t.kind == ir::Type::Kind::DynArray) {
-        emit_elem_loop(
-          lv, ty, b, l, [&](ir::Place elem, ir::Index) { add_bit_count(elem, t.element, mask, acc, b, l); });
-        return;
-    }
-    if (t.kind == ir::Type::Kind::Struct && !t.is_packed) {
-        const auto fields = module_.pool.struct_fields(t.fields_id);
-        for (uint32_t i = 0; i < fields.size(); ++i) {
-            add_bit_count(b.member_select(lv, i, ty, l), fields[i].type, mask, acc, b, l);
-        }
-        return;
-    }
-    const ir::Index term = b.count_bits(b.load(lv, l), mask, l);
-    b.assign(acc.lv(b, l), b.binary(T::Add, b.load(acc.lv(b, l), l), term, l), l);
-}
-
 // Runtime lowering for the utility bit-query functions (LRM 20.9; $bits of an
 // operand whose size is only known at run time, 20.6.2) when the operand is not
 // constant. A constant operand folds in slang and never reaches here.
@@ -1190,43 +1078,37 @@ ir::Index Lowerer::lower_bit_query(std::string_view      name,
     // $countbits additionally carries control-bit arguments naming which 4-state
     // values to tally.
     //
-    // A string is counted as its value. An aggregate that is addressable (is_addressable) is
-    // counted leaf by leaf, and any other operand as its value. Every count below reads the
-    // operand once, here.
-    const Expression& arg       = *args[0];
-    const bool        string_op = !arg.type->isIntegral() && is_string_expr(arg);
-    const bool by_leaves = string_op || (!arg.type->isIntegral() && is_addressable(arg) && counts_by_leaves(*arg.type));
-    const ir::Index                val = by_leaves && !string_op ? ir::Index{} : lower_expr(arg, b);
-    const std::optional<ir::Place> agg =
-      by_leaves && !string_op ? std::optional(lower_lvalue(unwrap_conversion(arg), b, Access::Read)) : std::nullopt;
-    const auto count = [&](uint32_t mask) -> ir::Index {
-        if (!by_leaves) {
+    // An operand that is not packed is counted as `{>>{operand}}` would hold it (LRM 20.9), value
+    // by value. Every count below reads the operand once, here.
+    const Expression&   arg      = *args[0];
+    const bool          streamed = !arg.type->isIntegral();
+    const StreamOperand operand =
+      streamed ? stream_operand(arg, b) : StreamOperand{ .bits = lower_expr(arg, b), .type = arg.type };
+    const ir::Index val   = streamed ? ir::kNoIndex : std::get<ir::Index>(operand.bits);
+    const auto      count = [&](uint32_t mask) -> ir::Index {
+        if (!streamed) {
             return b.count_bits(val, mask, l);
         }
         const TempCell acc = make_temp_cell(i32, "count_bits");
         b.assign(acc.lv(b, l), int_const(0, 32, b, l), l);
-        if (string_op) {
-            add_string_bit_count(val, mask, acc, b, l);
-        } else {
-            add_bit_count(*agg, lower_type(*args[0]->type), mask, acc, b, l);
-        }
+        add_bit_count(operand, is_string_expr(arg), mask, acc, b, l);
         return b.load(acc.lv(b, l), l);
     };
 
     // $onehot / $onehot0 / $isunknown carry their qualifier in the tag, or are the count compared
     // with 1, 1 or 0 (LRM 20.9).
     if (name == "$onehot") {
-        const ir::Index r = by_leaves ? b.binary(hir::Inst::Tag::Eq, count(ir::CountOne), int_const(1, 32, b, l), l)
-                                      : b.unary(hir::Inst::Tag::OneHot, val, l);
+        const ir::Index r = streamed ? b.binary(hir::Inst::Tag::Eq, count(ir::CountOne), int_const(1, 32, b, l), l)
+                                     : b.unary(hir::Inst::Tag::OneHot, val, l);
         return b.convert(r, lower_type(*call.type), call.type->isSigned(), l);
     }
     if (name == "$onehot0") {
-        const ir::Index r = by_leaves ? b.binary(hir::Inst::Tag::ULe, count(ir::CountOne), int_const(1, 32, b, l), l)
-                                      : b.unary(hir::Inst::Tag::OneHot0, val, l);
+        const ir::Index r = streamed ? b.binary(hir::Inst::Tag::ULe, count(ir::CountOne), int_const(1, 32, b, l), l)
+                                     : b.unary(hir::Inst::Tag::OneHot0, val, l);
         return b.convert(r, lower_type(*call.type), call.type->isSigned(), l);
     }
     if (name == "$isunknown") {
-        const ir::Index r = by_leaves
+        const ir::Index r = streamed
                               ? b.binary(hir::Inst::Tag::Ne, count(ir::CountX | ir::CountZ), int_const(0, 32, b, l), l)
                               : b.unary(hir::Inst::Tag::IsUnknown, val, l);
         return b.convert(r, lower_type(*call.type), call.type->isSigned(), l);
@@ -1368,9 +1250,9 @@ ir::Index Lowerer::bits_of_expr(const Expression& e, hir::Builder& b, ir::Source
     const ir::Ref   ty  = lower_type(t);
     const ir::Place tmp = make_arg_temp(ty, b, l);
     if (ct.isUnpackedArray() && !ct.as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
-        emit_container_store(tmp, ty, e, b, l);
+        static_cast<void>(emit_container_store(Dest::New, tmp, ty, e, b, l));
     } else {
-        emit_agg_store(tmp, ty, e, b, l);
+        emit_agg_store(Dest::New, tmp, ty, e, b, l);
     }
 
     return bitstream_width(tmp, t, b, l);
@@ -1442,32 +1324,9 @@ ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, hir:
         if (et.isFixedSize()) {
             return b.binary(T::Mul, entries, count(et.getBitstreamWidth()), l);
         }
-        // Entries whose elements are dynamic are summed over a first / next key
-        // walk, the shape `foreach` over an associative array lowers to.
-        const ir::Ref  kr  = at.right != 0 ? make_int_type(64, false) : static_cast<ir::Ref>(at.fields_id);
         const TempCell acc = make_temp_cell(u64, "bits_acc");
-        const TempCell key = make_temp_cell(kr, "bits_key");
-        const TempCell ok  = make_temp_cell(bit1, "bits_ok");
         zeroed(acc);
-        const ir::Place ok_lv    = ok.lv(b, l);
-        const ir::Index ok_first = b.convert(b.assoc_traverse(lv, key.lv(b, l), Step::First, aty, l), bit1, false, l);
-        b.assign(ok_lv, ok_first, l);
-
-        b.open_region();
-        const ir::Index      pred = b.load(ok.lv(b, l), l);
-        const ir::ExtraSlice cond = b.close_region();
-
-        b.open_region();
-        add_into(acc, bitstream_width(b.assoc_select(lv, read(key.lv(b, l), kr, b, l), aty, l), et, b, l));
-        const ir::ExtraSlice body = b.close_region();
-
-        b.open_region();
-        const ir::Place ok_step = ok.lv(b, l);
-        const ir::Index ok_next = b.convert(b.assoc_traverse(lv, key.lv(b, l), Step::Next, aty, l), bit1, false, l);
-        b.assign(ok_step, ok_next, l);
-        const ir::ExtraSlice step = b.close_region();
-
-        b.loop(cond, pred, body, step, /*bottom_test=*/false, l);
+        emit_entry_loop(lv, aty, b, l, [&](ir::Place elem) { add_into(acc, bitstream_width(elem, et, b, l)); });
         return b.load(acc.lv(b, l), l);
     }
 
@@ -3064,32 +2923,9 @@ Lowerer::PrintArg Lowerer::lower_print_arg(const Expression& arg, hir::Builder& 
     std::string   desc;
     append_print_desc(desc, *arg.type);
     if (is_agg_abi_ref(ty) || is_handle_ref(ty)) {
-        if (src.kind == ExpressionKind::Conversion) {
-            const auto& cv = src.as<ConversionExpression>();
-            if (cv.conversionKind == ConversionKind::BitstreamCast && is_agg_abi_ref(ty) && arg.type->isFixedSize() &&
-                cv.operand().type->isFixedSize()) {
-                const ir::SourceLoc l   = loc(arg);
-                const Expression*   cur = &cv.operand();
-                while (cur->kind == ExpressionKind::Conversion &&
-                       cur->as<ConversionExpression>().conversionKind == ConversionKind::BitstreamCast &&
-                       cur->type->isFixedSize() && cur->as<ConversionExpression>().operand().type->isFixedSize()) {
-                    cur = &cur->as<ConversionExpression>().operand();
-                }
-                const ir::Index raw =
-                  is_agg_bitstream_operand(*cur)
-                    ? serialize_agg_lvalue(lower_agg_eq_operand(*cur, b), lower_type(*cur->type), b, l)
-                    : lower_expr(*cur, b);
-                const ir::Place tmp = make_canonical_agg_temp(ty, b, l);
-                StreamUnpack    u{ .src = raw, .pos = static_cast<uint32_t>(arg.type->getBitstreamWidth()) };
-                unpack_stream_agg(tmp, ty, u, b, l);
-                return { tmp, ty, std::move(desc) };
-            }
-        }
-        // Any other cast is dropped, which is right between arrays of one element type: they print
-        // alike. A bit-stream cast to or from a dynamically sized type prints wrongly (#744).
         // An indexed slice of an unpacked array has no storage of its own (its first
         // position is a run-time value), so lower_array_operand copies it into a temp.
-        return { lower_array_operand(unwrap_conversion(arg), b), ty, std::move(desc) };
+        return { lower_array_operand(unwrap_conversion(arg), b).value, ty, std::move(desc) };
     }
     return { lower_expr(arg, b), ty, std::move(desc) };
 }
@@ -3439,11 +3275,11 @@ std::string_view Lowerer::value_type_noun(const slang::ast::Type& t) {
 ir::Index Lowerer::byte_array_string(const Expression& e, hir::Builder& b) {
     const ir::SourceLoc l    = loc(e);
     const ir::Ref       ty   = lower_type(*e.type);
-    const ir::Place     from = lower_agg_eq_operand(e, b);
+    const ir::Place     from = lower_agg_eq_operand(e, b).value;
     const TempCell      out  = make_temp_cell(module_.pool.string_type, "byte_text");
     const ir::Place     text = out.lv(b, l);
     b.assign(text, b.constant(string_value_ref(""), l), l);
-    emit_elem_loop(from, ty, b, l, [&](ir::Place elem, ir::Index) {
+    emit_elem_loop(from, ty, b, l, [&](ir::Place elem) {
         b.str_write(hir::Inst::Tag::StrAppendByte, out.lv(b, l), b.load(elem, l), l);
     });
     return b.load(out.lv(b, l), l);

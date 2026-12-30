@@ -104,7 +104,7 @@ constexpr std::string_view kVersion = CLOTHO_VERSION " (" CLOTHO_GIT_HASH ")";
 constexpr std::string_view kInternalError =
   "\nclotho " CLOTHO_VERSION " (" CLOTHO_GIT_HASH "): internal error.\n"
   "This is a bug in Clotho, not in your design. Please report it, with the\n"
-  "design that triggered it, at https://github.com/coderkalyan/clotho/issues\n";
+  "design that triggered it, at https://github.com/clotho-sim/clotho/issues\n";
 
 // Runs in signal context, so it only finishes an open VCD dump and writes a fixed
 // string. The handler is installed one-shot, so re-raising ends the process with
@@ -396,6 +396,17 @@ constexpr std::string_view kSanitizeList =
   "bounds or divzero";
 #endif
 
+// Every option is registered here, except those slang already has. What a new one should be:
+//
+// - A switch that leaves results unchanged, used to compare two code paths, is a
+//   SimulationConfig field and not an option.
+// - A counter or report is a `--stat` value, not its own option or an environment variable.
+// - A runtime check is a `--sanitize` value, and must leave results identical.
+// - A mode that changes results is an option with a value, not a `--no-` flag.
+//
+// One that affects only a run belongs to `run`. One compiled into the executable belongs to
+// both `build` and `run`.
+//
 // Wording rule for everything a user reads: say what the option does for the
 // design being simulated, not how Clotho implements it. An option that exists
 // only for working on Clotho itself says so ("for working on clotho"), which is
@@ -748,7 +759,7 @@ std::optional<llvm::orc::JITTargetMachineBuilder> build_target(const std::option
 }
 
 // A command-specific option used under another command is an error, not a
-// silently ignored no-op (PRINCIPLES.md: never silently accept).
+// silently ignored no-op.
 bool check_scope(const Registry& registry, Command command, int& status) {
     for (const Registry::Entry& e : registry.entries()) {
         if (e.given() && (e.commands & bit(command)) == 0) {
@@ -1260,9 +1271,8 @@ int main(int argc, char** argv) {
     // express it with; for `dap` the design arrives in the launch request's
     // `args`, which are this command line's own `run` arguments passed through
     // to the design process verbatim. Accepting
-    // -D / -y / -f here and ignoring them would be exactly the silent
-    // acceptance PRINCIPLES.md forbids, so they are refused until they mean
-    // something.
+    // -D / -y / -f here and ignoring them would mislead the user, so they are
+    // refused until they mean something.
 #if defined(CLOTHO_LSP) || defined(CLOTHO_DAP)
     if (command == Command::Lsp || command == Command::Dap) {
         for (int i = 2; i < argc; ++i) {
@@ -1422,11 +1432,11 @@ int main(int argc, char** argv) {
     }
     // TODO(xsan): `xprov` is parsed and carried in SimulationConfig, but no
     // backend pass reads that bit yet, so it instruments nothing. That is
-    // PRINCIPLES.md's partial-feature exception, and it holds only where the operator
-    // cannot mistake a silent check for a clean design -- so a Debug build offers
-    // it (CLOTHO_XSAN) and the shipped ones reject the name outright. Both the
-    // gate and this TODO disappear when the instrumentation lands. `bounds` is
-    // live (SimConfig.h names what it does and does not cover yet).
+    // acceptable only where the operator cannot mistake a silent check for a
+    // clean design -- so a Debug build offers it (CLOTHO_XSAN) and the shipped
+    // ones reject the name outright. Both the gate and this TODO disappear when
+    // the instrumentation lands. `bounds` is live (SimConfig.h names what it does
+    // and does not cover yet).
     for (const std::string& name : options.sanitizers) {
         if (name == "bounds") {
             config.sanitizers |= static_cast<uint32_t>(Sanitizer::Bounds);

@@ -1,4 +1,4 @@
-// Dynamic arrays, queues, associative arrays, array methods and streaming.
+// Dynamic arrays, queues, associative arrays and array methods.
 
 #include "lower/Lowerer.h"
 
@@ -16,25 +16,31 @@ namespace clotho::lower {
 // -- an automatic, static, module-scope or class-property `T x = new[n]`),
 // so a change to sizing / truncate / fill semantics cannot land in only one
 // of them.
-void Lowerer::emit_dyn_array_new_expr(ir::Place                             dst,
-                                      const slang::ast::NewArrayExpression& na,
-                                      ir::Ref                               aty,
-                                      hir::Builder&                         b,
-                                      ir::SourceLoc                         l) {
+Lowerer::Fits Lowerer::emit_dyn_array_new_expr(ir::Place                             dst,
+                                               const slang::ast::NewArrayExpression& na,
+                                               ir::Ref                               aty,
+                                               hir::Builder&                         b,
+                                               ir::SourceLoc                         l) {
     const ir::Index   size = as_signed_number(lower_expr(na.sizeExpr(), b), *na.sizeExpr().type, b, l);
     const Expression* init = na.initExpr();
     if (init != nullptr && as_assignment_pattern(*init) != nullptr) {
         // `new[N]('{...}')`: allocate N default-filled, then store each
         // pattern element at its position (a shorter pattern leaves the tail
         // at the element default; a longer one is truncated to N). The init
-        // is a literal, not a copyable handle.
-        b.dyn_array_new(dst, size, std::nullopt, aty, l);
-        emit_dyn_pattern_fill(dst, aty, *as_assignment_pattern(*init), b, l);
-    } else if (init != nullptr) {
+        // is a literal, not a copyable handle, and is built apart as any literal
+        // is (emit_handle_literal_init).
+        const ir::Place build = make_arg_temp(aty, b, l);
+        b.dyn_array_new(build, size, std::nullopt, aty, l);
+        const Fits fits = emit_dyn_pattern_fill(build, aty, *as_assignment_pattern(*init), b, l);
+        emit_where_fits(fits, b, l, [&] { b.container_move(dst, build, l); });
+        return fits;
+    }
+    if (init != nullptr) {
         b.dyn_array_new(dst, size, lower_lvalue(*init, b, Access::Read), aty, l);
     } else {
         b.dyn_array_new(dst, size, std::nullopt, aty, l);
     }
+    return {};
 }
 
 // Store the `n` elements of the fixed-size array place `src_lv`, in order, into the dynamic
@@ -49,11 +55,23 @@ void Lowerer::emit_fixed_place_into_dynarr(ir::Place     dst,
     const ir::Type st  = std::get<ir::Type>(module_.pool.get(src_ty));
     const ir::Type dt  = std::get<ir::Type>(module_.pool.get(dst_ty));
     const ir::Ref  i32 = make_int_type(32, false);
-    for (uint32_t k = 0; k < n; ++k) {
-        const ir::Place dst_el = b.elem_select(dst, b.constant(module_.pool.put_int(i32, k), l), dst_ty, l);
-        const ir::Place src_el = b.elem_select(src_lv, elem_coord_const(st, k, b, l), src_ty, l);
-        emit_agg_copy(dst_el, src_el, dt.element, b, l);
+    // Element by element in the code for a few, and in a loop for more: the code of the first
+    // grows with the array.
+    constexpr uint32_t kUnrolled = 8;
+    const auto         copy      = [&](ir::Index at, ir::Index from) {
+        emit_agg_copy(b.elem_select(dst, at, dst_ty, l), b.elem_select(src_lv, from, src_ty, l), dt.element, b, l);
+    };
+    if (n <= kUnrolled) {
+        for (uint32_t k = 0; k < n; ++k) {
+            copy(b.constant(module_.pool.put_int(i32, k), l), elem_coord_const(st, k, b, l));
+        }
+        return;
     }
+    const DeclIndexMap map{ .first = st.left, .step = st.left <= st.right ? 1 : -1 };
+    emit_count_loop(int_const(n, 64, b, l), b, l, [&](ir::Index k) {
+        const ir::Index at = b.convert(k, i32, false, l);
+        copy(at, decl_index_at(map, at, i32, b, l));
+    });
 }
 
 // `dst = src` for a dynamic array or queue `dst` of type `dst_ty` and a fixed-size array
@@ -83,64 +101,59 @@ void Lowerer::emit_fixed_place_into_container(ir::Place     dst,
 
 // The same for the expression `src`, a fixed-size array variable or slice. Its indices are
 // evaluated before `dst` changes, which they can read.
-void Lowerer::emit_fixed_array_into_container(ir::Place         dst,
-                                              ir::Ref           dst_ty,
-                                              const Expression& src,
-                                              hir::Builder&     b,
-                                              ir::SourceLoc     l) {
-    emit_fixed_place_into_container(dst, dst_ty, lower_array_operand(src, b), lower_type(*src.type), b, l);
+Lowerer::Fits Lowerer::emit_fixed_array_into_container(ir::Place         dst,
+                                                       ir::Ref           dst_ty,
+                                                       const Expression& src,
+                                                       hir::Builder&     b,
+                                                       ir::SourceLoc     l) {
+    const Checked<ir::Place> from = lower_array_operand(src, b);
+    emit_where_fits(
+      from.fits, b, l, [&] { emit_fixed_place_into_container(dst, dst_ty, from.value, lower_type(*src.type), b, l); });
+    return from.fits;
 }
 
 // Whole dynamic-array assignment (LRM 7.5): `arr = new[n]` / `arr = new[n](src)`
 // (allocate + optional element copy) or `arr = other` (deep copy). Element
 // writes (`arr[i] = x`) are ordinary Stores over an ElemSelect and do not
 // reach here.
-ir::Place Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, hir::Builder& b) {
+ir::Place Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when) {
     const ir::SourceLoc l   = loc(a);
     const ir::Place     dst = lower_lvalue(a.left(), b, Access::Write);
     const ir::Ref       aty = lower_type(*a.left().type);
     if (a.isNonBlocking()) {
-        // `d <= other` (LRM 7.5, 10.4.2): a container's value is a heap handle,
-        // so there is no plane-shaped shadow to stage into. The Active region
-        // deep-copies the source into a staging handle and the NBA region moves
-        // that into the live one -- HandleCopyNb, shared with queues and
-        // associative arrays.
-        if (is_dyn_array(a.right()) && is_struct_lvalue_shape(unwrap_conversion(a.right()))) {
-            b.handle_copy_nb(dst, lower_lvalue(unwrap_conversion(a.right()), b, Access::Read), l);
-            return dst;
-        }
-        if (as_assignment_pattern(a.right()) != nullptr || a.right().kind == ExpressionKind::NewArray) {
-            // `d <= '{e0, e1, ...}` / `d <= new[n]` / `d <= new[n](src)`
-            // (confirmed against a real design: uvm_id_register's
-            // `id_register_value <= '{'ha0, 'ha1, ...}` in reg_dut.sv,
-            // nonblocking-assigning a pattern literal straight into a
-            // dynamic array). Neither shape is a copyable handle -- a
-            // pattern literal fills element-by-element and `new[n]`
-            // allocates -- so, unlike the plain-variable case above,
-            // there is no existing handle to stage. Build the value into
-            // a FRESH temp handle at Active-region time (the exact
-            // blocking-assignment machinery below, redirected at the
-            // scratch handle instead of `dst`), then feed that temp
-            // through the same HandleCopyNb the plain-variable case
-            // uses: the NBA-region commit is a cheap handle move either
-            // way, whether the Active-region side built it in place or
-            // deep-copied it. Mirrors materialize_queue_rvalue's
-            // "materialize into a temp, then move" shape for a queue.
-            const ir::Place tmp = make_arg_temp(aty, b, l);
-            if (as_assignment_pattern(a.right()) != nullptr) {
-                emit_agg_store(tmp, aty, a.right(), b, l);
-            } else {
-                emit_dyn_array_new_expr(tmp, a.right().as<slang::ast::NewArrayExpression>(), aty, b, l);
-            }
-            b.handle_copy_nb(dst, tmp, l);
-            return dst;
-        }
-        unsupported(E(89),
-                    "nonblocking assignment to a dynamic array is only supported from another "
-                    "dynamic-array variable, a `'{...}` literal, or `new[n]`");
+        lower_container_nba(a.right(), dst, aty, b, l, when);
+        return dst;
     }
-    emit_dyn_array_store(dst, aty, a.right(), b, l);
+    // The store writes `dst` only where its value fits.
+    static_cast<void>(emit_dyn_array_store(dst, aty, a.right(), b, l));
     return dst;
+}
+
+// `lhs <= rhs` and its timed forms onto a queue, dynamic array or associative array (LRM
+// 10.4.2), whose value is one update that owns a copy. A variable or element of the target's
+// type, whatever its bound, is copied from. A call result of that type, and the queue built for
+// a concatenation, a pattern, a slice or a stream, are temporaries that the update takes. Any
+// other source is first assigned to a temporary, as a blocking assignment does it.
+void Lowerer::lower_container_nba(const Expression& rhs,
+                                  ir::Place         dst,
+                                  ir::Ref           ty,
+                                  hir::Builder&     b,
+                                  ir::SourceLoc     l,
+                                  WriteWhen         when) {
+    const Expression& src       = unwrap_conversion(rhs);
+    const bool        same_type = without_bound(lower_type(*src.type)) == without_bound(ty);
+    if (same_type && (is_plain_handle_place(src) || src.kind == ExpressionKind::ElementSelect)) {
+        copy_container(dst, lower_lvalue(src, b, Access::Read), b, l, when);
+        return;
+    }
+    const bool builds_queue =
+      is_queue(src) && (src.kind == ExpressionKind::Concatenation || src.kind == ExpressionKind::RangeSelect ||
+                        src.kind == ExpressionKind::Streaming || as_assignment_pattern(src) != nullptr);
+    const Checked<ir::Place> from = same_type && src.kind == ExpressionKind::Call
+                                      ? Checked<ir::Place>{ lower_lvalue(src, b, Access::Read), {} }
+                                    : same_type && builds_queue ? materialize_queue_rvalue(rhs, b)
+                                                                : sample_value(rhs, ty, b, l);
+    emit_where_fits(from.fits, b, l, [&] { copy_container(dst, from.value, b, l, when, /*last_use=*/true); });
 }
 
 // The BLOCKING half of a whole-container store, `dst = rhs`, split out of the
@@ -157,45 +170,53 @@ ir::Place Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, hir::Bu
 // form. It is deliberately not folded in here: it treats `new[N]` as
 // construction rather than assignment and refuses the pattern / conditional
 // sources these accept, so the two are not interchangeable.)
-void Lowerer::emit_container_store(ir::Place dst, ir::Ref ty, const Expression& rhs, hir::Builder& b, ir::SourceLoc l) {
+Lowerer::Fits Lowerer::emit_container_store(Dest              dest,
+                                            ir::Place         dst,
+                                            ir::Ref           ty,
+                                            const Expression& rhs,
+                                            hir::Builder&     b,
+                                            ir::SourceLoc     l) {
+    Fits fits;
     switch (std::get<ir::Type>(module_.pool.get(ty)).kind) {
         case ir::Type::Kind::DynArray:
-            emit_dyn_array_store(dst, ty, rhs, b, l);
-            return;
+            fits = emit_dyn_array_store(dst, ty, rhs, b, l);
+            break;
         case ir::Type::Kind::Queue:
-            emit_queue_store(dst, ty, rhs, b, l);
-            return;
+            fits = emit_queue_store(dst, ty, rhs, b, l);
+            break;
         case ir::Type::Kind::Assoc:
             emit_assoc_store(dst, ty, rhs, b, l);
-            return;
+            break;
         default:
             internal_error("internal: whole-container store on a non-container type");
     }
+    // A new destination holds no value to keep.
+    if (fits && dest == Dest::New) {
+        emit_unless(*fits, b, l, [&] { b.container_delete(dst, l); });
+    }
+    return fits;
 }
 
-void Lowerer::emit_dyn_array_store(ir::Place         dst,
-                                   ir::Ref           aty,
-                                   const Expression& rhs_expr,
-                                   hir::Builder&     b,
-                                   ir::SourceLoc     l) {
+Lowerer::Fits Lowerer::emit_dyn_array_store(ir::Place         dst,
+                                            ir::Ref           aty,
+                                            const Expression& rhs_expr,
+                                            hir::Builder&     b,
+                                            ir::SourceLoc     l) {
+    if (is_array_concat(rhs_expr)) {
+        return store_queue_rvalue(dst, rhs_expr, b, l);
+    }
     // `d = '{e0, e1, ...}` (LRM 10.9): the source is an assignment-pattern
     // literal, not another handle — materialize it element-wise rather than
     // deep-copying a handle (emit_handle_literal_init allocates + stores).
     if (as_assignment_pattern(rhs_expr) != nullptr) {
-        emit_agg_store(dst, aty, rhs_expr, b, l);
-        return;
+        return emit_checked_store(Dest::Existing, dst, aty, rhs_expr, b, l);
     }
     if (rhs_expr.kind == ExpressionKind::NewArray) {
-        emit_dyn_array_new_expr(dst, rhs_expr.as<slang::ast::NewArrayExpression>(), aty, b, l);
-        return;
+        return emit_dyn_array_new_expr(dst, rhs_expr.as<slang::ast::NewArrayExpression>(), aty, b, l);
     }
-    if (unwrap_conversion(rhs_expr).kind == ExpressionKind::Streaming) {
-        // `d = {>>{...}}` (LRM 11.4.14): sized to the stream's element count,
-        // then filled in stream order.
-        std::vector<StreamChunk> chunks;
-        collect_stream_chunks(unwrap_conversion(rhs_expr).as<StreamingConcatenationExpression>(), chunks, b, l);
-        stream_fill_dynarr(dst, chunks, aty, b, l);
-        return;
+    if (const auto* cast = unwrap_conversion(rhs_expr).as_if<ConversionExpression>();
+        cast != nullptr && is_dyn_array(*cast)) {
+        return store_regrouped(dst, aty, *cast, b, l);
     }
     const Expression& rhs = unwrap_conversion(rhs_expr);
     if (is_queue(rhs)) {
@@ -203,27 +224,26 @@ void Lowerer::emit_dyn_array_store(ir::Place         dst,
         // resolves ANY queue rvalue shape (a variable, a slice, a
         // concatenation) to a handle lvalue, matching the plain-dynarr
         // fallback below.
-        b.container_copy(dst, materialize_queue_rvalue(rhs, b), l);
-        return;
+        return store_queue_rvalue(dst, rhs, b, l);
     }
     if (is_unpacked_array(rhs)) {
         // `d = f` (LRM 7.5.1's resizeable assignment).
-        emit_fixed_array_into_container(dst, aty, rhs, b, l);
-        return;
+        return emit_fixed_array_into_container(dst, aty, rhs, b, l);
     }
     // arr = other: deep copy the source handle (value semantics).
     b.container_copy(dst, lower_lvalue(rhs_expr, b, Access::Read), l);
+    return {};
 }
 
 // Store each element of an assignment-pattern literal into an already-allocated
 // dynamic array `dst` at its positional coordinate. Used for `new[N]('{...}')`
 // where the array is sized to N and the pattern fills the low elements; a
 // replicated pattern (`'{M{x}}`) expands its single stored copy M times.
-void Lowerer::emit_dyn_pattern_fill(ir::Place                                          dst,
-                                    ir::Ref                                            aty,
-                                    const slang::ast::AssignmentPatternExpressionBase& pat,
-                                    hir::Builder&                                      b,
-                                    ir::SourceLoc                                      l) {
+Lowerer::Fits Lowerer::emit_dyn_pattern_fill(ir::Place                                          dst,
+                                             ir::Ref                                            aty,
+                                             const slang::ast::AssignmentPatternExpressionBase& pat,
+                                             hir::Builder&                                      b,
+                                             ir::SourceLoc                                      l) {
     const ir::Type t     = std::get<ir::Type>(module_.pool.get(aty));
     const auto     elems = pat.elements();
     const uint32_t n     = static_cast<uint32_t>(elems.size());
@@ -232,10 +252,14 @@ void Lowerer::emit_dyn_pattern_fill(ir::Place                                   
         ? static_cast<uint32_t>(const_uint(pat.as<ReplicatedAssignmentPatternExpression>().count(),
                                            "an assignment-pattern replication count (LRM 10.9.1)"))
         : 1;
+    Fits fits;
     for (uint32_t k = 0; k < n * reps; ++k) {
         const ir::Index idx = b.constant(module_.pool.put_int(make_int_type(32, false), k), l);
-        emit_agg_store(b.elem_select(dst, idx, aty, l), t.element, *elems[k % n], b, l);
+        const Fits      element =
+          emit_checked_store(Dest::New, b.elem_select(dst, idx, aty, l), t.element, *elems[k % n], b, l);
+        fits = both_fit(fits, element, b, l);
     }
+    return fits;
 }
 
 // A dynamic-array built-in method used as an rvalue or statement (LRM 7.5).
@@ -861,7 +885,7 @@ ir::Operand Lowerer::lower_assoc_key(const Expression& key, ir::Ref assoc_ty, hi
     const auto     kr = static_cast<ir::Ref>(at.fields_id);
     const ir::Type kt = std::get<ir::Type>(module_.pool.get(kr));
     if (kt.kind == ir::Type::Kind::Queue) {
-        return materialize_queue_rvalue(key, b);
+        return materialize_queue_rvalue(key, b).value;
     }
     if (kt.kind == ir::Type::Kind::DynArray || kt.kind == ir::Type::Kind::Assoc) {
         const Expression& src = unwrap_conversion(key);
@@ -921,7 +945,7 @@ ir::Operand Lowerer::lower_assoc_key(const Expression& key, ir::Ref assoc_ty, hi
         return lower_lvalue(src, b, Access::Read);
     }
     const ir::Place temp = make_canonical_agg_temp(kr, b, l);
-    emit_agg_store(temp, kr, src, b, l);
+    emit_agg_store(Dest::New, temp, kr, src, b, l);
     return temp;
 }
 
@@ -963,6 +987,31 @@ ir::Operand Lowerer::capture_assoc_key(ir::Operand key, ir::Ref assoc_ty, hir::B
     return copy;
 }
 
+namespace {
+
+// Whether `e`, stripped of implicit conversions, names a queue that is stored somewhere: a
+// variable, or an element or member of one, a nested queue or a class property included.
+bool is_stored_queue(const Expression& e) {
+    return e.kind == ExpressionKind::NamedValue || e.kind == ExpressionKind::HierarchicalValue ||
+           e.kind == ExpressionKind::ElementSelect || e.kind == ExpressionKind::MemberAccess;
+}
+
+} // namespace
+
+// Assigns to `dst` the queue that materialize_queue_rvalue gives for `rhs`: a stored queue is
+// copied, and a result or a temporary, which has no further use, is moved.
+Lowerer::Fits Lowerer::store_queue_rvalue(ir::Place dst, const Expression& rhs, hir::Builder& b, ir::SourceLoc l) {
+    const Checked<ir::Place> from = materialize_queue_rvalue(rhs, b);
+    emit_where_fits(from.fits, b, l, [&] {
+        if (is_stored_queue(unwrap_conversion(rhs))) {
+            b.container_copy(dst, from.value, l);
+        } else {
+            b.container_move(dst, from.value, l);
+        }
+    });
+    return from.fits;
+}
+
 // Materialize a queue-typed rvalue into a handle place. A plain queue
 // variable / queue-returning call already has a handle place and is returned
 // as-is (no copy). A non-lvalue queue value — an assignment pattern '{...}, a
@@ -970,26 +1019,29 @@ ir::Operand Lowerer::capture_assoc_key(ir::Operand key, ir::Ref assoc_ty, hir::B
 // into a fresh temp queue handle (cleared first, so a re-triggered process
 // reuses the same slot) and that temp's place is returned. The temp never
 // aliases a source, so a self-referential `q = {q, e}` is safe.
-ir::Place Lowerer::materialize_queue_rvalue(const Expression& expr, hir::Builder& b) {
+Lowerer::Checked<ir::Place> Lowerer::materialize_queue_rvalue(const Expression& expr, hir::Builder& b) {
     const Expression&   e = unwrap_conversion(expr);
     const ir::SourceLoc l = loc(e);
-    if (e.kind == ExpressionKind::NamedValue || e.kind == ExpressionKind::HierarchicalValue ||
-        e.kind == ExpressionKind::Call ||
-        // A queue that IS an element or a member of something -- a nested queue
-        // element, a struct member, a class property -- already has a handle
-        // lvalue, so it needs no temp either.
-        e.kind == ExpressionKind::ElementSelect || e.kind == ExpressionKind::MemberAccess) {
-        return lower_lvalue(e, b, Access::Read);
+    if (is_stored_queue(e) || e.kind == ExpressionKind::Call) {
+        return { lower_lvalue(e, b, Access::Read), {} };
     }
     // The temp holds the expression's whole value, so its type is unbounded even where
     // slang types the expression with a bounded target's type: the consumer that stores
     // it applies its own bound, once, and reports an overflow once with the full count
     // (docs/LRM_NOTES.md, note 6).
-    const ir::Ref   qty = without_bound(lower_type(*expr.type));
+    // A concatenation can be of a dynamic or fixed-size array type too.
+    const ir::Ref   qty = expr.type->isQueue() ? without_bound(lower_type(*expr.type)) : element_queue_type(*expr.type);
     const ir::Place tmp = make_arg_temp(qty, b, l);
+    if (const auto* cast = e.as_if<ConversionExpression>()) {
+        const Fits fits = store_regrouped(tmp, qty, *cast, b, l);
+        if (fits) {
+            emit_unless(*fits, b, l, [&] { b.container_delete(tmp, l); });
+        }
+        return { tmp, fits };
+    }
     b.container_delete(tmp, l);
-    append_queue_pieces(tmp, e, qty, b, l);
-    return tmp;
+    const Fits fits = append_queue_pieces(tmp, e, qty, b, l);
+    return { tmp, fits };
 }
 
 // Append the element pieces of a queue-valued rvalue `e` onto the dst handle:
@@ -998,7 +1050,11 @@ ir::Place Lowerer::materialize_queue_rvalue(const Expression& expr, hir::Builder
 // queue (spliced in via a full-range append) or a single element (pushed to
 // the back). A queue-typed piece is itself materialized first (nested slice /
 // concat).
-void Lowerer::append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qty, hir::Builder& b, ir::SourceLoc l) {
+Lowerer::Fits Lowerer::append_queue_pieces(ir::Place         dst,
+                                           const Expression& e,
+                                           ir::Ref           qty,
+                                           hir::Builder&     b,
+                                           ir::SourceLoc     l) {
     if (e.kind == ExpressionKind::RangeSelect) {
         const auto& rs = e.as<RangeSelectExpression>();
         if (!is_queue(rs.value())) {
@@ -1014,29 +1070,17 @@ void Lowerer::append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qt
             // binder guarantee changing.
             internal_error("internal: slice of a non-queue base flowed into queue lowering");
         }
-        const ir::Place src = materialize_queue_rvalue(rs.value(), b);
-        // `$` in any bound (LRM 7.10.4, e.g. `q[1:$]`, `q[0:$-1]`) resolves
-        // against THIS slice's source queue -- see the UnboundedLiteral case
-        // in lower_expr. Scoped around both forms below: the Simple bounds
-        // AND an indexed form's base index can equally spell `$`.
-        const Restore<std::optional<QueueDollarCtx>> dollar_guard(queue_dollar_, QueueDollarCtx{ src, qty });
+        const Checked<ir::Place> source = materialize_queue_rvalue(rs.value(), b);
+        const ir::Place          src    = source.value;
         // The bounds keep their own signedness and width, and an x or z bit in one makes the
         // slice empty (LRM 7.10.1, 11.8.3): see lower_queue_bounds.
         // NOTE: DELIBERATE DEVIATION from LRM 7.4.5, "The size of the part-select or slice shall
         // be constant"; 7.10.1 exempts only a queue's `Q[a:b]`. An indexed queue slice
         // `q[i +: n]` takes a runtime `n` too (docs/LRM_NOTES.md, note 60): it is the slice
         // `q[i : i+n-1]`, well defined for any `n`, and rejecting it would break designs that run.
-        const auto [lo, hi] = lower_queue_bounds(rs, b);
+        const auto [lo, hi] = lower_queue_bounds(rs, { src, qty }, b);
         b.queue_append_range(dst, src, lo, hi, qty, l);
-        return;
-    }
-    if (e.kind == ExpressionKind::Streaming) {
-        // `q = {>>{...}}` (LRM 11.4.14): the stream's bits divide into whole
-        // elements, pushed back in stream order.
-        std::vector<StreamChunk> chunks;
-        collect_stream_chunks(e.as<StreamingConcatenationExpression>(), chunks, b, l);
-        stream_fill_queue(dst, chunks, qty, b, l);
-        return;
+        return source.fits;
     }
     const auto* pat = as_assignment_pattern(e);
     if (pat == nullptr && e.kind != ExpressionKind::Concatenation) {
@@ -1046,10 +1090,6 @@ void Lowerer::append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qt
     }
     const std::span<const Expression* const> pieces =
       pat != nullptr ? pat->elements() : e.as<ConcatenationExpression>().operands();
-    // A full-queue append: lo = 0, hi = INT64_MAX (runtime-clamped to len-1).
-    const ir::Ref   i64   = make_int_type(64, false);
-    const ir::Index lo0   = b.constant(module_.pool.put_int(i64, 0), l);
-    const ir::Index hiEnd = b.constant(module_.pool.put_int(i64, static_cast<uint64_t>(INT64_MAX)), l);
     // A CONCATENATION operand is either one element or an array whose
     // elements splice in (LRM 10.10 / 11.4.12): `{q, e}` flattens q's own
     // elements, one array-typed operand contributing many. Which one an
@@ -1068,24 +1108,178 @@ void Lowerer::append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qt
     // `'{a, b}` specifies exactly one value per outer element (LRM 5.11 /
     // 7.10.2), so `'{1,2}` in `'{'{1,2}, '{3,4}}` is one inner queue to push.
     const slang::ast::Type* concat_elem_ty = pat == nullptr ? e.type->getArrayElementType() : nullptr;
+    Fits                    fits;
     for (const Expression* op : pieces) {
-        const bool splices = concat_elem_ty != nullptr && !concat_elem_ty->isEquivalent(*op->type);
-        if (splices && is_queue(*op)) {
-            b.queue_append_range(dst, materialize_queue_rvalue(*op, b), lo0, hiEnd, qty, l);
+        if (concat_elem_ty != nullptr && splices_elements(*op, *concat_elem_ty)) {
+            const Fits spliced = append_array_elements(dst, qty, *op, *concat_elem_ty, b);
+            fits               = both_fit(fits, spliced, b, l);
             continue;
         }
-        if (splices && (is_dyn_array(*op) || op->type->getCanonicalType().isUnpackedArray())) {
-            // A dynamic-array / unpacked-array operand splices its elements
-            // (LRM 11.4.12), but rt_queue_append_range only walks an rt_queue
-            // source; the frontend would otherwise push the whole aggregate as
-            // one (garbage) scalar element.
-            unsupported(E(97),
-                        "concatenation of a dynamic array / unpacked array into a queue "
-                        "is not supported");
-        }
         // A single element operand.
-        b.queue_push(dst, lower_container_element_value(*op, qty, b, l), /*front=*/false, qty, l);
+        const Checked<ir::Operand> element = lower_container_element_value(*op, qty, b, l);
+        b.queue_push(dst, element.value, /*front=*/false, qty, l);
+        fits = both_fit(fits, element.fits, b, l);
     }
+    return fits;
+}
+
+// Whether an item of an unpacked array concatenation of `element`s represents the elements of
+// an array rather than one element (LRM 10.10).
+bool Lowerer::splices_elements(const Expression& item, const slang::ast::Type& element) {
+    return item.type->isUnpackedArray() && !item.type->isEquivalent(element);
+}
+
+// Appends the elements of the array `item` to the queue `dst`, from the left, those of an
+// associative array in index order, each converted to `element`, the queue's element type
+// (LRM 10.10, 10.8).
+Lowerer::Fits Lowerer::append_array_elements(ir::Place               dst,
+                                             ir::Ref                 qty,
+                                             const Expression&       item,
+                                             const slang::ast::Type& element,
+                                             hir::Builder&           b) {
+    const ir::SourceLoc l  = loc(item);
+    const ir::Ref       er = std::get<ir::Type>(module_.pool.get(qty)).element;
+    // What is left of a cast is one that regroups the bits, which is a value of its own.
+    const Expression&        array = unwrap_conversion(item);
+    const ir::Ref            sty   = lower_type(*array.type);
+    const ir::Type           st    = std::get<ir::Type>(module_.pool.get(sty));
+    const Checked<ir::Place> whole = lower_agg_eq_operand(array, b);
+    const ir::Place          src   = whole.value;
+    if ((st.kind == ir::Type::Kind::Queue || st.kind == ir::Type::Kind::DynArray) && st.element == er) {
+        // Every element: the upper bound is clamped to the last one.
+        const ir::Ref   i64  = make_int_type(64, false);
+        const ir::Index from = b.constant(module_.pool.put_int(i64, 0), l);
+        const ir::Index to   = b.constant(module_.pool.put_int(i64, static_cast<uint64_t>(INT64_MAX)), l);
+        b.queue_append_range(dst, src, from, to, qty, l);
+        return whole.fits;
+    }
+    const slang::ast::Type& from = *array.type->getCanonicalType().getArrayElementType();
+    const auto              push = [&](ir::Place elem) {
+        ir::Operand value = elem;
+        if (storage_class(er) == StorageClass::Container) {
+            if (st.element != er) {
+                const ir::Place copy = make_arg_temp(er, b, l);
+                if (std::get<ir::Type>(module_.pool.get(st.element)).kind == ir::Type::Kind::UnpackedArray) {
+                    emit_fixed_place_into_container(copy, er, elem, st.element, b, l);
+                } else {
+                    b.container_copy(copy, elem, l);
+                }
+                value = copy;
+            }
+        } else if (is_agg_abi_ref(er)) {
+            // Into the layout `rt_elem_ops::stride` is computed from
+            // (lower_container_element_value).
+            const ir::Place copy = make_canonical_agg_temp(er, b, l);
+            b.assign(copy, b.load(elem, l), l);
+            value = copy;
+        } else {
+            ir::Index v = b.load(elem, l);
+            if (element.isIntegral() || element.isFloating()) {
+                v = coerce(v, from, er, b, l);
+            }
+            value = v;
+        }
+        b.queue_push(dst, value, /*front=*/false, qty, l);
+    };
+    if (st.kind == ir::Type::Kind::Assoc) {
+        emit_entry_loop(src, sty, b, l, push);
+    } else {
+        emit_elem_loop(src, sty, b, l, push);
+    }
+    return whole.fits;
+}
+
+// Whether `expr` is an unpacked array concatenation (LRM 10.10).
+bool Lowerer::is_array_concat(const Expression& expr) {
+    const Expression& e = unwrap_conversion(expr);
+    return e.kind == ExpressionKind::Concatenation && e.type->isUnpackedArray();
+}
+
+// The unbounded queue type of the elements of `array`, an unpacked array type.
+ir::Ref Lowerer::element_queue_type(const slang::ast::Type& array) {
+    const slang::ast::Type& element = *array.getCanonicalType().getArrayElementType();
+    ir::Type                t;
+    t.kind        = ir::Type::Kind::Queue;
+    t.element     = lower_type(element);
+    t.elem_signed = element.isSigned();
+    guard_container_element(element.getCanonicalType(), t.element, "queue");
+    return module_.pool.put(ir::Item{ t });
+}
+
+// Whether `expr` is a concatenation of a fixed-size array type that has to be built as a queue
+// first: it has a queue, dynamic or associative array item, whose number of elements only the
+// run finds, or an array item whose elements are containers of another kind than the target's.
+bool Lowerer::is_looped_concat(const Expression& expr) {
+    if (!is_array_concat(expr)) {
+        return false;
+    }
+    const auto&             concat  = unwrap_conversion(expr).as<ConcatenationExpression>();
+    const slang::ast::Type& element = *concat.type->getCanonicalType().getArrayElementType();
+    return is_unpacked_array(concat) && std::ranges::any_of(concat.operands(), [&](const Expression* item) {
+               if (!splices_elements(*item, element)) {
+                   return false;
+               }
+               const slang::ast::Type& from = *item->type->getCanonicalType().getArrayElementType();
+               return !is_unpacked_array(*item) ||
+                      (storage_class(lower_type(element)) == StorageClass::Container && !from.isEquivalent(element));
+           });
+}
+
+// Copies the elements of the concatenation `expr`, one is_looped_concat accepts, into `dst`, a
+// fixed-size array of type `type`. Returns whether there are as many as `dst` has. Where there
+// are not, that is a run-time error and `dst` is left alone (LRM 10.10, 7.6).
+ir::Index Lowerer::fill_from_concat(ir::Place dst, ir::Ref type, const Expression& expr, hir::Builder& b) {
+    using T                        = hir::Inst::Tag;
+    const ir::SourceLoc      l     = loc(expr);
+    const ir::Type           t     = std::get<ir::Type>(module_.pool.get(type));
+    const uint32_t           n     = ir::types::array_dim(t);
+    const ir::Ref            qty   = element_queue_type(*unwrap_conversion(expr).type);
+    const Checked<ir::Place> all   = materialize_queue_rvalue(expr, b);
+    const ir::Index          sized = holds_elements(all.value, n, b, l);
+    emit_when(
+      b.unary(T::Bnot, sized, l),
+      b,
+      l,
+      [&] {
+          emit_report(b,
+                      static_cast<uint32_t>(ir::Severity::Error),
+                      banner_at(expr.sourceRange.start()),
+                      "the concatenation does not have as many elements as its fixed-size target (LRM 10.10)",
+                      {},
+                      l);
+      },
+      /*unlikely=*/true);
+    const ir::Index fits = *both_fit(all.fits, sized, b, l);
+    emit_when(fits, b, l, [&] { copy_elements_to_array(dst, type, all.value, qty, b, l); });
+    return fits;
+}
+
+// Whether the queue or dynamic array at `from` has `n` elements.
+ir::Index Lowerer::holds_elements(ir::Place from, uint32_t n, hir::Builder& b, ir::SourceLoc l) {
+    const ir::Ref   i32  = make_int_type(32, false);
+    const ir::Index size = b.convert(b.container_size(from, l), i32, false, l);
+    return b.binary(hir::Inst::Tag::Eq, size, b.constant(module_.pool.put_int(i32, n), l), l);
+}
+
+// Copies the elements of the queue or dynamic array `from`, of type `from_ty`, into the
+// fixed-size array `dst`, of type `type`, from its left bound. There are as many as `dst` has.
+void Lowerer::copy_elements_to_array(ir::Place     dst,
+                                     ir::Ref       type,
+                                     ir::Place     from,
+                                     ir::Ref       from_ty,
+                                     hir::Builder& b,
+                                     ir::SourceLoc l) {
+    const ir::Type     t   = std::get<ir::Type>(module_.pool.get(type));
+    const ir::Ref      i32 = make_int_type(32, false);
+    const DeclIndexMap map{ .first = t.left, .step = t.left <= t.right ? 1 : -1 };
+    emit_count_loop(int_const(ir::types::array_dim(t), 64, b, l), b, l, [&](ir::Index k) {
+        const ir::Index at = b.convert(k, i32, false, l);
+        emit_agg_copy(b.elem_select(dst, decl_index_at(map, at, i32, b, l), type, l),
+                      b.elem_select(from, at, from_ty, l),
+                      t.element,
+                      b,
+                      l);
+    });
 }
 
 // Whole-queue assignment (LRM 7.10): `q = other` deep-copies the source
@@ -1093,36 +1287,16 @@ void Lowerer::append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qt
 // (q[a:b]) is materialized element-wise into a temp and then deep-copied in.
 // Element writes (`q[i] = x`) are ordinary Stores over an ElemSelect and do
 // not reach here.
-ir::Place Lowerer::lower_queue_assign(const AssignmentExpression& a, hir::Builder& b) {
+ir::Place Lowerer::lower_queue_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when) {
     const ir::SourceLoc l   = loc(a);
     const ir::Place     dst = lower_lvalue(a.left(), b, Access::Write);
     const ir::Ref       qty = lower_type(*a.left().type);
-    const Expression&   rhs = unwrap_conversion(a.right());
     if (a.isNonBlocking()) {
-        // Source-shape refusals come FIRST, as they do on the blocking path, so
-        // a nonblocking assignment from an unsupported source still names the
-        // source rather than the region.
-        if (is_dyn_array(rhs)) {
-            if (!is_plain_handle_place(rhs)) {
-                unsupported(E(96), "queue assignment from this dynamic-array expression is not supported");
-            }
-            // TODO: nonblocking q <= d whole copy from a dynamic array (needs
-            // a dynarr-source staging path in the NBA region).
-            unsupported(E(98), "nonblocking queue assignment from a dynamic array is not supported");
-        }
-        if (is_unpacked_array(rhs)) {
-            // TODO: nonblocking q <= f whole copy from a fixed array (needs
-            // a fixed-array-source staging path in the NBA region, same gap
-            // as the dynamic-array source above).
-            unsupported(E(98), "nonblocking queue assignment from a fixed-size array is not supported");
-        }
-        // Whole-queue NBA: stage a deep copy now, move it into dst in the NBA
-        // region (LRM 10.4.2). The target is a module signal (task/process
-        // NBA is module-signal-only; function NBA is rejected above).
-        b.handle_copy_nb(dst, materialize_queue_rvalue(a.right(), b), l);
+        lower_container_nba(a.right(), dst, qty, b, l, when);
         return dst;
     }
-    emit_queue_store(dst, qty, a.right(), b, l);
+    // The store writes `dst` only where its value fits.
+    static_cast<void>(emit_queue_store(dst, qty, a.right(), b, l));
     return dst;
 }
 
@@ -1134,11 +1308,11 @@ bool Lowerer::is_plain_handle_place(const Expression& e) {
            e.kind == ExpressionKind::MemberAccess;
 }
 
-void Lowerer::emit_queue_store(ir::Place         dst,
-                               ir::Ref           qty,
-                               const Expression& rhs_expr,
-                               hir::Builder&     b,
-                               ir::SourceLoc     l) {
+Lowerer::Fits Lowerer::emit_queue_store(ir::Place         dst,
+                                        ir::Ref           qty,
+                                        const Expression& rhs_expr,
+                                        hir::Builder&     b,
+                                        ir::SourceLoc     l) {
     // q = d: whole dynamic-array-into-queue copy (LRM 7.10). An empty source
     // clears the queue to size 0.
     const Expression& rhs = unwrap_conversion(rhs_expr);
@@ -1150,42 +1324,28 @@ void Lowerer::emit_queue_store(ir::Place         dst,
             unsupported(E(96), "queue assignment from this dynamic-array expression is not supported");
         }
         b.container_copy(dst, lower_lvalue(rhs, b, Access::Read), l);
-        return;
+        return {};
     }
     if (is_unpacked_array(rhs)) {
         // q = f: whole fixed-array-into-queue copy (LRM 7.10.2).
-        emit_fixed_array_into_container(dst, qty, rhs, b, l);
-        return;
+        return emit_fixed_array_into_container(dst, qty, rhs, b, l);
     }
-    b.container_copy(dst, materialize_queue_rvalue(rhs_expr, b), l);
+    if (const auto* cast = rhs.as_if<ConversionExpression>()) {
+        return store_regrouped(dst, qty, *cast, b, l);
+    }
+    return store_queue_rvalue(dst, rhs_expr, b, l);
 }
 
 // Whole-associative-array assignment (LRM 7.9): `a = other` deep-copies the
 // source map (the pattern default included — it is part of the value), and
 // `a = '{...}` rebuilds it from a literal (7.9.11). Element writes (`a[k] = x`)
 // are ordinary Stores over an AssocSelect and do not reach here.
-ir::Place Lowerer::lower_assoc_assign(const AssignmentExpression& a, hir::Builder& b) {
+ir::Place Lowerer::lower_assoc_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when) {
     const ir::SourceLoc l   = loc(a);
     const ir::Place     dst = lower_lvalue(a.left(), b, Access::Write);
     const ir::Ref       aty = lower_type(*a.left().type);
     if (a.isNonBlocking()) {
-        if (as_assignment_pattern(a.right()) != nullptr) {
-            // TODO: a `'{key:value}` / `'{default:v}` literal on the right of a
-            // nonblocking assignment. The literal builds its entries in place
-            // rather than deep-copying a handle, so staging it needs a temp map
-            // first. Must be refused BEFORE the blocking path below, which would
-            // otherwise silently apply the literal as a BLOCKING assignment.
-            unsupported(E(46),
-                        "nonblocking assignment of a literal into an associative array is "
-                        "not supported");
-        }
-        if (!is_assoc_source_place(a.right())) {
-            unsupported(E(99), "associative array assignment from a non-variable value is not supported");
-        }
-        // `a <= other` (LRM 7.9, 10.4.2): staged deep copy in the Active region,
-        // moved into the live map in the NBA region -- the same HandleCopyNb a
-        // queue and a dynamic array take.
-        b.handle_copy_nb(dst, lower_lvalue(a.right(), b, Access::Read), l);
+        lower_container_nba(a.right(), dst, aty, b, l, when);
         return dst;
     }
     emit_assoc_store(dst, aty, a.right(), b, l);
@@ -1225,40 +1385,44 @@ void Lowerer::emit_assoc_store(ir::Place         dst,
 // storage image. A non-lvalue aggregate actual (a `'{...}` pattern) is staged
 // into a canonical aggregate temp first -- the same shape an aggregate
 // associative-array key takes (lower_assoc_key).
-ir::Operand Lowerer::lower_container_element_value(const Expression& val,
-                                                   ir::Ref           container_ty,
-                                                   hir::Builder&     b,
-                                                   ir::SourceLoc     l) {
+Lowerer::Checked<ir::Operand> Lowerer::lower_container_element_value(const Expression& val,
+                                                                     ir::Ref           container_ty,
+                                                                     hir::Builder&     b,
+                                                                     ir::SourceLoc     l) {
     const ir::Ref er = std::get<ir::Type>(module_.pool.get(container_ty)).element;
     if (storage_class(er) == StorageClass::Container) {
         // A nested container element crosses as a pointer to ITS handle, which the
-        // runtime then deep-copies. A queue value that is not already a handle
-        // lvalue (a '{...} pattern, a concatenation, a slice) materializes into a
-        // temp handle first, exactly as a whole-queue assignment source does.
-        if (std::get<ir::Type>(module_.pool.get(er)).kind == ir::Type::Kind::Queue) {
-            // A dynamic / fixed array converting to the inner queue type is a
-            // different handle (or no handle) at run time: it needs the
-            // array-into-queue copy, not a read of its storage as an rt_queue.
-            const Expression& arr = unwrap_conversion(val);
-            if (is_dyn_array(arr) || is_unpacked_array(arr)) {
-                const ir::Place tmp = make_arg_temp(er, b, l);
-                b.container_delete(tmp, l);
-                emit_queue_store(tmp, er, val, b, l);
-                return tmp;
-            }
-            return materialize_queue_rvalue(val, b);
+        // runtime then deep-copies.
+        const ir::Type::Kind kind = std::get<ir::Type>(module_.pool.get(er)).kind;
+        const Expression&    src  = unwrap_conversion(val);
+        // An array of another kind converting to the element's type is another handle (or
+        // no handle) at run time: it is assigned to a temporary of the element's kind, not
+        // read as one.
+        const bool other = kind == ir::Type::Kind::Queue      ? is_dyn_array(src) || is_unpacked_array(src)
+                           : kind == ir::Type::Kind::DynArray ? is_queue(src) || is_unpacked_array(src)
+                                                              : false;
+        if (other || (kind == ir::Type::Kind::DynArray && is_array_concat(src))) {
+            const ir::Place tmp  = make_arg_temp(er, b, l);
+            const Fits      fits = emit_container_store(Dest::New, tmp, er, val, b, l);
+            return { tmp, fits };
         }
-        const Expression& src = unwrap_conversion(val);
+        // A queue value that is not already a handle lvalue (a '{...} pattern, a
+        // concatenation, a slice) materializes into a temp handle first, exactly as a
+        // whole-queue assignment source does.
+        if (kind == ir::Type::Kind::Queue) {
+            const Checked<ir::Place> built = materialize_queue_rvalue(val, b);
+            return { built.value, built.fits };
+        }
         if (!is_struct_lvalue_shape(src) && src.kind != ExpressionKind::Call) {
             // TODO: a non-variable dynamic-array element value (`new[n]` / a
             // pattern), which needs the dynamic-array twin of
             // materialize_queue_rvalue.
             unsupported(E(100), "this dynamic-array value as a container element is not supported");
         }
-        return lower_lvalue(src, b, Access::Read);
+        return { lower_lvalue(src, b, Access::Read), {} };
     }
     if (!is_agg_abi_ref(er)) {
-        return lower_expr(val, b);
+        return { lower_expr(val, b), {} };
     }
     const Expression& src = unwrap_conversion(val);
     // The element crosses the rt_* ABI as a pointer to a CANONICAL aggregate
@@ -1270,15 +1434,15 @@ ir::Operand Lowerer::lower_container_element_value(const Expression& val,
     // canonical temp, exactly as a by-value array argument does
     // (build_call_args), and let a non-lvalue actual take the same path.
     if (is_struct_lvalue_shape(src) && contains_struct_ref(er)) {
-        return lower_lvalue(src, b, Access::Read);
+        return { lower_lvalue(src, b, Access::Read), {} };
     }
     const ir::Place temp = make_canonical_agg_temp(er, b, l);
     if (is_struct_lvalue_shape(src)) {
         emit_agg_copy(temp, lower_lvalue(src, b, Access::Read), er, b, l);
-    } else {
-        emit_agg_store(temp, er, src, b, l);
+        return { temp, {} };
     }
-    return temp;
+    const Fits fits = emit_checked_store(Dest::New, temp, er, src, b, l);
+    return { temp, fits };
 }
 
 // What a container built-in method does to its receiver (LRM 7.9 / 7.10 / 7.12).
@@ -1302,7 +1466,7 @@ ir::Operand Lowerer::lower_queue_method(std::string_view      name,
         return b.convert(b.container_size(q, l), lower_type(*call.type), call.type->isSigned(), l);
     }
     if (name == "push_back" || name == "push_front") {
-        return b.queue_push(q, lower_container_element_value(*args[1], qty, b, l), name == "push_front", qty, l);
+        return b.queue_push(q, lower_container_element_value(*args[1], qty, b, l).value, name == "push_front", qty, l);
     }
     if (name == "pop_back" || name == "pop_front") {
         return b.queue_pop(q, name == "pop_front", qty, l);
@@ -1311,7 +1475,7 @@ ir::Operand Lowerer::lower_queue_method(std::string_view      name,
     const auto index = [&] { return lower_index_as(*args[1], make_int_type(32, true), b); };
     if (name == "insert") {
         const ir::Index   idx  = index();
-        const ir::Operand elem = lower_container_element_value(*args[2], qty, b, l);
+        const ir::Operand elem = lower_container_element_value(*args[2], qty, b, l).value;
         return b.queue_insert(q, idx, elem, qty, l);
     }
     if (name == "delete") {
@@ -1412,775 +1576,6 @@ ir::Index Lowerer::lower_assoc_traverse(ir::Place               a,
     const ir::ExtraSlice miss = b.close_region();
     b.cond(b.convert(found, make_int_type(1, false), false, l), hit, miss, l);
     return found;
-}
-
-// Lower a fixed-width RHS streaming concatenation (LRM §11.4.14).
-// `>>` (sliceSize==0): plain left-to-right concat, no reorder.
-// `<<` (sliceSize>0): concatenate, then reverse the order of sliceSize-bit
-// blocks (rightmost block becomes the MSB of the result).
-// Whether an expression is a whole unpacked aggregate (fixed array / unpacked
-// struct) used as a bitstream operand — it has no flat load, so it serializes
-// to a concatenation of its leaf bits (LRM 11.4.14 / §11.2.2).
-bool Lowerer::is_agg_bitstream_operand(const Expression& e) const {
-    return is_agg_abi_type(*e.type);
-}
-
-// Serialize a whole unpacked aggregate lvalue to a packed bit-value: a
-// left-to-right concatenation of its leaf values (declaration / declared-range
-// order, first element/field at the MSB, per LRM 11.4.14.2 / 7.2.1). The
-// element / field bit widths sum to $bits of the aggregate.
-ir::Index Lowerer::serialize_agg_lvalue(ir::Place lv, ir::Ref ty, hir::Builder& b, ir::SourceLoc l) {
-    const ir::Type         t = std::get<ir::Type>(module_.pool.get(ty));
-    std::vector<ir::Index> parts;
-    if (t.kind == ir::Type::Kind::UnpackedArray) {
-        const uint32_t n = (t.left >= t.right ? t.left - t.right : t.right - t.left) + 1;
-        for (uint32_t k = 0; k < n; ++k) {
-            const int32_t coord =
-              t.left <= t.right ? static_cast<int32_t>(t.left + k) : static_cast<int32_t>(t.left - k);
-            const ir::Index idx = b.constant(
-              module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(static_cast<int64_t>(coord))), l);
-            parts.push_back(serialize_agg_lvalue(b.elem_select(lv, idx, ty, l), t.element, b, l));
-        }
-    } else if (t.kind == ir::Type::Kind::Struct && !t.is_packed) {
-        const auto fields = module_.pool.struct_fields(t.fields_id);
-        for (uint32_t i = 0; i < fields.size(); ++i) {
-            parts.push_back(serialize_agg_lvalue(b.member_select(lv, i, ty, l), fields[i].type, b, l));
-        }
-    } else {
-        if (storage_class(ty) != StorageClass::Plane || module_.pool.is_float(ty)) {
-            // TODO: a string / real / heap-handle leaf in a bitstream (LRM
-            // 11.4.14 restricts streams to bit-stream types anyway).
-            unsupported(E(103), "streaming a non-integral aggregate leaf is not supported");
-        }
-        return b.load(lv, l);
-    }
-    return parts.size() == 1 ? parts[0] : b.concat(parts, l);
-}
-
-ir::Index Lowerer::lower_streaming_concat(const StreamingConcatenationExpression& sc,
-                                          ir::Ref                                 target_ty,
-                                          hir::Builder&                           b,
-                                          ir::SourceLoc                           l) {
-    if (!sc.isFixedSize()) {
-        // The operand width(s) are runtime values (a queue / dynamic array /
-        // string operand somewhere in the stream), so the generic stream
-        // cannot be built as one compile-time-width concat + resize the way
-        // the fixed-size path below does. Share the runtime walk the
-        // string/queue/dynamic-array destinations already use below
-        // (collect_stream_chunks / walk_stream_granules) and assemble a
-        // fixed-width value from it (stream_to_fixed); `with` clauses stay
-        // refused inside collect_stream_chunks.
-        std::vector<StreamChunk> chunks;
-        collect_stream_chunks(sc, chunks, b, l, /*dyn_slice_ok=*/true);
-        return stream_to_fixed(chunks, sc, target_ty, b, l);
-    }
-    for (const auto& stream : sc.streams()) {
-        if (stream.withExpr) {
-            unsupported(E(104), "streaming concatenation `with` clause is not supported");
-        }
-    }
-
-    // Build the generic stream: concatenate operands left-to-right.
-    // A nested streaming concat has void type (slang creates it with getVoidType()),
-    // so detect it and supply the concrete target type derived from bitstream width.
-    const bool             is_four_outer = module_.pool.layout(target_ty).domain == ir::Domain::Four;
-    std::vector<ir::Index> parts;
-    for (const auto& stream : sc.streams()) {
-        const Expression& operand = *stream.operand;
-        if (operand.kind == ExpressionKind::Streaming) {
-            const auto&   inner = operand.as<StreamingConcatenationExpression>();
-            const ir::Ref inner_ty = make_int_type(static_cast<uint32_t>(inner.getBitstreamWidth()), is_four_outer);
-            parts.push_back(lower_streaming_concat(inner, inner_ty, b, l));
-        } else if (is_agg_bitstream_operand(operand)) {
-            // A whole unpacked array / struct operand serializes to its leaf
-            // bit-concatenation (LRM 11.4.14); it has no flat load.
-            parts.push_back(serialize_agg_lvalue(
-              lower_lvalue(unwrap_conversion(operand), b, Access::Read), lower_type(*operand.type), b, l));
-        } else {
-            parts.push_back(lower_expr(operand, b));
-        }
-    }
-    ir::Index raw = parts.size() == 1 ? parts[0] : b.concat(parts, l);
-
-    const uint64_t W = sc.getBitstreamWidth();
-    const uint64_t S = sc.getSliceSize();
-
-    // sliceSize > 0: '<<' — reverse the order of the stream's S-bit blocks
-    // (block i covers bits [min((i+1)*S,W)-1 : i*S]; block 0, the
-    // rightmost, lands at the MSB). One StreamReverse node; the backend
-    // owns the per-plane block permutation.
-    if (S > 0) {
-        raw = b.stream_reverse(raw, static_cast<uint32_t>(S), l);
-    }
-
-    // Widen if the target is wider than the stream (LRM §11.4.14: zero-fill
-    // on the right, i.e. stream occupies the MSBs of the result).
-    const uint32_t target_w = module_.pool.layout(target_ty).width;
-    if (target_w > static_cast<uint32_t>(W)) {
-        const uint32_t         pad      = target_w - static_cast<uint32_t>(W);
-        const bool             is_four  = module_.pool.layout(target_ty).domain == ir::Domain::Four;
-        const ir::Ref          pad_ty   = make_int_type(pad, is_four);
-        const ir::Index        zero_pad = b.constant(module_.pool.put_int(pad_ty, 0), l);
-        std::vector<ir::Index> widened  = { raw, zero_pad };
-        raw                             = b.concat(widened, l);
-    }
-
-    return b.convert(raw, target_ty, false, l);
-}
-
-// One element's bit width in a container the stream reads or fills, and the
-// guard for an element shape that has no flat width.
-uint32_t Lowerer::stream_granule_width(const ir::Type& ct) {
-    if (storage_class(ct.element) != StorageClass::Plane || module_.pool.is_float(ct.element)) {
-        // TODO: a real / aggregate / nested-container element (LRM 11.4.14
-        // allows any bit-stream type). Each needs its own per-element
-        // serialization inside the element loop, and a real is not a
-        // bit-stream type at all.
-        unsupported(E(103), "streaming a container whose elements are not integral or string is not supported");
-    }
-    return module_.pool.layout(ct.element).width;
-}
-
-// Flatten `sc` into destination-order chunks.
-void Lowerer::collect_stream_chunks(const StreamingConcatenationExpression& sc,
-                                    std::vector<StreamChunk>&               out,
-                                    hir::Builder&                           b,
-                                    ir::SourceLoc                           l,
-                                    bool                                    dyn_slice_ok) {
-    for (const auto& stream : sc.streams()) {
-        if (stream.withExpr) {
-            unsupported(E(104), "streaming concatenation `with` clause is not supported");
-        }
-    }
-    if (sc.isFixedSize()) {
-        bool four = false;
-        for (const auto& stream : sc.streams()) {
-            four = four || stream.operand->type->isFourState();
-        }
-        const auto w = static_cast<uint32_t>(sc.getBitstreamWidth());
-        out.push_back({ .kind  = StreamChunk::Kind::Fixed,
-                        .value = lower_streaming_concat(sc, make_int_type(w, four), b, l),
-                        .width = w });
-        return;
-    }
-    if (sc.getSliceSize() > 0 && !dyn_slice_ok) {
-        // TODO: `{<<S{...}}` over a dynamically sized stream fed to a
-        // string / queue / dynamic-array destination (LRM 11.4.14.2): which
-        // block a bit lands in depends on the total width, so the reversal
-        // needs the whole stream materialized first, and each of those three
-        // destinations below only ever consumes one granule at a time, never
-        // holding the whole stream. A fixed-size destination does not have
-        // this problem (stream_to_fixed computes each bit's final position
-        // directly, with no intermediate buffer) and passes
-        // dyn_slice_ok=true, so this guard no longer applies there.
-        unsupported(E(105), "slice size on a dynamically-sized streaming concatenation is not supported");
-    }
-    for (const auto& stream : sc.streams()) {
-        const Expression& e = *stream.operand;
-        if (e.kind == ExpressionKind::Streaming) {
-            collect_stream_chunks(e.as<StreamingConcatenationExpression>(), out, b, l);
-            continue;
-        }
-        const Expression& u = unwrap_conversion(e);
-        if (is_assoc(u)) {
-            // TODO: stream an associative array, a bit-stream type (LRM 6.24.3),
-            // element by element in index-sorted order (11.4.14.1).
-            unsupported(E(106), "streaming an associative-array operand is not supported (LRM 11.4.14.1)");
-        }
-        if (is_string_expr(u)) {
-            out.push_back({ .kind = StreamChunk::Kind::Str, .value = lower_expr(u, b) });
-            continue;
-        }
-        if (is_queue(u) || is_dyn_array(u)) {
-            const ir::Ref  cty = lower_type(*u.type);
-            const ir::Type ct  = std::get<ir::Type>(module_.pool.get(cty));
-            StreamChunk    c{ .kind = StreamChunk::Kind::Elems, .elems = lower_lvalue(u, b, Access::Read), .ty = cty };
-            if (storage_class(ct.element) == StorageClass::String) {
-                c.elem_is_str = true;
-            } else {
-                c.width = stream_granule_width(ct);
-            }
-            out.push_back(c);
-            continue;
-        }
-        if (is_agg_bitstream_operand(u)) {
-            if (u.type->isFixedSize()) {
-                // A fixed unpacked aggregate still has one packed serialization.
-                out.push_back(
-                  { .kind  = StreamChunk::Kind::Fixed,
-                    .value = serialize_agg_lvalue(lower_lvalue(u, b, Access::Read), lower_type(*u.type), b, l),
-                    .width = static_cast<uint32_t>(u.type->getBitstreamWidth()) });
-            } else {
-                // A dynamic array / queue / string member somewhere inside:
-                // no one packed width, so flatten the aggregate's own leaves
-                // into chunks the same way the loop above flattens sc's
-                // operands (collect_agg_stream_chunks).
-                collect_agg_stream_chunks(lower_lvalue(u, b, Access::Read), lower_type(*u.type), out, b, l);
-            }
-            continue;
-        }
-        out.push_back({ .kind  = StreamChunk::Kind::Fixed,
-                        .value = lower_expr(u, b),
-                        .width = static_cast<uint32_t>(u.type->getBitstreamWidth()) });
-    }
-}
-
-// The aggregate analogue of collect_stream_chunks's per-operand loop above:
-// flatten a dynamically-sized unpacked aggregate lvalue (a struct or fixed
-// array with a queue / dynamic array / string member somewhere inside) into
-// destination-order chunks, recursing through fixed-size UnpackedArray /
-// Struct layers (the only ones that can still contain a dynamic member) and
-// pushing one chunk per leaf. Only reached once collect_stream_chunks has
-// already established the aggregate is not fixed size, so a leaf's own
-// sub-aggregate is never itself dynamic without eventually bottoming out at
-// a queue / dynamic array / string leaf.
-void Lowerer::collect_agg_stream_chunks(ir::Place                 lv,
-                                        ir::Ref                   ty,
-                                        std::vector<StreamChunk>& out,
-                                        hir::Builder&             b,
-                                        ir::SourceLoc             l) {
-    const ir::Type t = std::get<ir::Type>(module_.pool.get(ty));
-    if (t.kind == ir::Type::Kind::UnpackedArray) {
-        const uint32_t n = (t.left >= t.right ? t.left - t.right : t.right - t.left) + 1;
-        for (uint32_t k = 0; k < n; ++k) {
-            const int32_t coord =
-              t.left <= t.right ? static_cast<int32_t>(t.left + k) : static_cast<int32_t>(t.left - k);
-            const ir::Index idx = b.constant(
-              module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(static_cast<int64_t>(coord))), l);
-            collect_agg_stream_chunks(b.elem_select(lv, idx, ty, l), t.element, out, b, l);
-        }
-        return;
-    }
-    if (t.kind == ir::Type::Kind::Struct && !t.is_packed) {
-        const auto fields = module_.pool.struct_fields(t.fields_id);
-        for (uint32_t i = 0; i < fields.size(); ++i) {
-            collect_agg_stream_chunks(b.member_select(lv, i, ty, l), fields[i].type, out, b, l);
-        }
-        return;
-    }
-    if (t.kind == ir::Type::Kind::Assoc) {
-        // TODO: stream an associative-array member (LRM 6.24.3, 11.4.14.1), as for
-        // an associative-array operand (collect_stream_chunks).
-        unsupported(E(106), "streaming an associative-array aggregate member is not supported (LRM 11.4.14.1)");
-    }
-    if (t.kind == ir::Type::Kind::Queue || t.kind == ir::Type::Kind::DynArray) {
-        StreamChunk c{ .kind = StreamChunk::Kind::Elems, .elems = lv, .ty = ty };
-        if (storage_class(t.element) == StorageClass::String) {
-            c.elem_is_str = true;
-        } else {
-            c.width = stream_granule_width(t);
-        }
-        out.push_back(c);
-        return;
-    }
-    if (storage_class(ty) == StorageClass::String) {
-        out.push_back({ .kind = StreamChunk::Kind::Str, .value = b.load(lv, l) });
-        return;
-    }
-    if (storage_class(ty) != StorageClass::Plane || module_.pool.is_float(ty)) {
-        // Mirrors serialize_agg_lvalue's own guard for the fixed-size case.
-        unsupported(E(103), "streaming a non-integral aggregate leaf is not supported");
-    }
-    out.push_back({ .kind = StreamChunk::Kind::Fixed, .value = b.load(lv, l), .width = module_.pool.layout(ty).width });
-}
-
-// A string destination takes whole bytes only.
-void Lowerer::check_stream_byte_multiple(uint32_t w) {
-    if (w % 8 != 0) {
-        // TODO: LRM 11.4.14 rounds a string destination up to whole bytes
-        // (slang: width = ceil(bits / 8)), so the leftover bits need their pad
-        // side pinned down against the LRM text before this can be more than a
-        // guess.
-        unsupported(E(107),
-                    "streaming a " + std::to_string(w) +
-                      "-bit operand into a string is not supported (not a whole number of bytes)");
-    }
-}
-
-// Build the stream into a string value (LRM 11.4.14): a string destination is
-// byte-granular, so each chunk appends a whole number of bytes, most
-// significant first. A whole string operand appends in one concat -- which is
-// what makes `s = {>>{string_q}}` the join it looks like, at one runtime call
-// per element instead of per byte.
-ir::Index Lowerer::stream_to_string(std::span<const StreamChunk> chunks, hir::Builder& b, ir::SourceLoc l) {
-    const TempCell  out    = make_temp_cell(module_.pool.string_type, "stream_str");
-    const ir::Place out_lv = out.lv(b, l);
-    const ir::Index empty  = b.constant(string_value_ref(""), l);
-    b.assign(out_lv, empty, l);
-    const auto append_str = [&](ir::Index sv) {
-        const std::array<ir::Index, 2> parts{ b.load(out.lv(b, l), l), sv };
-        const ir::Place                dst    = out.lv(b, l);
-        const ir::Index                joined = b.concat(parts, l);
-        b.assign(dst, joined, l);
-    };
-    const auto append_packed = [&](ir::Index v, uint32_t w) {
-        check_stream_byte_multiple(w);
-        b.str_write(hir::Inst::Tag::StrAppendPacked, out.lv(b, l), v, l);
-    };
-    for (const StreamChunk& c : chunks) {
-        switch (c.kind) {
-            case StreamChunk::Kind::Fixed:
-                append_packed(c.value, c.width);
-                break;
-            case StreamChunk::Kind::Str:
-                append_str(c.value);
-                break;
-            case StreamChunk::Kind::Elems:
-                // Checked before the loop is emitted, so the diagnostic names
-                // the element width rather than appearing mid-body.
-                if (!c.elem_is_str) {
-                    check_stream_byte_multiple(c.width);
-                }
-                emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem, ir::Index) {
-                    const ir::Index v = b.load(elem, l);
-                    if (c.elem_is_str) {
-                        append_str(v);
-                    } else {
-                        append_packed(v, c.width);
-                    }
-                });
-                break;
-        }
-    }
-    return b.load(out.lv(b, l), l);
-}
-
-// How many `g`-bit granules the stream yields, as a runtime value. Only a
-// dynamic array needs it (it is allocated to size, not pushed onto).
-ir::Index Lowerer::stream_granule_count(std::span<const StreamChunk> chunks,
-                                        uint32_t                     g,
-                                        hir::Builder&                b,
-                                        ir::SourceLoc                l) {
-    using T           = hir::Inst::Tag;
-    const ir::Ref i32 = make_int_type(32, false);
-    ir::Index     total{};
-    // A character is 8 bits (LRM 11.4.14), so n characters are 8n bits: 8n / g granules of g bits.
-    const auto granules_of_chars = [&](ir::Index chars) {
-        const ir::Index bits = b.binary(T::Mul, chars, b.constant(module_.pool.put_int(i32, 8), l), l);
-        return b.binary(T::UDiv, bits, b.constant(module_.pool.put_int(i32, g), l), l);
-    };
-    for (const StreamChunk& c : chunks) {
-        ir::Index add{};
-        if (c.kind == StreamChunk::Kind::Str) {
-            add = granules_of_chars(b.convert(b.unary(T::StrLen, c.value, l), i32, true, l));
-        } else if (c.kind == StreamChunk::Kind::Fixed) {
-            add = b.constant(module_.pool.put_int(i32, c.width / g), l);
-        } else if (c.elem_is_str) {
-            // A string per element: only the run can add the lengths up.
-            const TempCell  acc      = make_temp_cell(i32, "stream_cnt");
-            const ir::Place acc_lv   = acc.lv(b, l);
-            const ir::Index acc_init = b.constant(module_.pool.put_int(i32, 0), l);
-            b.assign(acc_lv, acc_init, l);
-            emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem, ir::Index) {
-                const ir::Index len =
-                  granules_of_chars(b.convert(b.unary(T::StrLen, b.load(elem, l), l), i32, true, l));
-                const ir::Place slot = acc.lv(b, l);
-                const ir::Index cur  = b.load(acc.lv(b, l), l);
-                const ir::Index next = b.binary(T::Add, cur, len, l);
-                b.assign(slot, next, l);
-            });
-            add = b.load(acc.lv(b, l), l);
-        } else {
-            const ir::Index size  = b.container_size(*c.elems, l);
-            const ir::Index count = b.convert(size, i32, true, l);
-            const ir::Index per   = b.constant(module_.pool.put_int(i32, c.width / g), l);
-            add                   = b.binary(T::Mul, count, per, l);
-        }
-        total = total == ir::Index{} ? add : b.binary(T::Add, total, add, l);
-    }
-    return total == ir::Index{} ? b.constant(module_.pool.put_int(i32, 0), l) : total;
-}
-
-// `q = {>>{...}}`: push the stream's granules onto an already-cleared queue
-// handle (materialize_queue_rvalue owns the clear, as it does for `{q, e}`).
-void Lowerer::stream_fill_queue(ir::Place                    dst,
-                                std::span<const StreamChunk> chunks,
-                                ir::Ref                      qty,
-                                hir::Builder&                b,
-                                ir::SourceLoc                l) {
-    const ir::Type qt = std::get<ir::Type>(module_.pool.get(qty));
-    const uint32_t g  = stream_granule_width(qt);
-    walk_stream_granules(chunks, g, qt.element, b, l, [&](ir::Index v) {
-        b.queue_push(dst, v, /*front=*/false, qty, l);
-    });
-}
-
-// `d = {>>{...}}`: a dynamic array is sized then filled, so the granules are
-// counted first and stored by index (no push exists).
-void Lowerer::stream_fill_dynarr(ir::Place                    dst,
-                                 std::span<const StreamChunk> chunks,
-                                 ir::Ref                      aty,
-                                 hir::Builder&                b,
-                                 ir::SourceLoc                l) {
-    using T            = hir::Inst::Tag;
-    const ir::Type at = std::get<ir::Type>(module_.pool.get(aty));
-    const uint32_t g  = stream_granule_width(at);
-    const ir::Ref  i32 = make_int_type(32, false);
-    b.dyn_array_new(dst, stream_granule_count(chunks, g, b, l), std::nullopt, aty, l);
-    const TempCell  idx      = make_temp_cell(i32, "stream_o");
-    const ir::Place idx_lv   = idx.lv(b, l);
-    const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
-    b.assign(idx_lv, idx_init, l);
-    walk_stream_granules(chunks, g, at.element, b, l, [&](ir::Index v) {
-        const ir::Index k = b.load(idx.lv(b, l), l);
-        b.assign(b.elem_select(dst, k, aty, l), v, l);
-        const ir::Place slot = idx.lv(b, l);
-        const ir::Index one  = b.constant(module_.pool.put_int(i32, 1), l);
-        const ir::Index next = b.binary(T::Add, k, one, l);
-        b.assign(slot, next, l);
-    });
-}
-
-// LRM 11.4.14.2 block reversal, applied to one bit's position in a
-// dynamically-sized stream: `p` (the bit's 0-based index in the
-// un-reordered `>>`-order generic stream, 0 = MSB) maps to its index after
-// reversing `slice`-bit blocks, counted from the stream's right (LSB) end,
-// with a possibly-smaller final (leftmost) block (11.4.14.1's "no padding
-// or truncation"). Identity when `slice == 0` (`>>`: no reordering).
-// `nfull`/`leftover` are `w / slice` / `w % slice`, hoisted by the caller
-// since neither depends on `p`.
-ir::Index Lowerer::stream_reorder_pos(ir::Index     p,
-                                      ir::Index     w,
-                                      ir::Index     nfull,
-                                      ir::Index     leftover,
-                                      uint32_t      slice,
-                                      hir::Builder& b,
-                                      ir::SourceLoc l) {
-    if (slice == 0) {
-        return p;
-    }
-    using T             = hir::Inst::Tag;
-    const ir::Ref   i32 = make_int_type(32, false);
-    const ir::Index s   = b.constant(module_.pool.put_int(i32, slice), l);
-    const ir::Index one = b.constant(module_.pool.put_int(i32, 1), l);
-    // Distance from the stream's right (LSB) end -- blocks are formed
-    // starting there (LRM 11.4.14.2) -- then which block `p` falls in and
-    // its offset within that block.
-    const ir::Index d   = b.binary(T::Sub, b.binary(T::Sub, w, one, l), p, l);
-    const ir::Index blk      = b.binary(T::SDiv, d, s, l);
-    const ir::Index r        = b.binary(T::SMod, d, s, l);
-    const ir::Index blk_size = b.select(b.binary(T::Eq, blk, nfull, l), leftover, s, l);
-    const ir::Index offset  = b.binary(T::Sub, b.binary(T::Sub, blk_size, one, l), r, l);
-    // Preceding (lower-index) blocks are always full-size `s`, partial or
-    // not, since only the highest-index block can be partial.
-    return b.binary(T::Add, b.binary(T::Mul, blk, s, l), offset, l);
-}
-
-// LRM 11.4.14: "If the target represents a fixed-size variable that is
-// narrower [...] than the stream, an error shall be generated." `w` is a
-// run-time value here (the stream is dynamically sized), so the check --
-// and the report -- happen at run time, the same shape as `mailbox`'s
-// negative-bound check elsewhere in this file. Verilator 5.050
-// instead truncates silently here (low bits kept, both directions, no
-// diagnostic); the LRM's own worked example is unambiguous (`int j =
-// {>>{a,b,c}};` with a,b,c a 32-bit `int` each, "error: j is 32 bits < 96
-// bits"), so Clotho reports rather than matching Verilator.
-void Lowerer::check_stream_fits_fixed(ir::Index                               w,
-                                      uint32_t                                tw,
-                                      const StreamingConcatenationExpression& sc,
-                                      hir::Builder&                           b,
-                                      ir::SourceLoc                           l) {
-    using T             = hir::Inst::Tag;
-    const ir::Ref   i32 = make_int_type(32, false);
-    const ir::Index bad = b.binary(T::SGt, w, b.constant(module_.pool.put_int(i32, tw), l), l);
-    b.open_region();
-    {
-        const std::string banner = banner_at(sc.sourceRange.start());
-        emit_report(b,
-                    static_cast<uint32_t>(ir::Severity::Fatal),
-                    banner_at(sc.sourceRange.start()),
-                    "streaming concatenation source is wider than its fixed-size target (LRM 11.4.14)",
-                    {},
-                    l,
-                    /*defer=*/0,
-                    ir::FaultKind::BadSize);
-        b.finish(banner + "stream", 1, l);
-    }
-    const ir::ExtraSlice then_r = b.close_region();
-    b.open_region();
-    const ir::ExtraSlice else_r = b.close_region();
-    b.cond(bad, then_r, else_r, l, /*unlikely=*/true);
-}
-
-// Build a fixed-width value from a dynamically-sized stream (LRM 11.4.14,
-// 11.4.14.3): the operand widths are runtime values, so the generic stream
-// is walked bit by bit (walk_stream_granules at granule size 1, shared with
-// the string/queue/dynamic-array destinations above) rather than
-// concatenated at compile time the way the fixed-size lower_streaming_concat
-// above does. Each bit's final position folds in both the `<<` block
-// reversal (stream_reorder_pos) and the left-align-into-target placement
-// (LRM 11.4.14: narrower than a fixed target is padded with zero on the
-// right, i.e. the stream occupies the target's MSBs) into one runtime shift
-// amount, so no intermediate stream buffer is needed.
-ir::Index Lowerer::stream_to_fixed(std::span<const StreamChunk>            chunks,
-                                   const StreamingConcatenationExpression& sc,
-                                   ir::Ref                                 target_ty,
-                                   hir::Builder&                           b,
-                                   ir::SourceLoc                           l) {
-    using T              = hir::Inst::Tag;
-    const ir::Ref  i32   = make_int_type(32, false);
-    const uint32_t slice = static_cast<uint32_t>(sc.getSliceSize());
-    const uint32_t tw    = module_.pool.layout(target_ty).width;
-    const bool     four  = module_.pool.layout(target_ty).domain == ir::Domain::Four;
-
-    const ir::Index w = stream_granule_count(chunks, /*g=*/1, b, l);
-    check_stream_fits_fixed(w, tw, sc, b, l);
-    ir::Index nfull{};
-    ir::Index leftover{};
-    if (slice > 0) {
-        const ir::Index s = b.constant(module_.pool.put_int(i32, slice), l);
-        nfull             = b.binary(T::SDiv, w, s, l);
-        leftover          = b.binary(T::SMod, w, s, l);
-    }
-
-    // Accumulate in an unsigned width-`tw` type, as the fixed-size
-    // lower_streaming_concat does: the bits are not a signed number until the
-    // final conversion to `target_ty`.
-    const ir::Ref   acc_ty   = make_int_type(tw, four);
-    const TempCell  acc      = make_temp_cell(acc_ty, "stream_acc");
-    const ir::Place acc_lv   = acc.lv(b, l);
-    const ir::Index acc_init = b.constant(module_.pool.put_int(acc_ty, 0), l);
-    b.assign(acc_lv, acc_init, l);
-    const TempCell  pos      = make_temp_cell(i32, "stream_p");
-    const ir::Place pos_lv   = pos.lv(b, l);
-    const ir::Index pos_init = b.constant(module_.pool.put_int(i32, 0), l);
-    b.assign(pos_lv, pos_init, l);
-
-    const ir::Ref bit_ty = make_int_type(1, four);
-    walk_stream_granules(chunks, /*g=*/1, bit_ty, b, l, [&](ir::Index bit_v) {
-        const ir::Index p       = b.load(pos.lv(b, l), l);
-        const ir::Index new_pos = stream_reorder_pos(p, w, nfull, leftover, slice, b, l);
-        const ir::Index at      = b.binary(T::Sub, b.constant(module_.pool.put_int(i32, tw - 1), l), new_pos, l);
-        // Written as a bit, which keeps a z (LRM 11.4.14 only moves bits).
-        b.assign(b.bit_select(acc.lv(b, l), at, l), bit_v, l);
-        const ir::Place pos_dst  = pos.lv(b, l);
-        const ir::Index one      = b.constant(module_.pool.put_int(i32, 1), l);
-        const ir::Index pos_next = b.binary(T::Add, p, one, l);
-        b.assign(pos_dst, pos_next, l);
-    });
-    return b.convert(b.load(acc.lv(b, l), l), target_ty, false, l);
-}
-
-ir::Index Lowerer::take_stream_bits(StreamUnpack& u, uint32_t w, ir::Ref ty, hir::Builder& b, ir::SourceLoc l) {
-    const uint32_t lsb = u.pos - w;
-    ir::Index      v   = u.src;
-    if (lsb != 0) {
-        const ir::Index sh = b.constant(module_.pool.put_int(make_int_type(32, false), lsb), l);
-        v                  = b.binary(hir::Inst::Tag::Srl, u.src, sh, l);
-    }
-    u.pos = lsb;
-    return b.convert(v, ty, false, l);
-}
-
-// The granule of the first dynamically sized destination in stream order, if
-// there is one: the element width of a queue / dynamic array, 8 for a string.
-std::optional<uint32_t> Lowerer::first_dynamic_dest_granule(const StreamingConcatenationExpression& sc) {
-    for (const auto& stream : sc.streams()) {
-        const Expression& e = *stream.operand;
-        if (e.kind == ExpressionKind::Streaming) {
-            if (auto g = first_dynamic_dest_granule(e.as<StreamingConcatenationExpression>())) {
-                return g;
-            }
-            continue;
-        }
-        const Expression& u = unwrap_lvalue_elem(e);
-        if (is_string_expr(u)) {
-            return 8;
-        }
-        if (is_queue(u) || is_dyn_array(u)) {
-            const ir::Type ct = std::get<ir::Type>(module_.pool.get(lower_type(*u.type)));
-            return stream_granule_width(ct);
-        }
-    }
-    return std::nullopt;
-}
-
-// Binds the operands of a streaming target, in stream order, all before any is written
-// (bind_target). A nested stream adds its own.
-void Lowerer::bind_stream_targets(const StreamingConcatenationExpression& sc,
-                                  std::vector<AssignTarget>&              targets,
-                                  hir::Builder&                           b) {
-    for (const auto& stream : sc.streams()) {
-        const Expression& d = unwrap_lvalue_elem(*stream.operand);
-        if (d.kind == ExpressionKind::Streaming) {
-            const auto& inner = d.as<StreamingConcatenationExpression>();
-            if (inner.getSliceSize() > 0) {
-                // TODO: a nested `{<<S{...}}` destination reverses only its own
-                // slice of the stream, which needs a second trim + reversal.
-                unsupported(E(108), "nested slice size in a streaming assignment target is not supported");
-            }
-            bind_stream_targets(inner, targets, b);
-        } else {
-            targets.push_back(is_unpacked_array(d) ? bind_place(d, b) : bind_target(d, b));
-        }
-    }
-}
-
-// Scatter the trimmed source over one destination operand.
-void Lowerer::unpack_stream_dest(const AssignTarget& target,
-                                 StreamUnpack&       u,
-                                 hir::Builder&       b,
-                                 ir::SourceLoc       l,
-                                 WriteWhen           when) {
-    const Expression& d = *target.expr;
-    if (is_string_expr(d) || is_queue(d) || is_dyn_array(d)) {
-        if (when.at == hir::When::Nonblocking) {
-            // TODO: a string / queue / dynamic-array operand of a nonblocking streaming
-            // target. The greedy destination is rebuilt in place from the trimmed stream
-            // (unpack_stream_dynamic_dest: it resizes a container, writes it, then fills
-            // it), which is not one deferrable leaf store; a timed update needs the
-            // deferred record's owned-handle tail class
-            // (docs/design/intra-assignment-timing.md, R3).
-            unsupported(E(109),
-                        "a nonblocking assignment to a streaming target with a string, queue or "
-                        "dynamic-array operand is not supported");
-        }
-        const uint32_t bits = u.dyn_taken ? 0 : u.dyn_bits;
-        u.dyn_taken         = true;
-        unpack_stream_dynamic_dest(target, bits, u, b, l);
-        return;
-    }
-    if (is_agg_bitstream_operand(d)) {
-        unpack_stream_agg(std::get<ir::Place>(target.storage), lower_type(*d.type), u, b, l, when);
-        return;
-    }
-    const ir::Ref   ty  = lower_type(*d.type);
-    const ir::Index val = take_stream_bits(u, module_.pool.layout(ty).width, ty, b, l);
-    write_target(target, val, b, l, when);
-}
-
-// A fixed unpacked array / struct destination: the exact inverse of
-// serialize_agg_lvalue, walking leaves in declared order.
-void Lowerer::unpack_stream_agg(ir::Place     lv,
-                                ir::Ref       ty,
-                                StreamUnpack& u,
-                                hir::Builder& b,
-                                ir::SourceLoc l,
-                                WriteWhen     when) {
-    const ir::Type t = std::get<ir::Type>(module_.pool.get(ty));
-    if (t.kind == ir::Type::Kind::UnpackedArray) {
-        const uint32_t n = (t.left >= t.right ? t.left - t.right : t.right - t.left) + 1;
-        for (uint32_t k = 0; k < n; ++k) {
-            const int32_t coord =
-              t.left <= t.right ? static_cast<int32_t>(t.left + k) : static_cast<int32_t>(t.left - k);
-            const ir::Index idx = b.constant(
-              module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(static_cast<int64_t>(coord))), l);
-            unpack_stream_agg(b.elem_select(lv, idx, ty, l), t.element, u, b, l, when);
-        }
-        return;
-    }
-    if (t.kind == ir::Type::Kind::Struct && !t.is_packed) {
-        const auto fields = module_.pool.struct_fields(t.fields_id);
-        for (uint32_t i = 0; i < fields.size(); ++i) {
-            unpack_stream_agg(b.member_select(lv, i, ty, l), fields[i].type, u, b, l, when);
-        }
-        return;
-    }
-    if (storage_class(ty) != StorageClass::Plane || module_.pool.is_float(ty)) {
-        // TODO: a string / real / handle leaf inside an unpacked destination,
-        // the mirror of serialize_agg_lvalue's own guard.
-        unsupported(E(103), "unpacking a stream into a non-integral aggregate leaf is not supported");
-    }
-    assign_place(lv, take_stream_bits(u, module_.pool.layout(ty).width, ty, b, l), b, l, when);
-}
-
-// The greedy destination: it takes every bit the fixed-size destinations left
-// over (LRM 11.4.14.3), and a second one takes none.
-void Lowerer::unpack_stream_dynamic_dest(const AssignTarget& target,
-                                         uint32_t            bits,
-                                         StreamUnpack&       u,
-                                         hir::Builder&       b,
-                                         ir::SourceLoc       l) {
-    const ir::Place dst = std::get<ir::Place>(target.storage);
-    if (is_string_expr(*target.expr)) {
-        b.assign(dst, b.constant(string_value_ref(""), l), l);
-        if (bits == 0) {
-            return;
-        }
-        check_stream_byte_multiple(bits);
-        // One call: the whole run of bytes is contiguous in the source.
-        b.str_write(
-          hir::Inst::Tag::StrAppendPacked, dst, take_stream_bits(u, bits, make_int_type(bits, false), b, l), l);
-        return;
-    }
-    const ir::Ref   cty = lower_type(*target.expr->type);
-    const ir::Type  ct  = std::get<ir::Type>(module_.pool.get(cty));
-    const uint32_t  g   = stream_granule_width(ct);
-    const uint32_t  n   = bits / g;
-    if (ct.kind == ir::Type::Kind::Queue) {
-        b.container_reset(dst, l);
-        for (uint32_t k = 0; k < n; ++k) {
-            b.queue_push(dst, take_stream_bits(u, g, ct.element, b, l), /*front=*/false, cty, l);
-        }
-        return;
-    }
-    const ir::Ref i32 = make_int_type(32, false);
-    b.dyn_array_new(dst, b.constant(module_.pool.put_int(i32, n), l), std::nullopt, cty, l);
-    for (uint32_t k = 0; k < n; ++k) {
-        const ir::Index idx   = b.constant(module_.pool.put_int(i32, k), l);
-        const ir::Place slot  = b.elem_select(dst, idx, cty, l);
-        const ir::Index chunk = take_stream_bits(u, g, ct.element, b, l);
-        b.assign(slot, chunk, l);
-    }
-}
-
-// `{>>{...}} = rhs` / `{<<S{...}} = rhs`.
-void Lowerer::store_stream_target(const StreamingConcatenationExpression& sc,
-                                  const Expression&                       rhs_expr,
-                                  ir::Index                               rhs,
-                                  hir::Builder&                           b,
-                                  ir::SourceLoc                           l,
-                                  WriteWhen                               when) {
-    for (const auto& stream : sc.streams()) {
-        if (stream.withExpr) {
-            unsupported(E(104), "streaming concatenation `with` clause is not supported");
-        }
-    }
-    if (rhs_expr.kind == ExpressionKind::Streaming || !rhs_expr.type->isFixedSize() ||
-        !rhs_expr.type->isBitstreamType()) {
-        // TODO: a dynamically sized source (a queue / string / another stream on
-        // the right). The bit count is then a runtime value, so the destination
-        // widths cannot be resolved at lower time the way they are below.
-        unsupported(E(110), "streaming assignment from a dynamically-sized source is not supported");
-    }
-    const auto src_w = static_cast<uint32_t>(rhs_expr.type->getBitstreamWidth());
-    const auto tgt_w = static_cast<uint32_t>(sc.getBitstreamWidth());
-    uint32_t   dyn   = 0;
-    if (const auto g = first_dynamic_dest_granule(sc)) {
-        // Round down: the leftover must divide into whole elements, and the
-        // remainder stays unconsumed (slang does the same, `do not exceed
-        // srcSize`).
-        dyn = src_w > tgt_w ? ((src_w - tgt_w) / *g) * *g : 0;
-    }
-    const uint32_t used = tgt_w + dyn;
-    if (used > src_w) {
-        // 11.4.14.3: "if more bits are needed than are provided by the source
-        // expression, an error shall be generated." slang rejects this when both
-        // sides are fixed; a target with a dynamically sized operand reaches here.
-        illegal(E(111), "streaming assignment source is narrower than its target (LRM 11.4.14.3)");
-    }
-    // Take the leftmost `used` bits: the low src_w - used are discarded.
-    StreamUnpack u{ .src = rhs, .pos = used, .dyn_bits = dyn };
-    if (src_w > used) {
-        const ir::Index sh = b.constant(module_.pool.put_int(make_int_type(32, false), src_w - used), l);
-        u.src              = b.binary(hir::Inst::Tag::Srl, rhs, sh, l);
-    }
-    u.src = b.convert(u.src, make_int_type(used, rhs_expr.type->isFourState()), false, l);
-    if (const uint64_t s = sc.getSliceSize(); s > 0) {
-        if (used % s != 0) {
-            // TODO: `{<<S{...}}` where S does not divide the stream. slang's
-            // unpack reorder puts the partial block FIRST (Bitstream::reOrder
-            // with a non-zero unpackWidth), the opposite end from
-            // Tag::StreamReverse's pack-direction slicing.
-            unsupported(E(112), "slice size that does not divide a streaming assignment target is not supported");
-        }
-        u.src = b.stream_reverse(u.src, static_cast<uint32_t>(s), l);
-    }
-    std::vector<AssignTarget> targets;
-    bind_stream_targets(sc, targets, b);
-    for (const AssignTarget& target : targets) {
-        unpack_stream_dest(target, u, b, l, when);
-    }
 }
 
 } // namespace clotho::lower

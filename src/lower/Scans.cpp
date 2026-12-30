@@ -1,6 +1,8 @@
 // AST pre-scans and helpers that run before or beside the Lowerer.
 
+#include "lower/ForEachTarget.h"
 #include "lower/Lowerer.h"
+#include "lower/RandNames.h"
 
 #include <slang/syntax/SyntaxVisitor.h>
 #include <slang/text/CharInfo.h>
@@ -360,39 +362,40 @@ static const slang::ast::Symbol* storage_member(const slang::ast::Symbol& m) {
 static void note_vif_writes(const Expression&                                        lhs,
                             const CalleeScope&                                       scope,
                             ankerl::unordered_dense::set<const slang::ast::Symbol*>& out) {
-    switch (lhs.kind) {
-        case ExpressionKind::NamedValue:
-        case ExpressionKind::HierarchicalValue:
-            if (const std::optional<VifRead> place = scope.bare_member(lhs.as<ValueExpressionBase>().symbol)) {
-                out.insert(storage_member(*place->member));
+    const auto note = [&](const Expression& place) {
+        for (const Expression* next = &place; next != nullptr;) {
+            const Expression& at = *std::exchange(next, nullptr);
+            switch (at.kind) {
+                case ExpressionKind::NamedValue:
+                case ExpressionKind::HierarchicalValue:
+                    if (const std::optional<VifRead> member = scope.bare_member(at.as<ValueExpressionBase>().symbol)) {
+                        out.insert(storage_member(*member->member));
+                    }
+                    break;
+                case ExpressionKind::MemberAccess: {
+                    const auto& ma = at.as<MemberAccessExpression>();
+                    if (ma.value().type->getCanonicalType().isVirtualInterface()) {
+                        out.insert(storage_member(ma.member));
+                    } else {
+                        next = &ma.value();
+                    }
+                    break;
+                }
+                case ExpressionKind::ElementSelect:
+                    next = &at.as<ElementSelectExpression>().value();
+                    break;
+                case ExpressionKind::RangeSelect:
+                    next = &at.as<RangeSelectExpression>().value();
+                    break;
+                case ExpressionKind::Conversion:
+                    next = &at.as<ConversionExpression>().operand();
+                    break;
+                default:
+                    break;
             }
-            break;
-        case ExpressionKind::MemberAccess: {
-            const auto& ma = lhs.as<MemberAccessExpression>();
-            if (ma.value().type->getCanonicalType().isVirtualInterface()) {
-                out.insert(storage_member(ma.member));
-            } else {
-                note_vif_writes(ma.value(), scope, out);
-            }
-            break;
         }
-        case ExpressionKind::ElementSelect:
-            note_vif_writes(lhs.as<ElementSelectExpression>().value(), scope, out);
-            break;
-        case ExpressionKind::RangeSelect:
-            note_vif_writes(lhs.as<RangeSelectExpression>().value(), scope, out);
-            break;
-        case ExpressionKind::Concatenation:
-            for (const Expression* op : lhs.as<ConcatenationExpression>().operands()) {
-                note_vif_writes(*op, scope, out);
-            }
-            break;
-        case ExpressionKind::Conversion:
-            note_vif_writes(lhs.as<ConversionExpression>().operand(), scope, out);
-            break;
-        default:
-            break;
-    }
+    };
+    for_each_target(lhs, note, [](const Expression&) {});
 }
 
 // LRM 9.2.2.2.1 b) leaves out what the block or a function it calls also writes. Which
@@ -511,7 +514,6 @@ void ClassPropReadScan::handle(const VariableDeclStatement& d) {
 }
 
 static bool names_automatic_variable(const Expression& e);
-static const Expression* inline_call_receiver(const CallExpression& call);
 
 void ClassPropReadScan::take(const Expression& e) {
     if (const auto* p = instance_class_prop(e);
@@ -1067,11 +1069,6 @@ void WaitPropScan::handle(const slang::ast::TimedStatement& t) {
 // packages itself (lower_globals), so that a package's classes are initialized once
 // on the globals Lowerer rather than once per top that imports it.
 void RngReceiverScan::handle(const ClassType& cls) {
-    for (const auto& prop : cls.membersOfType<slang::ast::ClassPropertySymbol>()) {
-        if (prop.randMode != slang::ast::RandMode::None) {
-            out->rand_types.push_back(&prop.getType());
-        }
-    }
     in_class.push_back(&cls);
     visitDefault(cls);
     in_class.pop_back();
@@ -1082,31 +1079,35 @@ void RngReceiverScan::handle(const slang::ast::ConstraintBlockSymbol& block) {
     const slang::ast::Constraint& body = block.getConstraints();
     if (!body.bad()) {
         ankerl::unordered_dense::set<const slang::ast::Symbol*> named; // a class's own need no record
-        collect_constraint_props(body, named, out->sized);
+        collect_constraint_props(body, RandScope{}, named, out->sized);
     }
 }
 
 void collect_constraint_props(const slang::ast::Constraint&                            c,
+                              const RandScope&                                         scope,
                               ankerl::unordered_dense::set<const slang::ast::Symbol*>& named,
                               ankerl::unordered_dense::set<const slang::ast::Symbol*>& sized) {
-    const auto rand = [](const slang::ast::Symbol& symbol) {
-        const auto* prop = symbol.as_if<slang::ast::ClassPropertySymbol>();
-        return prop != nullptr && prop->randMode != slang::ast::RandMode::None;
+    // The rand property that `e` names, if it can be a variable of the block: of an inline
+    // block, only one of the object's own.
+    const auto rand = [&](const Expression& e) -> const slang::ast::Symbol* {
+        const std::optional<PropertyName> name = property_name(e, scope);
+        const bool                        can  = name && name->prop->randMode != slang::ast::RandMode::None &&
+                                                 (!scope.inlined || name->reach == NameReach::Own);
+        return can ? name->prop : nullptr;
     };
-    const auto take = [&](const slang::ast::Symbol& symbol) {
-        if (rand(symbol)) {
-            named.insert(&symbol);
+    const auto take = [&](const Expression& e) {
+        if (const slang::ast::Symbol* prop = rand(e)) {
+            named.insert(prop);
         }
     };
-    auto scan = slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& n) { take(n.symbol); },
+    auto scan = slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& n) { take(n); },
                                         [&](auto& v, const slang::ast::MemberAccessExpression& n) {
-                                            take(n.member);
+                                            take(n);
                                             v.visitDefault(n);
                                         },
                                         [&](auto& v, const slang::ast::CallExpression& n) {
                                             if (const auto read = Lowerer::element_count_of(n); read && read->method) {
-                                                const slang::ast::Symbol* array = read->array->getSymbolReference();
-                                                if (array != nullptr && rand(*array)) {
+                                                if (const slang::ast::Symbol* array = rand(*read->array)) {
                                                     sized.insert(array);
                                                 }
                                             }
@@ -1115,49 +1116,10 @@ void collect_constraint_props(const slang::ast::Constraint&                     
     c.visit(scan);
 }
 
-// A name of the caller's in an inline block can reach a rand variable of an object that the
-// call randomizes, which is then asked whether the variable is random in it (LRM 18.7.1):
-// marks the classes of those objects.
-static void mark_held_receivers(const slang::ast::CallExpression::RandomizeCallInfo& info,
-                                ankerl::unordered_dense::set<const ClassType*>&      receivers) {
-    const auto rand = [](const slang::ast::Symbol& symbol) {
-        const auto* prop = symbol.as_if<slang::ast::ClassPropertySymbol>();
-        return prop != nullptr && prop->randMode != slang::ast::RandMode::None &&
-               prop->lifetime != slang::ast::VariableLifetime::Static;
-    };
-    auto scan = slang::ast::makeVisitor(
-      [&](auto&, const slang::ast::NamedValueExpression& n) {
-          // A property of the caller's own.
-          if (rand(n.symbol)) {
-              receivers.insert(&n.symbol.getParentScope()->asSymbol().as<ClassType>());
-          }
-      },
-      [&](auto& v, const slang::ast::MemberAccessExpression& n) {
-          const auto* named = n.value().as_if<slang::ast::NamedValueExpression>();
-          const bool  own   = named != nullptr && &named->symbol == info.objectVar;
-          if (const ClassType* cls = n.value().type->getCanonicalType().as_if<ClassType>();
-              cls != nullptr && !own && rand(n.member)) {
-              receivers.insert(cls);
-          }
-          v.visitDefault(n);
-      });
-    info.inlineConstraints->visit(scan);
-}
-
-// The types of the `ref` formals that `block` reads.
-static void collect_ref_types(const slang::ast::Constraint& block, std::vector<const slang::ast::Type*>& types) {
-    auto scan = slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& n) {
-        if (const auto* formal = n.symbol.as_if<slang::ast::FormalArgumentSymbol>();
-            formal != nullptr && formal->direction == slang::ast::ArgumentDirection::Ref) {
-            types.push_back(&formal->getType());
-        }
-    });
-    block.visit(scan);
-}
-
 void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
     bool scope_randomize = false;
-    bool inlined         = false;
+    // Of a randomize call with an inline block.
+    const slang::ast::CallExpression::RandomizeCallInfo* inlined = nullptr;
     if (call.getSubroutineName() == "constraint_mode") {
         out->constraint_modes = true;
         visitDefault(call);
@@ -1180,14 +1142,9 @@ void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
         const auto* info =
           std::get_if<slang::ast::CallExpression::RandomizeCallInfo>(&std::get<1>(call.subroutine).extraInfo);
         if (!scope_randomize && info != nullptr && info->inlineConstraints != nullptr) {
-            inlined          = true;
+            inlined          = info;
             out->constraints = true;
             out->inline_objects.emplace(info->objectVar, inline_call_receiver(call));
-            if (!info->inlineConstraints->bad()) {
-                collect_constraint_props(*info->inlineConstraints, out->inline_named, out->sized);
-                mark_held_receivers(*info, out->inline_receivers);
-                collect_ref_types(*info->inlineConstraints, out->block_ref_types);
-            }
         }
     }
     if (!scope_randomize) {
@@ -1202,8 +1159,15 @@ void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
         }
         if (cls != nullptr) {
             out->marked.insert(cls);
-            if (inlined) {
+            if (inlined != nullptr) {
                 out->inline_receivers.insert(cls);
+                if (!inlined->inlineConstraints->bad()) {
+                    const RandScope scope{ .object   = inlined->objectVar,
+                                           .inlined  = true,
+                                           .cls      = cls,
+                                           .receiver = inline_call_receiver(call) };
+                    collect_constraint_props(*inlined->inlineConstraints, scope, out->inline_named, out->sized);
+                }
             }
         }
     }
@@ -1637,74 +1601,58 @@ static bool roots_at_class_prop(const Expression& e) {
 // selector expression on it (an index or a non-constant part-select bound) is
 // a read and is descended into.
 void SensitivityCollector::record_write(const Expression& lhs) {
-    switch (lhs.kind) {
-        case ExpressionKind::NamedValue:
-        case ExpressionKind::HierarchicalValue: {
-            const ValueSymbol& sym = lhs.as<ValueExpressionBase>().symbol;
-            if (const std::optional<VifRead> write = scope.bare_member(sym)) {
-                written_bare.push_back(*write);
+    const auto write = [&](const Expression& place) {
+        for (const Expression* next = &place; next != nullptr;) {
+            const Expression& at = *std::exchange(next, nullptr);
+            switch (at.kind) {
+                case ExpressionKind::NamedValue:
+                case ExpressionKind::HierarchicalValue: {
+                    const ValueSymbol& sym = at.as<ValueExpressionBase>().symbol;
+                    if (const std::optional<VifRead> member = scope.bare_member(sym)) {
+                        written_bare.push_back(*member);
+                    }
+                    mark_written(sym);
+                    break;
+                }
+                case ExpressionKind::ElementSelect:
+                    next = &at.as<ElementSelectExpression>().value();
+                    break;
+                case ExpressionKind::RangeSelect:
+                    next = &at.as<RangeSelectExpression>().value();
+                    break;
+                case ExpressionKind::Conversion:
+                    next = &at.as<ConversionExpression>().operand();
+                    break;
+                case ExpressionKind::MemberAccess: {
+                    // The member written is not read; the handle it goes through is.
+                    const auto& ma = at.as<MemberAccessExpression>();
+                    written_members.insert(&ma.member);
+                    if (ma.value().type->getCanonicalType().isVirtualInterface() ||
+                        instance_class_prop(ma) != nullptr) {
+                        read_object(ma.value());
+                        break;
+                    }
+                    // A member of a variable or class property (`s.f = ...`, `obj.s.f = ...`)
+                    // is a write of it, which the statement does not read (LRM 9.4.2.2); the
+                    // handle it goes through is. An `always_comb` that reads another member of
+                    // the variable waits for it.
+                    if (ma.member.kind == SymbolKind::Field &&
+                        (mode == SensitivityMode::ImplicitEvent || roots_at_class_prop(ma.value()))) {
+                        next = &ma.value();
+                        break;
+                    }
+                    at.visit(*this);
+                    break;
+                }
+                default:
+                    // An unrecognized lvalue shape: descend conservatively so any
+                    // reads inside it are still picked up.
+                    at.visit(*this);
+                    break;
             }
-            mark_written(sym);
-            break;
         }
-        case ExpressionKind::ElementSelect: {
-            const ElementSelectExpression& es = lhs.as<ElementSelectExpression>();
-            record_write(es.value());
-            es.selector().visit(*this);
-            break;
-        }
-        case ExpressionKind::RangeSelect: {
-            const RangeSelectExpression& rs = lhs.as<RangeSelectExpression>();
-            record_write(rs.value());
-            rs.left().visit(*this);
-            rs.right().visit(*this);
-            break;
-        }
-        case ExpressionKind::Concatenation:
-            for (const Expression* op : lhs.as<ConcatenationExpression>().operands()) {
-                record_write(*op);
-            }
-            break;
-        case ExpressionKind::SimpleAssignmentPattern:
-        case ExpressionKind::StructuredAssignmentPattern:
-        case ExpressionKind::ReplicatedAssignmentPattern: {
-            // `'{a, b} = rhs` (LRM 10.9): each pattern member is a write
-            // target, same shape as a concatenation lvalue. Keyed/replicated
-            // are illegal as an lvalue (rejected at lowering) but are walked
-            // the same way here — sensitivity analysis is best-effort ahead
-            // of that guard.
-            const auto& pat = static_cast<const slang::ast::AssignmentPatternExpressionBase&>(lhs);
-            for (const Expression* op : pat.elements()) {
-                record_write(*op);
-            }
-            break;
-        }
-        case ExpressionKind::MemberAccess: {
-            // The member written is not read; the handle it goes through is.
-            const auto& ma = lhs.as<MemberAccessExpression>();
-            written_members.insert(&ma.member);
-            if (ma.value().type->getCanonicalType().isVirtualInterface() || instance_class_prop(ma) != nullptr) {
-                read_object(ma.value());
-                break;
-            }
-            // A member of a class property (`obj.s.f = ...`) is a write of that property,
-            // which the statement does not read; the handle it goes through is.
-            if (ma.member.kind == SymbolKind::Field && roots_at_class_prop(ma.value())) {
-                record_write(ma.value());
-                break;
-            }
-            lhs.visit(*this);
-            break;
-        }
-        case ExpressionKind::Conversion:
-            record_write(lhs.as<ConversionExpression>().operand());
-            break;
-        default:
-            // An unrecognized lvalue shape: descend conservatively so any
-            // reads inside it are still picked up.
-            lhs.visit(*this);
-            break;
-    }
+    };
+    for_each_target(lhs, write, [&](const Expression& read) { read.visit(*this); });
 }
 
 // A variable named by itself. In a function of an interface called through a handle it
@@ -1988,12 +1936,6 @@ void SensitivityCollector::note_call_writes(const CallExpression& c) {
             note(*c.arguments()[i]);
         }
     }
-}
-
-// The receiver of a randomize call with an inline block, null for `this` (LRM 18.7).
-static const Expression* inline_call_receiver(const CallExpression& call) {
-    const auto args = call.arguments();
-    return !args.empty() && args[0]->type->isClass() ? args[0] : nullptr;
 }
 
 static bool names_iterator(const Expression& e) {

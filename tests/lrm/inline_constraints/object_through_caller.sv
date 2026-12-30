@@ -1,6 +1,7 @@
-// A random variable of the object stays random in the constraint when it is reached through
-// the scope of the call: by the handle of the call, by another handle to the same object,
-// or by local:: in a method of the object (18.5.8, 18.7.1).
+// A random variable of the object stays random where a name of the caller's is the
+// receiver of the call followed by it, or local:: in a method of the object. Another
+// handle to the same object reads a state variable, so a constraint that is false of its
+// value fails the call (18.6.1, 18.7.1).
 module t;
   class C;
     rand bit [15:0] x;

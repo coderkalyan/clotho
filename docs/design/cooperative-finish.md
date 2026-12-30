@@ -71,7 +71,10 @@ disagrees is a bug unless the decision here is changed first.
   --stop-time <t>`. A design that runs out of events first prints nothing.
 - SIGINT: `final` blocks do **not** run (Ctrl-C asks for the run to end now);
   the coverage report is still written; exit 130; `clotho: interrupted at <t>`.
-  The handler only sets a flag, exists only for the span of the drain
+  The handler sets a flag, and while a constraint solve runs, which can keep
+  the run from the next time step for as long as it takes, it also writes
+  `clotho: still in randomize() of class <C> at <file>:<line>` (not on Windows,
+  where it runs beside the solving thread). It exists only for the span of the drain
   (Ctrl-C during compilation keeps its default), is one-shot (`SA_RESETHAND`,
   so a second Ctrl-C ends a process spinning with no timing control), restores
   the previous disposition (the JIT also runs in the test runner and the

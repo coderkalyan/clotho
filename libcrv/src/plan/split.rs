@@ -139,7 +139,7 @@ impl Split {
         let mut hits = 0;
         for tried in 0..tries {
             work.spend(plan.cost());
-            if plan.attempt(model, buffer, &mut choose) {
+            if plan.attempt(model, buffer, &mut choose).is_ok() {
                 hits += 1;
                 if tried < u64::from(HITS) || hits == HITS {
                     return Outcome::Keep;
@@ -178,7 +178,7 @@ impl Split {
             taken += work.used() - before;
             match found {
                 Ok(()) => hits += 1,
-                Err(leaf) => splitter.split_leaf(leaf, work),
+                Err((leaf, _)) => splitter.split_leaf(leaf, work),
             }
         }
         let weight = splitter.split.parts[0].weight;
@@ -199,7 +199,7 @@ impl Split {
     /// One try. On success, `solution` has the value of each variable of the group at
     /// its number. The `model` is the one the split was made for. Spends what the try
     /// costs, which depends on the parts it goes through. A try that misses gives the
-    /// part whose plan did.
+    /// part whose plan did, and where ([`Plan::attempt`]).
     pub(crate) fn attempt(
         &self,
         model: &Model,
@@ -207,7 +207,7 @@ impl Split {
         choose: &mut impl Choose,
         solution: &mut [u64],
         work: &mut Budget,
-    ) -> Result<(), usize> {
+    ) -> Result<(), (usize, Expr)> {
         // The parts still to be tried.
         let mut pending: SmallVec<[usize; 16]> = SmallVec::from_slice(&[0]);
         while let Some(at) = pending.pop() {
@@ -216,8 +216,8 @@ impl Split {
             match &part.kind {
                 Kind::Leaf { plan, .. } => {
                     work.spend(plan.cost());
-                    if !plan.attempt(model, buffer, choose) {
-                        return Err(at);
+                    if let Err(expr) = plan.attempt(model, buffer, choose) {
+                        return Err((at, expr));
                     }
                     plan.write(model, buffer, solution);
                 }
@@ -293,14 +293,7 @@ impl<'a> Splitter<'a> {
                 let top = exponents.max().unwrap_or(0);
                 let mut end = 0;
                 for node in live {
-                    let Weight { exponent, mantissa } = parts[node].weight;
-                    let shift = top - exponent;
-                    let units = if shift < 64 {
-                        (mantissa >> shift) + u64::from(mantissa & ((1 << shift) - 1) != 0)
-                    } else {
-                        1
-                    };
-                    end += u128::from(units);
+                    end += u128::from(parts[node].weight.units(top));
                     new_branches.push(Branch { node, end });
                 }
                 if end == 0 {

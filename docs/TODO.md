@@ -3,11 +3,11 @@
 This file lists the mechanisms and feature sets Clotho lacks. It does not list
 small gaps: a self-contained gap that one change closes is a GitHub issue. What
 the LRM describes and neither place lists is meant to work. Every missing
-construct is refused loudly by the compiler rather than accepted silently
-(`docs/PRINCIPLES.md`); entries marked (performance) are not refusals.
+construct is refused loudly by the compiler rather than accepted silently;
+entries marked (performance) are not refusals.
 
-The file only shrinks. Nothing is added for a gap an issue can hold, and when a
-mechanism is built its entry is deleted.
+Nothing is added to this file: what is newly found to be missing is a GitHub issue.
+When a mechanism is built, its entry is deleted.
 
 Rules; `tests/todo_test.cpp` enforces those on shape:
 
@@ -71,10 +71,6 @@ milestones its shapes fall in:
     `return x[0:1];` are refused.
   - [ ] **Array slice as a `ref` actual** (13.5.2) — no slice has an anchored place a pointer can
     name, so it is refused.
-  - [ ] **Whole-array or slice assignment from a concatenation or streaming result** (10.10,
-    11.4.14) — an unpacked-array source that is not a variable, pattern or call is refused.
-  - [ ] **Streaming concatenation as an unpacked-aggregate actual** (11.4.14.3) — an lvalue on an
-    `output` / `inout` formal and an rvalue on an `input` formal are refused.
   - [ ] **Whole aggregate element of an associative array in a by-value context** (7.8) — as a
     subroutine argument or a raw rvalue; refused in the backend.
   - [ ] **Associative-array literal with an aggregate value element** (7.9.11) — refused; it
@@ -91,22 +87,15 @@ milestones its shapes fall in:
   - [ ] **Dynamic array or queue bound to a fixed-size formal, and a fixed-size array bound to
     an output or inout container formal** (13.5, 7.6) — refused; same run-time size compare.
   - [ ] **Queue from an unpacked-array cast or a replication** (7.10) — refused.
-  - [ ] **Dynamic or unpacked array spliced into a queue concatenation** (10.10) — `q = {q, d}`
-    is refused.
-  - [ ] **Queue or dynamic-array member from a pattern or concatenation** (7.5, 7.10) — refused.
   - [ ] **Assignment-pattern lvalue over a container, handle or non-variable source** (10.9) — a
     queue, dynamic-array or associative-array right-hand side, a `string` / handle member, or a
     call or concatenation source, is refused.
-  - [ ] **Blocking intra-assignment onto a string, a whole unpacked array or an
-    assignment-pattern lvalue** (9.4.5) — `s = #5 t`, `mem = #5 other`; the store path evaluates
-    the LHS before the RHS.
   - [ ] **`inside` set member that is a container with non-singular elements** (11.4.13) — a
     queue, dynamic array or associative array of aggregates is refused.
   - [ ] **Pattern matching over an unpacked aggregate subject** (12.6) — `case ... matches` or
     a structure pattern over an unpacked struct or array.
   - [ ] **Assignment pattern as a queue or dynamic-array actual or return value** (10.9) —
     `return '{1, 2, 3};` from a queue function and `'{0}` on an `int n[]` formal are refused.
-  - [ ] **Dynamic array `new[n](q)` initialized from a queue** (7.5.1) — refused.
 - [~] **Port copies of strings, containers and aggregates** (23.3.3; M3) — a port copy is a
   continuous assignment, and there is none over handle or aggregate storage.
   - [ ] **`string` ports** — a string port, including a string reached through a struct member
@@ -125,42 +114,16 @@ milestones its shapes fall in:
     is not produced, so an ambiguous `?:` over an aggregate holding an unpacked union is refused.
   - [ ] **Unpacked tagged union in `force` / `release`, DPI and container elements** (7.3.2) —
     each position is refused for the unpacked form.
-- [~] **Bit-level stream buffer** (11.4.14, 6.24.3; M3) — streaming handles only what packs at
-  a width and granule known at compile time.
-  - [ ] **`with` clause on a stream operand** — refused.
-  - [ ] **Width not a multiple of the destination granule** — e.g. `bit [5:0] q[$]` into a
-    string, or a 12-bit value into a byte queue, is refused.
-  - [ ] **Block reversal of a dynamically sized stream** (11.4.14.2) — `{<<S{...}}` into a
-    string, queue or dynamic array is refused; block placement needs the total width.
-  - [ ] **Unpack from a dynamically sized source** (11.4.14.3) — `{>>{q}} = s` is refused.
-  - [ ] **Associative-array operand or member** (11.4.14.1) — streamed in index-sorted order;
-    refused.
-  - [ ] **Non-integral leaf or element in a streamed aggregate or container** (11.4.14.1,
-    20.6.2) — a string leaf, a class handle (also under `$bits`) and a container of aggregates
-    or containers are refused, packing and unpacking.
-  - [ ] **Unpack into a nested `{<<S{...}}` or with a slice size that does not divide the
-    target** (11.4.14.3) — refused.
-  - [ ] **Bit-stream casting** (6.24.3) — `{<<{...}}` / `{>>{...}}` as cast operands, and a cast
-    from a queue or dynamic array to a packed type.
+- [~] **Bit-level stream buffer** (11.4.14, 6.24.3; M3) — streams are built in a run-time
+  buffer, which does not yet reach class objects.
+  - [ ] **Class object in a stream** (11.4.14.1, 20.6.2) — refused, also under `$bits`.
 
 ### Assignment, events and processes
 
-- [~] **Deferred record with an owned payload or a target that is not a signal** (10.4.2,
-  9.4.5; M1, M2, M3) — the record of a timed update is filled for bits only
-  (`wait_bits`), a record that is dropped frees nothing, and none names a frame or an object.
-  - [ ] **String or whole-container target of a timed form** (`s <= #5 t`, `q <= #2 r`) — needs an
-    owned copy freed on every drop path.
-  - [ ] **String or container operand of a streaming target in a nonblocking form** — refused.
+- [~] **Deferred record with a target that is not a signal** (10.4.2, 9.4.5; M1, M2, M3) — a
+  record names a signal's storage and none names a frame or an object.
   - [ ] **Nonblocking assignment to a string character** (10.4.2) — `s[i] <= c` is refused; it
     needs a masked character record rather than a whole-string one.
-  - [ ] **Whole queue or dynamic array from a literal, a fixed array or another container
-    kind** (10.4.2) — `q <= '{1, 2}`, `q <= d`, `q <= f`, and `d <=` anything but a dynamic
-    array or `new[n]`.
-  - [ ] **Associative-array literal** (7.9.11) — `a <= '{k: v}` is refused; a keyed literal has
-    no upfront size to stage into a temp handle.
-  - [ ] **Aggregate target with a container member** (10.4.2) — a plain form onto one with a
-    queue or dynamic-array member, and the timed form onto one with any container member.
-  - [ ] **Conditional RHS over a whole aggregate in a timed form** (9.4.5) — refused.
   - [ ] **Indexed array-slice target in a timed form** (`a[i +: n] <= #5 x`) — refused.
   - [ ] **Class property target** — `c.x <= v` and an unqualified `x <= v` inside a method, of
     any type including `string`, are refused; staging is keyed by signal and an object body
@@ -234,10 +197,8 @@ milestones its shapes fall in:
     `rtranif0`, `rtranif1`; conduction is a net merge.
 - [~] **Driver on part of a net** (6.6, 10.3.3, 28.16; M2) — a driver stores a whole net; none
   is split into per-net or per-bit stores.
-  - [ ] **Concatenation-operand driver of a multiply-driven net** (6.6) — needs a split into
-    per-net stores.
-  - [ ] **Continuous assignment delay on a select, concatenation or aggregate target**
-    (10.3.3).
+  - [ ] **Concatenation or assignment-pattern operand driver of a multiply-driven net** (6.6,
+    10.9) — needs a split into per-net stores.
   - [ ] **Delayed gate with a bit-addressed output on a single-driver net** (28.16).
   - [ ] **Concatenation or part-select gate output terminal**.
 - [~] **Unpacked-array and unpacked-struct nets** (6.6, 28.16; M2) — resolution folds packed
@@ -261,14 +222,11 @@ milestones its shapes fall in:
   store paths carry its gate.
   - [ ] **`force` of an input or inout port target** (10.6.2) — the port-copy driver does not
     honour the force.
-  - [ ] **`force` / `release` of a concatenation** (10.6.2) — a concatenation of variables, nets
-    or constant net bit/part-selects as the target.
   - [ ] **`force` of a whole unpacked array, struct or union net, or of a member of an unpacked
     union net** (10.6.2) — refused.
   - [ ] **`force` or procedural `assign` inside a task or function** (10.6.1, 10.6.2) — a net
     force there, and a variable `force` or `assign` that no procedural block also holds, is
     refused: the scan reads procedural blocks only.
-  - [ ] **Procedural `assign` / `deassign` of a concatenation of variables** (10.6.1) — refused.
   - [ ] **`force` or procedural `assign` of a `string`, `chandle` or class-handle variable**
     (10.6.1, 10.6.2) — refused.
 - [~] **One signal map across top-level modules** (23.6; M2) — each top lowers with its own

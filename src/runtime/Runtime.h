@@ -1335,13 +1335,11 @@ struct rt_crv_model {
 // number of elements the array has in this solve. rt_crv_begin's `first` is 1 in the first solve
 // of an object in a call.
 //
-// `session` is that of the randomize() call, or 0; in one, the values are kept for each of
-// its objects. rt_crv_solve returns 1 if solved; 2 if it has only chosen sizes, and the
-// parts are to be described again; 0 leaves no values and reports an invalid constraint.
-// rt_crv_result: 1 if the solve had the random variable, or the size, whose value
-// rt_crv_value then returns, else 0. The value is returned and not stored through a pointer:
-// an address of a frame variable that is given to a call keeps LLVM from splitting up the
-// whole frame.
+// `session` is that of the randomize() call; the values are kept for each of its objects. rt_crv_solve returns 1 if
+// solved; 2 if it has only chosen sizes, and the parts are to be described again; 0 leaves no values and reports an
+// invalid constraint. rt_crv_result: 1 if the solve had the random variable, or the size, whose value rt_crv_value then
+// returns, else 0. The value is returned and not stored through a pointer: an address of a frame variable that is given
+// to a call keeps LLVM from splitting up the whole frame.
 void     rt_crv_begin(uint32_t first);
 void     rt_crv_put(uint32_t variable, uint64_t value);
 void     rt_crv_block(uint32_t word, uint64_t bits);
@@ -1364,19 +1362,25 @@ void rt_crv_forget(uint64_t session);
 
 // -- randomize() sessions (LRM 18.5.8, Randomize.cpp) --
 //
-// One per call of randomize() that reaches objects through handles or has arguments, and
-// per std::randomize of class handles; the token is its depth among the calls in
-// progress. `key` identifies a random variable of an object: twice its ordinal, plus 1
-// for a static one. The code that begins a session ends it.
+// One per call of randomize() that needs one (SessionNeed, lower/Random.cpp), and per
+// std::randomize of class handles; the token is its depth among the calls in progress. `key` identifies a random
+// variable of an object: twice its ordinal, plus 1 for a static one. The code that begins a session ends it, saying
+// whether the call returned 1: only then are the warnings of its solves printed.
 // A call with inline constraints (LRM 18.7) begins its session at the call site, with
-// rt_rand_begin_scope and rt_rand_root, and then gives it what rt_rand_begin does:
-// rt_rand_use_names and rt_rand_use_rng. rt_rand_member: 0 if `object` is not among the
-// objects the call takes, as the last walk found them, 1 if it is the one called, else 2.
-void     rt_rand_use_names(uint64_t session, const uint64_t* names);
+// rt_rand_begin_scope and rt_rand_root, and then gives it the called object's generator
+// with rt_rand_use_rng.
+
+// What is constant about one call of randomize() in the design. `names` is what its
+// arguments name (LRM 18.11), or null when it has none: the number of words for object
+// variables, the number for static ones, then those words, with bit `ordinal % 64` of word
+// `ordinal / 64` set for a variable they name.
+struct rt_rand_call {
+    const struct rt_loc* at;
+    const uint64_t*      names;
+};
 void     rt_rand_use_rng(uint64_t session, uint64_t* rng);
-uint64_t rt_rand_member(uint64_t session, uint64_t object);
-uint64_t rt_rand_begin(const uint64_t* names, uint64_t object, uint64_t* rng);
-uint64_t rt_rand_begin_scope(uint64_t seed);
+uint64_t rt_rand_begin(const struct rt_rand_call* call, uint64_t object, uint64_t* rng);
+uint64_t rt_rand_begin_scope(const struct rt_rand_call* call, uint64_t seed);
 void     rt_rand_root(uint64_t session, uint64_t object);
 uint64_t rt_rand_next(uint64_t session);
 uint64_t rt_rand_ask(uint64_t session);
@@ -1392,25 +1396,8 @@ uint64_t rt_rand_names(uint64_t session, uint32_t shared, uint32_t index);
 void     rt_rand_leave_out(uint64_t session, const void* variable);
 uint64_t rt_rand_left_out(uint64_t session, const void* variable);
 uint64_t rt_rand_take(uint64_t session, const void* variable);
-uint64_t rt_rand_alias_ask(uint64_t session, const void* address);
-void     rt_rand_alias_offer(uint64_t    session,
-                             const void* variable,
-                             int64_t     step,
-                             uint64_t    count,
-                             uint64_t    first,
-                             uint64_t    object,
-                             uint64_t    key,
-                             uint64_t    state);
-void     rt_rand_alias_offer_container(uint64_t    session,
-                                       const void* handle,
-                                       uint32_t    queue,
-                                       uint64_t    stride,
-                                       uint64_t    object,
-                                       uint64_t    key,
-                                       uint64_t    state);
-uint64_t rt_rand_alias(uint64_t session, uint64_t which);
 void     rt_rand_swap(uint64_t session, uint64_t* rng);
-void     rt_rand_end(uint64_t session);
+void     rt_rand_end(uint64_t session, uint64_t succeeded);
 
 // -- Plusargs (LRM §21.6) --
 //
@@ -1448,7 +1435,7 @@ typedef struct rt_nba_rec {
 enum {
     RT_NBA_NO_ROOTS  = 0,
     RT_NBA_WORDS     = 1, // a class handle may be in any aligned word
-    RT_NBA_CONTAINER = 2, // a container is at `offset`
+    RT_NBA_CONTAINER = 2, // the owned value is a container, of `container_kind`
     RT_NBA_EVENT     = 3, // the owner is an event object
 };
 
@@ -1461,6 +1448,9 @@ typedef struct rt_nba_kind {
     uint32_t                  roots;
     uint32_t                  offset;
     uint32_t                  container_kind;
+    // Non-null if a record owns a string or a container: the value at `offset`, one element of
+    // this descriptor. Performing the update moves it out, and the runtime destroys that of an
+    // update it never performs.
     const struct rt_elem_ops* ops;
 } rt_nba_kind;
 
@@ -1825,6 +1815,14 @@ void rt_queue_move(rt_queue* dst, rt_queue* src, const rt_elem_ops* ops);
 // the slice or concatenation for an allocation-failure report.
 void rt_queue_append_range(rt_queue* dst, const rt_queue* src, const rt_elem_ops* ops,
                            uint64_t bound, int64_t lo, int64_t hi, const rt_alloc_site* site);
+// The same from a dynamic array.
+void rt_queue_append_dynarr(rt_queue*            dst,
+                            const rt_dynarr*     src,
+                            const rt_elem_ops*   ops,
+                            uint64_t             bound,
+                            int64_t              lo,
+                            int64_t              hi,
+                            const rt_alloc_site* site);
 
 // The same for a queue, whose positions are those of the ring's logical order.
 void rt_queue_reverse(rt_queue* h, const rt_elem_ops* ops);
@@ -2281,13 +2279,64 @@ uint32_t rt_string_getc(const rt_string* s, int32_t i);
 // an allocation-failure report.
 void rt_string_from_packed(rt_string* dst, const uint8_t* val, uint32_t width_bits, const rt_alloc_site* site);
 
-// Append `val`'s bytes to `dst`, most significant byte first: one operand of a
-// streaming concatenation whose destination is a string (LRM §11.4.14). Byte
-// handling is rt_string_from_packed's, dropped 0x00 chunk included (LRM §6.16):
-// a stream into a string converts through that same rule, so this and a
-// constant-folded `localparam string P = {>>{...}}` agree. X/Z bits read as 0
-// (the caller passes the val plane only).
-void rt_string_append_packed(rt_string* dst, const uint8_t* val, uint32_t width_bits, const rt_alloc_site* site);
+// -- Stream buffers (LRM 11.4.14, Stream.cpp) --
+//
+// A stack of bit buffers. rt_stream_begin pushes an empty one, rt_stream_end pops it, and the
+// others work on the top one. A packed value is put and read as an array of one element, in the
+// layout it is stored in.
+void     rt_stream_begin(const rt_alloc_site* site);
+void     rt_stream_end(void);
+uint64_t rt_stream_length(void);
+void     rt_stream_put_string(const rt_string* str, const rt_alloc_site* site);
+// Appends the `count` bytes of the stream from bit `pos` to the string, without the zero ones
+// (LRM 6.16).
+void rt_stream_fill_string(rt_string* dst, uint64_t pos, uint64_t count, const rt_alloc_site* site);
+// The elements of an array of packed values as they lie in memory, `stride` bytes apart. Each
+// starts with a little-endian integer of `width` bits, or for a 4-state element one of 2 * width
+// bits with `must` below `may`, and has a z word `z_off` bytes in, or none if `z_off` is 0.
+//
+// An array is `size` elements of a ring of `cap` elements at `data`, from slot `head` on. A
+// contiguous one has head 0 and cap `size`. `first` and `count` name a run of its positions, which
+// may reach past either end of it.
+//
+// Appends the elements of the run, those outside the array with the value of a read outside it
+// (LRM 7.4.5).
+void rt_stream_put_array(const uint8_t*       data,
+                         uint64_t             head,
+                         uint64_t             cap,
+                         uint64_t             size,
+                         int64_t              first,
+                         uint64_t             count,
+                         uint64_t             stride,
+                         uint32_t             width,
+                         uint32_t             z_off,
+                         uint32_t             four_state,
+                         const rt_alloc_site* site);
+// Overwrites the elements of the run that the array has with consecutive bits of the stream, each
+// element of the run having `width` of them from bit `pos` on, whether it is there or not. Bits
+// past the end of the stream are zero. A 2-state element takes `must`, so an x or z bit of the
+// stream reads as 0, and `two_state` says that a 4-state one is filled as from such a reading.
+void rt_stream_fill(uint64_t pos,
+                    uint8_t* data,
+                    uint64_t head,
+                    uint64_t cap,
+                    uint64_t size,
+                    int64_t  first,
+                    uint64_t count,
+                    uint64_t stride,
+                    uint32_t width,
+                    uint32_t z_off,
+                    uint32_t four_state,
+                    uint32_t two_state);
+void rt_stream_reorder(uint32_t slice, const rt_alloc_site* site);
+// Keeps the first `bits` bits of the top buffer, which holds as many, and undoes the reversal of
+// `slice`-bit blocks in them.
+void rt_stream_undo(uint64_t bits, uint32_t slice, const rt_alloc_site* site);
+// Appends the top buffer to the one below it, and pops it.
+void rt_stream_join(const rt_alloc_site* site);
+
+// Appends `n` bytes, zero ones included.
+void rt_string_append_bytes(rt_string* dst, const char* bytes, uint64_t n, const rt_alloc_site* site);
 
 // Append one byte to `dst`, a zero byte included: an element of an unpacked array of byte
 // being read as text. Such a string is only a format argument (LRM 21.2.1.7).

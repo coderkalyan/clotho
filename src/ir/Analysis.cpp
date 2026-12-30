@@ -916,6 +916,15 @@ struct ValueSweep {
         copy_z(place(ir, fn, dst), place(ir, fn, src), storage_z(ir, fn, src));
     }
 
+    // A deferred write of `value` to `dst` copies the elements of a container, or else stores.
+    void defer_into(const Ir& ir, FnState* fn, Index dst, Index value) {
+        if (types::is_container(m.pool, place_type(m, fn != nullptr ? fn->func : nullptr, ir, dst))) {
+            copy_elements_z(ir, fn, dst, value);
+            return;
+        }
+        store_into(ir, fn, dst, z_of(value) != 0, x_of(value) != 0);
+    }
+
     // An element of the value `value` is added to the container `dst` of type `container`.
     void add_element_z(const Ir& ir, const FnState* fn, Index dst, Ref container, Index value) {
         if (types::is_by_address(m.pool, std::get<Type>(m.pool.get(container)).element)) {
@@ -1156,6 +1165,21 @@ struct ValueSweep {
                     val_z[raw] = 0;
                     val_x[raw] = 0;
                     break;
+                case Inst::Tag::StreamGet: {
+                    const ValueType to = value_type_of(m.pool, p.op_type.type);
+                    val_z[raw]         = to.four_state ? 1 : 0;
+                    val_x[raw]         = to.four_state ? 1 : 0;
+                    break;
+                }
+                case Inst::Tag::StreamFill:
+                    // Seed: the bits of a stream may be x or z, unless none of its sources can.
+                    if (ir.extra_data<StreamInfo>(p.op_extra.extra).two_state == 0 &&
+                        storage_four_state(ir, fn, p.op_extra.op)) {
+                        store_into(ir, fn, p.op_extra.op, true, true);
+                    }
+                    val_z[raw] = 0;
+                    val_x[raw] = 0;
+                    break;
                 case Inst::Tag::IfaceRef:
                     // The instance address is a 2-state 64-bit word; never x/z.
                     val_z[raw] = 0;
@@ -1183,24 +1207,20 @@ struct ValueSweep {
                     val_x[raw] = 0;
                     break;
                 case Inst::Tag::StoreNbDelay:
-                case Inst::Tag::StoreInertialDelay: {
-                    const auto info = ir.extra_data<StoreNbDelayInfo>(p.op_extra.extra);
-                    store_into(ir, fn, p.op_extra.op, z_of(info.value) != 0, x_of(info.value) != 0);
+                case Inst::Tag::StoreInertialDelay:
+                    defer_into(ir, fn, p.op_extra.op, ir.extra_data<StoreNbDelayInfo>(p.op_extra.extra).value);
                     val_x[raw] = 0;
                     break;
-                }
                 case Inst::Tag::StoreNbGated: {
                     const auto info = ir.extra_data<StoreNbGatedInfo>(p.op_extra.extra);
                     store_into(ir, fn, p.op_extra.op, z_of(info.value) != 0, x_of(info.value) != 0);
                     val_x[raw] = 0;
                     break;
                 }
-                case Inst::Tag::StoreNbEvent: {
-                    const auto info = ir.extra_data<StoreNbEventInfo>(p.op_extra.extra);
-                    store_into(ir, fn, p.op_extra.op, z_of(info.value) != 0, x_of(info.value) != 0);
+                case Inst::Tag::StoreNbEvent:
+                    defer_into(ir, fn, p.op_extra.op, ir.extra_data<StoreNbEventInfo>(p.op_extra.extra).value);
                     val_x[raw] = 0;
                     break;
-                }
                 case Inst::Tag::AggCopy: {
                     // An invalid source select (an out-of-range or x index, LRM 7.4.5)
                     // copies the type's power-on image, which is x for a 4-state leaf.
@@ -1226,8 +1246,12 @@ struct ValueSweep {
                     break;
                 case Inst::Tag::ContainerCopy:
                 case Inst::Tag::ContainerMove:
-                case Inst::Tag::HandleCopyNb:
                     copy_elements_z(ir, fn, p.binary.l, p.binary.r);
+                    val_z[raw] = 0;
+                    val_x[raw] = 0;
+                    break;
+                case Inst::Tag::HandleCopyNb:
+                    copy_elements_z(ir, fn, p.op_extra.op, ir.extra_data<HandleCopyNbInfo>(p.op_extra.extra).src);
                     val_z[raw] = 0;
                     val_x[raw] = 0;
                     break;
@@ -1695,7 +1719,10 @@ struct ValueSweep {
                 case Inst::Tag::FormatP:
                 case Inst::Tag::StrFromPacked:
                 case Inst::Tag::StrToPacked:
-                case Inst::Tag::StrAppendPacked:
+                case Inst::Tag::StreamOp:
+                case Inst::Tag::StreamPut:
+                case Inst::Tag::StreamLength:
+                case Inst::Tag::StreamUndo:
                 case Inst::Tag::StrAppendByte:
                 case Inst::Tag::StrAtoi:
                 case Inst::Tag::StrAtohex:
@@ -2188,7 +2215,7 @@ std::vector<bool> collect_vif_nba(const Module& m) {
                 continue;
             }
             const LvalueRoot r =
-              lvalue_root(ir, deferred || gated ? ir.payload(idx).op_extra.op : ir.payload(idx).binary.l);
+              lvalue_root(ir, deferred || gated || handle ? ir.payload(idx).op_extra.op : ir.payload(idx).binary.l);
             if (ir.tag(r.root) == Inst::Tag::IfaceSignal) {
                 vif_nba[static_cast<uint32_t>(
                   ir.extra_data<IfaceMember>(ir.payload(r.root).op_extra.extra).signal.rep)] = true;

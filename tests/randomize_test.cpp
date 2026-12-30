@@ -3,8 +3,11 @@
 #include <fmt/format.h>
 
 #include <cstdio>
+#include <format>
+#include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "Capture.h"
 #include "Lower.h"
@@ -266,6 +269,26 @@ TEST_CASE("a null handle that a false side of || does not discard is reported wi
     CHECK(run.err.find("(h.v == 1) || t;") != std::string::npos);
 }
 #endif
+
+// A cast of a stream is an integral expression (LRM 11.4.14, 18.3). The last block of three bits is
+// a short one.
+TEST_CASE("a cast of a stream in a constraint") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class C;
+                rand bit [15:0] a, b;
+                rand bit [7:0] v;
+                bit [15:0] state = 16'h1234;
+                constraint c { b == 16'(shortint'({<<8{a}})); a == state; byte'({<<3{v}}) == 8'h55; }
+            endclass
+            initial begin
+                automatic C c = new();
+                $display("%0d %h %b", c.randomize(), c.b, c.v);
+            end
+        endmodule
+    )");
+    CHECK(run.out == "1 3412 01101010\n");
+}
 
 // The iteration that a report names is counted from the start of the loop's run, so an inner
 // foreach counts from 0 again in each iteration of the outer one.
@@ -901,8 +924,7 @@ TEST_CASE("a remainder by a random zero is not a solution and does not fail the 
 // -- 7. The refusal surface --------------------------------------------------
 
 // Each construct that the solver does not support is a compile error at its own line,
-// whether or not the class is randomized, so that no constraint is dropped silently
-// (PRINCIPLES.md).
+// whether or not the class is randomized, so that no constraint is dropped silently.
 TEST_CASE("unsupported constraint forms are compile errors at their line") {
     const auto refused = [](std::string_view item, std::string_view message, std::string_view code) {
         const LowerResult r = lower_text(
@@ -1373,6 +1395,275 @@ TEST_CASE("a size above the limit stops the run with the array and the constrain
     CHECK(run.err.find("chosen for the rand array 'data' is above the limit of 16777216 elements") !=
           std::string::npos);
     CHECK(run.err.find("data.size() > 20000000;") != std::string::npos);
+}
+
+// An order of 32 values, x[i] < x[j] for 64 pairs that follow no pattern. Exact draws would have
+// to count the ways that meet it, which none does: each call gets values that are only roughly
+// equally likely.
+std::vector<std::pair<uint32_t, uint32_t>> uneven_pairs() {
+    std::set<std::pair<uint32_t, uint32_t>>    seen;
+    std::vector<std::pair<uint32_t, uint32_t>> pairs;
+    uint32_t                                   state = 1;
+    const auto                                 next  = [&] {
+        state = (state * 1103515245 + 12345) % (1U << 31);
+        return (state >> 16) % 32;
+    };
+    while (pairs.size() < 64) {
+        const uint32_t a = next();
+        const uint32_t b = next();
+        if (a != b && seen.insert(std::minmax(a, b)).second) {
+            pairs.emplace_back(std::min(a, b), std::max(a, b));
+        }
+    }
+    return pairs;
+}
+
+// Those pairs as constraints of their own.
+std::string uneven_order() {
+    std::string order;
+    for (const auto& [low, high] : uneven_pairs()) {
+        order += std::format("x[{}] < x[{}]; ", low, high);
+    }
+    return order;
+}
+
+// The declaration of the arrays `low` and `high`, which hold them.
+std::string uneven_arrays() {
+    std::string low;
+    std::string high;
+    for (const auto& [a, b] : uneven_pairs()) {
+        low += std::format("{}{}", low.empty() ? "" : ", ", a);
+        high += std::format("{}{}", high.empty() ? "" : ", ", b);
+    }
+    return std::format("int low[64] = '{{{}}}; int high[64] = '{{{}}};", low, high);
+}
+
+constexpr std::string_view kUneven = "the values meet the constraints but are not equally likely";
+
+size_t occurrences(std::string_view text, std::string_view word) {
+    size_t n = 0;
+    for (size_t at = text.find(word); at != std::string_view::npos; at = text.find(word, at + word.size())) {
+        ++n;
+    }
+    return n;
+}
+
+// How often a warning about class `name` is in `err`.
+size_t warnings(const std::string& err, std::string_view name) {
+    return occurrences(err, std::format("warning: randomize() of class {}: {}\n", name, kUneven));
+}
+
+// How many warnings are located in line `line` of the source.
+size_t at_line(const std::string& err, int line) {
+    return occurrences(err, std::format("\nsource:{}:", line));
+}
+
+// The values of an approximate result are stored, and the run goes on. The warning is at the
+// call and names five constraints, each once however many iterations of a foreach it has.
+TEST_CASE("an approximate result of the solver is stored and warned about at its call") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class C;
+                rand bit [31:0] x[32];
+                rand bit [31:0] low[8];
+                constraint order { )" + uneven_order() + R"( foreach (low[i]) low[i] < x[0]; }
+            endclass
+            initial begin
+                automatic C c = new;
+                $display("%0d", c.randomize());
+                $display("%0d", c.randomize(null));
+            end
+        endmodule
+    )");
+    CHECK(run.out == "1\n1\n");
+    CHECK(test::design_exit_code(run) == 0);
+    CAPTURE(run.err);
+    CHECK(warnings(run.err, "C") == 1);
+    CHECK(occurrences(run.err, "warning:") == 1);
+    CHECK(at_line(run.err, 10) == 1);
+    CHECK(run.err.find("note: hardest to meet: block 'order' at source:6:") != std::string::npos);
+    CHECK(occurrences(run.err, "block 'order' at source:6:") == 5);
+    // 64 pairs and the foreach, of which five are named.
+    CHECK(run.err.find(", 60 more") != std::string::npos);
+    CHECK(run.err.find("sizes") == std::string::npos);
+}
+
+TEST_CASE("an approximate result is warned about once for each call and class") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class B;
+                rand bit [31:0] x[32];
+                constraint order { )" + uneven_order() + R"( }
+            endclass
+            class D extends B; endclass
+            function void draw(B b);
+                void'(b.randomize());
+            endfunction
+            initial begin
+                automatic B b = new;
+                automatic D d = new;
+                repeat (3) draw(b);
+                repeat (2) draw(d);
+                repeat (2) void'(b.randomize());
+                void'(b.randomize());
+            end
+        endmodule
+    )");
+    CAPTURE(run.err);
+    CHECK(warnings(run.err, "B") == 3);
+    CHECK(warnings(run.err, "D") == 1);
+    CHECK(at_line(run.err, 9) == 2);
+    CHECK(at_line(run.err, 16) == 1);
+    CHECK(at_line(run.err, 17) == 1);
+}
+
+// Each solve is warned about at the innermost randomize() call: one in a pre_randomize at that
+// line, and what the call around it solves afterwards at its own. The objects a call reaches
+// through rand handles are warned about at that call.
+TEST_CASE("an approximate result is warned about at its own call among nested calls and objects") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class Leaf;
+                rand bit [31:0] x[32];
+                constraint order { )" + uneven_order() + R"( }
+            endclass
+            class Own extends Leaf;
+                Leaf aside = new;
+                function void pre_randomize();
+                    void'(aside.randomize());
+                endfunction
+            endclass
+            class Top;
+                rand Leaf a = new, b = new;
+                Leaf aside = new;
+                function void pre_randomize();
+                    void'(aside.randomize());
+                endfunction
+            endclass
+            initial begin
+                automatic Own own = new;
+                automatic Top top = new;
+                $display("%0d", own.randomize());
+                $display("%0d", top.randomize());
+                $display("%0d", std::randomize(top));
+                $display("%0d %0d", top.a.randomize(null), top.b.randomize(null));
+            end
+        endmodule
+    )");
+    CHECK(run.out == "1\n1\n1\n1 1\n");
+    CAPTURE(run.err);
+    CHECK(warnings(run.err, "Leaf") == 4);
+    CHECK(warnings(run.err, "Own") == 1);
+    CHECK(at_line(run.err, 10) == 1); // Own's pre_randomize
+    CHECK(at_line(run.err, 17) == 1); // Top's, once for both calls of Top
+    CHECK(at_line(run.err, 23) == 1); // own itself
+    CHECK(at_line(run.err, 24) == 1); // top.a and top.b
+    CHECK(at_line(run.err, 25) == 1); // and again from std::randomize
+}
+
+// The constraint of a foreach is named once however many of its iterations miss, with one of
+// them.
+TEST_CASE("an approximate result names the constraint of a foreach with an iteration") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class C;
+                rand bit [31:0] x[32];
+                )" + uneven_arrays() + R"(
+                constraint order { foreach (low[k]) x[low[k]] < x[high[k]]; }
+            endclass
+            initial begin
+                automatic C c = new;
+                $display("%0d %0d", c.randomize(), c.randomize(null));
+            end
+        endmodule
+    )");
+    CHECK(run.out == "1 1\n");
+    CAPTURE(run.err);
+    CHECK(warnings(run.err, "C") == 1);
+    CHECK(occurrences(run.err, "block 'order' at source:6:") == 1);
+    CHECK(run.err.find(" in iteration ") != std::string::npos);
+    CHECK(run.err.find(" more") == std::string::npos);
+}
+
+// A call that returns 0 stores nothing (LRM 18.6.3), so it says nothing of its values, and the
+// call that succeeds later from the same place still warns. Here `l` has its values before `n`
+// is found to have none.
+TEST_CASE("a call that fails is not warned about, though an object of it was solved") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class L;
+                rand bit [31:0] x[32];
+                constraint order { )" + uneven_order() + R"( }
+            endclass
+            class N;
+                rand bit [3:0] y;
+                bit z;
+                constraint c { y > 3; z -> y < 2; }
+            endclass
+            class T;
+                rand L l = new;
+                rand N n = new;
+            endclass
+            initial begin
+                automatic T t = new;
+                for (int i = 0; i < 2; i++) begin
+                    t.n.z = i == 0;
+                    $display("%0d", t.randomize());
+                    $fdisplay(32'h8000_0002, "after call %0d", i);
+                end
+            end
+        endmodule
+    )");
+    CHECK(run.out == "0\n1\n");
+    CAPTURE(run.err);
+    CHECK(warnings(run.err, "L") == 1);
+    CHECK(run.err.find("after call 0") < run.err.find("warning: randomize() of class L"));
+}
+
+// The same where the solve that chose the sizes was approximate and the last one finds no
+// values.
+TEST_CASE("a call that fails after an approximate choice of sizes is not warned about") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class S;
+                rand bit [31:0] x[32];
+                rand bit [7:0] q[];
+                constraint order { )" + uneven_order() + R"( }
+                constraint sizes { q.size() > 0; q.size() < 4; foreach (q[i]) { q[i] > 5; q[i] < 3; } }
+            endclass
+            initial begin
+                automatic S s = new;
+                $display("%0d %0d", s.randomize(), s.q.size());
+            end
+        endmodule
+    )");
+    CHECK(run.out == "0 0\n");
+    CAPTURE(run.err);
+    CHECK(run.err.find("found no solution") != std::string::npos);
+    CHECK(warnings(run.err, "S") == 0);
+}
+
+// The solve that chooses the sizes of arrays can be approximate too (LRM 18.5.7.1).
+TEST_CASE("an approximate choice of array sizes is warned about with the sizes") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class S;
+                rand bit [31:0] x[32];
+                rand bit [7:0] q[];
+                constraint order { )" + uneven_order() + R"( }
+                constraint sizes { q.size() > 0; q.size() < 4; foreach (q[i]) q[i] < 10; }
+            endclass
+            initial begin
+                automatic S s = new;
+                $display("%0d %0d", s.randomize(), s.q.size() >= 1 && s.q.size() <= 3);
+            end
+        endmodule
+    )");
+    CHECK(run.out == "1 1\n");
+    CAPTURE(run.err);
+    CHECK(warnings(run.err, "S") == 1);
+    CHECK(at_line(run.err, 11) == 1);
+    CHECK(run.err.find("note: with the sizes chosen first: q = ") != std::string::npos);
 }
 
 // Where a false guard lets a constraint through at compile time, sizes that wait for each other
@@ -1927,121 +2218,11 @@ TEST_CASE("rand_mode() query rejects non-singular variables (LRM 18.8)") {
 
 // A name of the caller's that reaches a rand variable of the call is linked to it or, where
 // it cannot be, stops the run: it is never read as a value the call is changing.
-TEST_CASE("a name of the caller's that reaches a variable of the call stops the run where it cannot be linked") {
-    const auto stops = [](std::string_view members, std::string_view call, std::string_view message) {
-        const test::DesignRun run = test::run_design_captured(fmt::format(R"(
-            module m;
-                class Inner; rand int v; endclass
-                class C;
-                    {}
-                    function int go(C c);
-                        return {};
-                    endfunction
-                endclass
-                initial begin
-                    automatic C c = new;
-                    $display("returned %0d", c.go(c));
-                end
-            endmodule
-        )", members, call));
-        CHECK_MESSAGE(run.out.empty(), run.out);
-        CHECK_MESSAGE(run.err.find(message) != std::string::npos, run.err);
-        CHECK(test::design_exit_code(run) == 1);
-    };
-    // A contained object takes part in the call.
-    stops("rand int x; rand Inner e = new;",
-          "c.randomize() with { x == c.e.v; }",
-          "'v' is a rand variable of another object that this call randomizes");
-    // The size and the elements of a dynamic array of the object, by a name of the caller's.
-    stops("rand int q[$]; rand int x;",
-          "randomize() with (x) { x == q.size(); }",
-          "'q' is a rand variable of the object randomized");
-    stops("rand int q[$]; rand int x; function new; q = '{1, 2}; endfunction",
-          "randomize() with (x) { foreach (q[i]) x != q[i]; }",
-          "'q' is a rand variable of the object randomized");
-    stops("rand int q[$]; rand int x; function new; q = '{1, 2}; endfunction",
-          "randomize() with (x) { x == q[0]; }",
-          "'q' is a rand array of the object randomized");
-    stops("randc bit [1:0] n; rand bit [1:0] x;",
-          "randomize() with (x) { x == n; }",
-          "'n' is a randc variable of the object randomized");
-    // The size of an array of handles is random, though nothing chooses it.
-    stops("rand Inner q[$]; rand int x;",
-          "randomize() with (x) { x == q.size(); }",
-          "'q' is a rand variable of the object randomized");
-    // In an index only a state value can stand.
-    stops("rand int i; rand int x; int a[2];",
-          "randomize() with (x) { x == a[i]; }",
-          "'i' is a rand variable of the object randomized");
-    // A `ref` formal (13.5.2) reaches whatever variable it refers to.
-    const auto through_ref = [&](std::string_view members,
-                                 std::string_view formal,
-                                 std::string_view actual,
-                                 std::string_view block,
-                                 std::string_view message) {
-        stops(fmt::format(
-                "{} function int f(ref {}); return randomize() with {{ {} }}; endfunction", members, formal, block),
-              fmt::format("f({})", actual),
-              message);
-    };
-    through_ref("rand int x; rand Inner e = new;",
-                "int r",
-                "c.e.v",
-                "x == r;",
-                "'r' is a rand variable of another object that this call randomizes");
-    through_ref("rand int q[$]; rand int x; function new; q = '{1, 2}; endfunction",
-                "int r",
-                "q[1]",
-                "x == r;",
-                "'r' refers to an element of a rand dynamic array");
-    through_ref(
-      "rand int q[$]; rand int x;", "int r[$]", "q", "x == r.size();", "'r' is a rand variable of the object");
-    through_ref("rand int q[$]; rand int x; function new; q = '{1, 2}; endfunction",
-                "int r[$]",
-                "q",
-                "foreach (r[i]) x != r[i];",
-                "'r' is a rand variable of the object randomized");
-    through_ref(
-      "static rand int s; rand int x;", "int r", "s", "x == r;", "static rand variable of the object randomized");
-    through_ref("randc bit [1:0] n; rand bit [1:0] x;",
-                "bit [1:0] r",
-                "n",
-                "x == r;",
-                "'r' is a randc variable of the object randomized");
-    through_ref("rand int i; rand int x; int a[2];",
-                "int r",
-                "i",
-                "x == a[r];",
-                "'r' is a rand variable of the object randomized");
-    // An element of a queue that wraps in its buffer, and one of an object among many.
-    through_ref("rand int q[$]; rand int x; function new; q = '{1, 2, 3, 4}; void'(q.pop_front()); "
-                "q.push_back(5); endfunction",
-                "int r",
-                "q[3]",
-                "x == r;",
-                "'r' refers to an element of a rand dynamic array");
-    through_ref("rand int x; rand Inner e[4]; function new; foreach (e[i]) e[i] = new; endfunction",
-                "int r",
-                "c.e[2].v",
-                "x == r;",
-                "'r' is a rand variable of another object that this call randomizes");
-    // An array read whole.
-    through_ref("rand int x; rand bit [3:0] a[2];",
-                "bit [3:0] r[2]",
-                "a",
-                "x == $countones(r);",
-                "'r' is a rand variable of the object randomized");
-}
-
-// The same names are the object's random variables where the object is the one randomized
-// (LRM 18.7.1), and state where the call does not randomize it.
 TEST_CASE("a name of the caller's that reaches a random variable of the object randomized is that variable") {
     CHECK(run_capture(R"(
         module m;
-            class Inner; rand int v; endclass
             class C;
                 rand int x, y, a[3];
-                rand Inner e = new;
                 function int linked();
                     return randomize() with (x) { x == y; y == 7; x == 7; };
                 endfunction
@@ -2055,19 +2236,14 @@ TEST_CASE("a name of the caller's that reaches a random variable of the object r
                 $display("%0d %0d %0d", ok, c.x, c.y);
                 ok = c.element(1);
                 $display("%0d %0d %0d", ok, c.x, c.a[1]);
-                // A variable that is not random in the call keeps its value, and so does a
-                // contained object that the call leaves out.
+                // A variable that is not random in the call keeps its value.
                 c.x.rand_mode(0);
                 c.x = 3;
                 ok = c.randomize() with { y == local::c.x + 1; };
                 $display("%0d %0d %0d", ok, c.x, c.y);
-                c.e.v = 5;
-                c.x.rand_mode(1);
-                ok = c.randomize(x) with { x == local::c.e.v; };
-                $display("%0d %0d %0d", ok, c.x, c.e.v);
             end
         endmodule
-    )") == "1 7 7\n1 9 9\n1 3 4\n1 5 5\n");
+    )") == "1 7 7\n1 9 9\n1 3 4\n");
 }
 
 // A call on an object whose class has no constraint block has no solve of its own: what an

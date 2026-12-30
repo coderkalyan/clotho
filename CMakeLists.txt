@@ -326,6 +326,24 @@ FetchContent_Declare(
   GIT_TAG        6933832c97c39976890e5f12b69245f061d60a9a # v10.0-360-g6933832c9
   # Every patches/slang-*.patch is applied, in name order:
   #
+  # slang-stream-operands: LRM 11.4.14 streaming concatenations. A `with` operand may
+  # follow a dynamically sized one; it is a one-dimensional array, whose elements need
+  # not have a fixed size, and its range may be empty; an untagged union contributes its
+  # first member; an unpack can write an associative array's entries, but not
+  # nonblocking; a source stream may be wider than an unpack takes; and a target holds
+  # no nested stream (A.10 item 52). No `with` range is an error for its values until it is
+  # evaluated. Constant evaluation follows the same rules, or reports that the expression is
+  # not constant. A target's `with` operand is one write, of the selected elements if they
+  # are constant, for which a slice of an unpacked array covers all of its elements; its
+  # range is read before the writes. Not upstream.
+  #
+  # slang-stream-positions: where a stream may stand (LRM 11.4.14). It is allowed as an
+  # output or inout argument, as the target of force, release, assign and deassign when
+  # every operand is a whole singular variable, and cast to a wider type; it is an error
+  # as an arm of ?: and as a target that holds a net. A cast of a stream to an integral
+  # type is allowed in a constraint. The fields and widths of the built-in coverage
+  # option structures are set. Not upstream.
+  #
   # slang-const-eval-static-init: LRM 13.4.3 says a constant function call's
   # variables "are initialized as they would be for normal simulation". slang
   # skipped a static variable's initializer with a warning, so
@@ -460,6 +478,10 @@ FetchContent_Declare(
   # operand of `$bits`, folding one that returns a queue to the element's width and running
   # one that returns a string. Not upstream.
   #
+  # slang-bits-operand-type: IEEE 1800-2023 20.6.2 takes the legal operands of `$bits` from
+  # 6.24.3, the bit-stream types. slang also accepted a real, a shortreal and an unpacked
+  # union. Not upstream.
+  #
   # slang-string-ato-const: `atoi`, `atohex`, `atooct`, `atobin` and `atoreal` gave a
   # constant expression another value than the runtime does (src/runtime/Strings.cpp):
   # slang took a sign, which IEEE 1800-2023 6.16.9 says the conversion does not parse, gave
@@ -570,6 +592,10 @@ FetchContent_Declare(
   # with unequal sizes two instances took one part and some bits reached none. It also
   # split only a packed array, so an `int` or a packed struct was truncated in each
   # instance (28.3.6 goes by bit length). Not upstream.
+  #
+  # slang-default-pattern-last-index: filling an array whose highest index is the largest
+  # `int` from the type or `default` keys of an assignment pattern overflowed slang's
+  # 32-bit loop variable, in the array itself and in one nested in it. Not upstream.
   #
   PATCH_COMMAND  ${CMAKE_COMMAND} "-DPATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/patches"
                  "-DPATCH_SET_HASH=${clotho_slang_patch_hash}"
@@ -743,6 +769,7 @@ add_library(clotho_runtime STATIC
   src/runtime/Reports.cpp
   src/runtime/Scheduler.cpp
   src/runtime/Sort.cpp
+  src/runtime/Stream.cpp
   src/runtime/Strings.cpp
   src/runtime/Values.cpp
   src/runtime/Vcd.cpp
@@ -965,10 +992,13 @@ add_library(clotho STATIC
   src/lower/Lower.cpp
   src/lower/Lowerer.cpp
   src/lower/Nets.cpp
+  src/lower/RandNames.cpp
   src/lower/Random.cpp
   src/lower/Scans.cpp
   src/lower/Sort.cpp
   src/lower/Statements.cpp
+  src/lower/Streams.cpp
+  src/lower/StreamUnpack.cpp
   src/lower/Subroutines.cpp
   src/lower/SvaMonitor.cpp
   src/lower/SystemTasks.cpp
@@ -1186,6 +1216,7 @@ add_library(clotho_runtime_exe STATIC
   src/runtime/Reports.cpp
   src/runtime/Scheduler.cpp
   src/runtime/Sort.cpp
+  src/runtime/Stream.cpp
   src/runtime/Strings.cpp
   src/runtime/Values.cpp
   src/runtime/Vcd.cpp

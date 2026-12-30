@@ -77,14 +77,22 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   every solve, then every variable, then every `post_randomize`. A solve that
   fails ends the call with 0: nothing is stored and no `post_randomize` runs.
   All draws come from the called object's generator
-  (18.14.3, 18.15), and a static variable is assigned once. For a class without
-  `rand` handles the set is the object itself and the body does all of it
-  inline. Otherwise the runtime keeps a **session** (`runtime/Randomize.cpp`)
-  with the objects and their order, and generated functions run the steps over
-  them in loops, so that no chain of handles recurses: `$rand.gather` finds the
+  (18.14.3, 18.15), and a static variable is assigned once.
+- The runtime keeps a **session** (`runtime/Randomize.cpp`) as the record of a
+  running call. The call site gives the start step a constant with the call's
+  location and the names of its arguments, and the session points to it. It
+  holds the objects and their order, and the warnings of the solves, which are
+  printed only if the call returns 1. A call has a session if its class has
+  `rand` handles or constraint blocks, or if it has arguments and the class has
+  variables; `std::randomize` has one if it has class handle arguments. For a
+  class without `rand` handles the set is the object itself and the body does
+  all of it inline. Otherwise generated functions run the steps over the objects
+  in loops, so that no chain of handles recurses: `$rand.gather` finds the
   objects and runs `pre_randomize`, `$rand.finish` assigns and runs
   `post_randomize`, and `$rand.drive` is one after the other. The code that
-  begins a session ends it, and the backend ends it on a `$finish` or a kill.
+  begins a session ends it, on every way out of its body: the backend also ends
+  the open sessions where the body is left early, by a `return`, a `disable`, a
+  `$finish` or a kill.
   The loops dispatch on objects of any class, which is why `$randomize` has one
   slot everywhere.
 - A hook can change handles and modes, and the state the last `pre_randomize`
@@ -186,7 +194,9 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   empty, and a null handle or invalid index on the way to the array is an error where no
   guard removes the `foreach`.
 - A `foreach` makes the size of a solve depend on the data: a few hundred to a few thousand
-  elements can reach the solver's work limit, which stops the run with an error (#1190).
+  elements can use up the work that the solver spends on exact random values. It then gives
+  values that are only roughly equally likely, which can take long for a large group, and
+  the run warns at the `randomize()` call (#1190).
 - Where a constraint uses the size method of a `rand` dynamic array or queue (18.4), the sizes
   are chosen before the elements (18.5.7.1), so an object takes several solves. Only `size()`
   makes a size random. A query (`$size`, `$high`, `$right`, `$bits`) reads the size the call
@@ -232,6 +242,11 @@ where they name the same object, property and element.
 
 - **Names.** A slang patch makes each name that the block finds in the object a member access
   on a variable that stands for the object, so it differs from the same name of the caller's.
+  Which names are random variables of the call is decided by the code alone, in
+  `lower/RandNames.cpp`: a name found in the object, or one that begins with the receiver of
+  the call, is what it would be in a constraint block of the class. Every other name is a state
+  variable, also where it happens to refer to a variable of the object when the call runs, as
+  another handle or a `ref` formal can. No address is compared when the design runs.
 - **Who runs the call.** The call site. It begins a session, has `$rand.gather` run every
   `pre_randomize`, and then, for each solve: describes the block's part, has the object's
   `$randomize` describe the class's parts, describes the block's `foreach` parts, and has
@@ -258,6 +273,16 @@ where they name the same object, property and element.
   of a type that a `rand` variable has compiles this step.
 - A call without a block has no session of its own unless it needs one, and compiles as if
   no block were in the design, save in the classes a block can reach.
+
+### The two orders of a call
+
+The steps of a call are emitted in two places. `emit_rand_call` emits them for a call with a
+block, a call that follows rand handles and `std::randomize` with handle arguments. The
+`$randomize` of a class without rand handles runs them in its own body for a call without a
+block, which spares the commonest call the calls between functions. Both must agree on the
+order of the hooks, the solve and the assignments, on a call that cannot satisfy its
+constraints storing nothing and running no `post_randomize`, and on ending the session on
+every way out.
 
 ## Random stability (18.14.2)
 
@@ -294,8 +319,8 @@ where they name the same object, property and element.
 - `RandQuery` and `RandCtl` are the steps of a session and of a solve
   (`RandOp`). `CrvPart` carries a `CrvModelInfo` record: the libcrv bytes of a
   model, the class name, the number of variables, the source extent and block
-  name of each constraint, and, where its solves choose sizes, the names of the properties. The function that begins a session
-  ends it in its epilogue, whichever way it is left.
+  name of each constraint, and, where its solves choose sizes, the names of the properties. A session ends as described under
+  Dispatch.
 
 ## `std::randomize`
 

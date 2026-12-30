@@ -1508,11 +1508,10 @@ TEST_CASE("runtime replication multiplier with a packed result stays refused") {
 }
 
 // Still refused, each for its own reason: a single CHARACTER needs a masked record
-// rather than a whole handle, a class property has no per-object shadow at all
-// (whether or not the reference is qualified), and intra-assignment timing rides a
-// different record pool. A string element of a QUEUE / dynamic / associative array
-// is not on the list: LRM 10.4.2 forbids a nonblocking assignment to an element of
-// a dynamically sized array, so slang rejects it before lowering.
+// rather than a whole handle, and a class property has no per-object shadow at all
+// (whether or not the reference is qualified). A string element of a QUEUE / dynamic /
+// associative array is not on the list: LRM 10.4.2 forbids a nonblocking assignment to an
+// element of a dynamically sized array, so slang rejects it before lowering.
 TEST_CASE("string nonblocking targets that stay refused") {
     SUBCASE("one character") {
         check_rejected(R"(
@@ -1546,15 +1545,6 @@ TEST_CASE("string nonblocking targets that stay refused") {
             endmodule
         )",
                        "nonblocking assignment to a class property");
-    }
-    SUBCASE("intra-assignment delay") {
-        check_rejected(R"(
-            module m;
-                string s, t;
-                initial begin t = "x"; s <= #5 t; end
-            endmodule
-        )",
-                       "intra-assignment timing");
     }
 }
 
