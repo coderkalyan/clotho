@@ -2,10 +2,16 @@
 //
 // This file alone calls crv::Builder. A class with constraint blocks has one model, of the
 // blocks of its whole chain: its variables are the scalar `rand` variables and the elements
-// of `rand` arrays that a constraint reads, and its inputs stand for the largest subexpressions without random
-// variables or connectives, which the generated code evaluates in each call, each in an `attempt` region of its own. A
-// fault in one, an x or z bit in its value or in a state operand it reads, or a zero divisor in it, leaves the input
+// of `rand` arrays that a constraint reads, and its inputs stand for the largest
+// subexpressions without random variables or connectives, which the generated code
+// evaluates in each call, each in an `attempt` region of its own. A fault in one, an x or z
+// bit in its value or in a state operand it reads, or a zero divisor in it, leaves the input
 // without a value (LRM 18.5.12, 18.3).
+//
+// Each constraint block of the class is a block of its model, so that a call can leave it out
+// (constraint_mode, LRM 18.9): a part enables the blocks that are on, and the solver drops the
+// constraints of the others. Where a block is off, none of its inputs is evaluated and none of its
+// loops runs.
 //
 // The number of constraints of a `foreach` (18.5.7.1) is known only in the call, so its body
 // has a model of its own. The generated code runs the loop as it runs a `foreach` statement
@@ -94,6 +100,7 @@ public:
         const slang::ast::ConstraintBlockSymbol* block;
         Guard                                    guard;
         std::optional<size_t>                    outer; // the condition around it
+        size_t                                   source; // the block of the model it is in
     };
 
     // A `foreach` of this model, whose body is another (LRM 18.5.7.1).
@@ -104,6 +111,8 @@ public:
         std::optional<size_t>                    condition; // the innermost around it
         // The fault of the attempt that reaches the array: the loop runs only without one.
         ir::Index fault{};
+        // The block of the model the loop is in.
+        size_t source = 0;
     };
 
     // What the code that says which random variable a variable of a model stands for needs.
@@ -118,14 +127,18 @@ public:
     ConstraintBuilder(Lowerer&                              lowerer,
                       const std::vector<Lowerer::RandProp>& props,
                       hir::Builder&                         out,
-                      const Naming&                         naming)
+                      const Naming&                         naming,
+                      size_t                                blocks = 1)
       : l_(lowerer)
       , props_(props)
       , out_(out)
       , naming_(naming)
       , scratch_builder_(lowerer.module_) {
         scratch = &scratch_builder_;
-        block_  = model_.block();
+        for (size_t k = 0; k < blocks; ++k) {
+            blocks_.push_back(model_.block());
+        }
+        block_ = blocks_.front();
         for (uint32_t k = 0; k < props.size(); ++k) {
             if (classify(*props[k].sym, true) == Property::Random) {
                 prop_index_.emplace(props[k].sym, k);
@@ -166,6 +179,15 @@ public:
         constraints_.emplace_back(to_source_span(condition.guard.predicate->sourceRange), symbol_->name);
     }
 
+    // The constraints translated next go into block `k` of the model. `on` is the flag of their
+    // source block when the model has flags (constraint_mode): its inputs and loops then run only
+    // where it is set. Without `on` the block is always in force.
+    void select_block(size_t k, std::optional<ir::Index> on) {
+        block_  = blocks_[k];
+        source_ = k;
+        on_     = on;
+    }
+
     // What the CrvPart instruction holds.
     ir::CrvModel finish(std::string_view class_name) {
         crv::Finished finished = model_.finish();
@@ -175,6 +197,7 @@ public:
         return { .model = std::string(reinterpret_cast<const char*>(finished.model->data()), finished.model->size()),
                  .class_name  = std::string(class_name),
                  .variables   = variables_,
+                 .blocks      = static_cast<uint32_t>(blocks_.size()),
                  .constraints = std::move(constraints_) };
     }
 
@@ -306,8 +329,24 @@ private:
         const Term          t      = new_variable(width);
         const uint32_t      number = variables_ - 1;
         const ir::SourceLoc l      = l_.loc(e);
-        attempt(l, [&] { l_.give_value(out_, word(number, l), l_.lower_expr(e, out_), l); });
+        when_on(l, [&] { attempt(l, [&] { l_.give_value(out_, word(number, l), l_.lower_expr(e, out_), l); }); });
         return t;
+    }
+
+    // Emits `emit` where the block being translated is in force (see select_block): an input of an
+    // off block is not evaluated (LRM 18.9).
+    template<typename Emit>
+    void when_on(ir::SourceLoc l, Emit&& emit) {
+        if (!on_) {
+            emit();
+            return;
+        }
+        out_.open_region();
+        emit();
+        const ir::ExtraSlice then_region = out_.close_region();
+        out_.open_region();
+        const ir::ExtraSlice else_region = out_.close_region();
+        out_.cond(out_.binary(hir::Inst::Tag::Ne, *on_, word(0, l), l), then_region, else_region, l);
     }
 
     // Reads as much of `array` as shows that it is there: the size of a container, or else one
@@ -338,12 +377,30 @@ private:
         const ir::SourceLoc l      = l_.loc(array);
         const Term          t      = new_variable(1);
         const uint32_t      number = variables_ - 1;
-        loop.fault                 = attempt(l, [&] {
-            read_array(array, l);
-            const ir::Index one = out_.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 1), l);
-            l_.give_value(out_, word(number, l), one, l);
-        });
+        const auto          read   = [&] {
+            return attempt(l, [&] {
+                read_array(array, l);
+                const ir::Index one = out_.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 1), l);
+                l_.give_value(out_, word(number, l), one, l);
+            });
+        };
+        if (!on_) {
+            loop.fault = read();
+            return t.expr;
+        }
+        // Where the block is off, the array is not read and the fault is none.
+        const ir::Ref           i32   = l_.make_int_type(32, false);
+        const Lowerer::TempCell fault = l_.make_temp_cell(i32, "foreach_fault");
+        out_.assign(fault.lv(out_, l), none_fault(l), l);
+        when_on(l, [&] { out_.assign(fault.lv(out_, l), read(), l); });
+        loop.fault = out_.load(fault.lv(out_, l), l);
         return t.expr;
+    }
+
+    // The fault value of an attempt that did not fail.
+    ir::Index none_fault(ir::SourceLoc l) {
+        const auto none = static_cast<uint32_t>(ir::FaultKind::None);
+        return out_.constant(l_.module_.pool.put_int(l_.make_int_type(32, false), none), l);
     }
 
     void enter(const slang::ast::ConstraintBlockSymbol& block) {
@@ -1525,7 +1582,7 @@ private:
         if (random) {
             guards_.push_back({ &predicate, negated });
         } else {
-            conditions.push_back({ symbol_, { &predicate, negated }, around });
+            conditions.push_back({ symbol_, { &predicate, negated }, around, source_ });
             condition_ = conditions.size() - 1;
         }
         const crv::Expr h = holds(c);
@@ -1582,7 +1639,9 @@ private:
                 } else {
                     check(item.arrayRef);
                 }
-                return reach(loops.emplace_back(&item, symbol_, guards_, condition_));
+                Loop& loop  = loops.emplace_back(&item, symbol_, guards_, condition_);
+                loop.source = source_;
+                return reach(loop);
             }
             case ConstraintKind::SolveBefore:
                 refuse_range(E(405), range_of(c), "solve ... before is not supported");
@@ -1618,7 +1677,12 @@ private:
     std::vector<std::pair<RandomRef, crv::Variable>>                  random_;
     // The source extent and block name of each constraint, in the order they were made.
     std::vector<std::pair<ir::SourceSpan, std::string_view>> constraints_;
-    crv::BlockId                                             block_{};
+    // The blocks of the model, the one the constraints being translated go into, and its source
+    // block and that block's flag (select_block).
+    std::vector<crv::BlockId> blocks_;
+    crv::BlockId              block_{};
+    size_t                    source_ = 0;
+    std::optional<ir::Index>  on_{};
     // The constraint block being translated.
     const slang::ast::ConstraintBlockSymbol* symbol_ = nullptr;
     // Around the constraint being translated: the guards that read a random variable, and the
@@ -1645,15 +1709,25 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
     const ir::SourceLoc l    = to_source_loc(clt.location);
     const ir::Ref       u64  = make_int_type(64, false);
     const auto          word = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
-    for (const slang::ast::ConstraintBlockSymbol* block : rd.blocks) {
-        if (block->thisVar != nullptr) {
-            fn_ctx_->localmap.emplace(block->thisVar, 0);
+    for (const Lowerer::RandBlock& rb : rd.blocks) {
+        if (rb.symbol->thisVar != nullptr) {
+            fn_ctx_->localmap.emplace(rb.symbol->thisVar, 0);
         }
     }
     b.rand_ctl(ir::RandOp::CrvBegin, {}, l);
     const ir::Index self = b.load(b.local(0, class_ref, l), l);
     ConstraintSolve solve;
     solve.named.resize(rd.props.size());
+    // The flag of each constraint block (LRM 18.9), when the design has constraint_mode calls: the
+    // part of the class's model enables the blocks that are on. Otherwise the model has one block,
+    // which is always in force, and no flags.
+    std::vector<ir::Index> flags;
+    if (rd.block_modes.count != 0) {
+        for (size_t k = 0; k < rd.blocks.size(); ++k) {
+            flags.push_back(get_mode(constraint_mode_bit(rd, k, body, class_ref, b, l), b, l));
+        }
+    }
+    const std::vector<ir::Index>* const flag_of = flags.empty() ? nullptr : &flags;
     ConstraintBuilder::Naming naming;
     naming.place = [&](uint32_t prop) { return rand_places(rd.props[prop], rd, body, class_ref, b, l).value; };
     naming.name  = [&](uint32_t prop, uint32_t variable, ir::Index element, ir::Index held) {
@@ -1668,8 +1742,19 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
         });
     };
     // Closes the part of `sheet`, whose inputs have their values, that of iteration
-    // `iteration` of its foreach.
-    const auto part = [&](ConstraintBuilder& sheet, ir::Index iteration) {
+    // `iteration` of its foreach. The class's part gives the block flags.
+    const auto part = [&](ConstraintBuilder& sheet, ir::Index iteration, const std::vector<ir::Index>* block_flags) {
+        if (block_flags != nullptr) {
+            for (size_t first = 0; first < block_flags->size(); first += 64) {
+                ir::Index bits = word(0);
+                for (size_t k = first; k < std::min(first + 64, block_flags->size()); ++k) {
+                    bits = b.binary(
+                      hir::Inst::Tag::Bor, bits, b.binary(hir::Inst::Tag::Sll, (*block_flags)[k], word(k % 64), l), l);
+                }
+                const std::array<ir::Operand, 2> args{ word(first / 64), bits };
+                b.rand_ctl(ir::RandOp::CrvBlock, args, l);
+            }
+        }
         const std::array<ir::Operand, 1> args{ iteration };
         b.rand_model(ir::RandOp::CrvPart, args, sheet.finish(clt.name), ir::Ref::Invalid, l);
     };
@@ -1687,7 +1772,8 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
     };
     // Evaluates each condition of `sheet` that a loop is under, where those around it hold.
     // The cell of a condition is 1 where it holds and those around it do.
-    const auto evaluate = [&](const ConstraintBuilder& sheet) {
+    // `flags` are the block flags of the class's model, or null for a body, whose one block is always in force.
+    const auto evaluate = [&](const ConstraintBuilder& sheet, const std::vector<ir::Index>* flags) {
         std::vector<bool> under_loop(sheet.conditions.size());
         for (const ConstraintBuilder::Loop& loop : sheet.loops) {
             for (std::optional<size_t> c = loop.condition; c && !under_loop[*c]; c = sheet.conditions[*c].outer) {
@@ -1711,6 +1797,8 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
             };
             if (condition.outer) {
                 where(holding(*cells[*condition.outer]), ask);
+            } else if (flags != nullptr) {
+                where(b.binary(hir::Inst::Tag::Ne, (*flags)[condition.source], word(0), l), ask);
             } else {
                 ask();
             }
@@ -1720,46 +1808,49 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
     };
     // Runs `loop` where `cells`, its conditions, say so, with a part of the model of its body
     // in each iteration.
-    using Cells                                                                 = std::vector<std::optional<TempCell>>;
-    const std::function<void(const ConstraintBuilder::Loop&, const Cells&)> run = [&](
-                                                                                    const ConstraintBuilder::Loop& loop,
-                                                                                    const Cells& cells) {
-        const DeclScope decl(*this, static_cast<const slang::ast::Scope*>(loop.block));
-        // The iterations of this run of the loop.
-        const TempCell  count = make_temp_cell(u64, "foreach_iteration");
-        const Foreach   over{ .array = loop.node->arrayRef,
-                              .dims  = loop.node->loopDims,
-                              .range = loop.node->arrayRef.sourceRange,
-                              .loc   = this->loc(loop.node->arrayRef),
-                              .body  = [&](hir::Builder&) {
-                                ConstraintBuilder               sheet(*this, rd.props, b, naming);
-                                const Restore<ConstraintScope*> scope(constraint_scope_, &sheet);
-                                sheet.body(loop);
-                                const ir::Index at = b.load(count.lv(b, l), l);
-                                part(sheet, at);
-                                b.assign(count.lv(b, l), b.binary(hir::Inst::Tag::Add, at, word(1), l), l);
-                                const Cells inner = evaluate(sheet);
-                                for (const ConstraintBuilder::Loop& nested : sheet.loops) {
-                                    run(nested, inner);
-                                }
-                            } };
-        const ir::Index none =
-          b.constant(module_.pool.put_int(make_int_type(32, false), static_cast<uint32_t>(ir::FaultKind::None)), l);
-        ir::Index runs = b.binary(hir::Inst::Tag::Eq, loop.fault, none, l);
-        if (loop.condition) {
-            runs = b.binary(hir::Inst::Tag::Band, runs, holding(*cells[*loop.condition]), l);
-        }
-        where(runs, [&] {
-            b.assign(count.lv(b, l), word(0), l);
-            // With no loop variable no dimension is iterated, and the body holds once (LRM
-            // 18.5.7.1, LRM_NOTES 274).
-            if (std::ranges::none_of(over.dims, [](const auto& d) { return d.loopVar != nullptr; })) {
-                over.body(b);
-            } else {
-                lower_foreach(over, b);
-            }
-        });
-    };
+    using Cells = std::vector<std::optional<TempCell>>;
+    const std::function<void(const ConstraintBuilder::Loop&, const Cells&, const std::vector<ir::Index>*)> run =
+      [&](const ConstraintBuilder::Loop& loop, const Cells& cells, const std::vector<ir::Index>* block_flags) {
+          const DeclScope decl(*this, static_cast<const slang::ast::Scope*>(loop.block));
+          // The iterations of this run of the loop.
+          const TempCell count = make_temp_cell(u64, "foreach_iteration");
+          const Foreach  over{ .array = loop.node->arrayRef,
+                               .dims  = loop.node->loopDims,
+                               .range = loop.node->arrayRef.sourceRange,
+                               .loc   = this->loc(loop.node->arrayRef),
+                               .body  = [&](hir::Builder&) {
+                                  ConstraintBuilder               sheet(*this, rd.props, b, naming);
+                                  const Restore<ConstraintScope*> scope(constraint_scope_, &sheet);
+                                  sheet.body(loop);
+                                  const ir::Index at = b.load(count.lv(b, l), l);
+                                  part(sheet, at, nullptr);
+                                  b.assign(count.lv(b, l), b.binary(hir::Inst::Tag::Add, at, word(1), l), l);
+                                  const Cells inner = evaluate(sheet, nullptr);
+                                  for (const ConstraintBuilder::Loop& nested : sheet.loops) {
+                                      run(nested, inner, nullptr);
+                                  }
+                              } };
+          const ir::Index none =
+            b.constant(module_.pool.put_int(make_int_type(32, false), static_cast<uint32_t>(ir::FaultKind::None)), l);
+          ir::Index runs = b.binary(hir::Inst::Tag::Eq, loop.fault, none, l);
+          if (loop.condition) {
+              runs = b.binary(hir::Inst::Tag::Band, runs, holding(*cells[*loop.condition]), l);
+          }
+          if (block_flags != nullptr) {
+              const ir::Index on = b.binary(hir::Inst::Tag::Ne, (*block_flags)[loop.source], word(0), l);
+              runs               = b.binary(hir::Inst::Tag::Band, runs, on, l);
+          }
+          where(runs, [&] {
+              b.assign(count.lv(b, l), word(0), l);
+              // With no loop variable no dimension is iterated, and the body holds once (LRM
+              // 18.5.7.1, LRM_NOTES 274).
+              if (std::ranges::none_of(over.dims, [](const auto& d) { return d.loopVar != nullptr; })) {
+                  over.body(b);
+              } else {
+                  lower_foreach(over, b);
+              }
+          });
+      };
     // A refused block is one error at its declaration, whichever class inherits the block and
     // whichever top lowers it (recover). The other blocks still lower, so each refusal of the
     // class is reported; the body is poisoned all the same.
@@ -1775,13 +1866,15 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
             }
         });
     };
-    ConstraintBuilder model(*this, rd.props, b, naming);
+    ConstraintBuilder model(*this, rd.props, b, naming, flag_of != nullptr ? rd.blocks.size() : 1);
     {
         const Restore<ConstraintScope*> scope(constraint_scope_, &model);
-        for (const slang::ast::ConstraintBlockSymbol* block : rd.blocks) {
+        for (size_t k = 0; k < rd.blocks.size(); ++k) {
+            const slang::ast::ConstraintBlockSymbol* block = rd.blocks[k].symbol;
             const DeclScope decl(*this, static_cast<const slang::ast::Scope*>(block));
             const size_t    loops = model.loops.size();
             bool            translated = false;
+            model.select_block(flag_of != nullptr ? k : 0, flag_of != nullptr ? std::optional(flags[k]) : std::nullopt);
             refusable(block, [&] {
                 model.block(*block);
                 translated = true;
@@ -1799,10 +1892,10 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
             solve.certain[k] = false;
         }
     }
-    part(model, word(0));
-    const Cells cells = evaluate(model);
+    part(model, word(0), flag_of);
+    const Cells cells = evaluate(model, flag_of);
     for (const ConstraintBuilder::Loop& loop : model.loops) {
-        refusable(loop.block, [&] { run(loop, cells); });
+        refusable(loop.block, [&] { run(loop, cells, flag_of); });
     }
     const std::array<ir::Operand, 2> args{ session, b.member_select(body, rd.rng_field, class_ref, l) };
     solve.ok = b.rand_query(ir::RandOp::CrvSolve, args, u64, l);

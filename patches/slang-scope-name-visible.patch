@@ -1,0 +1,26 @@
+A name that reaches its member through `super` or a class scope is recognized where the lowering can see it
+(slang::ast::namesClassVersion), so that a constraint block named that way is the declaration of the
+class, not the block an object has (LRM 8.15, 8.23, 18.9). The function was private to Expression.cpp.
+
+--- a/include/slang/ast/Expression.h
++++ b/include/slang/ast/Expression.h
+@@ -465,4 +465,8 @@
+     static const InvalidExpression Instance;
+ };
+ 
++/// Whether a name reaches its member through `super` or a class scope (`super.f`, `C::f`), which
++/// names the declaration of the class rather than the one an object has (LRM 8.15, 8.23).
++bool namesClassVersion(const syntax::NameSyntax& name);
++
+ } // namespace slang::ast
+--- a/source/ast/Expression.cpp
++++ b/source/ast/Expression.cpp
+@@ -1076,7 +1076,7 @@
+ 
+ // Whether a name reaches its member through `super`, or through a class scope: such a call
+ // names one class's version of the method (LRM 8.15, 8.23) and does not dispatch on the object.
+-static bool namesClassVersion(const NameSyntax& name) {
++bool namesClassVersion(const NameSyntax& name) {
+     if (name.kind != SyntaxKind::ScopedName)
+         return false;
+ 

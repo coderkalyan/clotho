@@ -4877,3 +4877,36 @@ queue as the only target (Text). Code:
   `foreach` of that form still runs its body zero times (note 47).
 
 Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`. Tests: `tests/lrm/constraint_blocks`.
+
+## 271. `constraint_mode()` through a base handle, rand members, static blocks (18.5.2, 18.5.8, 18.5.10, 18.9, 8.23, 8.25)
+
+- A same-named derived block replaces the base block, so `b.c.constraint_mode(0)` through a base
+  handle acts on the block the object has under that name. The base block is not in the object
+  (18.5.2 "shall replace"; "like virtual methods"). Against it, 8.14 gives "the original members"
+  through a base handle. Inferred.
+- The unnamed form `obj.constraint_mode(0)` acts on the constraints of `obj` only, not those of
+  its `rand` member objects, which are objects of their own (18.9 "within the specified object";
+  18.8 says the same of a handle variable). Against it, 18.5.8 calls member objects "contained
+  within" the object. Inferred.
+- A static constraint block has one mode for each specialization of its class, since the class
+  is the scope of its mode (18.5.10 "that particular class"; 8.25). Against it, 18.5.10 says "all
+  instances". Inferred.
+- `A::s.constraint_mode(0)` on a static block is legal and sets its one mode, with no object
+  (8.23 class scope "to all static elements", "constraints"; 8.9, 8.10; A.8.2, A.8.4). Against it,
+  18.9 gives only `object[.constraint_identifier]`. Inferred. On a non-static block the scoped form
+  has no object, and slang refuses it.
+- A static block named through a handle is the block that the handle's object has under that name,
+  as for a non-static block (18.5.2): `a.s.constraint_mode(0)` with `A a = d;` turns off `D::s`.
+  The mode is one for the class, so the call affects every object that uses the selected block
+  (18.5.10). Against it, 18.5.10 "that particular class" can be read as the class of the handle.
+- `super.s.constraint_mode(0)` names the base block `A::s`, for every object that has it, and not
+  the object's own block (8.15, 18.5.10). For a non-static block, `super.c` names the block the object
+  has under `c`, so a derived `c` that replaces the base one is the block both the set and the query
+  reach: the replaced block is not in the object (18.5.2).
+- A static block named through a null handle is an error, for the set and the query form, as a
+  null handle is in any other use (8.4). The run ends with "dereference of a null class handle".
+  Against it, 18.9 does not state the error.
+
+Ruled by the LRM judges, two independent rulings agreeing. Maintainer question open: whether the
+scoped form `A::s.constraint_mode(0)` is accepted (accepted here), since 18.9's syntax line does
+not name it. Code: `src/lower/Random.cpp`. Tests: `tests/lrm/constraint_mode`.

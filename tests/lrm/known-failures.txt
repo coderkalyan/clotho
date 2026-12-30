@@ -993,7 +993,6 @@ refused "class_objects/object_kept_by_nonblocking" TODO: Deferred record with an
 refused "class_inheritance/super_new_initialized_local" #668 a local before `super.new` is refused
 refused "interface_classes/randomize_inline_scope" TODO: Constraint blocks, and TODO: Inline constraints
 refused "interface_classes/randomize_inline_state" TODO: Constraint blocks, and TODO: Inline constraints
-refused "interface_classes/randomize_object_modes" TODO: Constraint blocks, and TODO: constraint_mode()
 refused "random_variables_and_randomize/args_array" TODO: Inline constraints
 refused "random_variables_and_randomize/args_override_rand_mode" TODO: Inline constraints
 refused "random_variables_and_randomize/args_enum" TODO: randomize(x) naming a non-rand property
@@ -1008,10 +1007,9 @@ refused "random_variables_and_randomize/array_resize_rand_mode" TODO: `rand_mode
 refused "random_variables_and_randomize/array_size_inactive" TODO: Inline constraints
 refused "random_variables_and_randomize/array_size_discarded_soft" TODO: Inline constraints
 refused "random_variables_and_randomize/checker_null_inline" TODO: Inline constraints
-refused "random_variables_and_randomize/constraint_mode_argument_is_bit" TODO: `constraint_mode()`
-refused "random_variables_and_randomize/constraint_mode_object" TODO: `constraint_mode()`
-refused "random_variables_and_randomize/constraint_mode_replaced" TODO: `constraint_mode()`
-refused "random_variables_and_randomize/constraint_mode_per_object" TODO: `constraint_mode()`
+refused "random_variables_and_randomize/constraint_mode_object" TODO: Inline constraints
+refused "random_variables_and_randomize/constraint_mode_replaced" TODO: Inline constraints
+refused "random_variables_and_randomize/constraint_mode_per_object" TODO: Random variables in constraints
 refused "random_variables_and_randomize/constraint_mode_state" TODO: Inline constraints
 refused "random_variables_and_randomize/dynamic_constraints" TODO: Constraint blocks
 refused "random_variables_and_randomize/enum_domain_nested_constrained" TODO: Inline constraints
@@ -1022,7 +1020,6 @@ refused "random_variables_and_randomize/enum_state_outside" TODO: Inline constra
 refused "random_variables_and_randomize/failure_retains" TODO: Inline constraints
 refused "random_variables_and_randomize/hooks_around_solve" TODO: Random variables in constraints, through a handle
 refused "random_variables_and_randomize/hooks_build_members" TODO: Constraint blocks
-refused "random_variables_and_randomize/hooks_constraint_mode" TODO: `constraint_mode()`
 refused "random_variables_and_randomize/hooks_nested_call" TODO: Inline constraints
 refused "random_variables_and_randomize/hooks_resized_array" TODO: Random variables in constraints, a size constraint on a rand dynamic array
 refused "random_variables_and_randomize/illegal_rand_mode_query_struct" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
@@ -1070,7 +1067,6 @@ refused "random_variables_and_randomize/randc_constrained_cycle" TODO: Random va
 refused "random_variables_and_randomize/randc_constraint_change" TODO: Inline constraints
 refused "random_variables_and_randomize/randc_failure" TODO: Random variables in constraints, randc
 refused "random_variables_and_randomize/randc_solved_first" TODO: Random variables in constraints, randc
-refused "random_variables_and_randomize/shallow_copy_constraint_mode" TODO: `constraint_mode()`
 refused "random_variables_and_randomize/state_string" TODO: Constraint blocks
 refused "random_variables_and_randomize/unpacked_struct" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
 refused "random_generation_and_stability/object_without_rand" TODO: randomize(x) naming a non-rand property
@@ -1841,3 +1837,11 @@ refused "formatted_input/scan_format_variable" #87 the format has to be a litera
 refused "random_variables_and_randomize/rda_fail_keeps" TODO: Inline constraints
 refused "random_variables_and_randomize/rda_args_plain" TODO: randomize(x) naming a non-rand property
 refused "random_variables_and_randomize/rda_one_constrained" TODO: Inline constraints
+refused "constraint_mode/member_object" TODO: Random variables in constraints
+refused "constraint_mode/off_array_size" TODO: Random variables in constraints
+refused "constraint_mode/off_disable_soft" TODO: Constraint blocks
+refused "constraint_mode/off_dist" TODO: Constraint blocks
+refused "constraint_mode/off_function_order" TODO: Constraint blocks
+refused "constraint_mode/off_randc" TODO: Random variables in constraints
+refused "constraint_mode/off_soft" TODO: Constraint blocks
+refused "constraint_mode/unnamed_member_object" TODO: Random variables in constraints

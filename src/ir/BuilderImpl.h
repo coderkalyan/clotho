@@ -1415,6 +1415,7 @@ Index BasicBuilder<I>::rand_model(RandOp                   op,
                              .class_name  = add_bytes(model.class_name),
                              .class_size  = static_cast<uint32_t>(model.class_name.size()),
                              .variables   = model.variables,
+                             .blocks      = model.blocks,
                              .constraints = ExtraRun<CrvConstraintInfo>{ constraints } };
     const ExtraIndex   extra = add_extra(RandInfo{ run, type, op, add_extra(info) });
     const Tag          tag   = type == Ref::Invalid ? Tag::RandCtl : Tag::RandQuery;

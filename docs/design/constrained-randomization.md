@@ -34,6 +34,12 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   fields rather than a backend layout extension keeps the whole backend out of
   the feature: member selects reach them, `new src` copies them, and GC tracing is
   unchanged (no pointers).
+- With `constraint_mode` anywhere in the design (a compile-time scan), a class
+  with constraint blocks has one more field, `$rand.constraint_mode`: one bit per
+  block of its chain, 64 to a word, set for a block that is off. A block keeps
+  its position in the chain in every class derived from it (`constraint_blocks`),
+  so a bit is found by the name the call gives. The bits are cleared at `new`.
+  A static block's mode is one signal for all objects (LRM 18.5.10).
 - A `static rand` property is one variable for all instances (18.6.3), and so
   are its `rand_mode` (18.8) and `randc` cycle (18.4.2): the value, a mode flag
   and the bitmap are static storage beside each other, not fields. A static
@@ -141,6 +147,14 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   set is one node whose members are alternatives. Each member holds when its comparisons
   with the value all hold, each comparison in the types of its own operands (LRM 11.4.13).
   Members that are constant bounds on one value make one `inside` of the solver.
+- Each constraint block of a class is a block of its model (libcrv's
+  `constraint_mode` groups), and each part gives the flags of the blocks in force
+  (`rt_crv_block`, from the object's mode bits; all in force without
+  `constraint_mode` in the design). The solver takes the constraints of the blocks
+  in force only, before it connects variables: a block that is off ties no
+  variables together and draws as if it were not written. Where a block is off,
+  its inputs are not evaluated (`when_on`), and neither are its loops or the guards
+  of its loops: a loop runs only where its block is in force.
 - A `foreach` over an array that is not random (18.5.7.1) has as many constraints as the array
   has elements in the call, so its body is a model of its own. The generated code runs the
   loop as it runs a `foreach` statement and gives the runtime one *part* of that model per
@@ -236,7 +250,7 @@ A constraint form that the solver does not support is refused at its construct b
 `if (r)` with a real `r`, array reductions, random indexes, a `rand` array or sub-array read
 as a whole, a `rand` dynamic array or queue named outside a query (its size or elements,
 E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
-through a handle that is not the object's own, and `constraint_mode()` and inline
+through a handle that is not the object's own, and inline
 `with` constraints. A function call is refused too, except a cast (LRM 6.24.1)
 and `$countones`, `$onehot` and `$onehot0` (LRM 20.9), which are translated also
 over random variables; a bit-vector or size system function, and the size method of
@@ -250,9 +264,7 @@ whole arrays, dynamic arrays, queues or unpacked structs with a 4-state element.
 
 Unimplemented `BuiltIn` class
 methods are a **whitelist** in `lower_user_call`, so a new slang built-in fails
-loud instead of lowering slang's empty body (before this, `srandom`/
-`rand_mode`/`constraint_mode`/`set_randstate`/`get_randstate` on a class were
-ASan overflows or SIGSEGVs).
+loud instead of lowering slang's empty body.
 
 ## Oracle
 
