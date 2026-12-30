@@ -925,6 +925,22 @@ TEST_CASE("a remainder by a random zero is not a solution and does not fail the 
 
 // Each construct that the solver does not support is a compile error at its own line,
 // whether or not the class is randomized, so that no constraint is dropped silently.
+// A receiver with a call that can give another value is not the receiver's path, so the
+// block's name is one that would evaluate the call, which a constraint cannot.
+TEST_CASE("a call that can give another value is refused in an index of the receiver") {
+    for (const char* item : { "x == local::a[f()].y", "local::a[f()].q.size() == 2",
+                              "foreach (local::a[f()].q[i]) local::a[f()].q[i] == 1" }) {
+        const std::string design = std::string(R"(
+            class C; rand bit [7:0] x, y; rand bit [7:0] q[$]; endclass
+            module m;
+                C a[2];
+                function int f(); return 0; endfunction
+                initial void'(a[f()].randomize() with { )") +
+                                   item + "; }); endmodule";
+        CHECK(reject(design.c_str()).find("a function call in a constraint is not supported") != std::string::npos);
+    }
+}
+
 TEST_CASE("unsupported constraint forms are compile errors at their line") {
     const auto refused = [](std::string_view item, std::string_view message, std::string_view code) {
         const LowerResult r = lower_text(

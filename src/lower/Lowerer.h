@@ -1664,6 +1664,8 @@ public:
     // Whether the system function `name` gives a property of its operand's type or declaration
     // and does not read its value (LRM 20.6.2, 20.7).
     static bool is_query_sysfn(std::string_view name);
+    // Whether the system function `name` computes a value from its arguments alone.
+    static bool is_pure_bitvec_sysfn(std::string_view name);
 
     // The variable or net at the root of a chain of selects and members, or null when `e`
     // has no single named root.
@@ -4301,8 +4303,6 @@ private:
     };
 
     static bool is_sampled_value_fn(std::string_view name);
-
-    static bool is_pure_bitvec_sysfn(std::string_view name);
 
     ir::Signal sva_history_slot(ir::Signal live, const Expression* gate, uint32_t n, hir::Builder& b);
 

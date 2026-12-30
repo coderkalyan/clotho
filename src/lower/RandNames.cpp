@@ -1,5 +1,7 @@
 #include "lower/RandNames.h"
 
+#include "lower/Lowerer.h"
+
 #include <slang/ast/ASTVisitor.h>
 #include <slang/ast/EvalContext.h>
 #include <slang/ast/expressions/AssignmentExpressions.h>
@@ -50,8 +52,18 @@ bool is_this_variable(const Symbol& symbol) {
     return sub != nullptr && sub->thisVar == &symbol;
 }
 
-// The path of `e`, or nullopt where it is no variable: a call, or an index with one, which
-// would have to be evaluated again to say what it selects.
+// Whether `call` gives the same value wherever in the statement it is evaluated: a system
+// function of the values or the sizes of its arguments.
+bool repeats(const slang::ast::CallExpression& call) {
+    if (!call.isSystemCall()) {
+        return false;
+    }
+    const std::string_view name = call.getSubroutineName();
+    return name == "size" || name == "$clog2" || Lowerer::is_query_sysfn(name) || Lowerer::is_pure_bitvec_sysfn(name);
+}
+
+// The path of `e`, or nullopt where it is no variable: a call, or an index that can
+// select something else each time it is evaluated.
 std::optional<Path> path_of(const Expression& e) {
     switch (e.kind) {
         case ExpressionKind::NamedValue:
@@ -82,7 +94,10 @@ std::optional<Path> path_of(const Expression& e) {
             std::optional<Path> path   = path_of(select.value());
             bool                calls  = false;
             auto                scan   = slang::ast::makeVisitor(
-              [&](auto&, const slang::ast::CallExpression&) { calls = true; },
+              [&](auto& v, const slang::ast::CallExpression& n) {
+                  calls |= !repeats(n);
+                  v.visitDefault(n);
+              },
               [&](auto&, const slang::ast::AssignmentExpression&) { calls = true; },
               [&](auto& v, const slang::ast::UnaryExpression& n) {
                   calls |= slang::ast::OpInfo::isLValue(n.op);
@@ -111,8 +126,8 @@ bool same_index(const Expression& a, const Expression& b, const Symbol& scope) {
     const slang::ConstantValue x = a.eval(context);
     const slang::ConstantValue y = b.eval(context);
     if (x || y) {
-        return x && y && x.isInteger() && y.isInteger() &&
-               bool(x.integer() == y.integer());
+        // Constants of one value, whatever their type: integers of any width among them.
+        return x && y && (x.isInteger() && y.isInteger() ? bool(x.integer() == y.integer()) : x == y);
     }
     return a.isEquivalentTo(b);
 }

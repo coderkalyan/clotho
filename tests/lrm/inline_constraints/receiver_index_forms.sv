@@ -1,0 +1,41 @@
+// local:: followed by the receiver of the call names the object randomized, whatever
+// constant or unchanging index the receiver is written with (18.7.1).
+module t;
+  class C;
+    rand bit [7:0] x, y;
+  endclass
+
+  typedef struct { int a; string b; } key_t;
+  localparam key_t KEY = '{1, "k"};
+  parameter string NAME = "a";
+
+  C aa[string], by_key[key_t], by_int[int], arr[2], q[$];
+  string s = "a";
+  int bad;
+
+  initial begin
+    aa["a"] = new;
+    by_key[KEY] = new;
+    by_int[2] = new;
+    arr[0] = new;
+    arr[1] = new;
+    q.push_back(arr[0]);
+    repeat (20) begin
+      void'(aa["a"].randomize() with { x == local::aa["a"].y; });
+      bad += aa["a"].x != aa["a"].y;
+      void'(aa[NAME].randomize() with { x == local::aa[NAME].y; });
+      bad += aa["a"].x != aa["a"].y;
+      void'(aa[s].randomize() with { x == local::aa[s].y; });
+      bad += aa["a"].x != aa["a"].y;
+      void'(by_key[KEY].randomize() with { x == local::by_key[KEY].y; });
+      bad += by_key[KEY].x != by_key[KEY].y;
+      void'(by_int[$clog2(4)].randomize() with { x == local::by_int[2].y; });
+      bad += by_int[2].x != by_int[2].y;
+      void'(arr[$size(arr) - 1].randomize() with { x == local::arr[$size(arr) - 1].y; });
+      bad += arr[1].x != arr[1].y;
+      void'(q[q.size() - 1].randomize() with { x == local::q[q.size() - 1].y; });
+      bad += q[0].x != q[0].y;
+    end
+    $display("%0d", bad);
+  end
+endmodule
