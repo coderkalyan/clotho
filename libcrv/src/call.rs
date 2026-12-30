@@ -11,14 +11,23 @@
 //! concerned, weighs these again for the sizes as they are, and is approximate, as are
 //! the solves after it. A distribution that nothing connects with a size is chosen in
 //! the last solve.
+//!
+//! Which soft constraints over sizes hold at some size is not asked yet. A call stops
+//! with a panic where that would decide its result: where a size solve discards a soft
+//! constraint, which then must not size anything (18.4), and where a later solve
+//! cannot keep what a size solve has kept.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::ConstraintId;
 use crate::random::RandomSource;
 use crate::request::Part;
+use crate::soft::SoftOutcome;
 use crate::solver::{Solution, SolveError, Solver};
 use crate::steps::{Carried, Choices};
+
+const UNPROBED: &str = "a soft constraint on an array size would have to be probed, \
+     which crv_call does not do yet";
 
 /// A part of one solve of a [`Call`].
 #[derive(Clone, Copy, Debug)]
@@ -42,6 +51,8 @@ pub struct Call {
     carried: BTreeMap<(u64, usize), Carried>,
     /// Set once something carried has been given up.
     dropped: bool,
+    /// The soft constraints that size solves have kept.
+    sized_softs: BTreeSet<(u64, usize)>,
 }
 
 impl Call {
@@ -56,8 +67,9 @@ impl Call {
     ///
     /// The result is approximate also where something carried has been given up.
     ///
-    /// Panics as [`Solver::solve`] does, and if two of the parts have one
-    /// [key](CallPart::key).
+    /// Panics as [`Solver::solve`] does, if two of the parts have one
+    /// [key](CallPart::key), and for a soft constraint over a size that the call would
+    /// have to probe, as the [module](self) says.
     pub fn solve<'s>(
         &mut self,
         solver: &'s mut Solver,
@@ -83,8 +95,12 @@ impl Call {
             constraints += model.constraint_count();
             values += part.part.values.len();
         }
+        let sized = !choices.sizes.is_empty();
         let plain: Vec<Part> = parts.iter().map(|part| part.part).collect();
+        // The error of a constraint stands, whatever the sizes would be without the
+        // soft constraints.
         let Some(approximate) = solver.run(&plain, random, &mut choices)? else {
+            assert!(sized || self.sized_softs.is_empty(), "{UNPROBED}");
             return Ok(None);
         };
         let key = |constraint| {
@@ -98,7 +114,23 @@ impl Call {
         for (constraint, carried) in choices.chosen {
             self.carried.insert(key(constraint), carried);
         }
-        Ok(Some(solver.solution(approximate || self.dropped)))
+        let solution = solver.solution(approximate || self.dropped);
+        for soft in solution.soft {
+            let key = parts[soft.constraint.part].key;
+            let id = (key, soft.constraint.constraint.index());
+            // One that a `disable soft` removes or that has no value sizes nothing,
+            // at any size; only a contradiction can depend on the sizes.
+            let lost = matches!(soft.outcome, SoftOutcome::Conflict | SoftOutcome::Undecided);
+            if sized {
+                assert!(!lost, "{UNPROBED}");
+                if soft.outcome == SoftOutcome::Kept {
+                    self.sized_softs.insert(id);
+                }
+            } else {
+                assert!(!lost || !self.sized_softs.contains(&id), "{UNPROBED}");
+            }
+        }
+        Ok(Some(solution))
     }
 }
 
