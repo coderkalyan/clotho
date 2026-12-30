@@ -4985,7 +4985,9 @@ Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`, `src/runtime/Constra
   18.7 speaks of the "scope for resolution of variable names".
 - A loop variable of a `foreach` in the block hides a property of the object of the same name
   (18.5.7.1 gives it the whole construct). Against it, 18.7 says the lookup "begins with" the
-  object's class.
+  object's class. A variable declared around the call, as the iterator of an enclosing array
+  method or a pattern variable, is of the scope containing the call: the object's names come
+  before it, and `local::` finds it (7.12, 18.7, 18.7.1).
 - A dotted name is the object's only if all of it resolves there; else all of it is looked up in
   the caller (18.7, 23.7). Against it, 23.8 b) stops at the first match.
 - `this` and `super` are the randomized object, also where the call is in a module or a static

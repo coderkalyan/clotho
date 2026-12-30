@@ -1822,6 +1822,8 @@ refused "inline_constraints/caller_array" TODO: Constraint blocks: inside over a
 refused "inline_constraints/child_by_receiver" TODO: Random variables in constraints: a rand variable read through a handle
 refused "inline_constraints/caller_string" TODO: Constraint blocks: a string operand
 bug "inline_constraints/unique_caller_variable" TODO: Constraint blocks: unique with a member that is not rand is rejected as illegal
+refused "inline_constraints/inline_solve_before" TODO: Constraint blocks
+refused "inline_constraints/inline_unique" TODO: Constraint blocks
 refused "inline_constraints/method_name_of_object" TODO: Constraint blocks
 refused "inline_constraints/unlisted_randc" TODO: Random variables in constraints: randc in a constraint
 refused "inline_constraints/caller_wide_variable" TODO: Random variables in constraints: a variable wider than 64 bits

@@ -8,7 +8,7 @@ module t;
       q = '{1, 2};
     endfunction
     function int run();
-      return randomize() with (x) { foreach (q[i]) x != q[i]; };
+      return randomize() with (x) { foreach (q[i]) x == q[i]; };
     endfunction
   endclass
   C c;
@@ -16,6 +16,6 @@ module t;
   initial begin
     c = new;
     ret = c.run();
-    $display("%0d %0d %0d", ret, c.q.size(), c.x != c.q[0] && c.x != c.q[1]);
+    $display("%0d %0d %0d", ret, c.q.size(), c.x == c.q[0] && c.x == c.q[1]);
   end
 endmodule
