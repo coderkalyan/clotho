@@ -1072,18 +1072,13 @@ Lowerer::Fits Lowerer::append_queue_pieces(ir::Place         dst,
         }
         const Checked<ir::Place> source = materialize_queue_rvalue(rs.value(), b);
         const ir::Place          src    = source.value;
-        // `$` in any bound (LRM 7.10.4, e.g. `q[1:$]`, `q[0:$-1]`) resolves
-        // against THIS slice's source queue -- see the UnboundedLiteral case
-        // in lower_expr. Scoped around both forms below: the Simple bounds
-        // AND an indexed form's base index can equally spell `$`.
-        const Restore<std::optional<QueueDollarCtx>> dollar_guard(queue_dollar_, QueueDollarCtx{ src, qty });
         // The bounds keep their own signedness and width, and an x or z bit in one makes the
         // slice empty (LRM 7.10.1, 11.8.3): see lower_queue_bounds.
         // NOTE: DELIBERATE DEVIATION from LRM 7.4.5, "The size of the part-select or slice shall
         // be constant"; 7.10.1 exempts only a queue's `Q[a:b]`. An indexed queue slice
         // `q[i +: n]` takes a runtime `n` too (docs/LRM_NOTES.md, note 60): it is the slice
         // `q[i : i+n-1]`, well defined for any `n`, and rejecting it would break designs that run.
-        const auto [lo, hi] = lower_queue_bounds(rs, b);
+        const auto [lo, hi] = lower_queue_bounds(rs, { src, qty }, b);
         b.queue_append_range(dst, src, lo, hi, qty, l);
         return source.fits;
     }

@@ -1,0 +1,175 @@
+name: Build and test Clotho
+description: Builds clotho, runs its tests and saves the caches. The caller checks out the repository.
+
+inputs:
+  name:
+    description: Names the caches
+    required: true
+  toolchain:
+    description: The toolchain release to build with (setup-toolchain.sh)
+    required: true
+  cmake:
+    description: More CMake flags
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # -- toolchain and sources ---------------------------------------------------
+    - name: Prepare the Linux container
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        # The checkout belongs to another user, so git, and with it `clotho --version`,
+        # would refuse to read it.
+        git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        # actions/cache finds only entries compressed with what is installed now.
+        .github/scripts/install-zstd.sh
+
+    - name: Configure the caches
+      shell: bash
+      run: |
+        # $GITHUB_WORKSPACE and not github.workspace, which is wrong in a container. ccache
+        # needs the sloppiness to cache files that use a precompiled header.
+        {
+          echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache"
+          echo "CCACHE_MAXSIZE=500M"
+          echo "CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime"
+          echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache"
+          echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache"
+          echo "ZIG_ARCHIVE_DIR=$GITHUB_WORKSPACE/.zig-archive"
+        } >> "$GITHUB_ENV"
+
+    - name: Restore the Zig archive
+      id: zig-archive
+      uses: actions/cache/restore@v4
+      with:
+        path: .zig-archive
+        key: zig-archive-${{ inputs.toolchain }}/${{ hashFiles('.github/scripts/setup-toolchain.sh') }}
+
+    - name: Set up the toolchain
+      shell: bash
+      run: .github/scripts/setup-toolchain.sh ${{ inputs.toolchain }} ccache
+
+    - name: Save the Zig archive
+      if: env.SAVE_CACHES == 'true' && steps.zig-archive.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: .zig-archive
+        key: ${{ steps.zig-archive.outputs.cache-primary-key }}
+
+    - name: Check out libsva
+      shell: bash
+      run: |
+        git clone https://github.com/coderkalyan/libsva ../libsva
+        git -C ../libsva checkout "$LIBSVA_REF"
+
+    - name: Fetch corpus sources
+      shell: bash
+      # python3 on Windows only opens the Store.
+      run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} tests/corpus/fetch.py tests/corpus
+
+    # -- caches ------------------------------------------------------------------
+    # Only the pinned versions decide what is fetched. CMake applies the current patches to
+    # slang after the restore (cmake/ApplySlangPatch.cmake).
+    - name: Find the versions of the dependencies
+      id: pins
+      shell: bash
+      run: echo "hash=$(grep GIT_TAG CMakeLists.txt | cat - libcrv/Cargo.lock | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
+
+    - name: Restore fetched dependencies
+      id: deps
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          build-ci/_deps/*-src
+          build-ci/_deps/*-subbuild
+          ~/.cargo/registry
+        key: deps-${{ inputs.name }}/${{ steps.pins.outputs.hash }}
+
+    - name: Restore the Zig cache
+      id: zig
+      uses: actions/cache/restore@v4
+      with:
+        path: .zig-cache
+        key: zig-${{ inputs.name }}/${{ hashFiles('.github/scripts/setup-toolchain.sh') }}_${{ env.LIBSVA_REF }}
+
+    # prune-caches.sh deletes the entries that a newer one replaces.
+    - name: Restore ccache
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        key: ccache-${{ inputs.name }}/${{ github.run_id }}_${{ github.run_attempt }}
+        restore-keys: ccache-${{ inputs.name }}/
+
+    # -- build and test ----------------------------------------------------------
+    - name: Configure
+      id: configure
+      shell: bash
+      run: |
+        echo "BUILD_START=$(date +%s)" >> "$GITHUB_ENV"
+        ccache --zero-stats
+        cmake --preset ci \
+          -DLLVM_DIR="$LLVM_PREFIX/lib/cmake/llvm" \
+          -DCMAKE_C_COMPILER="$LLVM_PREFIX/bin/clang$EXE" \
+          -DCMAKE_CXX_COMPILER="$LLVM_PREFIX/bin/clang++$EXE" \
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+          -DZIG_EXECUTABLE="$ZIG_EXECUTABLE" \
+          ${{ inputs.cmake }}
+
+    - name: Build
+      id: build
+      shell: bash
+      run: cmake --build --preset ci
+
+    - name: Test
+      shell: bash
+      env:
+        # Suspended processes still hold memory when a simulation ends.
+        ASAN_OPTIONS: detect_leaks=0
+        CLOTHO_CORPUS_REQUIRE_SOURCES: "1"
+      run: ctest --preset ci -j "$(getconf _NPROCESSORS_ONLN)"
+
+    - name: Smoke test the CLI
+      shell: bash
+      run: |
+        out=$("build-ci/clotho$EXE" run examples/initial.v)
+        echo "$out"
+        [ "$out" = "Hello, world!" ]
+
+    # -- save the caches, also when a test failed --------------------------------
+    - name: Show the ccache statistics
+      if: ${{ !cancelled() && steps.configure.outcome == 'success' }}
+      shell: bash
+      run: ccache --show-stats
+
+    - name: Trim ccache to what this build used
+      id: trim
+      if: ${{ !cancelled() && steps.configure.outcome == 'success' }}
+      shell: bash
+      run: ccache --evict-older-than "$(( $(date +%s) - BUILD_START + 60 ))s"
+
+    - name: Save ccache
+      if: ${{ !cancelled() && steps.trim.outcome == 'success' }}
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        key: ccache-${{ inputs.name }}/${{ github.run_id }}_${{ github.run_attempt }}
+
+    - name: Save fetched dependencies
+      if: ${{ !cancelled() && env.SAVE_CACHES == 'true' && steps.deps.outputs.cache-hit != 'true' && steps.configure.outcome == 'success' }}
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          build-ci/_deps/*-src
+          build-ci/_deps/*-subbuild
+          ~/.cargo/registry
+        key: ${{ steps.deps.outputs.cache-primary-key }}
+
+    - name: Save the Zig cache
+      if: ${{ !cancelled() && env.SAVE_CACHES == 'true' && steps.zig.outputs.cache-hit != 'true' && steps.build.outcome == 'success' }}
+      uses: actions/cache/save@v4
+      with:
+        path: .zig-cache
+        key: ${{ steps.zig.outputs.cache-primary-key }}

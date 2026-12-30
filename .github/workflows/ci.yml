@@ -1,78 +1,113 @@
 name: CI
 
-# A pull request runs every check, whatever it changes, but builds only linux-x64: the other
-# platforms would wait hours for a runner when many pull requests are open. They run on main
-# every three hours, and platforms.yml then blocks every pull request while one is broken.
-#
-# `main` requires the jobs of a pull request by name. After renaming, adding or removing one,
-# update the ruleset (docs/CI.md).
+# `main` requires the jobs of a pull request by name (docs/CI.md). Update its ruleset when
+# you add, rename or remove one.
 on:
-  # Every platform, to try a change on them before it is merged.
+  pull_request:
+  merge_group:
   push:
     branches: ["ci/**"]
-  pull_request:
-  # The merge queue's test of a pull request together with those ahead of it.
-  merge_group:
   schedule:
-    # The nightly run, which adds sv-tests and more random designs. The jobs below compare
-    # github.event.schedule with this string.
+    # Nightly: also sv-tests and more random designs. The jobs below compare with this string.
     - cron: "0 7 * * *"
     - cron: "0 1,4,10,13,16,19,22 * * *"
   workflow_dispatch:
     inputs:
       sv_tests:
-        description: Also run sv-tests (otherwise nightly only)
+        description: Also run sv-tests
         type: boolean
         default: false
 
-# A run on main finishes once it has started, since it saves the caches that every other
-# run starts from. The nightly run is in a group of its own because sv-tests takes hours.
+# Runs on main are not cancelled, since they save the caches that other runs start from.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}-${{ github.event.schedule }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
-  # The toolchain, Zig and ccache are pinned in .github/scripts/setup-toolchain.sh.
-  # One build's objects take about 0.1 GB on every platform; a run holds at most
-  # the restored build and its own before the trim.
-  CCACHE_MAXSIZE: 500M
-  # The frontend and backend precompile their internal headers; ccache only
-  # caches files built against a PCH with this sloppiness
-  # (https://ccache.dev/manual/4.7.4.html#_precompiled_headers).
-  CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
-  # libsva is a Zig static library clotho's frontend links at build time
-  # (docs/design/concurrent-assertions.md §1); pin the commit CI builds
-  # against rather than floating on whatever main happens to be, since
-  # nothing else records this today (§8's delivery-mechanism decision is
-  # still open — this is the minimal fix, not that one).
   LIBSVA_REF: "472eca95a7259b2f3f7278314a4bd94bcb241b2f"
-  # sv-tests with the clotho runner, from the coderkalyan/sv-tests fork until
-  # the runner is upstream.
-  SV_TESTS_REPO: "https://github.com/coderkalyan/sv-tests.git"
-  SV_TESTS_REF: "65c83b256c591a2f054f5fe0c0fa9ed24c679718"
-  # Caches are restored everywhere but saved only from main and ci/*: an entry saved on
-  # any other ref is readable from that ref alone.
+  # Other branches cannot read a cache that a branch saves, except main's.
   SAVE_CACHES: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci/') }}
 
 jobs:
+  linux-x64:
+    runs-on:
+      - runs-on=${{ github.run_id }}
+      - family=c8a.8xlarge
+      - volume=40gb:gp3:500mbs:4000iops
+      - image=ubuntu26-minimal-x64
+      - extras=s3-cache
+    container: quay.io/pypa/manylinux_2_28_x86_64
+    timeout-minutes: 90
+    steps:
+      - uses: runs-on/action@v2
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/build
+        with:
+          name: linux-x64
+          toolchain: linux-x64
+          cmake: -DCLOTHO_STATIC_RUNTIME=ON -DCLOTHO_EXTRA_ASSERTS=ON -DCLOTHO_RT_BITCODE=ON
+      - name: Upload clotho for sv-tests
+        if: github.event.schedule == '0 7 * * *' || inputs.sv_tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: clotho-linux-x64
+          path: build-ci/clotho
+          retention-days: 1
+
+  # Not for pull requests, which would wait too long for a machine. platforms.yml blocks them
+  # while one of these fails on main; add a new one to its list too.
+  other-platforms:
+    name: ${{ matrix.name }}
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64-sanitize
+            runner: ubuntu-24.04
+            container: quay.io/pypa/manylinux_2_28_x86_64
+            toolchain: linux-x64
+            cmake: -DCLOTHO_EXTRA_ASSERTS=ON -DCLOTHO_SANITIZE=ON
+          - name: linux-arm64
+            runner: ubuntu-24.04-arm
+            container: quay.io/pypa/manylinux_2_28_aarch64
+            toolchain: linux-arm64
+            cmake: -DCLOTHO_STATIC_RUNTIME=ON
+          - name: macos-arm64
+            runner: macos-15
+            toolchain: macos-arm64
+            cmake: -DCLOTHO_STATIC_RUNTIME=ON
+          - name: windows-x64
+            runner: windows-2025
+            toolchain: windows-x64
+            cmake: -DCLOTHO_STATIC_RUNTIME=ON
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/build
+        with:
+          name: ${{ matrix.name }}
+          toolchain: ${{ matrix.toolchain }}
+          cmake: ${{ matrix.cmake }}
+
   lint:
-    name: lint
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      # Clotho does not use run-time type information; LLVM's dyn_cast does not
-      # need it. -fno-rtti cannot enforce this: slang's headers change the layout
-      # of slang::Bag with it. Text after `//` is not matched.
+        with:
+          # check-docs.py compares the LRM note numbers with those on main.
+          fetch-depth: 0
+          filter: blob:none
+      # -fno-rtti cannot check this, because it changes the layout of a class of slang's.
       - name: No dynamic_cast or typeid
         run: '! git grep -nP ''^(?:(?!//).)*\b(?:dynamic_cast|typeid)\b'' -- src tests'
-      # An entry can also go stale when a file under src/ or tests/ moves.
-      - name: The diagnostic and LRM reference entries
+      - name: Check the diagnostic and LRM reference entries
         if: ${{ !cancelled() }}
         run: python3 .github/scripts/check-docs.py
 
-  # The Rust crates of the new scheduler and the reference models.
   v2:
-    name: v2
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     defaults:
@@ -80,12 +115,10 @@ jobs:
         working-directory: v2
     steps:
       - uses: actions/checkout@v4
-      # Installs the toolchain pinned in v2/rust-toolchain.toml.
       - run: rustup toolchain install
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
-      # The same designs every time; the nightly run goes on to more of them.
       - run: cargo test --release --locked -p sched --test random
         env:
           RANDOM_DESIGNS: ${{ github.event.schedule == '0 7 * * *' && 1000000 || 20000 }}
@@ -95,9 +128,7 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
-  # The constraint solver by itself. The simulator also links it in the build job.
   libcrv:
-    name: libcrv
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -105,332 +136,30 @@ jobs:
         working-directory: libcrv
     steps:
       - uses: actions/checkout@v4
-      # Installs the toolchain pinned in libcrv/rust-toolchain.toml.
       - run: rustup toolchain install
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
-      # The C header and the C++ wrapper, with g++ and clang++, with and without ASan.
       - run: c/tests/run.sh g++ clang++
 
-  # `toolchain` names the toolchain release a job builds with (setup-toolchain.sh); Linux
-  # jobs run in the manylinux container it was built in. `cmake` carries extra configure
-  # flags. Every job but the sanitizer one links the C++ runtime in, as a release does (and
-  # macOS must: the system libc++ lacks what Clotho uses). linux-x64 adds the checks too
-  # slow to ship; every other platform tests the shipped configuration. linux-x64-sanitize
-  # adds ASan and UBSan. linux-x64 also requires the queue engine's bitcode
-  # (CLOTHO_RT_BITCODE=ON in CMakeLists.txt): every other platform leaves it AUTO, which
-  # builds it when its clang can and otherwise falls back to the runtime's own queue
-  # functions, so a toolchain that cannot make it costs a platform speed and nothing else,
-  # while a regression on linux-x64 fails.
-  build:
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.runner }}
-    container: ${{ matrix.image }}
-    # Well above the slowest cold build; a hang otherwise runs to GitHub's
-    # six-hour limit.
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        # linux-x64 always, and the others except for a pull request.
-        include: >-
-          ${{ fromJSON(format('[{0}{1}]',
-            '{"name": "linux-x64", "runner": "ubuntu-24.04", "toolchain": "linux-x64",
-              "image": "quay.io/pypa/manylinux_2_28_x86_64",
-              "cmake": "-DCLOTHO_STATIC_RUNTIME=ON -DCLOTHO_EXTRA_ASSERTS=ON -DCLOTHO_RT_BITCODE=ON"}',
-            github.event_name != 'pull_request' && github.event_name != 'merge_group' &&
-            ', {"name": "linux-x64-sanitize", "runner": "ubuntu-24.04", "toolchain": "linux-x64",
-              "image": "quay.io/pypa/manylinux_2_28_x86_64",
-              "cmake": "-DCLOTHO_EXTRA_ASSERTS=ON -DCLOTHO_SANITIZE=ON"},
-             {"name": "linux-arm64", "runner": "ubuntu-24.04-arm", "toolchain": "linux-arm64",
-              "image": "quay.io/pypa/manylinux_2_28_aarch64", "cmake": "-DCLOTHO_STATIC_RUNTIME=ON"},
-             {"name": "macos-arm64", "runner": "macos-15", "toolchain": "macos-arm64",
-              "cmake": "-DCLOTHO_STATIC_RUNTIME=ON"},
-             {"name": "windows-x64", "runner": "windows-2025", "toolchain": "windows-x64",
-              "cmake": "-DCLOTHO_STATIC_RUNTIME=ON"}' || '')) }}
-    # Git for Windows' bash on windows-x64.
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-
-      # A Linux job runs as root in its container, on a checkout the runner's user owns.
-      # actions/checkout marks the directory safe only for its own git calls, so without
-      # this git refuses the `git rev-parse` CMake runs and `clotho --version` reports
-      # its commit as "unknown".
-      - name: Let git read the checkout
-        if: matrix.image
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-
-      # ccache's and Zig's caches, in the workspace so they can be restored
-      # (below). Set here rather than from `github.workspace`, which names the
-      # host's path even inside a Linux job's container.
-      - name: Place the caches in the workspace
-        run: |
-          {
-            echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache"
-            echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache"
-            echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache"
-            echo "ZIG_ARCHIVE_DIR=$GITHUB_WORKSPACE/.zig-archive"
-          } >> "$GITHUB_ENV"
-
-      # -- toolchain --------------------------------------------------------
-      # The toolchain release (toolchain/, toolchain.yml), Zig (which builds
-      # libsva, CLOTHO_SVA in CMakeLists.txt) and ccache, each pinned. The script
-      # checks Zig's archive against its hash whether it was restored or downloaded.
-      # Saved here, not with the other caches, so a failing build keeps it too.
-      #
-      # actions/cache compresses with zstd where that is installed and finds only entries
-      # compressed the way it would do it now, so the Linux containers get zstd first.
-      # It is in AppStream. The image also enables EPEL, whose mirrors fail often enough to
-      # fail the job. `minrate` and `timeout` make dnf leave a slow mirror for another.
-      - name: Install zstd
-        if: matrix.image
-        run: dnf install -y --repo=appstream --setopt=minrate=100k --setopt=timeout=10 zstd
-
-      - name: Restore the Zig archive
-        id: zig-archive
-        uses: actions/cache/restore@v4
-        with:
-          path: .zig-archive
-          key: zig-archive-${{ matrix.toolchain }}/${{ hashFiles('.github/scripts/setup-toolchain.sh') }}
-
-      - name: Set up the toolchain
-        run: .github/scripts/setup-toolchain.sh ${{ matrix.toolchain }} ccache
-
-      - name: Save the Zig archive
-        if: ${{ env.SAVE_CACHES == 'true' && steps.zig-archive.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
-        with:
-          path: .zig-archive
-          key: ${{ steps.zig-archive.outputs.cache-primary-key }}
-
-      # libsva is a build-only, sibling-checkout dependency
-      # (CLOTHO_LIBSVA_DIR defaults to ../libsva relative to this repo); not
-      # a submodule, so clone it explicitly rather than relying on whatever
-      # a runner image happens to have lying around.
-      - name: Check out libsva
-        run: |
-          set -eux
-          git clone https://github.com/coderkalyan/libsva ../libsva
-          git -C ../libsva checkout "$LIBSVA_REF"
-
-      # Sources corpus cases fetch rather than keep (tests/corpus/README.md); the
-      # Test step requires them (CLOTHO_CORPUS_REQUIRE_SOURCES).
-      - name: Fetch corpus sources
-        run: |
-          set -eux
-          # Windows' python3 is the Store's installer stub.
-          py=python3
-          if [ "$RUNNER_OS" = Windows ]; then py=python; fi
-          "$py" tests/corpus/fetch.py tests/corpus
-
-      # -- caches -----------------------------------------------------------
-      # Restored here on every run, saved after the tests only where SAVE_CACHES
-      # says, and saved even when the tests fail. Each key is a
-      # family, `/`, and one segment; prune-caches keeps the newest entry of each
-      # family.
-      #
-      # slang is pinned to a SHA, so FetchContent does a full (non-shallow)
-      # clone of it every run. Cache the populated sources, and the crates cargo
-      # downloads for libcrv, keyed on the pins.
-      - name: Restore fetched dependencies
-        id: deps
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            build-ci/_deps/*-src
-            build-ci/_deps/*-subbuild
-            ~/.cargo/registry
-          key: deps-${{ matrix.name }}/${{ hashFiles('CMakeLists.txt', 'libcrv/Cargo.lock') }}
-
-      # The libsva build, which the zig (setup-toolchain.sh) and libsva pins fix.
-      - name: Restore the Zig cache
-        id: zig
-        uses: actions/cache/restore@v4
-        with:
-          path: .zig-cache
-          key: zig-${{ matrix.name }}/${{ hashFiles('.github/scripts/setup-toolchain.sh') }}_${{ env.LIBSVA_REF }}
-
-      - name: Restore ccache
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ccache-${{ matrix.name }}/${{ github.run_id }}_${{ github.run_attempt }}
-          restore-keys: ccache-${{ matrix.name }}/
-
-      # ccache updates an entry's time on every hit, so the trim below can tell
-      # what this run used from what it restored. The statistics are kept in the
-      # cache directory; zero them so they describe this run.
-      - name: Mark the start of the build
-        run: |
-          echo "CACHE_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
-          ccache --zero-stats
-
-      # -- build and test ---------------------------------------------------
-      - name: Configure
-        id: configure
-        run: |
-          set -eux
-          # Deliberately not a bash array: the macOS runners' /bin/bash is 3.2,
-          # where expanding an empty array under `set -u` is an error.
-          launcher=
-          if command -v ccache > /dev/null; then
-            launcher="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
-          fi
-          # The `ci` preset (CMakePresets.json) is what every job shares: Release,
-          # plus `lsp` and `dap`, which a release build leaves out, so their tests
-          # run on every platform. A job adds the toolchain and its own flags.
-          cmake --preset ci \
-            -DLLVM_DIR="$LLVM_PREFIX/lib/cmake/llvm" \
-            -DCMAKE_C_COMPILER="$LLVM_PREFIX/bin/clang$EXE" \
-            -DCMAKE_CXX_COMPILER="$LLVM_PREFIX/bin/clang++$EXE" \
-            -DZIG_EXECUTABLE="$ZIG_EXECUTABLE" \
-            $launcher ${{ matrix.cmake }}
-
-      - name: Build
-        id: build
-        run: cmake --build --preset ci
-
-      - name: Test
-        env:
-          # Read only by the sanitizer build. A simulation that ends leaves its
-          # suspended processes' memory allocated, which the in-process suite
-          # reports as leaks (docs/TODO.md); every other finding still fails.
-          ASAN_OPTIONS: detect_leaks=0
-          CLOTHO_CORPUS_REQUIRE_SOURCES: "1"
-        run: |
-          set -eu
-          # One CTest entry per test file (CMakeLists.txt), run in parallel. Each
-          # entry passes --duration, so a hard crash (which prints no doctest
-          # summary at all) still names its case in that entry's output.
-          ctest --preset ci -j "$(getconf _NPROCESSORS_ONLN)"
-
-      # End-to-end proof the JIT actually executes on this host, independent of
-      # the doctest harness: parse, lower, compile, run.
-      - name: Smoke test the CLI
-        run: |
-          set -eux
-          exe=build-ci/clotho
-          if [ -f "$exe.exe" ]; then exe="$exe.exe"; fi
-          out=$("$exe" run examples/initial.v)
-          echo "$out"
-          [ "$out" = "Hello, world!" ]
-
-      # The sv-tests job below runs this binary rather than building its own.
-      - name: Upload the CLI for sv-tests
-        if: matrix.name == 'linux-x64' && (github.event.schedule == '0 7 * * *' || inputs.sv_tests)
-        uses: actions/upload-artifact@v4
-        with:
-          name: clotho-linux-x64
-          path: build-ci/clotho
-          retention-days: 1
-
-      - name: ccache statistics
-        if: always()
-        run: ccache --show-stats
-
-      # -- cache saves ------------------------------------------------------
-      # Entries the build did not use are from earlier commits; dropping them
-      # keeps the saved cache to one build's worth.
-      - name: Trim ccache to this build
-        id: trim
-        if: ${{ !cancelled() && env.SAVE_CACHES == 'true' && steps.configure.outcome == 'success' }}
-        run: |
-          set -eu
-          ccache --evict-older-than "$(( $(date +%s) - CACHE_EPOCH + 60 ))s"
-          ccache --show-stats
-
-      - name: Save ccache
-        if: ${{ !cancelled() && steps.trim.outcome == 'success' }}
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ccache-${{ matrix.name }}/${{ github.run_id }}_${{ github.run_attempt }}
-
-      - name: Save fetched dependencies
-        if: ${{ !cancelled() && env.SAVE_CACHES == 'true' && steps.deps.outputs.cache-hit != 'true' && steps.configure.outcome == 'success' }}
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            build-ci/_deps/*-src
-            build-ci/_deps/*-subbuild
-            ~/.cargo/registry
-          key: ${{ steps.deps.outputs.cache-primary-key }}
-
-      - name: Save the Zig cache
-        if: ${{ !cancelled() && env.SAVE_CACHES == 'true' && steps.zig.outputs.cache-hit != 'true' && steps.build.outcome == 'success' }}
-        uses: actions/cache/save@v4
-        with:
-          path: .zig-cache
-          key: ${{ steps.zig.outputs.cache-primary-key }}
-
-  # Cache entries are immutable, so every save adds one. GitHub evicts an entry
-  # only after seven days unused or when the repository passes its quota, and
-  # then the oldest first, whatever platform it serves. Keep the newest entry
-  # of each family on this ref and delete the rest.
-  prune-caches:
-    name: prune caches
-    needs: build
-    # SAVE_CACHES, which a job's condition cannot read.
-    if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci/')) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - name: Delete superseded entries
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          # A family is the key up to its last `/`. Other keys are left alone;
-          # GitHub evicts them after seven days unused.
-          gh cache list --ref "$GITHUB_REF" --limit 1000 --json id,key,createdAt \
-            | jq -r '
-                map(. + {family: (
-                  if (.key | contains("/")) then (.key | sub("/[^/]*$"; ""))
-                  else null end)})
-                | map(select(.family != null))
-                | group_by(.family)[]
-                | sort_by(.createdAt) | .[:-1][]
-                | "\(.id) \(.key)"' \
-            | while read -r id key; do
-                echo "deleting $key"
-                gh cache delete "$id"
-              done
-
-  # The differential corpus's expected outputs are Icarus Verilog's, committed
-  # (tests/corpus/README.md). This job builds the pinned Icarus, simulates every case
-  # with it, and fails if a committed output differs or is missing; the regenerated
-  # outputs are uploaded either way, so a new case's can be reviewed and committed by
-  # someone without Icarus. It needs no clotho build.
+  # Checks the committed outputs in tests/corpus against Icarus Verilog's.
   corpus-expected:
     name: corpus expected outputs
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       ICARUS_TAG: v13_0
-    defaults:
-      run:
-        shell: bash
     steps:
       - uses: actions/checkout@v4
-
       - name: Restore Icarus
         id: icarus
         uses: actions/cache/restore@v4
         with:
           path: ~/icarus
           key: icarus/${{ env.ICARUS_TAG }}
-
       - name: Build Icarus
         if: steps.icarus.outputs.cache-hit != 'true'
         run: |
-          set -euxo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends autoconf gperf flex bison
           git clone --depth 1 --branch "$ICARUS_TAG" https://github.com/steveicarus/iverilog "$RUNNER_TEMP/iverilog"
@@ -439,23 +168,18 @@ jobs:
           ./configure --prefix="$HOME/icarus"
           make -j "$(nproc)"
           make install
-
       - name: Save Icarus
-        if: ${{ steps.icarus.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true' }}
+        if: steps.icarus.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/icarus
           key: icarus/${{ env.ICARUS_TAG }}
-
-      - name: Compare the expected outputs with Icarus's
+      - name: Compare the outputs
         run: |
-          set -euo pipefail
           export PATH="$HOME/icarus/bin:$PATH"
-          iverilog -V | head -n 1
           tests/corpus/fetch.py tests/corpus
           tests/corpus/regenerate.py --check --out corpus-expected tests/corpus
-
-      - name: Upload the regenerated outputs
+      - name: Upload Icarus's outputs, to commit those of a new case
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
@@ -463,133 +187,26 @@ jobs:
           path: corpus-expected
           retention-days: 14
 
-  # sv-tests (https://github.com/chipsalliance/sv-tests) against the linux-x64
-  # binary, nightly. Any crash fails the job; the
-  # summary classifies every other outcome, and the report and logs are kept.
-  # A green nightly on main publishes the report on the website (publish-sv-tests).
   sv-tests:
-    name: sv-tests
-    needs: build
-    if: ${{ !cancelled() && (github.event.schedule == '0 7 * * *' || inputs.sv_tests) }}
+    needs: linux-x64
+    if: github.event.schedule == '0 7 * * *' || inputs.sv_tests
+    uses: ./.github/workflows/sv-tests.yml
+    permissions:
+      contents: write # to publish the report
+    secrets: inherit
+
+  prune-caches:
+    needs: [linux-x64, other-platforms]
+    # The same branches as SAVE_CACHES, which cannot be used here.
+    if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci/')) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
-    defaults:
-      run:
-        shell: bash
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: clotho-linux-x64
-          path: clotho-bin
-
-      # The binary needs only the C library (CLOTHO_STATIC_RUNTIME). The VeeR
-      # generator's configuration script needs the two Perl modules.
-      - name: Install the Perl modules
-        run: |
-          set -eux
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libbit-vector-perl libjson-perl
-          chmod +x clotho-bin/clotho
-          clotho-bin/clotho --version
-
-      - uses: actions/setup-python@v5
-        with:
-          # sv-tests' own CI runs 3.10; its pinned requirements build there.
-          python-version: "3.10"
-
-      - name: Check out sv-tests
-        run: |
-          set -eux
-          git clone "$SV_TESTS_REPO" sv-tests
-          cd sv-tests
-          git checkout "$SV_TESTS_REF"
-          # Test sources only: the tests, the cores, and the two tool
-          # submodules whose test suites generators import.
-          git submodule update --init --recursive --depth 1 \
-            third_party/tests third_party/cores third_party/tools/yosys
-          git submodule update --init --depth 1 third_party/tools/icarus
-          pip install -r conf/requirements.txt
-          # The UVM DPI object includes the IEEE VPI and PLI headers. Ubuntu's
-          # Verilator (5.020) predates veriuser.h, so take Verilator's copies at
-          # a pinned tag; clotho supplies svdpi.h.
-          mkdir -p "$RUNNER_TEMP/vltstd"
-          for h in vpi_user.h sv_vpi_user.h veriuser.h; do
-            curl -fsSL -o "$RUNNER_TEMP/vltstd/$h" \
-              "https://raw.githubusercontent.com/verilator/verilator/v5.050/include/vltstd/$h"
-          done
-
-      - name: Run sv-tests
-        working-directory: sv-tests
-        env:
-          CLOTHO_BIN: ${{ github.workspace }}/clotho-bin/clotho
-        run: |
-          set -eux
-          make clotho-uvm-dpi CLOTHO_SVDPI_DIR="$GITHUB_WORKSPACE/src/runtime" \
-            VPI_INC_DIR="$RUNNER_TEMP/vltstd"
-          make generate-tests -j "$(nproc)"
-          make -j "$(nproc)" RUNNERS_FILTER=clotho tests versions urls
-          # The report renders every log into its own page, and a few logs run
-          # to hundreds of MB. Keep the full logs (hard links) for the summary
-          # and the artifact, and render trimmed ones.
-          cp -al out/logs out/logs-full
-          python3 "$GITHUB_WORKSPACE/.github/scripts/sv-tests-trim-logs.py" out/logs 1048576
-          make RUNNERS_FILTER=clotho report
-
-      - name: Summarize
-        run: |
-          set -o pipefail
-          python3 .github/scripts/sv-tests-summary.py sv-tests/out/report/report.csv sv-tests/out/logs-full \
-            --json sv-tests/out/report/strict.json | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload the report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: sv-tests-report
-          path: |
-            sv-tests/out/report/report.csv
-            sv-tests/out/logs-full/clotho/
-
-      # The published report, one archive: sv-tests' own HTML report, and
-      # strict.json with the summary's counts, which the website shows beside it.
-      - name: Package the published report
-        run: tar -czf sv-tests-report.tar.gz -C sv-tests/out/report .
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sv-tests-published
-          path: sv-tests-report.tar.gz
-
-  # A green nightly on main replaces the archive on the rolling sv-tests-nightly
-  # pre-release and asks Netlify to rebuild the website, whose build unpacks the
-  # archive into /sv-tests/. Its own job, so the token that can write releases
-  # never shares a job with the test suite.
-  publish-sv-tests:
-    name: publish sv-tests
-    needs: sv-tests
-    if: github.event.schedule == '0 7 * * *' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: sv-tests-published
-
-      - name: Publish
+      - run: .github/scripts/prune-caches.sh
         env:
           GH_TOKEN: ${{ github.token }}
-          NETLIFY_BUILD_HOOK: ${{ secrets.NETLIFY_BUILD_HOOK }}
-        run: |
-          set -eux
-          repo="$GITHUB_REPOSITORY"
-          if ! gh release view sv-tests-nightly -R "$repo" > /dev/null 2>&1; then
-            gh release create sv-tests-nightly -R "$repo" --target "$GITHUB_SHA" --prerelease \
-              --title "sv-tests nightly report" \
-              --notes "The report of the latest green sv-tests nightly on main, which the website publishes at /sv-tests/. Every green nightly replaces the archive."
-          fi
-          gh release upload sv-tests-nightly sv-tests-report.tar.gz -R "$repo" --clobber
-          test -n "$NETLIFY_BUILD_HOOK"
-          curl -fsS -X POST -d '{}' "$NETLIFY_BUILD_HOOK"
+          GH_REPO: ${{ github.repository }}
