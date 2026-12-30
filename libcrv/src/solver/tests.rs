@@ -521,6 +521,34 @@ fn problems_without_a_solution_give_none() {
     }
 }
 
+/// Computed variables, one of which not every value of another gives, and a `unique`
+/// over sets that only overlap.
+#[test]
+fn computed_variables_and_uneven_distinct_values_are_uniform() {
+    let mut m = ModelBuilder::new();
+    let [x, y, z] = [(); 3].map(|()| m.variable(width(3)).expr());
+    let and = m.and(y, z);
+    let equal = m.equal(x, and);
+    require(&mut m, equal);
+    assert_uniform(m.finish(), "x == (y & z)");
+    let mut m = ModelBuilder::new();
+    let [x, y] = [(); 2].map(|()| m.variable(width(4)).expr());
+    let two = m.constant(width(4), 2);
+    let double = m.multiply(two, x);
+    let equal = m.equal(double, y);
+    require(&mut m, equal);
+    assert_uniform(m.finish(), "2 * x == y");
+    let mut m = ModelBuilder::new();
+    let [a, b] = [(); 2].map(|()| m.variable(width(2)).expr());
+    for (variable, low) in [(a, 0), (b, 1)] {
+        let low = m.inside(variable, std::slice::from_ref(&(low..=low + 1)));
+        require(&mut m, low);
+    }
+    let unique = m.unique(&[a, b]);
+    require(&mut m, unique);
+    assert_uniform(m.finish(), "unique {a, b}");
+}
+
 #[test]
 fn solutions_of_two_groups_are_equally_likely() {
     let mut m = ModelBuilder::new();

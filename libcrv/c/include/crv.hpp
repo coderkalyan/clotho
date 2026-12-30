@@ -60,6 +60,8 @@ struct ModelId {
 // Makes a variable of a part the same as one of an earlier part or an earlier one of
 // its own; see crv.h.
 using Link = crv_link;
+// A constraint of one part of a call.
+using PartConstraint = crv_constraint;
 // One of the models that a call solves together, with the call's values for it. It
 // refers to the arrays, which have to be there during the call.
 using Part = crv_part;
@@ -81,6 +83,12 @@ struct SolveResult {
   // If solved, one value per variable of each part, those of the first part first,
   // valid until the next call on the solver.
   std::span<const std::uint64_t> values;
+  // If solved, whether the solutions are only roughly equally likely, as the exact
+  // draws ran out of work.
+  bool approximate;
+  // The constraints that an approximate solution or a reached limit is due to
+  // (crv_result), valid until the next call on the solver.
+  std::span<const PartConstraint> constraints;
 };
 
 // The bytes of a model, or why the builder cannot be used.
@@ -268,7 +276,12 @@ public:
     if (result.values != nullptr) {
       solution = {result.values, result.value_count};
     }
-    return {detail::status(result.status), result.part, {result.constraint}, solution};
+    std::span<const PartConstraint> constraints;
+    if (result.constraints != nullptr) {
+      constraints = {result.constraints, result.constraint_count};
+    }
+    return {detail::status(result.status), result.part, {result.constraint}, solution,
+            result.approximate, constraints};
   }
 
   // Calls `visit(block, variable)` for each variable that a constraint of an enabled block of

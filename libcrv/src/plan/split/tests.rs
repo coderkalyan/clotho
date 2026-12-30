@@ -578,8 +578,10 @@ fn a_box_of_sets_of_many_ranges_keeps_its_variables() {
         for _ in 0..4 {
             let solution = solver.solve(request, &mut || random.next());
             if let Ok(Some(solution)) = solution {
+                let exact = solution.approximate.is_none();
+                let solution = solution.values;
                 assert!(model.accepts(solution), "seed {seed}: {solution:?}");
-                if seed % 2 == 0 {
+                if exact && seed % 2 == 0 {
                     low.fetch_add(usize::from(solution[2] < 1 << 31), Relaxed);
                     all.fetch_add(1, Relaxed);
                 }

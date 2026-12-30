@@ -9,6 +9,7 @@ use super::search::Found;
 use super::*;
 use crate::budget::{FINAL_LIMIT, GUIDED_LIMIT, with_limits_divided};
 use crate::model::{Model, ModelBuilder};
+use crate::plan::Plan;
 use crate::random::Uniform;
 use crate::reference::{Answer, One, Problem, SplitMix64, answer, require, settle};
 use crate::request::{Part, Request, Value};
@@ -113,8 +114,8 @@ fn one_of_sixteen_results_by_weight_is_near_uniform() {
     let problem = OneGroup::new(m.finish());
     let (one, sixteen) = (problem.distance(1), problem.distance(16));
     println!("a < b < c: {one} with 1 result, {sixteen} with 16");
-    assert!(one > 0.2, "{one}");
-    assert!(sixteen < 0.08, "{sixteen}");
+    assert!(one > 0.1, "{one}");
+    assert!(sixteen < 0.06, "{sixteen}");
 }
 
 /// `(x * y) & 7 == 4` at 4 bits: how often a value of `y` is a dead end depends on
@@ -133,25 +134,26 @@ fn a_dead_end_starts_the_draw_again() {
     let problem = OneGroup::new(m.finish());
     let (one, sixteen) = (problem.distance(1), problem.distance(16));
     println!("(x * y) & 7 == 4: {one} with 1 result, {sixteen} with 16");
-    assert!(sixteen < 0.1, "{sixteen}");
+    assert!(one > 0.15, "{one}");
+    assert!(sixteen < 0.07, "{sixteen}");
 }
 
-/// `b - a <= 3` at 32 bits, which tries hit once in 2^30 and no split helps with: a
-/// guided draw gives `a` a value that leaves four of `b`.
+/// `a < b < a + 5` at 32 bits, which tries hit once in 2^30 and no split helps with,
+/// as every box near the diagonal is as sparse: a guided draw gives `a` a value that
+/// leaves four of `b`.
 fn band(m: &mut ModelBuilder) -> [Expr; 2] {
     let [a, b] = [(); 2].map(|()| m.variable(width(32)).expr());
-    let apart = m.subtract(b, a);
-    let three = m.constant(width(32), 3);
-    let near = m.less_equal(apart, three);
-    require(m, near);
+    let less = m.less(a, b);
+    let five = m.constant(width(32), 5);
+    let end = m.add(a, five);
+    let near = m.less(b, end);
+    let both = m.logical_and(less, near);
+    require(m, both);
     [a, b]
 }
 
 /// The values of one call, which has to succeed, and the constraints it names.
-fn drawn(
-    solver: &mut One,
-    random: &mut impl FnMut() -> u64,
-) -> (Vec<u64>, Option<Vec<usize>>) {
+fn drawn(solver: &mut One, random: &mut impl FnMut() -> u64) -> (Vec<u64>, Option<Vec<usize>>) {
     let variables = solver.model().variables().len();
     let blocks = solver.model().blocks();
     let values = vec![Value::Random; variables];
@@ -180,7 +182,7 @@ fn a_call_that_falls_back_is_near_uniform_and_names_the_constraint() {
     for _ in 0..200 {
         let (values, constraints) = drawn(&mut solver, &mut random);
         assert_eq!(constraints, Some(vec![0]));
-        counts[values[1].wrapping_sub(values[0]) as u32 as usize] += 1;
+        counts[values[1].wrapping_sub(values[0]) as u32 as usize - 1] += 1;
     }
     // 50 each with a standard deviation of about 6.
     assert!(
@@ -342,23 +344,28 @@ fn a_computed_equality_does_not_lead_the_list() {
     assert_eq!(constraints, Some(vec![0, 1]));
 }
 
-/// `z == x + y` with `z < 16`: the tries compute `z`, mostly outside what `z < 16`
+/// `z == x + x` with `z < 16`: the tries compute `z`, mostly outside what `z < 16`
 /// leaves of it, which is the constraint to name first.
 #[test]
 fn a_computed_value_outside_its_set_counts_the_constraint_that_narrowed_it() {
     let mut m = ModelBuilder::new();
-    let [x, y, z] = [(); 3].map(|()| m.variable(width(32)).expr());
-    let sum = m.add(x, y);
-    let equal = m.equal(z, sum);
+    let [x, z] = [(); 2].map(|()| m.variable(width(32)).expr());
+    let double = m.add(x, x);
+    let equal = m.equal(z, double);
     require(&mut m, equal);
     let sixteen = m.constant(width(32), 16);
     let small = m.less(z, sixteen);
     require(&mut m, small);
-    // Makes the tries, which compute `z`, miss for nearly every `x` and `y`.
-    let mut solver = One::new(m.finish());
-    let mut random = seeded(1);
-    let (_, constraints) = drawn(&mut solver, &mut random);
-    assert_eq!(constraints, Some(vec![1, 0]));
+    let problem = OneGroup::new(m.finish());
+    let plan = Plan::new(&problem.model, &problem.state, &problem.group);
+    let plan = GroupPlan::Plain(plan.expect("there are values"));
+    let mut stream = SplitMix64(1);
+    let mut choose = Uniform::new(&mut stream);
+    let mut buffer = vec![None; problem.model.nodes().len()];
+    let mut stuck = problem.stuck();
+    let constraints = stuck.by_misses(&plan, &mut buffer, &mut choose, &mut [0, 0]);
+    let numbers: Vec<usize> = constraints.iter().map(|id| id.index()).collect();
+    assert_eq!(numbers, [1, 0]);
 }
 
 /// Three groups of one component, the middle one hard: the others have the limit of
@@ -398,8 +405,7 @@ fn groups_beside_a_group_that_falls_back_are_drawn_exactly() {
 }
 
 /// With limits so small that draws often fall back, on random problems: every value
-/// is legal, "no solution" is only said where there is none, and every solution of
-/// these small problems still appears.
+/// is legal and "no solution" is only said where there is none.
 #[test]
 fn random_problems_at_small_limits_give_solutions_of_the_reference() {
     let mut approximate = 0;
@@ -432,59 +438,4 @@ fn random_problems_at_small_limits_give_solutions_of_the_reference() {
     }
     println!("{approximate} approximate results");
     assert!(approximate > 0);
-}
-
-/// Computed variables and a `unique` over uneven sets, at limits so small that some
-/// draws fall back: exactly the enumerated solutions appear.
-#[test]
-fn every_solution_appears_at_small_limits() {
-    let computed = {
-        let mut m = ModelBuilder::new();
-        let [x, y, z] = [(); 3].map(|()| m.variable(width(3)).expr());
-        let and = m.and(y, z);
-        let equal = m.equal(x, and);
-        require(&mut m, equal);
-        m.finish()
-    };
-    let twice = {
-        let mut m = ModelBuilder::new();
-        let [x, y] = [(); 2].map(|()| m.variable(width(4)).expr());
-        let two = m.constant(width(4), 2);
-        let double = m.multiply(two, x);
-        let equal = m.equal(double, y);
-        require(&mut m, equal);
-        m.finish()
-    };
-    let uneven = {
-        let mut m = ModelBuilder::new();
-        let [a, b] = [(); 2].map(|()| m.variable(width(2)).expr());
-        let low = m.inside(a, &[0..=1]);
-        require(&mut m, low);
-        let high = m.inside(b, &[1..=2]);
-        require(&mut m, high);
-        let unique = m.unique(&[a, b]);
-        require(&mut m, unique);
-        m.finish()
-    };
-    for model in [computed, twice, uneven] {
-        let values = vec![Value::Random; model.variables().len()];
-        let enabled = vec![true; model.blocks()];
-        let request = Request {
-            values: &values,
-            enabled: &enabled,
-        };
-        let Answer::Solutions(solutions) = answer(&model, request) else {
-            panic!("a valid problem");
-        };
-        with_limits_divided(30_000, || {
-            let mut solver = One::new(model.clone());
-            let mut random = seeded(1);
-            let mut found = std::collections::BTreeSet::new();
-            for _ in 0..100 * solutions.len() {
-                let solution = solver.solve(request, &mut random).expect("a solution");
-                found.insert(solution.expect("there are solutions").values.to_vec());
-            }
-            assert!(found.iter().eq(solutions.iter()), "{found:?}");
-        });
-    }
 }

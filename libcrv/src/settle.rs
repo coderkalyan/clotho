@@ -16,7 +16,6 @@
 use crate::evaluate::evaluate_state;
 use crate::model::{ConstraintId, Expr, Model, Node};
 use crate::request::Value;
-use crate::solver::SolveError;
 
 /// Why [`settle_within`] fails: the first enabled constraint whose evaluation is an
 /// error (18.5.12), which fails the call.
@@ -32,13 +31,10 @@ impl Unsettled {
         constraint.index()
     }
 
-    /// As [`SolveError`] says it, in part 0.
-    pub(crate) fn error(self) -> SolveError {
+    /// The constraint whose evaluation is the error.
+    pub(crate) fn constraint(self) -> ConstraintId {
         let Unsettled::Constraint(constraint) = self;
-        SolveError::InvalidConstraint {
-            part: 0,
-            constraint,
-        }
+        constraint
     }
 }
 
