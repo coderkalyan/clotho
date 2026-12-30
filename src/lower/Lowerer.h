@@ -2097,10 +2097,13 @@ private:
         ModeWords              block_modes; // the constraint_mode bits, when the design has constraint_mode calls
     };
     // A solve of a class's constraints as emitted: whether it succeeded, and for each of
-    // ClassRand::props, the number of its variable of the model if a constraint reads it.
+    // ClassRand::props, whether a constraint names it.
     struct ConstraintSolve {
-        ir::Index                            ok{};
-        std::vector<std::optional<uint32_t>> variables;
+        ir::Index         ok{};
+        std::vector<bool> named;
+        // Scalars that the model of the class names, outside every foreach: each solve that
+        // succeeds has their values.
+        std::vector<bool> certain;
     };
     static std::vector<const slang::ast::ConstraintBlockSymbol*> constraint_blocks(const slang::ast::ClassType& clt);
     // The signal of each static constraint block's mode (static_constraint_state).
@@ -7389,7 +7392,9 @@ private:
         const slang::ast::Type* leaf = nullptr;
         std::vector<Dim>        dims;
 
-        bool dynamic() const { return !dims.empty() && !dims.front().range; }
+        bool dynamic() const {
+            return !dims.empty() && !dims.front().range;
+        }
         // The elements of the fixed dimensions: 1 when there are none.
         uint64_t fixed_count() const {
             uint64_t n = 1;
@@ -7409,10 +7414,25 @@ private:
 
     ir::Place rand_element(ir::Place lv, const RandShape& shape, ir::Index k, hir::Builder& b, ir::SourceLoc l);
 
+    // An element of a random variable: its place, and its number as rand_element counts them.
+    struct RandElement {
+        ir::Place place;
+        ir::Index number;
+    };
+
+    // The element of `lv` that `indexes` select, one for each dimension, outermost first. The
+    // number is that of the element only where each index is in range: a read of the place
+    // then succeeds.
+    RandElement rand_element_at(ir::Place                  lv,
+                                const RandShape&           shape,
+                                std::span<const ir::Index> indexes,
+                                hir::Builder&              b,
+                                ir::SourceLoc              l);
+
     // Call `act` with element `k` of `lv` if it is an element of the variable: each one of a fixed array, and
     // of a dynamic array or queue those it holds now. A hook may remove the element a handle path leads to
     // (LRM 18.6.2): then `act` is not called and that path is not reached.
-    void emit_rand_element_if(ir::Place       lv,
+    void emit_rand_element_if(ir::Place        lv,
                               const RandShape& shape,
                               ir::Index        k,
                               RandLeafAction   act,

@@ -1294,8 +1294,9 @@ struct rt_crv_model {
 // rt_crv_solve and rt_crv_result. A variable of a part has a value (rt_crv_put), stands
 // for a random variable (rt_crv_ref) or, with neither, is an evaluation error.
 //
-// rt_crv_ref: `object`, `key` and `element` identify the random variable; the parts that
-// name one share it. The first one says whether it is chosen (`active`) or has `value`.
+// rt_crv_ref: `object`, `key` and `element` identify the random variable, a scalar being
+// element 0; the variables that name one share it. The first one says whether it is chosen
+// (`active`) or has `value`.
 //
 // rt_crv_block: the enable flags of the blocks of the part described next, 64 to a word, with
 // bit k of word `word` for block word*64+k, the flag set when the block is in force. A block
@@ -1308,7 +1309,9 @@ struct rt_crv_model {
 //
 // `session` is that of the randomize() call, or 0; in one, the values are kept for each of
 // its objects. rt_crv_solve returns 1 if solved; 0 leaves no values and reports an invalid
-// constraint. rt_crv_result: the value of a variable of the first part.
+// constraint. rt_crv_result: 1 if the solve had the random variable, whose value rt_crv_value
+// then returns, else 0. The value is returned and not stored through a pointer: an address of
+// a frame variable that is given to a call keeps LLVM from splitting up the whole frame.
 void     rt_crv_begin(void);
 void     rt_crv_put(uint32_t variable, uint64_t value);
 void     rt_crv_block(uint32_t word, uint64_t bits);
@@ -1316,7 +1319,8 @@ void rt_crv_ref(uint32_t variable, uint64_t object, uint32_t key, uint64_t eleme
 void     rt_crv_part(const struct rt_crv_model* model, uint64_t iteration);
 uint64_t rt_crv_holds(const struct rt_crv_model* model);
 uint64_t rt_crv_solve(uint64_t session, uint64_t* rng);
-uint64_t rt_crv_result(uint64_t session, uint32_t variable);
+uint64_t rt_crv_result(uint64_t session, uint64_t object, uint32_t key, uint64_t element);
+uint64_t rt_crv_value(uint64_t found);
 
 // -- randomize() sessions (LRM 18.5.8, Randomize.cpp) --
 //

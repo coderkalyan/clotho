@@ -1007,9 +1007,9 @@ refused "random_variables_and_randomize/array_resize_rand_mode" TODO: `rand_mode
 refused "random_variables_and_randomize/array_size_inactive" TODO: Inline constraints
 refused "random_variables_and_randomize/array_size_discarded_soft" TODO: Inline constraints
 refused "random_variables_and_randomize/checker_null_inline" TODO: Inline constraints
-refused "random_variables_and_randomize/constraint_mode_object" TODO: Constraint blocks, and TODO: Inline constraints
-refused "random_variables_and_randomize/constraint_mode_replaced" TODO: Constraint blocks, and TODO: Inline constraints
-refused "random_variables_and_randomize/constraint_mode_per_object" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/constraint_mode_object" TODO: Inline constraints
+refused "random_variables_and_randomize/constraint_mode_replaced" TODO: Inline constraints
+refused "random_variables_and_randomize/constraint_mode_per_object" TODO: Random variables in constraints
 refused "random_variables_and_randomize/constraint_mode_state" TODO: Inline constraints
 refused "random_variables_and_randomize/dynamic_constraints" TODO: Constraint blocks
 refused "random_variables_and_randomize/enum_domain_nested_constrained" TODO: Inline constraints
@@ -1044,6 +1044,11 @@ refused "random_variables_and_randomize/rand_mode_array" TODO: `rand_mode()` on 
 refused "random_variables_and_randomize/rand_mode_element_in_constraint" TODO: `rand_mode()` on a subelement
 refused "random_variables_and_randomize/rand_mode_struct" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
 refused "random_variables_and_randomize/rand_mode_struct_in_constraint" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
+refused "constraint_arrays/contained_objects" TODO: Random variables in constraints
+refused "constraint_arrays/nonrand_handle_array" TODO: Random variables in constraints
+refused "constraint_arrays/same_object_twice" TODO: Random variables in constraints
+refused "constraint_arrays/inline_loop" TODO: Inline constraints
+refused "constraint_arrays/randomize_nonrand_array" TODO: randomize(x) naming a non-rand property
 refused "constraint_blocks/foreach_state_guard" TODO: Random variables in constraints
 refused "constraint_blocks/foreach_state_of_handles" TODO: Random variables in constraints
 refused "constraint_blocks/inside_array" TODO: Constraint blocks
@@ -1833,11 +1838,9 @@ refused "random_variables_and_randomize/rda_fail_keeps" TODO: Inline constraints
 refused "random_variables_and_randomize/rda_args_plain" TODO: randomize(x) naming a non-rand property
 refused "random_variables_and_randomize/rda_one_constrained" TODO: Inline constraints
 refused "constraint_mode/member_object" TODO: Random variables in constraints
-refused "constraint_mode/off_array_size" TODO: rand dynamic arrays, queues, associative arrays and unpacked structs
+refused "constraint_mode/off_array_size" TODO: Random variables in constraints
 refused "constraint_mode/off_disable_soft" TODO: Constraint blocks
 refused "constraint_mode/off_dist" TODO: Constraint blocks
-refused "constraint_mode/off_foreach" TODO: Random variables in constraints
-refused "constraint_mode/off_foreach_index" TODO: Random variables in constraints
 refused "constraint_mode/off_function_order" TODO: Constraint blocks
 refused "constraint_mode/off_randc" TODO: Random variables in constraints
 refused "constraint_mode/off_soft" TODO: Constraint blocks

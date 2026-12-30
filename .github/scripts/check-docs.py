@@ -8,7 +8,6 @@ main. The formats are described in the README.md of each directory.
 usage: check-docs.py [repository root]
 """
 
-import argparse
 import re
 import subprocess
 import sys
@@ -242,7 +241,7 @@ def git(root, *args):
     return subprocess.run(command, check=True, capture_output=True, text=True).stdout
 
 
-def check_notes(root, base):
+def check_notes(root):
     """Note numbers are unique, reserved (see reserve-lrm-note.py) and permanent."""
     text = (root / NOTES).read_text(encoding="utf-8")
     numbers = headings(text)
@@ -253,13 +252,13 @@ def check_notes(root, base):
         if not HEADING.match(line):
             yield f"{NOTES}: a note starts '## <number>. ', not {line!r}"
     try:
-        yield from check_history(root, base, text, set(numbers))
+        yield from check_history(root, text, set(numbers))
     except subprocess.CalledProcessError as error:
-        yield f"note numbers not compared with {base}: {error.stderr.strip()}"
+        yield f"note numbers not compared with main: {error.stderr.strip()}"
 
 
-def check_history(root, base, text, notes):
-    fork = git(root, "merge-base", base, "HEAD").strip()
+def check_history(root, text, notes):
+    fork = git(root, "merge-base", "origin/main", "HEAD").strip()
     before = set(headings(git(root, "show", f"{fork}:{NOTES}")))
     for number in sorted(before - notes):
         yield f"{NOTES}: note {number} is on main; its number cannot change or be removed"
@@ -281,11 +280,7 @@ def check_history(root, base, text, notes):
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("root", nargs="?", default=Path(__file__).parents[2])
-    parser.add_argument("--base", default="origin/main", help="revision the note numbers must extend")
-    arguments = parser.parse_args()
-    root = Path(arguments.root).resolve()
+    root = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).parents[2]).resolve()
     failures = 0
     entries = 0
     for name, (keys, check) in COLLECTIONS.items():
@@ -301,7 +296,7 @@ def main():
         failures += 1
         print(problem)
 
-    for problem in check_notes(root, arguments.base):
+    for problem in check_notes(root):
         failures += 1
         print(problem)
 

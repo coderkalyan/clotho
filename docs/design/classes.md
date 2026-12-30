@@ -66,7 +66,7 @@ numbering classes so that each class's descendants form an interval, needs the
 whole class forest before any id can be assigned. A display needs only the
 class's own chain, so ids are assigned as classes are first met. The display is
 currently a fixed 16 entries, which limits inheritance depth; that is a gap
-tracked in [#54](https://github.com/coderkalyan/clotho/issues/54), not a design
+tracked in [#54](https://github.com/clotho-sim/clotho/issues/54), not a design
 choice.
 
 Of the cases in LRM 8.16, only one needs a run-time test. Casting to an ancestor,

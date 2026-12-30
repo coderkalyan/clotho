@@ -1,7 +1,7 @@
 # Contributing to Clotho
 
 Issues and pull requests are welcome. The
-[issue tracker](https://github.com/coderkalyan/clotho/issues) and
+[issue tracker](https://github.com/clotho-sim/clotho/issues) and
 [`docs/TODO.md`](docs/TODO.md) list what is wrong or missing.
 
 Clotho strictly follows the IEEE 1800-2023 LRM, even when it may contradict precedent

@@ -2276,7 +2276,9 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     // Solve, in a design with constraints: in this object's turn of a session, or here if
     // the call has no session of its own to drive. A call that cannot satisfy the
     // constraints ends, with nothing stored and no post_randomize (LRM 18.6.3).
-    std::vector<std::optional<uint32_t>> solved(rd.props.size());
+    // Whether a constraint names each variable, so that its value may come from a solve.
+    std::vector<bool> named(rd.props.size());
+    std::vector<bool> certain(rd.props.size()); // and those the solve always gives a value
     if (design_solves()) {
         if (!rd.blocks.empty()) {
             const ir::Index in_turn = step_is(hir::Inst::Tag::Eq, kRandStepSolve);
@@ -2290,13 +2292,42 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                 ConstraintSolve solve = emit_constraint_solve(
                   clt, rd, *block, class_ref, session(), [&](const RandProp& p) { return active(p, random); }, b);
                 swap_call_rng();
-                solved = std::move(solve.variables);
+                named   = std::move(solve.named);
+                certain = std::move(solve.certain);
                 when(b.binary(hir::Inst::Tag::Eq, solve.ok, word(0), l),
                      [&] { b.ret(b.constant(module_.pool.put_int(i32, 0), l), l); });
             });
         }
         when(step_is(hir::Inst::Tag::Eq, kRandStepSolve), one_result);
     }
+
+    // A variable that a constraint names takes, element by element, the value of the solve
+    // where that had the element, and else is drawn like any other (LRM 18.4). A scalar that
+    // is certain to have one has no draw.
+    const auto assign_named = [&](const RandProp& p) {
+        const RandDraw draw = [&] { return b.obj_random(rng(), l); };
+        const auto     one  = [&](ir::Place element, ir::Index number, const slang::ast::Type& type) {
+            const std::array<ir::Operand, 4> args{ session(), self, key(p), number };
+            const ir::Index                  found = b.rand_query(ir::RandOp::CrvResult, args, u64, l);
+            const auto                       take  = [&] {
+                const std::array<ir::Operand, 1> had{ found };
+                const ir::Index                  value = b.rand_query(ir::RandOp::CrvValue, had, u64, l);
+                b.assign(element, b.convert(value, lower_type(type), false, l), l);
+            };
+            if (certain[static_cast<size_t>(&p - rd.props.data())]) {
+                take();
+                return;
+            }
+            b.open_region();
+            take();
+            const ir::ExtraSlice solved = b.close_region();
+            b.open_region();
+            emit_rand_value(element, type, draw, b, l);
+            const ir::ExtraSlice drawn = b.close_region();
+            b.cond(is_nonzero(found), solved, drawn, l);
+        };
+        for_each_rand_element(rand_places(p, rd, *block, class_ref, b, l).value, p.sym->getType(), one, b, l);
+    };
 
     // Assign: the values of the active variables, from the solve or drawn.
     const auto assign_step = [&] {
@@ -2310,13 +2341,10 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         }
         swap_call_rng();
         for (const auto& [p, on] : chosen) {
-            const std::optional<uint32_t> variable = solved[static_cast<size_t>(p - rd.props.data())];
+            const bool solvable = named[static_cast<size_t>(p - rd.props.data())];
             when(is_nonzero(on), [&, p = p] {
-                if (variable) {
-                    const std::array<ir::Operand, 2> args{ session(), word(*variable) };
-                    const ir::Index                  value = b.rand_query(ir::RandOp::CrvResult, args, u64, l);
-                    const ir::Place                  place = rand_places(*p, rd, *block, class_ref, b, l).value;
-                    b.assign(place, b.convert(value, lower_type(p->sym->getType()), false, l), l);
+                if (solvable) {
+                    assign_named(*p);
                     return;
                 }
                 if (p->fields) {
@@ -2424,13 +2452,36 @@ ir::Place Lowerer::rand_element(ir::Place lv, const RandShape& shape, ir::Index 
                                       b.binary(hir::Inst::Tag::UDiv, k, word(stride), l),
                                       word(static_cast<uint64_t>(static_cast<int64_t>(d.range->lower()))),
                                       l);
-        k  = b.binary(hir::Inst::Tag::UMod, k, word(stride), l);
+        k                  = b.binary(hir::Inst::Tag::UMod, k, word(stride), l);
         lv = b.elem_select(lv, b.convert(at, make_int_type(32, false), false, l), lower_type(*d.array), l);
     }
     return lv;
 }
 
-void Lowerer::emit_rand_element_if(ir::Place       lv,
+Lowerer::RandElement Lowerer::rand_element_at(ir::Place                  lv,
+                                              const RandShape&           shape,
+                                              std::span<const ir::Index> indexes,
+                                              hir::Builder&              b,
+                                              ir::SourceLoc              l) {
+    assert(indexes.size() == shape.dims.size() && "an index for each dimension");
+    const ir::Ref u64    = make_int_type(64, false);
+    const auto    word   = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
+    ir::Index     number = word(0);
+    for (size_t k = 0; k < indexes.size(); ++k) {
+        // A dynamic array or queue is the only dimension, and counts from index 0.
+        const std::optional<slang::ConstantRange>& range = shape.dims[k].range;
+        const int64_t                              lower = range ? range->lower() : 0;
+        lv = b.elem_select(lv, indexes[k], lower_type(*shape.dims[k].array), l);
+        // In range here or the element is not read, so 64 bits hold the index.
+        const ir::Index offset =
+          b.binary(hir::Inst::Tag::Sub, b.convert(indexes[k], u64, true, l), word(static_cast<uint64_t>(lower)), l);
+        number = b.binary(
+          hir::Inst::Tag::Add, b.binary(hir::Inst::Tag::Mul, number, word(range ? range->width() : 0), l), offset, l);
+    }
+    return { lv, number };
+}
+
+void Lowerer::emit_rand_element_if(ir::Place        lv,
                                    const RandShape& shape,
                                    ir::Index        k,
                                    RandLeafAction   act,
