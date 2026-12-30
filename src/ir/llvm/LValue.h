@@ -296,6 +296,10 @@ enum class Access : uint8_t {
     Create,
     // Changes the place if it is there, and allocates nothing.
     Existing,
+    // Only asks whether a store to the place would take effect, so it allocates, wakes
+    // and reports nothing. An entry that a store would allocate is valid, and the path
+    // below it continues from what that entry would hold.
+    Probe,
 };
 
 // Not defaulted: `Mutate` fires a class-property change notifier (LRM 9.4.3);

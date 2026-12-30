@@ -669,6 +669,12 @@ void BodyEmitter::lower_rand(Index i) {
         case RandOp::Take:
             call(RUNTIME_FN(rt_rand_take), { word(0), addr(1) });
             return;
+        case RandOp::Writable: {
+            // What the store would test: an index or key on the way (LRM 7.4.5, 7.8.6).
+            llvm::Value* const valid = place(args[0], Access::Probe).valid();
+            set_value(i, two_val(valid != nullptr ? cast(valid, 64, false) : b_.getInt64(1)));
+            return;
+        }
         case RandOp::Root:
             call(RUNTIME_FN(rt_rand_root), { word(0), word(1) });
             return;
@@ -683,6 +689,9 @@ void BodyEmitter::lower_rand(Index i) {
             return;
         case RandOp::SwapRng:
             call(RUNTIME_FN(rt_rand_swap), { word(0), addr(1) });
+            return;
+        case RandOp::QueueBound:
+            set_value(i, two_val(queue_bound_of(place(args[0], Access::Probe))));
             return;
         case RandOp::CrvBegin:
             call(RUNTIME_FN(rt_crv_begin), { u32(0) });

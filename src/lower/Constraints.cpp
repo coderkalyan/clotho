@@ -91,6 +91,19 @@ std::vector<const slang::ast::ConstraintBlockSymbol*> Lowerer::constraint_blocks
     return blocks;
 }
 
+// The most elements a queue [$:N] holds (LRM 7.10.5), where `bound` is N, or 0 without one.
+// `number`, `add` and `if_zero` compute in the numbers of the compiler or of the design.
+template<typename T, typename Number, typename Add, typename IfZero>
+T greatest_size(T bound, Number number, Add add, IfZero if_zero) {
+    return if_zero(bound, number(INT32_MAX), add(bound, number(1)));
+}
+
+uint64_t greatest_size(uint64_t bound) {
+    return greatest_size(bound, std::identity{}, std::plus<>{}, [](uint64_t v, uint64_t zero, uint64_t other) {
+        return v == 0 ? zero : other;
+    });
+}
+
 // Translates the constraints of one class into a model, emitting into `out` the code that
 // gives the inputs their values.
 class ConstraintBuilder final : public ConstraintScope {
@@ -213,6 +226,9 @@ public:
         // Emits the code that says that `variable`, or for RT_CRV_PART every block of the
         // part, has to do with the size of `prop` what `kind` says.
         std::function<void(uint32_t variable, uint32_t prop, ir::CrvDepKind kind)> dep;
+        // The most elements queue `prop` can hold, in 32 bits, where only the call can tell,
+        // and nothing where the type of the queue says it.
+        std::function<std::optional<ir::Index>(uint32_t prop)> most;
     };
 
     ConstraintBuilder(Lowerer&                                     lowerer,
@@ -381,8 +397,7 @@ public:
         bool found = false;
         const auto maybe = [&](const Expression& n) { return resolve(n).has_value(); };
         auto       scan  = slang::ast::makeVisitor(
-          [&](auto&, const slang::ast::NamedValueExpression& n) { found |= maybe(n); },
-          [&](auto& v, const slang::ast::MemberAccessExpression& n) {
+          [&](auto& v, const std::derived_from<Expression> auto& n) {
               found |= maybe(n);
               v.visitDefault(n);
           },
@@ -712,15 +727,22 @@ private:
                 return size;
             }
         }
-        uint64_t                bound = INT32_MAX;
-        const slang::ast::Type& type  = vars_[prop].type->getCanonicalType();
-        if (const auto* queue = type.as_if<slang::ast::QueueType>(); queue != nullptr && queue->maxBound != 0) {
-            bound = queue->maxBound + uint64_t{ 1 };
-        }
-        const crv::Range range[] = { { 0, bound } };
+        const auto* queue = vars_[prop].type->getCanonicalType().as_if<slang::ast::QueueType>();
+        // What the call tells of the greatest size, where the type does not say it.
+        const std::optional<ir::Index> told = queue != nullptr && naming_.most ? naming_.most(prop) : std::nullopt;
+        const crv::Range range[]            = { { 0, greatest_size(queue != nullptr && !told ? queue->maxBound : 0) } };
         ++variables_;
         const crv::Variable var = model_.variable_in(32, range);
         name_size(prop, var.index, to_source_loc(vars_[prop].location));
+        if (told) {
+            const Term          most   = new_variable(32);
+            const uint32_t      number = variables_ - 1;
+            const ir::SourceLoc l      = to_source_loc(vars_[prop].location);
+            l_.give_value(out_, word(number, l), *told, l);
+            (void)model_.constraint(blocks_[unit()], model_.less_equal(var.expr, most.expr));
+            const slang::SourceRange at{ vars_[prop].location, vars_[prop].location };
+            constraints_.push_back({ to_source_span(at), symbol_->name });
+        }
         return size_vars_.emplace_back(prop, Term{ var.expr, 32 }).second;
     }
 
@@ -882,7 +904,16 @@ private:
     // Reads as much of `array` as shows that it is there: the size of a container, or else one
     // element, since a fixed array has its size from its type.
     void read_array(const Expression& array, ir::SourceLoc l) {
-        ir::Place               place = l_.lower_lvalue(array, out_, Access::Read);
+        ir::Place place = l_.lower_lvalue(array, out_, Access::Read);
+        // Nothing of an argument of std::randomize is read. It is there where a store to it
+        // takes effect, also where nothing has made it yet.
+        if (names_.call != nullptr && argument_named(array, names_)) {
+            const ir::Ref                    u64 = l_.make_int_type(64, false);
+            const std::array<ir::Operand, 1> args{ place };
+            const ir::Index                  there = out_.rand_query(ir::RandOp::Writable, args, u64, l);
+            require(out_, out_.binary(hir::Inst::Tag::Eq, there, word(0, l), l), array);
+            return;
+        }
         const slang::ast::Type* type  = &array.type->getCanonicalType();
         ir::Ref                 ref   = l_.lower_type(*type);
         while (type->kind == slang::ast::SymbolKind::FixedSizeUnpackedArrayType) {
@@ -1059,6 +1090,9 @@ private:
     // The random variable of the object, or element of one, that `e` reaches, if it reaches
     // one.
     std::optional<RandRef> resolve(const Expression& e) {
+        if (names_.call != nullptr) {
+            return resolve_argument(e);
+        }
         Selects           selects;
         const Expression* at = &e;
         while (const auto* select = at->as_if<slang::ast::ElementSelectExpression>()) {
@@ -1081,6 +1115,71 @@ private:
         ref->own     = it->second;
         ref->selects = std::move(selects);
         return ref;
+    }
+
+    // resolve in the block of std::randomize.
+    std::optional<RandRef> resolve_argument(const Expression& e) const {
+        const std::optional<ArgumentName> name = argument_named(e, names_);
+        if (!name || (!name->selects.empty() && e.type->isUnpackedArray())) {
+            return std::nullopt;
+        }
+        return RandRef{ .prop = nullptr, .own = static_cast<uint32_t>(name->argument), .selects = name->selects };
+    }
+
+    // Refuses the arrays and structs that hold an argument where `e` reads one whole, by a
+    // name or by a select: it is random in part, and no variable of the model. A select, a
+    // foreach and a query read it otherwise, and of those only the indexes on the way.
+    void check_argument_holders(const Expression& e) {
+        const auto indexes = [](auto& v, const Expression& of) {
+            const Expression* at = &of;
+            while (true) {
+                if (const auto* select = at->as_if<slang::ast::ElementSelectExpression>()) {
+                    select->selector().visit(v);
+                    at = &select->value();
+                } else if (const auto* member = at->as_if<slang::ast::MemberAccessExpression>()) {
+                    at = &member->value();
+                } else {
+                    return at;
+                }
+            }
+        };
+        auto scan = slang::ast::makeVisitor(
+          [&](auto& v, const std::derived_from<Expression> auto& n) {
+              // A conversion of a name is a name too, with that name's indexes under it.
+              if (n.kind == ExpressionKind::Conversion) {
+                  v.visitDefault(n);
+                  return;
+              }
+              if (names_variable(n) && holds_argument(n, names_)) {
+                  refuse(E(412),
+                         n,
+                         "a constraint that reads as a whole an array or struct that holds an argument is not "
+                         "supported");
+              }
+              const Expression* base = indexes(v, n);
+              if (base != &n) {
+                  if (!names_variable(*base)) {
+                      base->visit(v);
+                  }
+              } else if (!names_variable(n)) {
+                  v.visitDefault(n);
+              }
+          },
+          [&](auto& v, const slang::ast::CallExpression& n) {
+              if (!is_query_call(n) && !Lowerer::element_count_of(n)) {
+                  v.visitDefault(n);
+                  return;
+              }
+              const auto arguments = n.arguments();
+              for (size_t k = 0; k < arguments.size(); ++k) {
+                  if (k == 0) {
+                      indexes(v, Lowerer::unwrap_conversion(*arguments[0]));
+                  } else {
+                      arguments[k]->visit(v);
+                  }
+              }
+          });
+        e.visit(scan);
     }
 
     // The random variable of the object that `e` names as a whole.
@@ -1312,6 +1411,29 @@ private:
         }
     }
 
+    // A name of a property of an object, by itself or as a member.
+    void check_property_name(const Expression& e) {
+        const std::optional<PropertyName> name = property_name(e, names_);
+        if (const auto* named = e.as_if<slang::ast::NamedValueExpression>()) {
+            if (!name || name->reach != NameReach::Other) {
+                check_own_variable(e, named->symbol);
+            }
+        } else if (const auto* access = e.as_if<slang::ast::MemberAccessExpression>()) {
+            if (name && name->reach == NameReach::Own) {
+                check_own_variable(e, access->member);
+            } else if ((!name || name->reach == NameReach::Handle) && is_rand_value(access->member)) {
+                refuse(E(409), e, "a constraint that reads a rand variable through a handle is not supported");
+            }
+        }
+    }
+
+    // An argument of std::randomize that is an array is read by element, not as a whole.
+    void check_argument(const Expression& e) {
+        if (resolve(e) && e.type->isUnpackedArray()) {
+            refuse(E(412), e, "a whole random array in a constraint is not supported");
+        }
+    }
+
     // The random variables of `prop`, which `e` names, may be in a model: not randc and not
     // static.
     void check_random_property(uint32_t prop, const Expression& e) {
@@ -1349,48 +1471,65 @@ private:
         return name && name->reach == NameReach::Handle && has_chosen_count(*name->prop);
     }
 
-    // Whether `e` names as a whole a dynamic array or queue of this or another object whose
-    // number of elements a call may choose.
-    bool holds_resizable(const Expression& e) {
-        bool       found = false;
-        const auto names = [&](const Expression& n) {
-            const std::optional<PropertyName> name = property_name(n, names_);
-            if (!name || name->reach == NameReach::Other) {
-                return false;
-            }
-            const auto* prop = name->prop;
-            return has_chosen_count(*prop) && prop->lifetime != slang::ast::VariableLifetime::Static &&
-                   Lowerer::rand_shape(prop->getType()).dynamic();
-        };
-        auto scan =
-          slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& n) { found |= names(n); },
-                                  [&](auto& v, const slang::ast::MemberAccessExpression& n) {
-                                      found |= names(n);
-                                      v.visitDefault(n);
-                                  },
-                                  [&](auto& v, const slang::ast::ElementSelectExpression& n) {
-                                      // An element is not the array.
-                                      if (const auto* member = n.value().as_if<slang::ast::MemberAccessExpression>()) {
-                                          member->value().visit(v);
-                                      } else if (n.value().kind != ExpressionKind::NamedValue) {
-                                          n.value().visit(v);
-                                      }
-                                      n.selector().visit(v);
-                                  });
+    // Whether the name `n` is, or holds, an array whose number of elements a solve chooses:
+    // an argument whose size() a constraint uses, or a rand array of this or another object.
+    bool names_chosen_count(const Expression& n) {
+        if (names_.call != nullptr) {
+            return sizes_ != nullptr &&
+                   std::ranges::any_of(arguments_in(n, names_), [&](size_t k) { return sizes_->set[k]; });
+        }
+        const std::optional<PropertyName> name = property_name(n, names_);
+        if (!name || name->reach == NameReach::Other) {
+            return false;
+        }
+        const auto* prop = name->prop;
+        return has_chosen_count(*prop) && prop->lifetime != slang::ast::VariableLifetime::Static &&
+               Lowerer::rand_shape(prop->getType()).dynamic();
+    }
+
+    // Whether reading `e` reads such a number of elements.
+    bool reads_chosen_count(const Expression& e) {
+        bool found = false;
+        auto scan  = slang::ast::makeVisitor(
+          [&](auto& v, const std::derived_from<Expression> auto& n) {
+              if (n.kind == ExpressionKind::Conversion || !names_variable(n)) {
+                  v.visitDefault(n);
+                  return;
+              }
+              found |= names_chosen_count(n);
+              // Of a property, the object it is reached through is read too.
+              if (names_.call == nullptr) {
+                  v.visitDefault(n);
+              }
+          },
+          [&](auto& v, const slang::ast::ElementSelectExpression& n) {
+              // An element is not the array, but an element can be an argument.
+              if (names_.call != nullptr) {
+                  found |= names_chosen_count(n);
+              }
+              if (const auto* member = n.value().as_if<slang::ast::MemberAccessExpression>()) {
+                  member->value().visit(v);
+              } else if (n.value().kind != ExpressionKind::NamedValue &&
+                         n.value().kind != ExpressionKind::HierarchicalValue) {
+                  n.value().visit(v);
+              }
+              n.selector().visit(v);
+          });
         e.visit(scan);
         return found;
     }
 
-    // Whether the query `call` reads how many elements an array has that is only part of its
-    // operand, as of a slice or of a pattern. Only the array itself is read as it will be.
+    // Whether the query `call` reads a number of elements that a solve chooses otherwise than
+    // as that of the array itself, which counted_array answers: as of a slice, of a pattern
+    // or of a value that holds the array.
     bool queries_part_of_array(const slang::ast::CallExpression& call) {
         const std::string_view name = call.getSubroutineName();
-        if ((name != "$size" && name != "$high" && name != "$right" && name != "$bits") || call.arguments().empty()) {
+        if ((name != "$size" && name != "$high" && name != "$right" && name != "$bits") || call.arguments().empty() ||
+            counted_array(call) || Lowerer::queries_later_dimension(call)) {
             return false;
         }
         const Expression& operand = Lowerer::unwrap_conversion(*call.arguments()[0]);
-        const bool whole = operand.kind == ExpressionKind::NamedValue || operand.kind == ExpressionKind::MemberAccess;
-        return !whole && !operand.type->isFixedSize() && holds_resizable(operand);
+        return !operand.type->isFixedSize() && reads_chosen_count(operand);
     }
 
     // Whether `t` is, or holds, a 4-state value: an integral type, or an array (fixed, dynamic, queue or
@@ -1416,6 +1555,9 @@ private:
     // Refuse what a constraint may not or cannot yet hold. slang rejects assignments and `++`.
     void check(const Expression& e) {
         refuse_objects(e);
+        if (names_.call != nullptr) {
+            check_argument_holders(e);
+        }
         auto scan = slang::ast::makeVisitor(
           [&](auto&, const slang::ast::IntegerLiteral& n) {
               if (n.getValue().hasUnknown()) {
@@ -1441,6 +1583,15 @@ private:
                           n,
                           "4-state operators are illegal in a constraint (LRM 18.3); write the mask form, such "
                           "as (x & 4'b1010) == 4'b1000");
+              }
+              // An argument that is an array or struct, or such a part of one, is no
+              // variable of the model: it has no value to solve for (LRM 18.3).
+              const auto argument = [&](const Expression& operand) {
+                  return names_.call != nullptr && argument_named(operand, names_).has_value();
+              };
+              if ((n.op == BinaryOperator::Equality || n.op == BinaryOperator::Inequality) &&
+                  !n.left().type->isIntegral() && (argument(n.left()) || argument(n.right()))) {
+                  illegal(E(418), n, "a comparison of a whole array or struct that holds a random variable is illegal");
               }
               // A compare of whole aggregates reads each element, and only scalar reads are tested for x.
               if ((n.op == BinaryOperator::Equality || n.op == BinaryOperator::Inequality) &&
@@ -1501,19 +1652,12 @@ private:
               }
               v.visitDefault(n);
           },
-          [&](auto& v, const slang::ast::NamedValueExpression& n) {
-              const std::optional<PropertyName> name = property_name(n, names_);
-              if (!name || name->reach != NameReach::Other) {
-                  check_own_variable(n, n.symbol);
-              }
-              v.visitDefault(n);
-          },
-          [&](auto& v, const slang::ast::MemberAccessExpression& n) {
-              const std::optional<PropertyName> name = property_name(n, names_);
-              if (name && name->reach == NameReach::Own) {
-                  check_own_variable(n, n.member);
-              } else if ((!name || name->reach == NameReach::Handle) && is_rand_value(n.member)) {
-                  refuse(E(409), n, "a constraint that reads a rand variable through a handle is not supported");
+          [&](auto& v, const std::derived_from<Expression> auto& n) {
+              if (names_.call == nullptr) {
+                  check_property_name(n);
+              } else if (resolve(n)) {
+                  check_argument(n);
+                  return;
               }
               v.visitDefault(n);
           },
@@ -1521,14 +1665,14 @@ private:
               // The number of elements of a rand array of another object may be chosen in
               // the same call, which every handle may reach (LRM 18.5.8): by the size method or
               // a query.
+              if (Lowerer::element_count_of(n) && is_other_objects_rand(*n.arguments()[0])) {
+                  refuse(E(409), n, "a constraint that reads a rand variable through a handle is not supported");
+              }
               if (is_query_call(n) && queries_part_of_array(n)) {
                   refuse(E(412),
                          n,
-                         "a query of part of a rand dynamic array or queue, or of a value that holds one, is not "
+                         "a query of part of a random dynamic array or queue, or of a value that holds one, is not "
                          "supported in a constraint");
-              }
-              if (Lowerer::element_count_of(n) && is_other_objects_rand(*n.arguments()[0])) {
-                  refuse(E(409), n, "a constraint that reads a rand variable through a handle is not supported");
               }
               // A query does not read its operand, so the operand is not visited. A cast (LRM 6.24.1),
               // a count of ones or a one-hot test is translated, also over random variables, and a
@@ -2066,7 +2210,9 @@ private:
             for (const slang::ast::ElementSelectExpression* s : ref.selects) {
                 indexes.push_back(l_.lower_index(s->selector(), out_));
             }
-            const Lowerer::RandElement element = l_.rand_element_at(place, shape, indexes, count, out_, l);
+            // An argument of std::randomize is random: nothing of it is read.
+            const Lowerer::RandElement element =
+              l_.rand_element_at(place, shape, indexes, count, /*hold=*/names_.call == nullptr, out_, l);
             if (!ref.selects.empty()) {
                 require(out_, out_.unary(hir::Inst::Tag::Lnot, element.valid, l), ref.selects.front()->selector());
             }
@@ -2507,11 +2653,12 @@ private:
                 return model_.unique(unique_members(c.as<slang::ast::UniquenessConstraint>()));
             case ConstraintKind::Foreach: {
                 const auto& item = c.as<slang::ast::ForeachConstraint>();
-                // The loop reads no element of a whole random array: its body does.
+                // The loop reads no element of a whole random array: its body does. Nor of
+                // one that holds an argument of std::randomize.
                 const std::optional<uint32_t> prop = property_of(item.arrayRef);
                 if (prop) {
                     check_random_property(*prop, item.arrayRef);
-                } else {
+                } else if (names_.call == nullptr || !holds_argument(item.arrayRef, names_)) {
                     check(item.arrayRef);
                 }
                 Loop& loop  = loops.emplace_back(&item, symbol_, guards_, condition_);
@@ -2617,8 +2764,12 @@ struct Lowerer::SolveInput {
     std::span<const ConstraintSource>   sources;
     ir::Index                           object; // the runtime keeps their values under it
     std::function<ir::Place(uint32_t)>  place;
-    // 1 where variable `k` is random in the call, else 0, as 64 bits.
-    std::function<ir::Index(uint32_t)> active;
+    // 1 where variable `k` is random in the call, else 0, as 64 bits; empty where every one is.
+    std::function<ir::Index(uint32_t)> active = nullptr;
+    // The number of elements dynamic array or queue `k` holds, empty to read it at its place.
+    std::function<ir::Index(uint32_t)> current = nullptr;
+    // ConstraintBuilder::Naming::most.
+    std::function<std::optional<ir::Index>(uint32_t)> most  = nullptr;
     const std::vector<ir::Index>*      flags = nullptr; // of each source, or all are in force
     const InlineCall*                  call  = nullptr;
     // Variables whose size() is used by constraints that are not among the sources.
@@ -2710,6 +2861,69 @@ ir::Index Lowerer::solve_until_done(bool                             may_repeat,
     const ir::ExtraSlice step = b.close_region();
     b.loop(cond, again, each, step, /*bottom_test*/ true, l);
     return b.load(status.lv(b, l), l);
+}
+
+Lowerer::ConstraintSolve Lowerer::emit_scope_solve(const slang::ast::Constraint&      block,
+                                                   std::span<const Expression* const> arguments,
+                                                   std::span<const ir::Place>         places,
+                                                   ir::Index                          session,
+                                                   ir::Place                          rng,
+                                                   hir::Builder&                      b,
+                                                   ir::SourceLoc                      l) {
+    const ir::Ref                   u64  = make_int_type(64, false);
+    const auto                      word = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
+    std::vector<ConstraintVariable> variables;
+    variables.reserve(arguments.size());
+    // How many elements an argument has is read here: a solve reads it where a failed read
+    // is an evaluation error, and a new key of an associative array has no entry yet.
+    std::vector<std::optional<TempCell>> sizes(arguments.size());
+    const ir::Ref                        u32 = make_int_type(32, false);
+    std::vector<std::optional<TempCell>> most(arguments.size());
+    for (uint32_t k = 0; k < arguments.size(); ++k) {
+        const slang::ast::Symbol* symbol = arguments[k]->getSymbolReference();
+        variables.push_back({ .type     = arguments[k]->type,
+                              .name     = symbol != nullptr ? symbol->name : std::string_view("argument"),
+                              .location = arguments[k]->sourceRange.start(),
+                              .key      = k });
+        if (rand_shape(*arguments[k]->type).dynamic()) {
+            sizes[k] = make_temp_cell(u64, "rand_size");
+            b.assign(sizes[k]->lv(b, l), b.convert(b.container_size(places[k], l), u64, false, l), l);
+        }
+        // The queue a `ref` formal stands for has the bound of the actual (LRM_NOTES 225).
+        const auto* value  = arguments[k]->as_if<slang::ast::NamedValueExpression>();
+        const auto* formal = value != nullptr ? value->symbol.as_if<FormalArgumentSymbol>() : nullptr;
+        if (formal != nullptr && formal->direction == slang::ast::ArgumentDirection::Ref &&
+            arguments[k]->type->getCanonicalType().kind == slang::ast::SymbolKind::QueueType) {
+            const std::array<ir::Operand, 1> queue{ places[k] };
+            const ir::Index                  last = b.rand_query(ir::RandOp::QueueBound, queue, u64, l);
+            most[k]                               = make_temp_cell(u32, "rand_most");
+            const ir::Index size                  = greatest_size(
+              last,
+              word,
+              [&](ir::Index x, ir::Index y) { return b.binary(hir::Inst::Tag::Add, x, y, l); },
+              [&](ir::Index v, ir::Index zero, ir::Index other) {
+                  return b.select(b.binary(hir::Inst::Tag::Eq, v, word(0), l), zero, other, l);
+              });
+            b.assign(most[k]->lv(b, l), b.convert(size, u32, false, l), l);
+        }
+    }
+    const RandScope                     names{ .call = &scope_->asSymbol(), .arguments = arguments };
+    const std::vector<ConstraintSource> sources{ { "with", &block, names, nullptr } };
+    // An argument is no object's: the runtime keeps its value under object 0.
+    return solve_variables(
+      { .name      = "", // a call has no class
+        .loc       = l,
+        .variables = variables,
+        .sources   = sources,
+        .object    = word(0),
+        .place     = [&](uint32_t k) { return places[k]; },
+        .current   = [&](uint32_t k) { return b.load(sizes[k]->lv(b, l), l); },
+        .most      = [&](uint32_t k) { return most[k] ? std::optional(b.load(most[k]->lv(b, l), l)) : std::nullopt; } },
+      [&] {
+          const std::array<ir::Operand, 2> args{ session, rng };
+          return b.rand_query(ir::RandOp::CrvSolve, args, u64, l);
+      },
+      b);
 }
 
 bool Lowerer::is_rand_value(const slang::ast::ClassPropertySymbol& prop) {
@@ -2804,6 +3018,7 @@ Lowerer::ConstraintSolve Lowerer::solve_variables(const SolveInput&             
     solve.variables.resize(in.variables.size());
     ConstraintBuilder::Naming naming;
     naming.place = in.place;
+    naming.most  = in.most;
     naming.name  = [&](uint32_t prop, uint32_t variable, ir::Index element, bool size, ir::Index held) {
         emit_crv_ref(b,
                      { .variable = word(variable),
@@ -2811,11 +3026,13 @@ Lowerer::ConstraintSolve Lowerer::solve_variables(const SolveInput&             
                        .key      = word(in.variables[prop].key),
                        .element  = element,
                        .size     = word(size),
-                       .active   = in.active(prop) },
+                       .active   = in.active ? in.active(prop) : word(1) },
                      held,
                      l);
     };
-    naming.current = [&](uint32_t prop) { return b.convert(b.container_size(naming.place(prop), l), u64, false, l); };
+    naming.current = in.current ? in.current : [&](uint32_t prop) {
+        return b.convert(b.container_size(naming.place(prop), l), u64, false, l);
+    };
     naming.dep     = [&](uint32_t variable, uint32_t prop, ir::CrvDepKind kind) {
         const std::array<ir::Operand, 3> args{ word(variable),
                                                word(in.variables[prop].key),

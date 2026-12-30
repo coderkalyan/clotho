@@ -311,7 +311,8 @@ milestones its shapes fall in:
   - [ ] **Random variables in constraints** — array reductions, random indexes, whole arrays,
     sizes of handle arrays or sizes that wait for each other, `randc`, `static` or over-64-bit
     variables, and reads of a `rand` variable through a handle.
-  - [ ] **Inline constraints of `std::randomize`** — `std::randomize(…) with { … }`.
+  - [ ] **Inline constraints of `std::randomize`** — a class handle argument, a part of a
+    packed value or a member of a union with a `with` block.
   - [ ] **`rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or
     queue** (`int d[][4]`, `int d[2][]`) — not accepted as random variables.
   - [ ] **`rand real`** — a real-typed random variable.

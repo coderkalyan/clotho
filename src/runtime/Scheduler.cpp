@@ -1106,8 +1106,13 @@ void report_solving() {
     const auto text  = [&](const char* s) { put(s, std::strlen(s)); };
     // "<file>:<line>:<column>", of which the column is left out.
     const char* const column = std::strrchr(call->where, ':');
-    text("clotho: still in randomize() of class ");
-    text(name);
+    // A std::randomize() call has no class.
+    if (*name != '\0') {
+        text("clotho: still in randomize() of class ");
+        text(name);
+    } else {
+        text("clotho: still in std::randomize()");
+    }
     text(" at ");
     put(call->where, column != nullptr ? static_cast<size_t>(column - call->where) : std::strlen(call->where));
     text("\n");

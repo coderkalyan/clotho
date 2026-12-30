@@ -1,0 +1,4 @@
+unique elements: ok=1 sum=6 xor=0
+unique with state: ok=1 a=3
+tolerance: ok=1 a=101 b=5
+power: ok=1 a=3 b=9
