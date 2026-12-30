@@ -410,6 +410,31 @@ Index BasicBuilder<I>::concat(std::span<const Index> parts, SourceLoc loc) {
 }
 
 template<class I>
+Index BasicBuilder<I>::find_place(Place p, Place in, bool elements, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(FindPlaceInfo{ .in = in.i_, .elements = elements ? 1U : 0U });
+    return emit({ Tag::FindPlace, InstPayload{ .op_extra = { .op = p.i_, .extra = extra } } }, loc);
+}
+
+template<class I>
+std::optional<Place> BasicBuilder<I>::selected_from(Place p) const {
+    const Index base = tag(p.i_) == Tag::AssocSelect ? payload(p.i_).op_extra.op : select_base(*this, p.i_);
+    return base == kNoIndex ? std::nullopt : std::optional(Place(base));
+}
+
+template<class I>
+Place BasicBuilder<I>::select_again(Place p, Place base, SourceLoc loc) {
+    assert(selected_from(p) && "a variable selects nothing");
+    InstPayload select = payload(p.i_);
+    const Tag   which  = tag(p.i_);
+    if (which == Tag::BitSelect) {
+        select.binary.l = base.i_;
+    } else {
+        select.op_extra.op = base.i_;
+    }
+    return Place(emit({ which, select }, loc));
+}
+
+template<class I>
 Place BasicBuilder<I>::part_select(Place base, uint32_t msb, uint32_t lsb, SourceLoc loc) {
     const ExtraIndex extra = add_extra(PartSelect{ msb, lsb });
 

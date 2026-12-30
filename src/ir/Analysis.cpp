@@ -1701,6 +1701,7 @@ struct ValueSweep {
                 case Inst::Tag::EventTriggerNbDelayed:
                 case Inst::Tag::EventTriggered:
                 case Inst::Tag::HandleIdentity:
+                case Inst::Tag::FindPlace:
                 case Inst::Tag::Ctz:
                 case Inst::Tag::Clz:
                 case Inst::Tag::CountBits:

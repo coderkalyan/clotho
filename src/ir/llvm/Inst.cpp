@@ -337,6 +337,9 @@ void BodyEmitter::lower_inst(Index i) {
             set_value(i, v);
             return;
         }
+        case Inst::Tag::FindPlace:
+            lower_find_place(i);
+            return;
         case Inst::Tag::Store: {
             const Guarded lv = place(p.binary.l, Access::Create);
             CtxOverride   ov(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));

@@ -297,6 +297,8 @@ private:
 
     llvm::Value* ref_actual_ptr(const Guarded& lv, Ref type);
 
+    void lower_find_place(Index i);
+
     llvm::Value* lv_mm_ptr(const LValue& lv);
     llvm::Value* lv_z_ptr(const LValue& lv);
 

@@ -269,6 +269,15 @@ public:
     Index strength_res(std::span<const Index> slots, std::span<const uint16_t> strengths, SourceLoc loc);
     Index select(Index cond, Index a, Index b, SourceLoc loc);
     Index concat(std::span<const Index> parts, SourceLoc loc);
+    // Where `p` is in the place `in`, or with `elements` which element of the array `in` has it: a position, or all
+    // ones if it is not there. See Inst::Tag::FindPlace.
+    Index find_place(Place p, Place in, bool elements, SourceLoc loc);
+    // The place that the last select of `p`, an entry of an associative array included, selects from.
+    // Nothing if `p` is a variable.
+    [[nodiscard]] std::optional<Place> selected_from(Place p) const;
+    // What the last select of `p` selects from `base`, a place of the type it was applied to. The
+    // index is not evaluated again.
+    Place select_again(Place p, Place base, SourceLoc loc);
     // The selects below name part of a place.
     //
     // The bit at runtime position `bit` of a packed vector.
