@@ -30,12 +30,19 @@ pub struct Solution<'a> {
     /// The values of the variables of the first part in the order they were made,
     /// then those of the second, and so on.
     pub values: &'a [u64],
-    /// `None` if all solutions are equally likely. Otherwise the exact draws ran out
-    /// of work for some variables: their values are legal, but only roughly as likely
-    /// as the others. They can be far from it, as for long chains of comparisons, and
-    /// have no particular distribution where only the final search finds one. These
-    /// are the constraints on such variables, for each group of them those that the
-    /// most tries missed first.
+    /// `None` if the solutions have the probabilities of 18.5: all equally likely
+    /// without a `dist`. Otherwise the values are legal, but only roughly as likely
+    /// as that, for one or more of these reasons, and these are the constraints
+    /// concerned:
+    ///
+    /// - The exact draws ran out of work for some variables. Their values can be far
+    ///   from equally likely, as for long chains of comparisons, and have no
+    ///   particular distribution where only the final search finds one. For each
+    ///   group of them, the constraints that the most tries missed come first.
+    /// - Distributions whose variables constraints connect had their items chosen by
+    ///   the product of their weights.
+    /// - No items with a solution were found within the limits, so that the weights
+    ///   of the distributions named are not followed.
     pub approximate: Option<&'a [PartConstraint]>,
 }
 
@@ -392,28 +399,6 @@ fn solve_model(
     let prepared: Vec<Prepared> = (layout.components.iter())
         .map(|component| prepare(model, request, component, scratch))
         .collect();
-    draw(
-        model,
-        &layout,
-        &prepared,
-        request,
-        random,
-        &mut scratch.buffer,
-        solution,
-    )
-}
-
-/// Writes a solution of a prepared call into `solution`. `None`: there is no
-/// solution.
-fn draw(
-    model: &Model,
-    layout: &Layout,
-    prepared: &[Prepared],
-    request: Request,
-    random: &mut impl RandomSource,
-    buffer: &mut Vec<Option<u64>>,
-    solution: &mut Vec<u64>,
-) -> Result<Option<Approximate>, ConstraintId> {
     // Of the errors and the proofs that there is no solution, the first in this order
     // counts, whichever component it is from: an error that settling finds, a
     // constraint that is false, narrowing or planning.
@@ -440,13 +425,17 @@ fn draw(
         choose: Uniform::new(random),
         // Each component sets its own.
         work: Budget::default(),
-        buffer,
+        scratch,
         solution,
         approximate: None,
         shared: None,
+        // Each component sets its own.
+        choosing: Budget::default(),
         waiting: (prepared.iter())
             .filter_map(|prepared| match prepared {
-                Prepared::Ready(open) => Some(open.can_miss.iter().filter(|&&miss| miss).count()),
+                Prepared::Ready(open) => {
+                    Some(open.of_groups.iter().filter(|&&(_, miss)| miss).count())
+                }
                 _ => None,
             })
             .sum::<usize>() as u64,
@@ -460,7 +449,7 @@ fn draw(
         // a limit of its own.
         drawing.work = Budget::new(DRAW_LIMIT);
         drawing.work.spend(open.work);
-        if drawing.component(component, request, open).is_err() {
+        if drawing.component(component, request, &open).is_err() {
             return Ok(None);
         }
     }

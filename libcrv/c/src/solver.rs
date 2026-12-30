@@ -110,11 +110,12 @@ pub struct CrvResult {
     pub values: *const u64,
     /// The number of elements of `values`.
     pub value_count: usize,
-    /// If solved, false if all solutions are equally likely. True if the exact draws
-    /// ran out of work for some variables: their values are legal, but only roughly as
-    /// likely as the others. They can be far from it, as for long chains of
-    /// comparisons, and have no particular distribution where only the final search
-    /// finds one.
+    /// If solved, false if the solutions have the probabilities of 18.5: all equally
+    /// likely without a `dist`. True if the values are legal but only roughly as
+    /// likely as that: the exact draws ran out of work for some variables, which can
+    /// be far from it, as for long chains of comparisons; or distributions that
+    /// constraints connect had their items chosen by the product of their weights;
+    /// or no items with a solution were found within the limits.
     pub approximate: bool,
     /// For an approximate solution, the constraints on such variables: for each group
     /// of variables, those that the most tries missed first. Valid until the next

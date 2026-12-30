@@ -212,6 +212,47 @@ typedef uint32_t crv_resize;
 #endif // __cplusplus
 
 /**
+ * What the items of a distribution are.
+ */
+enum crv_dist_kind
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * `value := weight` or `value :/ weight`: `left` equals `low`.
+   */
+  CRV_DIST_KIND_VALUE,
+  /**
+   * `[low:high] :/ weight`, compared as unsigned numbers.
+   */
+  CRV_DIST_KIND_RANGE,
+  /**
+   * `[low:high] := weight`, compared as unsigned numbers.
+   */
+  CRV_DIST_KIND_RANGE_EACH,
+  /**
+   * Range, compared as signed numbers.
+   */
+  CRV_DIST_KIND_SIGNED_RANGE,
+  /**
+   * RangeEach, compared as signed numbers.
+   */
+  CRV_DIST_KIND_SIGNED_RANGE_EACH,
+  /**
+   * `default :/ weight`; only `weight` is read.
+   */
+  CRV_DIST_KIND_DEFAULT,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum crv_dist_kind crv_dist_kind;
+#else
+typedef uint32_t crv_dist_kind;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * What a call says about a variable.
  */
 enum crv_value_kind
@@ -307,6 +348,33 @@ struct crv_range {
    * The largest value.
    */
   uint64_t last;
+};
+
+/**
+ * One item of a distribution, as crv_builder_dist takes it.
+ */
+struct crv_dist_item {
+  /**
+   * A crv_dist_kind.
+   */
+  uint32_t kind;
+  /**
+   * The expression that the weights are on, converted to the type in which this
+   * item compares it, as `inside` converts it.
+   */
+  struct crv_expr left;
+  /**
+   * The value, or the smallest value of the range, of the width of `left`.
+   */
+  struct crv_expr low;
+  /**
+   * The largest value of the range, of the width of `left`.
+   */
+  struct crv_expr high;
+  /**
+   * The weight, of any width, read as unsigned.
+   */
+  struct crv_expr weight;
 };
 
 /**
@@ -441,11 +509,12 @@ struct crv_result {
    */
   size_t value_count;
   /**
-   * If solved, false if all solutions are equally likely. True if the exact draws
-   * ran out of work for some variables: their values are legal, but only roughly as
-   * likely as the others. They can be far from it, as for long chains of
-   * comparisons, and have no particular distribution where only the final search
-   * finds one.
+   * If solved, false if the solutions have the probabilities of 18.5: all equally
+   * likely without a `dist`. True if the values are legal but only roughly as
+   * likely as that: the exact draws ran out of work for some variables, which can
+   * be far from it, as for long chains of comparisons; or distributions that
+   * constraints connect had their items chosen by the product of their weights;
+   * or no items with a solution were found within the limits.
    */
   bool approximate;
   /**
@@ -551,6 +620,28 @@ uint32_t crv_builder_block(struct crv_builder *builder);
 uint32_t crv_builder_constraint(struct crv_builder *builder,
                                 uint32_t block,
                                 struct crv_expr condition);
+
+/**
+ * Requires, while `block` is enabled and `guard`, unless null, is 1, that `value`
+ * matches one of the items with a weight that is not 0, and weighs its values as
+ * `value dist { items }` does. Returns the number of the constraint. For nested
+ * conditions, `if (g1) if (g2)`, the guard is crv_builder_select of `g1`, `g2` and 0:
+ * a logical and would hide an error in `g1` where `g2` is 0. The guard, weights and
+ * bounds may depend on random variables. Distributions whose variables
+ * constraints connect have their items chosen by the product of their weights, and
+ * the result is then approximate.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use. `guard`
+ * is null or points to an expression, and `items` points to `count` items.
+ */
+uint32_t crv_builder_dist(struct crv_builder *builder,
+                          uint32_t block,
+                          const struct crv_expr *guard,
+                          struct crv_expr value,
+                          const struct crv_dist_item *items,
+                          size_t count);
 
 /**
  * Applies a crv_unary.

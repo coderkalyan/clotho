@@ -14,12 +14,12 @@
 //! The bytes are only passed from the library to itself, so wrong ones are a mistake
 //! of the caller and reading them panics.
 
-use crate::model::{BinaryOperator, Expr, Model, ModelBuilder, Node, UnaryOperator};
+use crate::model::{BinaryOperator, DistItem, Expr, Model, ModelBuilder, Node, UnaryOperator};
 use crate::set::Range;
 use crate::width::Width;
 
 /// The number of the format, which changes whenever the meaning of the bytes does.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 // What the first byte of an expression says it is. Its width is the second.
 const VARIABLE: u8 = 0;
@@ -111,7 +111,49 @@ impl Model {
         for (id, expr) in self.constraints() {
             // A block has a number below that of blocks.
             put_u32(&mut out, self.block(id).index() as u32);
-            put_expr(&mut out, expr);
+            let Some(dist) = self.dist(id) else {
+                out.push(0);
+                put_expr(&mut out, expr);
+                continue;
+            };
+            // What `dist` was given; it makes the constraint from that.
+            out.push(1 + u8::from(dist.guard.is_some()));
+            dist.guard
+                .into_iter()
+                .for_each(|guard| put_expr(&mut out, guard));
+            put_expr(&mut out, dist.expr);
+            put_length(&mut out, dist.items.len());
+            for item in &dist.items {
+                match *item {
+                    DistItem::Default { weight } => {
+                        out.push(0);
+                        put_expr(&mut out, weight);
+                    }
+                    DistItem::Value {
+                        left,
+                        value,
+                        weight,
+                    } => {
+                        out.push(1);
+                        for expr in [left, value, weight] {
+                            put_expr(&mut out, expr);
+                        }
+                    }
+                    DistItem::Range {
+                        left,
+                        low,
+                        high,
+                        weight,
+                        signed,
+                        each,
+                    } => {
+                        out.push(2 + u8::from(each) + 2 * u8::from(signed));
+                        for expr in [left, low, high, weight] {
+                            put_expr(&mut out, expr);
+                        }
+                    }
+                }
+            }
         }
         out
     }
@@ -139,8 +181,20 @@ impl Model {
         builder.add_blocks(input.u32() as usize);
         for _ in 0..input.u32() {
             let block = builder.block_id(input.u32()).expect(NOT_A_MODEL);
+            let kind = input.u8();
+            if kind == 0 {
+                let expr = input.operand(&builder);
+                builder.constraint(block, expr);
+                continue;
+            }
+            require(kind <= 2);
+            let guard = (kind == 2).then(|| input.operand(&builder));
             let expr = input.operand(&builder);
-            builder.constraint(block, expr);
+            let items: Vec<DistItem> = input.list(|input| input.item(&builder));
+            let nodes = builder.model().nodes().len();
+            builder.dist(block, guard, expr, &items);
+            // Every expression of the constraint was among those read.
+            require(builder.model().nodes().len() == nodes);
         }
         require(input.0.is_empty());
         builder.finish()
@@ -224,6 +278,31 @@ impl Reader<'_> {
     /// An expression that the builder already has.
     fn operand(&mut self, builder: &ModelBuilder) -> Expr {
         builder.expression(self.u32()).expect(NOT_A_MODEL)
+    }
+
+    /// An item of a distribution.
+    fn item(&mut self, builder: &ModelBuilder) -> DistItem {
+        let kind = self.u8();
+        if kind == 0 {
+            let weight = self.operand(builder);
+            return DistItem::Default { weight };
+        }
+        if kind == 1 {
+            return DistItem::Value {
+                left: self.operand(builder),
+                value: self.operand(builder),
+                weight: self.operand(builder),
+            };
+        }
+        require(kind <= 5);
+        DistItem::Range {
+            left: self.operand(builder),
+            low: self.operand(builder),
+            high: self.operand(builder),
+            weight: self.operand(builder),
+            each: (kind - 2) & 1 != 0,
+            signed: (kind - 2) & 2 != 0,
+        }
     }
 
     /// Reads one expression and makes it with `builder`.
