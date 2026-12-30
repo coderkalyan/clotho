@@ -3,6 +3,7 @@
 //! Every decision that a try of a [`Split`] can make is walked: every solution has to
 //! come out with the probability `1 / W` and nothing else may come out (18.5.9).
 
+use crate::plan::number;
 use crate::reference::settle;
 use crate::settle::Open;
 use std::collections::BTreeMap;
