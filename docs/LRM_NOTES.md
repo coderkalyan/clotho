@@ -4254,8 +4254,12 @@ Ruled by the LRM judges (Inferred). Code: `src/runtime/NumberText.h` (`RealReade
   conjunction that a false item can discard: an error in one fails the call even when another item is
   false (18.5.5, 18.5.12, Inferred). So `r -> { f; k.n == x; }` with a null `k` fails for either value
   of `r`, as `r -> f; r -> k.n == x;` does. A state guard that is false leaves the body out.
+- An element reached through a random index is read only for the chosen index, so an x in it, a
+  null handle in it or an x in the row it selects excludes that index value (docs/lrm/1005.md). In a reduction only what the `with` expression reads
+  counts, so `with (item.index)` over x elements is no error. The operators that discard an error
+  also do so inside `with` (7.12.3, 18.5.7.2; Inferred).
 Ruled by the LRM judges (Inferred). Code: `src/lower/Constraints.cpp`. Tests:
-`tests/lrm/constraint_blocks`, `tests/randomize_test.cpp`.
+`tests/lrm/constraint_blocks`, `tests/lrm/constraint_array_operations`, `tests/randomize_test.cpp`.
 
 ## 269. When the actual of an output or inout argument is evaluated (13.3, 13.5, 4.9.3, 4.9.7, 9.6.3)
 
@@ -4462,8 +4466,10 @@ not name it. Code: `src/lower/Random.cpp`. Tests: `tests/lrm/constraint_mode`.
 ## 272. Sizes of rand dynamic arrays and queues in constraints (18.4, 18.5.7.1, 18.5.11, 18.5.12, 18.3)
 
 - The sizes are chosen by the constraints that do not depend on the elements of an array without a
-  size. A constraint depends on the elements when it iterates the array or names one of them, and an
-  `if` or `->` over a braced set is one constraint for each member (18.5.6). Inferred.
+  size. A constraint depends on the elements when it iterates the array or names one of them,
+  reduces it, uses the whole array or a slice in `unique` or `inside`, or selects an element with a
+  random index, and an `if` or `->` over a braced set is one constraint for each member (18.5.6).
+  Inferred.
 - Only the sizes are kept. The other variables of that solve are chosen again with the elements,
   under all constraints (18.3; 18.5.7.1 makes only the size state). Inferred.
 - A chosen size that leaves no solution fails `randomize()`, without another size being tried, and

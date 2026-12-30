@@ -240,13 +240,17 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   The solve leaves out every block that reads an array whose size it still has to choose, and
   keeps a size only when all blocks that use it take part and it shares none with a size that
   waits. A loop over an array whose size is still to be chosen does not run, since all it reads
-  waits. The generated code then describes the parts again, iterating and indexing the arrays at
-  their chosen sizes (`rt_crv_size`), until a solve takes every block. The runtime keeps the sizes
-  from one solve to the next. libcrv keeps what else a later solve needs, in a `crv::Call`, one
-  for each object in a call: each part has a key that stands for the same part in every solve,
-  made of the part whose `foreach` it is an iteration of, its model and the iteration. The arrays
-  are resized in the assign step, so a call that fails changes nothing. Sizes that wait for each
-  other are not supported (E0419).
+  waits. A list over such an array takes the elements that the array holds, and the constraint
+  with it is left out. It does not ask for the length as a loop does: that asks the walk which
+  sizes the solve chooses, which has to see every member of every list. The generated code then
+  describes the parts again, iterating and indexing the arrays at their chosen sizes
+  (`rt_crv_size`), until a solve takes every block. The runtime keeps the sizes from one solve to
+  the next. libcrv keeps what else a later solve needs, in a `crv::Call`, one for each object in
+  a call: each part has a key that stands for the same part in every solve, made of the part
+  whose `foreach` it is an iteration of, its model and the iteration, or, for a member of a list,
+  of the part with the list, the list and the member's position in it. The arrays are resized in
+  the assign step, so a call that fails changes nothing. Sizes that wait for each other are not
+  supported (E0419).
 - A variable that is not active in a call (rand_mode, or `randomize(x)` leaves it
   out) is a state value in the solve (18.8, 18.11).
 - A constraint form that is not supported is a compile error at its construct
@@ -351,7 +355,8 @@ A constraint form that the solver does not support is refused at its construct b
 `solve … before`, a tolerance
 range with a random operand that takes real arithmetic, a real value in a constraint such as
 `if (r)` with a real `r`, a random index in a `unique` constraint, a reduction, `unique` or `inside` over an associative array, a random
-index of a packed value or an associative array, a random bound of a slice, a `rand` array or
+index of a packed value or an associative array, a slice bound that is random or holds `?:`,
+a logical operator or a reduction, a `rand` array or
 sub-array compared or otherwise read as a whole, the size of a `rand` dynamic array or queue of class handles (E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
 through a handle that is not the object's own, and the
 `with` constraints of `std::randomize`. A function call is refused too, except a cast (LRM 6.24.1)
