@@ -1,0 +1,39 @@
+name: Image trial
+
+# Compares linux-x64 on a machine image that has the build container and the tools
+# (.github/runner-image) with linux-x64 on the one that CI uses. Not for main.
+on:
+  push:
+    branches: [image-trial]
+
+env:
+  LIBSVA_REF: "472eca95a7259b2f3f7278314a4bd94bcb241b2f"
+  SAVE_CACHES: "true"
+
+jobs:
+  linux-x64:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: with-image, image: clotho-build-x64 }
+          - { name: without-image, image: ubuntu26-minimal-x64 }
+    runs-on:
+      - runs-on=${{ github.run_id }}-${{ matrix.name }}
+      - family=c8a.8xlarge
+      - volume=40gb:gp3:500mbs:4000iops
+      - image=${{ matrix.image }}
+      - extras=s3-cache
+    container:
+      image: quay.io/pypa/manylinux_2_28_x86_64@sha256:277f0f39fe27975b3e40beaab66f459089f574bd0429b84baa319052a9fada8a
+      volumes: ["/opt/clotho:/opt/clotho"]
+    timeout-minutes: 30
+    steps:
+      - uses: runs-on/action@v2
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/build
+        with:
+          name: ${{ matrix.name }}
+          toolchain: linux-x64
+          cmake: -DCLOTHO_STATIC_RUNTIME=ON -DCLOTHO_EXTRA_ASSERTS=ON -DCLOTHO_RT_BITCODE=ON

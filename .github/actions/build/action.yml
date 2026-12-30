@@ -16,6 +16,19 @@ runs:
   using: composite
   steps:
     # -- toolchain and sources ---------------------------------------------------
+    # .github/runner-image puts the tools there. If they are of other versions than this
+    # checkout needs, the steps below install them as on any other machine.
+    - name: Use the tools of the machine image
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        id=$(cat .github/scripts/setup-toolchain.sh .github/scripts/install-zstd.sh libcrv/rust-toolchain.toml | sha256sum)
+        if [ "$(cat /opt/clotho/id 2> /dev/null)" = "$id" ]; then
+          cat /opt/clotho/env >> "$GITHUB_ENV"
+          cat /opt/clotho/path >> "$GITHUB_PATH"
+          echo "TOOLS_INSTALLED=true" >> "$GITHUB_ENV"
+        fi
+
     - name: Prepare the Linux container
       if: runner.os == 'Linux'
       shell: bash
@@ -42,17 +55,19 @@ runs:
 
     - name: Restore the Zig archive
       id: zig-archive
+      if: env.TOOLS_INSTALLED != 'true'
       uses: actions/cache/restore@v4
       with:
         path: .zig-archive
         key: zig-archive-${{ inputs.toolchain }}/${{ hashFiles('.github/scripts/setup-toolchain.sh') }}
 
     - name: Set up the toolchain
+      if: env.TOOLS_INSTALLED != 'true'
       shell: bash
       run: .github/scripts/setup-toolchain.sh ${{ inputs.toolchain }} ccache
 
     - name: Save the Zig archive
-      if: env.SAVE_CACHES == 'true' && steps.zig-archive.outputs.cache-hit != 'true'
+      if: env.SAVE_CACHES == 'true' && env.TOOLS_INSTALLED != 'true' && steps.zig-archive.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4
       with:
         path: .zig-archive
