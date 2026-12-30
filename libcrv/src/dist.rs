@@ -9,7 +9,11 @@
 //! value that two items match has the shares of both.
 //!
 //! The distributions that share random variables, directly or through constraints,
-//! are a [`Cluster`], chosen in stages. First come those whose condition, weights and
+//! are a [`Cluster`], chosen in stages. Variables that an ordering solves one before
+//! another are one too, with or without a distribution, and a distribution is chosen
+//! in the step of the last variable of its expression.
+//!
+//! Within a step, first come those whose condition, weights and
 //! bounds are state. A distribution that reads a random variable in one of them
 //! weighs with the value that the variable has in a solution drawn with the items
 //! chosen before it and the other distributions as plain membership, so that it puts
@@ -18,11 +22,13 @@
 //! combinations that have a solution. That is what 18.5.3 asks only where they do
 //! not constrain each other.
 
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
 use crate::budget::Budget;
 use crate::model::{ConstraintId, DistItem, Distribution, Expr, Model, Node};
 use crate::narrow::{DisjointSets, Narrowed};
+use crate::plan::number;
 use crate::plan::weight::Weight;
 use crate::request::Value;
 use crate::rules::Domain;
@@ -34,6 +40,10 @@ use crate::width::Width;
 pub(crate) struct Cluster {
     /// The random variables, ascending.
     pub(crate) variables: Vec<Expr>,
+    /// The variables by the step in which they are solved, the first step first.
+    /// Empty if no ordering separates them: they are then all of one step.
+    pub(crate) steps: Vec<Vec<Expr>>,
+    /// Those of an earlier step first.
     pub(crate) stages: Vec<Stage>,
     /// The distributions with several items that constraints connect with one of
     /// another stage, so that the items of the earlier stage are not chosen by the
@@ -53,6 +63,8 @@ pub(crate) struct Stage {
     pub(crate) cone: Vec<Expr>,
     /// Whether they read each other, so that none of them can come first.
     pub(crate) circular: bool,
+    /// The step of the cluster in which they are chosen.
+    pub(crate) step: usize,
 }
 
 /// Whether `expr`, one that a distribution reads, depends on random variables. A
@@ -91,6 +103,33 @@ fn random_below(model: &Model, roots: impl Iterator<Item = Expr>, states: &[Valu
     below.into_iter().map(|at| model.expression(at)).collect()
 }
 
+/// Whether an input of `dist` waits for the value of one of the variables `later`,
+/// which are ascending: `narrowed` has not decided it.
+pub(crate) fn waits(
+    model: &Model,
+    dist: &Distribution,
+    states: &[Value],
+    narrowed: &Narrowed,
+    later: &[Expr],
+) -> bool {
+    let open = dist
+        .inputs()
+        .filter(|&input| random(model, states, input) && narrowed.decided(input).is_none());
+    let below = random_below(model, open, states);
+    below.iter().any(|expr| {
+        later
+            .binary_search_by_key(&expr.index(), |v| v.index())
+            .is_ok()
+    })
+}
+
+/// The random expressions that the conditions, weights and bounds of `dists` are
+/// computed from, ascending.
+pub(crate) fn cone(model: &Model, dists: &[ConstraintId], states: &[Value]) -> Vec<Expr> {
+    let dists = dists.iter().filter_map(|&id| model.dist(id));
+    random_below(model, dists.flat_map(Distribution::inputs), states)
+}
+
 /// What a distribution reads that choosing its items takes: the expression, whether
 /// it matches each item, and what it is weighed by.
 fn parts(dist: &Distribution) -> impl Iterator<Item = Expr> {
@@ -108,8 +147,10 @@ fn positions_in(model: &Model, variables: &[Expr], expressions: &[Expr]) -> Vec<
     expressions.iter().filter(variable).map(position).collect()
 }
 
-/// The clusters that the distributions of a component make, and the `variables` of
-/// the component that are in none.
+/// The clusters that the distributions and orderings of a component make, `heights`
+/// having the [height](crate::order::heights) of each variable, and the `variables`
+/// of the component that are in none.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn clusters(
     model: &Model,
     constraints: &[(ConstraintId, Expr)],
@@ -117,9 +158,18 @@ pub(crate) fn clusters(
     carried: &[ConstraintId],
     narrowed: &Narrowed,
     states: &[Value],
+    heights: &[u32],
     variables: Vec<Expr>,
 ) -> (Vec<Cluster>, Vec<Expr>) {
-    if dists.is_empty() {
+    let height = |variable: Expr| {
+        let found = heights.get(number(model, variable));
+        found.copied().unwrap_or(0)
+    };
+    let ordered = !heights.is_empty()
+        && variables
+            .windows(2)
+            .any(|pair| height(pair[0]) != height(pair[1]));
+    if dists.is_empty() && !ordered {
         return (Vec::new(), variables);
     }
     // Sets of the variables, by their positions, so that the work does not grow with
@@ -146,6 +196,19 @@ pub(crate) fn clusters(
     // The cluster of each set, at its root.
     let mut cluster_of = vec![None; variables.len()];
     let mut members: Vec<Vec<ConstraintId>> = Vec::new();
+    if ordered {
+        // The height of the first variable of each set, at its root.
+        let mut found = vec![None; variables.len()];
+        for (at, &variable) in variables.iter().enumerate() {
+            let root = sets.find(at);
+            if *found[root].get_or_insert(height(variable)) != height(variable) {
+                cluster_of[root].get_or_insert_with(|| {
+                    members.push(Vec::new());
+                    members.len() - 1
+                });
+            }
+        }
+    }
     for (&id, first) in dists.iter().zip(read) {
         let at = *cluster_of[sets.find(first)].get_or_insert_with(|| {
             members.push(Vec::new());
@@ -175,17 +238,67 @@ pub(crate) fn clusters(
             let read = dists.iter().filter_map(|&id| model.dist(id));
             let drawn = |expr: &Expr| random(model, states, *expr);
             roots.extend(read.flat_map(parts).filter(drawn));
+            let first = height(variables[0]);
+            let (steps, stages) = if variables.iter().all(|&v| height(v) == first) {
+                (Vec::new(), stages(model, &dists, states, &variables))
+            } else {
+                ordered_stages(model, &dists, states, &variables, height)
+            };
             Cluster {
                 narrowed: narrowed.cut(model, roots),
-                stages: stages(model, &dists, states, &variables),
+                stages,
                 crossed: Vec::new(),
                 variables,
+                steps,
             }
         })
         .collect::<Vec<_>>();
     let mut clusters = clusters;
     mark_crossed(model, constraints, carried, states, &all, &mut clusters);
     (clusters, rest)
+}
+
+/// [`Cluster::steps`] and [`Cluster::stages`] of a cluster whose variables differ
+/// in `height`.
+fn ordered_stages(
+    model: &Model,
+    dists: &[ConstraintId],
+    states: &[Value],
+    variables: &[Expr],
+    height: impl Fn(Expr) -> u32,
+) -> (Vec<Vec<Expr>>, Vec<Stage>) {
+    // The greatest height is the first step.
+    let mut levels: Vec<u32> = variables.iter().map(|&v| height(v)).collect();
+    levels.sort_unstable_by_key(|&level| Reverse(level));
+    levels.dedup();
+    let step = |variable: Expr| {
+        let level = height(variable);
+        let found = levels.binary_search_by(|other| level.cmp(other));
+        found.expect("the height of a variable")
+    };
+    let mut steps = vec![Vec::new(); levels.len()];
+    variables.iter().for_each(|&v| steps[step(v)].push(v));
+    // A distribution is chosen in the step of the last of its variables.
+    let mut chosen = vec![Vec::new(); levels.len()];
+    for &id in dists {
+        let dist = model.dist(id).expect("a distribution");
+        let below = random_below(model, std::iter::once(dist.expr), states);
+        let weighed = below
+            .into_iter()
+            .filter(|&e| matches!(model.node(e), Node::Variable(_)));
+        chosen[weighed.map(step).max().unwrap_or(0)].push(id);
+    }
+    let chosen = chosen
+        .iter()
+        .enumerate()
+        .filter(|(_, dists)| !dists.is_empty());
+    let staged = chosen.flat_map(|(step, dists)| {
+        let mut found = stages(model, dists, states, variables);
+        found.iter_mut().for_each(|stage| stage.step = step);
+        found
+    });
+    let staged = staged.collect();
+    (steps, staged)
 }
 
 /// Fills in [`Cluster::crossed`], the distributions `carried` from an earlier solve
@@ -230,36 +343,43 @@ fn mark_crossed(
             weighed.first().copied()
         })
         .collect();
+    // For each set, at its root: the step last seen in it, the first stage of that
+    // step in it, and whether there is another.
+    let mut seen: Vec<Option<(usize, usize, bool)>> = vec![None; variables.len()];
     for cluster in clusters {
-        // Each distribution with several items, with its stage and first variable.
-        let mut several = Vec::new();
-        for (number, stage) in cluster.stages.iter().enumerate() {
-            for &id in &stage.dists {
-                let dist = model.dist(id).expect("a distribution");
-                let weighed = among(dist.expr);
-                weighed
-                    .windows(2)
-                    .for_each(|pair| sets.join(pair[0], pair[1]));
-                if dist.items.len() > 1
-                    && let Some(&first) = weighed.first()
-                {
-                    several.push((id, number, first));
+        // The distributions of one step are compared with each other only: the order
+        // of the steps is the one that was asked for.
+        for stages in cluster.stages.chunk_by(|a, b| a.step == b.step) {
+            // Each distribution with several items, with its stage and first variable.
+            let mut several = Vec::new();
+            for (number, stage) in stages.iter().enumerate() {
+                for &id in &stage.dists {
+                    let dist = model.dist(id).expect("a distribution");
+                    let weighed = among(dist.expr);
+                    weighed
+                        .windows(2)
+                        .for_each(|pair| sets.join(pair[0], pair[1]));
+                    if dist.items.len() > 1
+                        && let Some(&first) = weighed.first()
+                    {
+                        several.push((id, number, first));
+                    }
                 }
             }
+            let step = stages[0].step;
+            let carried: BTreeSet<usize> = before.iter().map(|&at| sets.find(at)).collect();
+            for &(_, number, first) in &several {
+                let set = sets.find(first);
+                match &mut seen[set] {
+                    Some((at, earliest, mixed)) if *at == step => *mixed |= *earliest != number,
+                    entry => *entry = Some((step, number, carried.contains(&set))),
+                }
+            }
+            let crossed = several.iter().filter(|&&(_, _, first)| {
+                seen[sets.find(first)].is_some_and(|(_, _, mixed)| mixed)
+            });
+            cluster.crossed.extend(crossed.map(|&(id, _, _)| id));
         }
-        // The stages of each set: the first, and whether there is another.
-        let mut stages = vec![None; variables.len()];
-        for &first in &before {
-            stages[sets.find(first)] = Some((usize::MAX, false));
-        }
-        for &(_, number, first) in &several {
-            let (earliest, mixed) = stages[sets.find(first)].get_or_insert((number, false));
-            *mixed |= *earliest != number;
-        }
-        let crossed = several
-            .iter()
-            .filter(|&&(_, _, first)| stages[sets.find(first)].is_some_and(|(_, mixed)| mixed));
-        cluster.crossed = crossed.map(|&(id, _, _)| id).collect();
     }
 }
 
@@ -358,6 +478,7 @@ fn stages(
             dists: now.drain(..).map(|at| dists[at]).collect(),
             cone,
             circular,
+            step: 0,
         });
         circular = false;
     }

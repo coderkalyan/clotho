@@ -606,6 +606,44 @@ static void lists() {
   CHECK(reached[0] == 0 && reached[1] == 1 && reached[2] == 1);
 }
 
+// rand bit s;  rand bit [31:0] d;
+// constraint c { s -> d == 0;  solve s before d; }
+static void orderings() {
+    Builder             m;
+    const crv::Variable s     = m.variable(1);
+    const crv::Variable d     = m.variable(32);
+    const crv::BlockId  block = m.block();
+    m.constraint(block, m.implies(s.expr, m.equal(d.expr, m.constant(32, 0))));
+    m.solve_before(block, { &s, 1 }, { &d, 1 });
+    One solver = solver_for(m);
+
+    Random                            random;
+    const std::array<std::uint8_t, 1> enabled{ 1 };
+    const std::array<crv::Value, 2>   values{ crv::random_value, crv::random_value };
+    int                               set = 0;
+    for (int call = 0; call < 200; ++call) {
+        const crv::SolveResult result = solver.solve(values, enabled, random);
+        CHECK(result.status == Status::Solved && !result.approximate);
+        set += result.values[0] == 1;
+        CHECK(result.values[0] == 0 || result.values[1] == 0);
+    }
+    // Half of the calls, where without the ordering it would be one of 2^32 + 1.
+    CHECK(set > 60 && set < 140);
+
+    // `solve d before s;` as well makes a circle.
+    Builder             circle;
+    const crv::Variable a = circle.variable(1);
+    const crv::Variable b = circle.variable(1);
+    circle.block();
+    const crv::BlockId second = circle.block();
+    circle.solve_before(second, { &a, 1 }, { &b, 1 });
+    circle.solve_before(second, { &b, 1 }, { &a, 1 });
+    One                               failing = solver_for(circle);
+    const std::array<std::uint8_t, 2> both{ 1, 1 };
+    const crv::SolveResult            result = failing.solve(values, both, random);
+    CHECK(result.status == Status::CircularOrder && result.part == 0 && result.block.index == 1);
+}
+
 int main() {
   model();
   example_and_statuses();
@@ -619,4 +657,5 @@ int main() {
   sizes();
   soft_constraints();
   lists();
+  orderings();
 }

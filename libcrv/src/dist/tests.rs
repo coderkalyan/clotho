@@ -4,10 +4,8 @@
 //! fixes, the calls that are refused, and random problems against the enumeration of
 //! [`weighted`].
 
-use std::collections::BTreeMap;
-
 use crate::model::{DistItem, Expr, Model, ModelBuilder};
-use crate::reference::{One, SplitMix64, require, weighted};
+use crate::reference::{One, SplitMix64, assert_distribution, require, weighted};
 use crate::request::{Cause, Link, Part, Request, Value};
 use crate::solver::{SolveError, Solver};
 use crate::width::Width;
@@ -70,59 +68,6 @@ fn dist(m: &mut ModelBuilder, expr: Expr) -> Items<'_> {
         expr,
         items: Vec::new(),
     }
-}
-
-/// Draws `draws` calls of the model and tests with Pearson's chi-square that each
-/// combination comes out with its probability, and no other.
-fn assert_distribution(
-    name: &str,
-    model: Model,
-    values: &[Value],
-    expected: &[(Vec<u64>, f64)],
-    draws: u32,
-) {
-    let enabled = vec![true; model.blocks()];
-    let request = Request {
-        values,
-        enabled: &enabled,
-    };
-    let mut solver = One::new(model);
-    let mut source = SplitMix64(1);
-    let mut random = move || source.next();
-    let mut counts: BTreeMap<Vec<u64>, u32> = BTreeMap::new();
-    for _ in 0..draws {
-        let drawn = solver.solve(request, &mut random);
-        let drawn = drawn.unwrap_or_else(|error| panic!("{name}: {error}"));
-        let Some(drawn) = drawn else {
-            assert!(expected.is_empty(), "{name}: no solution");
-            return;
-        };
-        *counts.entry(drawn.values.to_vec()).or_default() += 1;
-    }
-    assert!(
-        !expected.is_empty(),
-        "{name}: {counts:?}, but there is no solution"
-    );
-    for drawn in counts.keys() {
-        let listed = expected.iter().any(|(values, _)| values == drawn);
-        assert!(listed, "{name}: {drawn:?} cannot come out");
-    }
-    let statistic: f64 = expected
-        .iter()
-        .map(|(values, probability)| {
-            let mean = f64::from(draws) * probability;
-            let count = counts.get(values).copied().unwrap_or(0);
-            (f64::from(count) - mean).powi(2) / mean
-        })
-        .sum();
-    // As in the tests of `solver`: a failure by chance has probability 1e-6.
-    let freedom = (expected.len() - 1).max(1) as f64;
-    let spread = 2.0 / (9.0 * freedom);
-    let limit = freedom * (1.0 - spread + 4.753 * spread.sqrt()).powi(3);
-    assert!(
-        statistic < limit,
-        "{name}: {statistic} exceeds {limit}: {counts:?}"
-    );
 }
 
 /// Each listed tuple of values with its probability.

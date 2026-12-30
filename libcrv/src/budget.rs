@@ -30,7 +30,7 @@ pub(crate) const SEARCH_RUN: u64 = DRAW_LIMIT;
 pub(crate) const SEARCH_LIMIT: u64 = DRAW_LIMIT;
 
 /// The work of a call or of a part of it, and the most it may be.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Budget {
     used: u64,
     limit: u64,

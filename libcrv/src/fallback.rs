@@ -197,6 +197,9 @@ pub(crate) struct Stuck<'a> {
     /// Whether the final search is capped: items chosen for the step may leave it
     /// without a solution.
     capped: bool,
+    /// The variables that guided draws decide before the others, and only whose
+    /// choices they weigh: those of one step of an ordering. Empty: all alike.
+    first: &'a [Expr],
 }
 
 impl<'a> Stuck<'a> {
@@ -231,6 +234,7 @@ impl<'a> Stuck<'a> {
             constraints: &sets.constraints[number],
             scratch,
             capped,
+            first: &[],
         }
     }
 
@@ -373,11 +377,19 @@ impl<'a> Stuck<'a> {
     /// undecided constraints that read it, the first of equal ones. A constraint is
     /// undecided while narrowing has an expression of it to check, and counts once
     /// for each way by which it reads the variable.
-    fn most_constrained(&mut self, state: &Narrowed, budget: &mut Budget) -> Option<Expr> {
+    fn most_constrained(
+        &mut self,
+        state: &Narrowed,
+        first: &[Expr],
+        budget: &mut Budget,
+    ) -> Option<Expr> {
         let variables = &self.group.variables;
-        let open: SmallVec<[usize; 16]> = (0..variables.len())
+        let mut open: SmallVec<[usize; 16]> = (0..variables.len())
             .filter(|&place| state.decided(variables[place]).is_none())
             .collect();
+        if open.iter().any(|&place| among(first, variables[place])) {
+            open.retain(|&mut place| among(first, variables[place]));
+        }
         if open.len() <= 1 {
             return open.first().map(|&place| variables[place]);
         }
@@ -410,6 +422,59 @@ impl<'a> Stuck<'a> {
             .min_by(|&a, &b| (values(a) * count(b)).cmp(&(values(b) * count(a))));
         least.map(|place| variables[place])
     }
+}
+
+/// Whether `variables`, which are ascending, have `variable`.
+fn among(variables: &[Expr], variable: Expr) -> bool {
+    let found = variables.binary_search_by_key(&variable.index(), |v| v.index());
+    found.is_ok()
+}
+
+/// Whether the group of `sets` with the first variable `first` has a solution, by the
+/// final search, which spends from `cap`. A solution of the group is written into
+/// `solution`. `None`: the cap is spent without either.
+pub(crate) fn has_solution(
+    model: &Model,
+    sets: &Sets,
+    first: Expr,
+    scratch: &mut Scratch,
+    cap: &mut Budget,
+    choose: &mut impl Choose,
+    solution: &mut [u64],
+) -> Option<bool> {
+    let mut stuck = Stuck::new(model, sets, first, scratch, true);
+    search::search(&mut stuck, Some(cap), choose, solution)
+}
+
+/// Guided draws of each group of `sets` that has one of `variables`, ascending: those
+/// of one step of an ordering, which are decided first and whose choices alone are
+/// weighed. The values are written into `solution`, and the constraints of the groups
+/// returned; `None` if a group finds none.
+pub(crate) fn guided_step(
+    model: &Model,
+    sets: &Sets,
+    variables: &[Expr],
+    budgets: &mut Budgets,
+    scratch: &mut Scratch,
+    choose: &mut impl Choose,
+    solution: &mut [u64],
+) -> Option<Vec<ConstraintId>> {
+    let mut constraints = Vec::new();
+    for group in &sets.groups {
+        if !group.variables.iter().any(|&v| among(variables, v)) {
+            continue;
+        }
+        let mut stuck = Stuck::new(model, sets, group.variables[0], scratch, true);
+        stuck.first = variables;
+        let mut budget = budgets.guided.part(1);
+        let found = guided::draw(&mut stuck, guided::RESULTS, &mut budget, choose, solution);
+        budgets.guided.spend(budget.used());
+        if !found {
+            return None;
+        }
+        constraints.extend(stuck.constraints.iter().map(|&(id, _)| id));
+    }
+    Some(constraints)
 }
 
 #[cfg(test)]

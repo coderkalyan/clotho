@@ -226,7 +226,9 @@ fn a_missing_value_discards_a_soft_constraint() {
     );
     for values in [[Value::Random, invalid, on], [Value::Random, on, missing]] {
         let error = solve(&model, &values, 1).expect_err("an error");
-        let SolveError::InvalidConstraint { constraint, .. } = error;
+        let SolveError::InvalidConstraint { constraint, .. } = error else {
+            panic!("{error}");
+        };
         assert_eq!(constraint.index(), 0);
     }
     // An x or z bit beside it is still an error.

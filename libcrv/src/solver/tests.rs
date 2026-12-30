@@ -9,12 +9,33 @@ use super::*;
 use crate::budget::{SPLIT_LIMIT, with_limits_divided};
 use crate::model::{Expr, Model, ModelBuilder};
 use crate::plan::split::tests::values_below;
-use crate::prepare::GroupPlan;
+use crate::prepare::{GroupPlan, Layout, Scratch};
 use crate::random::{Choose, Uniform};
 use crate::reference::{Answer, One, Problem, SplitMix64, answer, require};
 use crate::request::Cause;
 use crate::request::{Request, Value};
 use crate::width::Width;
+
+/// What drawing comes to is checked against what has to hold, so that a mistake in
+/// drawing cannot give an illegal value.
+#[test]
+#[should_panic(expected = "a drawn value breaks constraint 0")]
+fn an_illegal_value_is_not_returned() {
+    let mut m = ModelBuilder::new();
+    let x = m.variable(Width::new(4).expect("a width")).expr();
+    let two = m.constant(Width::new(4).expect("a width"), 2);
+    let below = m.less(x, two);
+    require(&mut m, below);
+    let model = m.finish();
+    let request = Request {
+        values: &[Value::Random],
+        enabled: &[true],
+    };
+    let layout = Layout::new(&model, request);
+    let mut scratch = Scratch::default();
+    scratch.states.resize(model.nodes().len(), Value::Random);
+    layout.components[0].verify(&model, request, &[], &mut scratch, &[3]);
+}
 
 /// A random source with a fixed seed.
 fn seeded(seed: u64) -> impl FnMut() -> u64 {
@@ -929,6 +950,7 @@ fn a_split_that_costs_more_than_the_plan_is_not_kept() {
         request,
         component,
         &Default::default(),
+        &[],
         &mut Scratch::default(),
     );
     let Prepared::Ready(ready) = prepared else {

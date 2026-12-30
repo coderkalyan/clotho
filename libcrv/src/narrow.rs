@@ -356,15 +356,56 @@ impl Narrowed {
         Some(())
     }
 
+    /// The `variables`, ascending, with their domains and the checks that read no
+    /// other variable: what a draw of them can check before the others have values.
+    /// Takes time in proportion to the whole.
+    pub(crate) fn checks_of(&self, model: &Model, variables: &[Expr]) -> Narrowed {
+        let among = |expr: Expr| {
+            let found = variables.binary_search_by_key(&expr.index(), |v| v.index());
+            found.is_ok()
+        };
+        // The expressions that read another variable.
+        let mut beyond = HashSet::new();
+        let mut evaluated = Vec::new();
+        for group in self.groups(model) {
+            if !group.variables.iter().any(|&v| among(v)) {
+                continue;
+            }
+            // Operands come before their users.
+            for &expr in &group.evaluated {
+                let position = self.graph.position(expr).expect("of the group");
+                let other = self.relevant(model, position).any(|at| {
+                    let operand = self.graph.expressions[at];
+                    let variable = matches!(model.node(operand), Node::Variable(_));
+                    let free = self.domains[at].as_only().is_none();
+                    free && (beyond.contains(&at) || variable && !among(operand))
+                });
+                if other {
+                    beyond.insert(position);
+                } else {
+                    evaluated.push(expr);
+                }
+            }
+        }
+        evaluated.sort_unstable_by_key(|expr| expr.index());
+        self.with(model, variables, &evaluated)
+    }
+
     /// What `group`, one of [`groups`](Self::groups), is made of: its variables, the
     /// expressions that it evaluates and their operands, with their domains.
     /// Requiring something of a variable there narrows these as it would here, in
     /// time in proportion to the group.
     pub(crate) fn part(&self, model: &Model, group: &Group) -> Narrowed {
-        let position = |expr: Expr| self.graph.position(expr).expect("of the group");
-        let evaluated: Vec<usize> = group.evaluated.iter().map(|&e| position(e)).collect();
+        self.with(model, &group.variables, &group.evaluated)
+    }
+
+    /// The `variables` and the expressions `evaluated`, with the operands of the
+    /// latter and their rules.
+    fn with(&self, model: &Model, variables: &[Expr], evaluated: &[Expr]) -> Narrowed {
+        let position = |expr: Expr| self.graph.position(expr).expect("an expression needed");
+        let evaluated: Vec<usize> = evaluated.iter().map(|&e| position(e)).collect();
         let operands = evaluated.iter().flat_map(|&at| &self.graph.operands[at]);
-        let variables = group.variables.iter().map(|&v| position(v));
+        let variables = variables.iter().map(|&v| position(v));
         let mut kept: Vec<usize> = variables.chain(operands.copied()).collect();
         kept.extend(&evaluated);
         kept.sort_unstable();

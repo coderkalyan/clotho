@@ -8,7 +8,7 @@ use smallvec::SmallVec;
 
 use crate::model::{
     BlockId, ConstraintId, DistItem, Distribution, Expr, ListOperation, Model, ModelBuilder, Node,
-    SoftKind,
+    Ordering, SoftKind,
 };
 use crate::request::{Link, Part, Value};
 use crate::settle::evaluate_states;
@@ -302,9 +302,9 @@ impl ModelBuilder {
         exprs
     }
 
-    /// Adds the blocks, constraints and declared values of `model`, whose variables are
-    /// `variables` here and whose expressions are `exprs`, the declared values out of
-    /// order. The priorities of its soft constraints and `disable soft`s follow
+    /// Adds the blocks, constraints, orderings and declared values of `model`, whose
+    /// variables are `variables` here and whose expressions are `exprs`, the declared
+    /// values out of order. The priorities of its soft constraints and `disable soft`s follow
     /// `priority`.
     fn append_constraints(
         &mut self,
@@ -318,6 +318,15 @@ impl ModelBuilder {
         let declared = model.declared().iter();
         let declared = declared.map(|&(number, inside)| (variables[number], exprs[inside.index()]));
         self.model.declared.extend(declared);
+        for ordering in model.orderings() {
+            let here = |list: &[usize]| list.iter().map(|&v| variables[v]).collect();
+            let added = self.order(Ordering {
+                block: BlockId(first_block + ordering.block.index()),
+                before: here(&ordering.before),
+                after: here(&ordering.after),
+            });
+            assert!(added, "the blocks and variables of the part are added");
+        }
         let there = |expr: Expr| exprs[expr.index()];
         for (id, expr) in model.constraints() {
             let block = BlockId(first_block + model.block(id).index());
