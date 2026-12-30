@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::budget::{DRAW_LIMIT, GUIDED_LIMIT, units_spent, with_limits_divided};
+use crate::budget::{DRAW_LIMIT, GUIDED_LIMIT, SEARCH_RUN, units_spent, with_limits_divided};
 use crate::model::{Model, ModelBuilder};
 use crate::plan::Plan;
 use crate::prepare::{Layout, prepare};
@@ -537,10 +537,11 @@ fn a_large_hard_group_gets_values_at_any_limits() {
     );
 }
 
-/// The first attempt of a guided draw and the first descent of the final search run to
-/// their ends with nothing to spend, on `x[i] <= x.sum()`, which has no dead ends.
+/// On `x[i] <= x.sum()`, which has no dead ends: the first attempt of a guided draw
+/// runs to its end with nothing to spend, and the final search ends with a solution
+/// although one way down takes more than its first run.
 #[test]
-fn an_attempt_and_a_descent_are_not_cut() {
+fn an_attempt_is_not_cut_and_a_long_way_down_ends() {
     let mut m = ModelBuilder::new();
     let x: Vec<Expr> = (0..100).map(|_| m.variable(width(8)).expr()).collect();
     let wide: Vec<Expr> = x.iter().map(|&e| m.zero_extend(e, width(32))).collect();
@@ -565,8 +566,11 @@ fn an_attempt_and_a_descent_are_not_cut() {
     ));
     assert!(problem.model.accepts(&solution), "{solution:?}");
     solution.fill(0);
-    assert!(search::search(&mut stuck, &mut choose, &mut solution));
+    let spent = units_spent(|| {
+        assert!(search::search(&mut stuck, &mut choose, &mut solution));
+    });
     assert!(problem.model.accepts(&solution), "{solution:?}");
+    assert!(spent > SEARCH_RUN, "{spent} units");
 }
 
 /// Where the exact tries have used up their work and one of the further tries hits,

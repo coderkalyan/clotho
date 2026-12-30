@@ -234,7 +234,9 @@ impl Solver {
     /// The limits count work, never time, and no call fails for them. They bound the
     /// search for exact solutions, after which an approximate one takes as long as it
     /// takes. Each set of random variables that constraints connect has a limit of its
-    /// own for exact draws, so a call does not reach it for having many of them.
+    /// own for exact draws, so a call does not reach it for having many of them. Once
+    /// one has reached it, the sets after it share the limits: among many hard ones,
+    /// each gets fewer exact tries and fewer approximate results to choose from.
     ///
     /// Panics if a part is not as described at [`Part`].
     pub fn solve(
