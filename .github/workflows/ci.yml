@@ -36,7 +36,8 @@ jobs:
       - cpu=4+8
       - ram=8+32
       - spot=lowest-price
-      - image=ubuntu24-full-x64
+      - image=ubuntu26-minimal-x64
+      - extras=s3-cache
     container: quay.io/pypa/manylinux_2_28_x86_64
     timeout-minutes: 90
     steps:
