@@ -552,9 +552,7 @@ llvm::Constant* BodyEmitter::crv_model_global(const RandInfo& info) {
     const std::string            all = ir_->extra_bytes(model.names, model.names_size);
     std::vector<llvm::Constant*> names;
     for (size_t at = 0; at < all.size(); at = all.find('\0', at) + 1) {
-        const char* const name = all.c_str() + at;
-        names.push_back(*name != '\0' ? llvm::cast<llvm::Constant>(b_.CreateGlobalString(name, "crv.name"))
-                                      : llvm::ConstantPointerNull::get(ptr));
+        names.push_back(b_.CreateGlobalString(all.c_str() + at, "crv.name"));
     }
     llvm::Constant* const name_table =
       names.empty() ? llvm::cast<llvm::Constant>(llvm::ConstantPointerNull::get(ptr))

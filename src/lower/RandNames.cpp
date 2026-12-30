@@ -102,72 +102,48 @@ std::optional<Path> path_of(const Expression& e) {
     }
 }
 
+bool same_index(const Expression& a, const Expression& b, const Symbol& scope, bool whole);
+
+// The variable that `e` is a name of, by itself or as a member of `this`, if it is one.
+const Symbol* variable_of(const Expression& e) {
+    if (e.kind == ExpressionKind::NamedValue || e.kind == ExpressionKind::HierarchicalValue) {
+        return &e.as<slang::ast::ValueExpressionBase>().symbol;
+    }
+    const auto* access = e.as_if<slang::ast::MemberAccessExpression>();
+    return access != nullptr && slang::ast::ValuePath::isThisHandle(access->value()) ? &access->member : nullptr;
+}
+
 bool all_same(std::span<const Expression* const> a, std::span<const Expression* const> b, const Symbol& scope) {
     return std::ranges::equal(
-      a, b, [&](const Expression* x, const Expression* y) { return same_index(*x, *y, scope); });
+      a, b, [&](const Expression* x, const Expression* y) { return same_index(*x, *y, scope, false); });
 }
 
-bool starts_with(const Path& path, const Path& prefix, const Symbol& scope) {
-    if (path.root != prefix.root || path.steps.size() < prefix.steps.size()) {
-        return false;
-    }
-    return std::ranges::equal(
-      std::span(path.steps).first(prefix.steps.size()), prefix.steps, [&](const Step& a, const Step& b) {
-          if (a.index() != b.index()) {
-              return false;
-          }
-          if (const auto* member = std::get_if<const Symbol*>(&a)) {
-              return *member == std::get<const Symbol*>(b);
-          }
-          return same_index(*std::get<const Expression*>(a), *std::get<const Expression*>(b), scope);
-      });
-}
-
-// The path of the object of an inline block in the caller, if its receiver has one.
-std::optional<Path> receiver_path(const RandScope& scope) {
-    return scope.receiver == nullptr ? std::optional(Path{}) : path_of(*scope.receiver);
-}
-
-enum class Under { No, Itself, Below };
-
-// Where `e` is with respect to the object of an inline block.
-Under under_object(const Expression& e, const RandScope& scope) {
-    const std::optional<Path> path = path_of(e);
-    if (!path) {
-        return Under::No;
-    }
-    if (path->root == scope.object) {
-        return path->steps.empty() ? Under::Itself : Under::Below;
-    }
-    const std::optional<Path> object = receiver_path(scope);
-    if (!object || !starts_with(*path, *object, *scope.object)) {
-        return Under::No;
-    }
-    return path->steps.size() == object->steps.size() ? Under::Itself : Under::Below;
-}
-
-} // namespace
-
-bool same_index(const Expression& a, const Expression& b, const Symbol& scope) {
+// Whether two indexes are shown to select one element. They have to be written alike, as
+// isEquivalentTo says, with matching types at every level, save that a variable may be
+// spelled with or without `this`. A constant is its value, of any type where it is the
+// `whole` index.
+bool same_index(const Expression& a, const Expression& b, const Symbol& scope, bool whole) {
     slang::ast::EvalContext    context(scope);
     const slang::ConstantValue x = a.eval(context);
     const slang::ConstantValue y = b.eval(context);
     if (x || y) {
-        // Constants of one value, whatever their type: integers of any width among them.
-        return x && y && (x.isInteger() && y.isInteger() ? bool(x.integer() == y.integer()) : x == y);
+        return x && y && (whole || a.type->isMatching(*b.type)) &&
+               (x.isInteger() && y.isInteger() ? bool(x.integer() == y.integer()) : x == y);
     }
-    // A variable is one however it is spelled, as `k` and `this.k` are.
-    if (const std::optional<Path> p = path_of(a), q = path_of(b); p && q) {
-        return p->steps.size() == q->steps.size() && starts_with(*p, *q, scope);
+    if (!a.type->isMatching(*b.type)) {
+        return false;
+    }
+    if (const Symbol* variable = variable_of(a)) {
+        return variable == variable_of(b);
     }
     if (a.kind != b.kind) {
         return false;
     }
-    const auto same = [&](const Expression& u, const Expression& v) { return same_index(u, v, scope); };
+    const auto same = [&](const Expression& u, const Expression& v) { return same_index(u, v, scope, false); };
     switch (a.kind) {
         case ExpressionKind::Conversion:
-            return a.type->isMatching(*b.type) && same(a.as<slang::ast::ConversionExpression>().operand(),
-                                                       b.as<slang::ast::ConversionExpression>().operand());
+            return same(a.as<slang::ast::ConversionExpression>().operand(),
+                        b.as<slang::ast::ConversionExpression>().operand());
         case ExpressionKind::UnaryOp: {
             const auto& u = a.as<slang::ast::UnaryExpression>();
             const auto& v = b.as<slang::ast::UnaryExpression>();
@@ -236,6 +212,47 @@ bool same_index(const Expression& a, const Expression& b, const Symbol& scope) {
     }
     return a.isEquivalentTo(b);
 }
+
+bool starts_with(const Path& path, const Path& prefix, const Symbol& scope) {
+    if (path.root != prefix.root || path.steps.size() < prefix.steps.size()) {
+        return false;
+    }
+    return std::ranges::equal(
+      std::span(path.steps).first(prefix.steps.size()), prefix.steps, [&](const Step& a, const Step& b) {
+          if (a.index() != b.index()) {
+              return false;
+          }
+          if (const auto* member = std::get_if<const Symbol*>(&a)) {
+              return *member == std::get<const Symbol*>(b);
+          }
+          return same_index(*std::get<const Expression*>(a), *std::get<const Expression*>(b), scope, true);
+      });
+}
+
+// The path of the object of an inline block in the caller, if its receiver has one.
+std::optional<Path> receiver_path(const RandScope& scope) {
+    return scope.receiver == nullptr ? std::optional(Path{}) : path_of(*scope.receiver);
+}
+
+enum class Under { No, Itself, Below };
+
+// Where `e` is with respect to the object of an inline block.
+Under under_object(const Expression& e, const RandScope& scope) {
+    const std::optional<Path> path = path_of(e);
+    if (!path) {
+        return Under::No;
+    }
+    if (path->root == scope.object) {
+        return path->steps.empty() ? Under::Itself : Under::Below;
+    }
+    const std::optional<Path> object = receiver_path(scope);
+    if (!object || !starts_with(*path, *object, *scope.object)) {
+        return Under::No;
+    }
+    return path->steps.size() == object->steps.size() ? Under::Itself : Under::Below;
+}
+
+} // namespace
 
 ConstraintCall constraint_call(const slang::ast::CallExpression& call) {
     if (!call.isSystemCall()) {

@@ -53,11 +53,6 @@ ConstraintCall constraint_call(const slang::ast::CallExpression& call);
 // where the receiver is `this`; nothing where `symbol` is any other variable.
 std::optional<const slang::ast::Expression*> block_object(const slang::ast::Symbol& symbol);
 
-// Whether the code shows that two indexes select one element: constants of one value and
-// variables that are one, however spelled, under the same operations, or else expressions
-// that are written alike.
-bool same_index(const slang::ast::Expression& a, const slang::ast::Expression& b, const slang::ast::Symbol& scope);
-
 // The class property that `symbol`, written bare, names in a block of `scope`.
 PropertyName property_name(const slang::ast::ClassPropertySymbol& symbol, const RandScope& scope);
 

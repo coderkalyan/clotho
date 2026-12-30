@@ -273,7 +273,7 @@ bool chooses_sizes() {
 const char* array_name(uint32_t key) {
     for (size_t k = root_parts(); k-- > 0;) {
         const rt_crv_model* const model = g_parts[k].model;
-        if (key < model->name_count && model->names[key] != nullptr && *model->names[key] != '\0') {
+        if (key < model->name_count && *model->names[key] != '\0') {
             return model->names[key];
         }
     }

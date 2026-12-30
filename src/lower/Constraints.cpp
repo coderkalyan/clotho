@@ -1905,11 +1905,11 @@ private:
         return model_.variable_in(width, values);
     }
 
-    // Whether `a` and `b` are one random variable in every call: indexes that the code shows
-    // to be the same select one element. The runtime merges the others that select one.
-    bool same(const RandRef& a, const RandRef& b) const {
-        return a.own == b.own && std::ranges::equal(a.selects, b.selects, [&](const auto* x, const auto* y) {
-                   return same_index(x->selector(), y->selector(), *props_[a.own].sym);
+    // Whether `a` and `b` are one random variable in every call: indexes that are equivalent
+    // expressions select one element.
+    static bool same(const RandRef& a, const RandRef& b) {
+        return a.own == b.own && std::ranges::equal(a.selects, b.selects, [](const auto* x, const auto* y) {
+                   return x->selector().isEquivalentTo(y->selector());
                });
     }
 
