@@ -102,6 +102,26 @@ runs:
         key: ccache-${{ inputs.name }}/${{ github.run_id }}_${{ github.run_attempt }}
         restore-keys: ccache-${{ inputs.name }}/
 
+    # Cargo rebuilds what has a newer date than its last build, which every file of a checkout
+    # has. The key has git's hash of the sources, so after a hit they are the ones that the
+    # restored library was built from, and an old date is right.
+    - name: Find the version of libcrv
+      id: libcrv-version
+      shell: bash
+      run: echo "hash=$(git rev-parse HEAD:libcrv HEAD:cmake/Libcrv.cmake | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the build of libcrv
+      id: libcrv
+      uses: actions/cache/restore@v4
+      with:
+        path: build-ci/cargo
+        key: libcrv-${{ inputs.name }}/${{ steps.libcrv-version.outputs.hash }}
+
+    - name: Date the sources of libcrv before its build
+      if: steps.libcrv.outputs.cache-hit == 'true'
+      shell: bash
+      run: find libcrv -type f -exec touch -t 200001010000 {} +
+
     # -- build and test ----------------------------------------------------------
     - name: Configure
       id: configure
@@ -156,6 +176,13 @@ runs:
       with:
         path: ${{ env.CCACHE_DIR }}
         key: ccache-${{ inputs.name }}/${{ github.run_id }}_${{ github.run_attempt }}
+
+    - name: Save the build of libcrv
+      if: ${{ !cancelled() && steps.libcrv.outputs.cache-hit != 'true' && steps.build.outcome == 'success' }}
+      uses: actions/cache/save@v4
+      with:
+        path: build-ci/cargo
+        key: ${{ steps.libcrv.outputs.cache-primary-key }}
 
     - name: Save fetched dependencies
       if: ${{ !cancelled() && env.SAVE_CACHES == 'true' && steps.deps.outputs.cache-hit != 'true' && steps.configure.outcome == 'success' }}
