@@ -102,12 +102,12 @@ const Expression& stream_range_array(const Expression& range) {
                                                        : range.as<RangeSelectExpression>().value();
 }
 
+} // namespace
+
 bool is_descending(const slang::ast::Type& array) {
     const slang::ast::Type& ct = array.getCanonicalType();
     return ct.hasFixedRange() && ct.getFixedRange().left > ct.getFixedRange().right;
 }
-
-} // namespace
 
 std::optional<uint64_t> Lowerer::const_stream_range(const Expression& range) {
     if (range.kind == ExpressionKind::ElementSelect) {
@@ -130,73 +130,40 @@ std::optional<uint64_t> Lowerer::const_stream_range(const Expression& range) {
     return static_cast<uint64_t>(std::max<int64_t>(count, 0)); // reversed bounds select nothing
 }
 
-// A bound of `range`, evaluated, as a signed number: widened by its own signedness (`$` is a signed
-// `int`), and wide enough for the sum or difference of two. An x or z bit stays in it.
-ir::Index Lowerer::lower_stream_bound(const Expression& bound,
-                                      const Expression& range,
-                                      ir::Place         array,
-                                      hir::Builder&     b) {
-    const Expression&                            whole = stream_range_array(range);
-    const Restore<std::optional<QueueDollarCtx>> dollar(queue_dollar_);
+ir::Index Lowerer::lower_stream_bound(const Expression& bound, const StreamBounds& bounds, hir::Builder& b) {
+    const Expression&             whole = stream_range_array(bounds.range);
+    std::optional<QueueDollarCtx> dollar;
     if (is_queue(whole)) {
-        queue_dollar_ = QueueDollarCtx{ array, lower_type(*whole.type) };
+        dollar = QueueDollarCtx{ bounds.array, lower_type(*whole.type) };
     }
-    const ir::Index v     = lower_expr(bound, b);
-    const uint32_t  width = std::max(b.type_of(v).width + 2, 64u) + 1;
-    return b.convert(v, make_int_type(width, true), bound.type->isUnbounded() || bound.type->isSigned(), loc(range));
+    return lower_select_bound(bound, dollar, b, loc(bounds.range));
 }
 
-// The bound of `range` that only the position depends on: `i` of `[i]`, `p` of `[p +: m]` and
-// `[p -: m]`. `[a:b]` has none, which is 0 here.
-ir::Index Lowerer::lower_stream_position(const Expression& range, ir::Place array, hir::Builder& b) {
-    if (const auto* select = range.as_if<ElementSelectExpression>()) {
-        return lower_stream_bound(select->selector(), range, array, b);
+ir::Index Lowerer::stream_left_bound(StreamBounds& bounds, hir::Builder& b) {
+    if (bounds.left == ir::kNoIndex) {
+        const auto* select = bounds.range.as_if<ElementSelectExpression>();
+        bounds.left        = lower_stream_bound(
+          select != nullptr ? select->selector() : bounds.range.as<RangeSelectExpression>().left(), bounds, b);
     }
-    const auto& rs = range.as<RangeSelectExpression>();
-    if (rs.getSelectionKind() == RangeSelectionKind::Simple) {
-        return int_const(0, 64, b, loc(range));
-    }
-    return lower_stream_bound(rs.left(), range, array, b);
+    return bounds.left;
 }
 
-// Evaluates the bounds of `range` that the number of elements depends on: `m` of `[p +: m]` and
-// `[p -: m]`, both of `[a:b]`, none of `[i]`. A range that selects nothing is legal. A negative count
-// and an unknown bound are not (docs/LRM_NOTES.md).
-Lowerer::StreamCount Lowerer::lower_stream_count(const Expression& range, ir::Place array, hir::Builder& b) {
+// Evaluates `m` of `[p +: m]` and `[p -: m]`, both bounds of `[a:b]`, and nothing of `[i]`. A range
+// that selects nothing is legal. A negative count and an unknown bound are not (docs/LRM_NOTES.md).
+Lowerer::StreamCount Lowerer::lower_stream_count(StreamBounds& bounds, hir::Builder& b) {
     using T                = hir::Inst::Tag;
-    const ir::SourceLoc l  = loc(range);
-    const auto*         rs = range.as_if<RangeSelectExpression>();
+    const ir::SourceLoc l  = loc(bounds.range);
+    const auto*         rs = bounds.range.as_if<RangeSelectExpression>();
     if (rs == nullptr) {
-        return { .count = int_const(1, 64, b, l), .bad = int_const(0, 1, b, l), .offset = int_const(0, 64, b, l) };
+        return { .count = int_const(1, 64, b, l), .bad = int_const(0, 1, b, l) };
     }
-    const bool down   = is_descending(*rs->value().type);
-    const bool simple = rs->getSelectionKind() == RangeSelectionKind::Simple;
-    const auto bound  = [&](const Expression& x) { return lower_stream_bound(x, range, array, b); };
-
-    // The last index of the range minus its first, and the first index minus the position.
-    ir::Index distance;
-    ir::Index offset;
-    if (simple) {
-        const ir::Index left  = bound(rs->left());
-        const ir::Index right = bound(rs->right());
-        const ir::Ref   four  = make_int_type(std::max(b.type_of(left).width, b.type_of(right).width), true);
-        const ir::Index first = b.convert(left, four, true, l);
-        const ir::Index last  = b.convert(right, four, true, l);
-        distance              = b.binary(T::Sub, down ? first : last, down ? last : first, l); // `[7:4]`, descending
-        offset                = first;
-    } else {
-        const ir::Index m    = bound(rs->right());
-        const uint32_t  wide = b.type_of(m).width;
-        const ir::Ref   four = make_int_type(wide, true);
-        const ir::Index one  = b.constant(module_.pool.put_int(make_int_type(wide, false), 1), l);
-        const ir::Index zero = b.constant(module_.pool.put_int(make_int_type(wide, false), 0), l);
-        distance             = b.binary(T::Sub, m, b.convert(one, four, false, l), l);
-        offset               = b.convert(zero, four, false, l);
-        // A descending array is streamed from the high index down.
-        if (down == (rs->getSelectionKind() == RangeSelectionKind::IndexedUp)) {
-            offset = down ? distance : b.binary(T::Sub, offset, distance, l);
-        }
-    }
+    const bool      simple = rs->getSelectionKind() == RangeSelectionKind::Simple;
+    const ir::Index left   = simple ? stream_left_bound(bounds, b) : ir::kNoIndex;
+    bounds.right           = lower_stream_bound(rs->right(), bounds, b);
+    const ir::Index span   = select_span(*rs, is_descending(*rs->value().type), left, bounds.right, b);
+    // Wide enough for the number of elements and for 2^32.
+    const uint32_t  wide     = std::max(b.type_of(span).width, 64u) + 1;
+    const ir::Index distance = b.convert(span, make_int_type(wide, b.type_of(span).four_state), true, l);
     const uint32_t  width    = b.type_of(distance).width;
     const ir::Ref   two      = make_int_type(width, false);
     const ir::Ref   u64      = make_int_type(64, false);
@@ -215,26 +182,28 @@ Lowerer::StreamCount Lowerer::lower_stream_count(const Expression& range, ir::Pl
     const ir::Index none = either(bad, negative);
     const ir::Index count =
       b.select(none, b.constant(module_.pool.put_int(u64, 0), l), b.convert(size, u64, false, l), l);
-    return { .count = count, .bad = bad, .offset = offset };
+    return { .count = count, .bad = bad };
 }
 
-// The range that selects `count` elements at `position`. A bound of the position that is unknown, and
-// an index below 0 of a queue or dynamic array, are not legal.
-Lowerer::StreamRange Lowerer::place_stream_range(const Expression&  range,
-                                                 const StreamCount& count,
-                                                 ir::Index          position,
-                                                 hir::Builder&      b) {
+// A bound of the position that is unknown, and an index below 0 of a queue or dynamic array, are not
+// legal.
+Lowerer::StreamRange Lowerer::place_stream_range(StreamBounds& bounds, const StreamCount& count, hir::Builder& b) {
     using T                       = hir::Inst::Tag;
-    const ir::SourceLoc     l     = loc(range);
-    const slang::ast::Type& array = *stream_range_array(range).type;
-    const uint32_t          width = std::max(b.type_of(position).width, b.type_of(count.offset).width);
-    const ir::Ref           four  = make_int_type(width, true);
-    const ir::Ref           two   = make_int_type(width, false);
-    const ir::Ref           bit1  = make_int_type(1, false);
-    const ir::Index         sum =
-      b.binary(T::Add, b.convert(position, four, true, l), b.convert(count.offset, four, true, l), l);
-    const ir::Index first = b.convert(sum, two, true, l);
-    ir::Index       bad   = b.binary(T::Bor, count.bad, b.convert(b.unary(T::IsUnknown, sum, l), bit1, false, l), l);
+    const ir::SourceLoc     l     = loc(bounds.range);
+    const slang::ast::Type& array = *stream_range_array(bounds.range).type;
+    const bool              down  = is_descending(array);
+    ir::Index               at    = stream_left_bound(bounds, b);
+    if (const auto* rs = bounds.range.as_if<RangeSelectExpression>()) {
+        const auto [from, to] = select_ends(*rs, at, bounds.right, b);
+        // A descending array is streamed from the high index down.
+        at = rs->getSelectionKind() != RangeSelectionKind::Simple && down ? to : from;
+    }
+    const uint32_t  width = std::max(b.type_of(at).width, 64u) + 1;
+    const ir::Ref   two   = make_int_type(width, false);
+    const ir::Ref   bit1  = make_int_type(1, false);
+    const ir::Index wide  = b.convert(at, make_int_type(width, b.type_of(at).four_state), true, l);
+    const ir::Index first = b.convert(wide, two, true, l);
+    ir::Index       bad   = b.binary(T::Bor, count.bad, b.convert(b.unary(T::IsUnknown, wide, l), bit1, false, l), l);
     if (!array.getCanonicalType().hasFixedRange()) {
         // Every element selected has an index that such an array can have.
         const ir::Index zero  = b.constant(module_.pool.put_int(two, 0), l);
@@ -242,17 +211,14 @@ Lowerer::StreamRange Lowerer::place_stream_range(const Expression&  range,
         const ir::Index some  = b.binary(T::Ne, count.count, int_const(0, 64, b, l), l);
         bad                   = b.binary(T::Bor, bad, b.binary(T::Band, below, some, l), l);
     }
-    return { .first = first,
-             .count = b.select(bad, int_const(0, 64, b, l), count.count, l),
-             .bad   = bad,
-             .down  = is_descending(array) };
+    return { .first = first, .count = b.select(bad, int_const(0, 64, b, l), count.count, l), .bad = bad, .down = down };
 }
 
-// Evaluates the bounds of `range`, the left one before the right one.
 Lowerer::StreamRange Lowerer::lower_stream_range(const Expression& range, ir::Place array, hir::Builder& b) {
-    const ir::Index   position = lower_stream_position(range, array, b);
-    const StreamCount count    = lower_stream_count(range, array, b);
-    return place_stream_range(range, count, position, b);
+    StreamBounds bounds{ .range = range, .array = array };
+    stream_left_bound(bounds, b);
+    const StreamCount count = lower_stream_count(bounds, b);
+    return place_stream_range(bounds, count, b);
 }
 
 // Reports a range that selects elements which a fixed-size array does not have, and goes on (LRM

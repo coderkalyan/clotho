@@ -1930,6 +1930,57 @@ bool Lowerer::may_read_storage(const CalleeReads& reads, const Expression& e) {
                                [&](const ValueSymbol* read) { return may_be_one_variable(*read, *root); });
 }
 
+ir::Index Lowerer::lower_select_bound(const Expression&             bound,
+                                      std::optional<QueueDollarCtx> dollar,
+                                      hir::Builder&                 b,
+                                      ir::SourceLoc                 l) {
+    const Restore<std::optional<QueueDollarCtx>> guard(queue_dollar_, dollar ? dollar : queue_dollar_);
+    const ir::Index                              v    = lower_expr(bound, b);
+    const ir::ValueType                          type = b.type_of(v);
+    const ir::Ref                                wide = make_int_type(std::max(type.width, 32u) + 2, type.four_state);
+    // `$` is a signed `int`.
+    return b.convert(v, wide, bound.type->isUnbounded() || bound.type->isSigned(), l);
+}
+
+ir::Index Lowerer::select_span(const RangeSelectExpression& rs,
+                               bool                         descending,
+                               ir::Index                    left,
+                               ir::Index                    right,
+                               hir::Builder&                b) {
+    const ir::SourceLoc l = loc(rs);
+    if (rs.getSelectionKind() != RangeSelectionKind::Simple) {
+        const ir::ValueType m   = b.type_of(right);
+        const ir::Ref       ty  = make_int_type(m.width, m.four_state);
+        const ir::Index     one = b.constant(module_.pool.put_int(ty, 1), l);
+        return b.binary(hir::Inst::Tag::Sub, right, one, l);
+    }
+    const ir::ValueType x    = b.type_of(left);
+    const ir::ValueType y    = b.type_of(right);
+    const ir::Ref       ty   = make_int_type(std::max(x.width, y.width), x.four_state || y.four_state);
+    const ir::Index     from = b.convert(left, ty, true, l);
+    const ir::Index     to   = b.convert(right, ty, true, l);
+    return b.binary(hir::Inst::Tag::Sub, descending ? from : to, descending ? to : from, l);
+}
+
+std::pair<ir::Index, ir::Index> Lowerer::select_ends(const RangeSelectExpression& rs,
+                                                     ir::Index                    left,
+                                                     ir::Index                    right,
+                                                     hir::Builder&                b) {
+    if (rs.getSelectionKind() == RangeSelectionKind::Simple) {
+        return { left, right };
+    }
+    const ir::SourceLoc l    = loc(rs);
+    const ir::ValueType p    = b.type_of(left);
+    const ir::ValueType m    = b.type_of(right);
+    const ir::Ref       ty   = make_int_type(std::max(p.width, m.width), p.four_state || m.four_state);
+    const ir::Index     base = b.convert(left, ty, true, l);
+    const ir::Index     span = select_span(rs, false, ir::kNoIndex, b.convert(right, ty, true, l), b);
+    if (rs.getSelectionKind() == RangeSelectionKind::IndexedUp) {
+        return { base, b.binary(hir::Inst::Tag::Add, base, span, l) };
+    }
+    return { b.binary(hir::Inst::Tag::Sub, base, span, l), base };
+}
+
 // Lower an element select on a packed place. A 1-bit
 // element (ordinary vector `v[i]`) is a BitSelect. A wide element (a
 // multi-dim packed array `a[i]`, LRM 7.4.5) selects the whole W-wide element

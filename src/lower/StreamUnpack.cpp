@@ -510,7 +510,7 @@ std::vector<Lowerer::StreamItem> Lowerer::stream_items(const StreamingConcatenat
             const slang::ast::Type& ct = whole.type->getCanonicalType();
             item.shape                 = stream_shape(*ct.getArrayElementType());
             item.const_count           = const_stream_range(*range);
-            item.down                  = ct.hasFixedRange() && ct.getFixedRange().left > ct.getFixedRange().right;
+            item.down                  = is_descending(ct);
             for (StreamItem& before : items) {
                 const bool reads = !slice && range_may_read(*range, *before.operand);
                 before.read_early |= reads;
