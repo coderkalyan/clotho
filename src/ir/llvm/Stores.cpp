@@ -665,7 +665,7 @@ Emitter::LogLeaf BodyEmitter::log_leaf(const LValueInfo& lv, LogLeaf leaf, const
         return *at;
     }
     using Value      = LogLeaf::Value;
-    const bool owns  = leaf.value == Value::Container;
+    const bool owns  = leaf.value != Value::Bits;
     const bool roots = leaf.value != Value::String &&
                        design_.queries_->reaches_class_handle(owns ? leaf.type : design_.slot_of(lv.sig).ir_type);
     auto*      ty    = rt_mirror_literal<rt_nba_kind>();
@@ -679,12 +679,14 @@ Emitter::LogLeaf BodyEmitter::log_leaf(const LValueInfo& lv, LogLeaf leaf, const
     f[rt_types::field_index<&rt_nba_kind::roots>]  = b_.getInt32(!roots ? RT_NBA_NO_ROOTS
                                                                  : owns ? RT_NBA_CONTAINER
                                                                         : RT_NBA_WORDS);
-    if (roots && owns) {
+    if (owns) {
         const llvm::StructLayout* layout = env_->llmod.getDataLayout().getStructLayout(log_rec_ty(leaf));
         f[rt_types::field_index<&rt_nba_kind::offset>] =
           b_.getInt32(static_cast<uint32_t>(layout->getElementOffset(log_value)));
+        f[rt_types::field_index<&rt_nba_kind::ops>] = design_.elem_ops_for(leaf.type);
+    }
+    if (leaf.value == Value::Container) {
         f[rt_types::field_index<&rt_nba_kind::container_kind>] = b_.getInt32(gc_container_kind(leaf.type));
-        f[rt_types::field_index<&rt_nba_kind::ops>]            = design_.elem_ops_for(leaf.type);
     }
     leaf.kind = new llvm::GlobalVariable(env_->llmod,
                                          ty,
@@ -803,25 +805,43 @@ llvm::Value* BodyEmitter::fill_bits(const LValue&                               
     return rec;
 }
 
-// The record owns the value until its commit moves it (LRM 4.9.4: sampled now, updated later).
-void BodyEmitter::log_string(const LValue& lv, Index rhs) {
-    const LogLeaf leaf   = log_leaf(lv, { .value = LogLeaf::Value::String, .type = mod_.pool.string_type }, {});
-    llvm::Value*  rec    = log_append(leaf);
-    log_target(rec, leaf, lv, lv_string_ptr(lv, StringUse::Place));
-    llvm::Value*  staged = b_.CreateStructGEP(log_rec_ty(leaf), rec, log_value);
-    copy_value(leaf.type, staged, str_of(rhs), {});
-}
-
-void BodyEmitter::log_container(Index i) {
-    const auto&   p   = ir_->payload(i).binary;
-    const Guarded dlv = place(p.l, Access::Create);
-    assert(dlv.gc_owner == nullptr && "a whole-container NBA targets a signal");
-    emit_gc_container_barrier(dlv);
-    const LogLeaf leaf   = log_leaf(dlv, { .value = LogLeaf::Value::Container, .type = dlv.type }, {});
-    llvm::Value*  rec    = log_append(leaf);
-    log_target(rec, leaf, dlv, lv_handle_ptr(dlv, HandleUse::Place));
-    llvm::Value*  staged = b_.CreateStructGEP(log_rec_ty(leaf), rec, log_value);
-    copy_value(dlv.type, staged, value_ptr(p.r, dlv.type), { .at = loc_text(i), .name = queue_site_name(dlv) });
+// A record of the write of the string or container `value` to `lv`, in the room that `make`
+// returns. It owns a copy (LRM 4.9.4: sampled now, updated later), which its commit moves. A
+// container value is its place, which with `last_use` is a temporary with no further use, so the
+// record takes what it holds where that is what a copy would give. `at` is the store.
+llvm::Value* BodyEmitter::fill_owned(const LValue&                                    lv,
+                                     Index                                            value,
+                                     bool                                             last_use,
+                                     Index                                            at,
+                                     llvm::function_ref<llvm::Value*(const LogLeaf&)> make) {
+    const bool    string = lv.is_string;
+    const LogLeaf leaf   = log_leaf(lv,
+                                    { .value = string ? LogLeaf::Value::String : LogLeaf::Value::Container,
+                                      .type  = string ? mod_.pool.string_type : lv.type },
+                                    {});
+    llvm::Value*  rec    = make(leaf);
+    log_target(rec, leaf, lv, slot_ptr(lv));
+    llvm::Value* staged = b_.CreateStructGEP(log_rec_ty(leaf), rec, log_value);
+    if (string) {
+        copy_value(leaf.type, staged, str_of(value), {});
+        return rec;
+    }
+    // The source can be of another kind, a dynamic array for a queue (LRM 7.5.1, 7.10.2).
+    const Guarded      src  = place(value, Access::Read);
+    llvm::Value* const from = container_ptr(src, lv.type, HandleUse::Read);
+    b_.CreateMemSet(staged, b_.getInt8(0), b_.getInt64(storage_.extent(lv.type).bytes), llvm::MaybeAlign{ 1 });
+    if (last_use && assignment_keeps_value(lv.type, src.type)) {
+        move_value(lv.type, staged, from);
+        return rec;
+    }
+    emit_container_assign(staged,
+                          from,
+                          lv.type,
+                          src.type,
+                          is_queue_type(lv.type) ? b_.getInt64(queue_type_bound(lv.type)) : nullptr,
+                          loc_text(at),
+                          queue_site_name(lv));
+    return rec;
 }
 
 BodyEmitter::LogWake BodyEmitter::log_wake(const LogCommit& log) {
@@ -903,6 +923,9 @@ void BodyEmitter::emit_log_commit_fn(const LogCommit& log) {
     }
     // Performs the update and ends its block with whether any so far changed the variable.
     const auto update = [&](const LogLeaf& leaf) {
+        // A held update is skipped, which would leak what it owns: no force state holds a string
+        // or a container (LRM 10.6.2).
+        assert(log.hold.force == NbaHold::no_hold || leaf.value == LogLeaf::Value::Bits);
         auto*        rt      = log_rec_ty(leaf);
         llvm::Value* dest    = b_.CreateLoad(ptr, b_.CreateStructGEP(rt, rec, log_dest));
         llvm::Value* value   = b_.CreateStructGEP(rt, rec, log_value);
@@ -1002,24 +1025,67 @@ llvm::Value* BodyEmitter::agg_arg_ptr(const Guarded& g, Ref type, ArgDir dir) {
     return dir == ArgDir::In ? agg_read_ptr(g, type) : agg_place_ptr(g, type);
 }
 
-// `lv <= #ticks rhs` (LRM 9.4.5). The caller opens the guard, as for log_bits.
-void BodyEmitter::store_nb_after(const LValue& lv, Plane rhs, llvm::Value* ticks, const NbaHold& hold) {
-    llvm::Value* rec = wait_bits(lv, rhs, 0, hold);
-    emit_trace_nba(rec, trace_nba_of(lv, rhs, hold.force != NbaHold::no_hold), RT_TRACE_NBA_TIMER, ticks);
+std::pair<Guarded, BodyEmitter::DeferredValue> BodyEmitter::deferred_store(Index i,
+                                                                           Index target,
+                                                                           Index value,
+                                                                           bool  last_use) {
+    const Guarded lv = place(target, Access::Create);
+    emit_bounds_reports(lv, /*is_write=*/true);
+    assert(lv.gc_owner == nullptr && "a deferred store targets a signal");
+    // Log the design-state card at arm time so a collection between arm and commit cannot miss it.
+    const bool container = types::is_container(mod_.pool, lv.type);
+    if (container) {
+        emit_gc_container_barrier(lv);
+    }
+    if (container || lv.is_string) {
+        return { lv, OwnedValue{ .value = value, .last_use = last_use, .at = i } };
+    }
+    emit_gc_barrier_for(lv, design_.gc_store_bytes(lv));
+    const Plane rhs = value_of(value);
+    emit_encoding_check(rhs, type_of(value).four_state, i);
+    return { lv, rhs };
+}
+
+// A record of the update that waits for up to `events` events.
+llvm::Value* BodyEmitter::wait_record(const LValue&        lv,
+                                      const DeferredValue& value,
+                                      uint32_t             events,
+                                      const NbaHold&       hold) {
+    if (const Plane* planes = std::get_if<Plane>(&value)) {
+        return wait_bits(lv, *planes, events, hold);
+    }
+    const OwnedValue& owned = std::get<OwnedValue>(value);
+    return fill_owned(lv, owned.value, owned.last_use, owned.at, [&](const LogLeaf& leaf) {
+        return b_.CreateCall(RUNTIME_FN(rt_nba_wait), { b_.getInt32(log_rec_size(leaf)), b_.getInt32(events) });
+    });
+}
+
+// `lv <= #ticks rhs` (LRM 9.4.5). The caller opens the guard, as for log_bits. The trace follows
+// scalars only.
+void BodyEmitter::store_nb_after(const LValue&        lv,
+                                 const DeferredValue& value,
+                                 llvm::Value*         ticks,
+                                 const NbaHold&       hold) {
+    llvm::Value* rec = wait_record(lv, value, 0, hold);
+    if (const Plane* planes = std::get_if<Plane>(&value)) {
+        emit_trace_nba(rec, trace_nba_of(lv, *planes, hold.force != NbaHold::no_hold), RT_TRACE_NBA_TIMER, ticks);
+    }
     b_.CreateCall(RUNTIME_FN(rt_nba_after), { wheel_, rec, ticks });
 }
 
 // `lv <= repeat (count) @(...) rhs`, where `trig_ids` are the triggers of the listed events.
 void BodyEmitter::store_nb_on(const LValue&                lv,
-                              Plane                        rhs,
+                              const DeferredValue&         value,
                               llvm::Value*                 count,
                               llvm::ArrayRef<llvm::Value*> trig_ids,
                               llvm::ArrayRef<TraceTrigger> traced,
                               const NbaHold&               hold) {
     const auto   n   = static_cast<uint32_t>(trig_ids.size());
-    llvm::Value* rec = wait_bits(lv, rhs, n, hold);
-    emit_trace_nba(rec, trace_nba_of(lv, rhs, hold.force != NbaHold::no_hold), RT_TRACE_NBA_EVENT);
-    emit_trace_nba_events(rec, count, traced);
+    llvm::Value* rec = wait_record(lv, value, n, hold);
+    if (const Plane* planes = std::get_if<Plane>(&value)) {
+        emit_trace_nba(rec, trace_nba_of(lv, *planes, hold.force != NbaHold::no_hold), RT_TRACE_NBA_EVENT);
+        emit_trace_nba_events(rec, count, traced);
+    }
     if (n == 1) {
         b_.CreateCall(RUNTIME_FN(rt_nba_on), { rec, count, trig_ids.front() });
         return;

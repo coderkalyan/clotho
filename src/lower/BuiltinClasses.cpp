@@ -644,7 +644,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         // The same rule a queue push follows: an ordinary value for a plane,
         // string or handle element, and a POINTER to its image for an aggregate
         // or a nested container.
-        return lower_container_element_value(*call.arguments()[0], fifo_ty, b, l);
+        return lower_container_element_value(*call.arguments()[0], fifo_ty, b, l).value;
     };
     // The destination of `get` / `peek` and their non-blocking forms, a `ref` (LRM 15.4.5).
     const auto dest = [&]() -> const Expression& {

@@ -1582,7 +1582,7 @@ void Lowerer::emit_unsupported_body_stub(const SubroutineSymbol& sub,
 
 namespace {
 // Formals read on the right-hand side of a `force` or procedural `assign` in `body`,
-// which add_pca_reeval evaluates in a separate continuous process without frame locals.
+// which add_override_reeval evaluates in a separate continuous process without frame locals.
 ankerl::unordered_dense::set<const FormalArgumentSymbol*> pca_rhs_formals(const Statement& body) {
     struct Scan : ASTVisitor<Scan, VisitFlags::AllGood> {
         ankerl::unordered_dense::set<const FormalArgumentSymbol*> out;
@@ -2545,6 +2545,21 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             continue;
         }
         const ir::Ref pty = lower_type(*formal_ty);
+        if (const auto* sc = argument_source(*actuals[i]).as_if<StreamingConcatenationExpression>()) {
+            // An output or inout: packed on the way in, and unpacked at the return.
+            const ir::Place temp =
+              is_agg_abi_ref(pty) ? make_canonical_agg_temp(pty, b, l) : make_arg_temp(without_bound(pty), b, l);
+            if (dir == slang::ast::ArgumentDirection::InOut) {
+                if (formal_ty->isIntegral()) {
+                    b.assign(temp, lower_streaming_concat(*sc, pty, b, l), l);
+                } else {
+                    store_stream(temp, pty, *formal_ty, *sc, b, l);
+                }
+            }
+            args.push_back(temp);
+            outs.push_back(CopyOutArg{ temp, sc, formal_ty, default_scope_ });
+            continue;
+        }
         if (is_agg_abi_ref(pty)) {
             // An unpacked aggregate actual passes by pointer (LRM 13.5.1 copies at
             // the boundary; the callee copies the pointee into its frame Local).
@@ -2592,13 +2607,12 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                     // enforces that upstream ("expression is not assignable"),
                     // so what reaches here is an assignable form this path
                     // cannot decompose into a copy-back home.
-                    // TODO: an aggregate-typed streaming lvalue actual
-                    // (LRM 11.4.14.3).
                     unsupported(E(271),
                                 flat ? "whole-array argument must be a variable or slice"
                                      : "aggregate argument must be a variable");
                 }
-                args.push_back(agg_input_actual(src, pty, b, l));
+                // A formal takes the type's default where the value does not fit.
+                args.push_back(agg_input_actual(src, pty, b, l).value);
                 continue;
             }
             // A DPI open-array actual is copied to the heap by Dpi.cpp when needed,
@@ -2660,7 +2674,10 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                                       to_source_span(src.sourceRange) };
                 }
                 const ir::Place temp = make_arg_temp(pty, b, l);
-                emit_fixed_array_into_container(temp, pty, src, b, l);
+                const Fits      fits = emit_fixed_array_into_container(temp, pty, src, b, l);
+                if (fits) {
+                    emit_unless(*fits, b, l, [&] { b.container_delete(temp, l); });
+                }
                 args.push_back(temp);
                 continue;
             }
@@ -2800,9 +2817,12 @@ const ir::Operand* Lowerer::earlier_arg(const ValueSymbol& vs) const {
 // frame, so recursion and two actuals in one expression cannot alias; or a
 // module signal in a process, safe to reuse across calls because the callee
 // copies the pointee into its own frame before the caller can refill it.
-ir::Place Lowerer::agg_input_actual(const Expression& src, ir::Ref pty, hir::Builder& b, ir::SourceLoc l) {
+Lowerer::Checked<ir::Place> Lowerer::agg_input_actual(const Expression& src,
+                                                      ir::Ref           pty,
+                                                      hir::Builder&     b,
+                                                      ir::SourceLoc     l) {
     if (src.kind == ExpressionKind::Call) {
-        return lower_lvalue(src, b, Access::Read);
+        return { lower_lvalue(src, b, Access::Read), {} };
     }
     if (src.kind == ExpressionKind::RangeSelect) {
         // TODO: a slice of a struct-bearing array as a whole-array actual
@@ -2813,8 +2833,8 @@ ir::Place Lowerer::agg_input_actual(const Expression& src, ir::Ref pty, hir::Bui
         unsupported(E(273), "a slice of a struct-bearing array argument is not supported");
     }
     const ir::Place temp = make_canonical_agg_temp(pty, b, l);
-    emit_agg_store(temp, pty, src, b, l);
-    return temp;
+    const Fits      fits = emit_checked_store(Dest::New, temp, pty, src, b, l);
+    return { temp, fits };
 }
 
 // The expression that names an argument's storage: slang wraps an output / inout actual in
@@ -2830,9 +2850,9 @@ const Expression& Lowerer::argument_source(const Expression& actual) {
     }
     while (e->kind == ExpressionKind::Conversion) {
         const auto& conversion = e->as<ConversionExpression>();
-        if ((conversion.conversionKind == ConversionKind::Explicit ||
-             conversion.conversionKind == ConversionKind::BitstreamCast) &&
-            !conversion.type->isMatching(*conversion.operand().type)) {
+        if (regroups_bits(conversion) || ((conversion.conversionKind == ConversionKind::Explicit ||
+                                           conversion.conversionKind == ConversionKind::BitstreamCast) &&
+                                          !conversion.type->isMatching(*conversion.operand().type))) {
             break;
         }
         e = &conversion.operand();

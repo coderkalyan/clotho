@@ -527,3 +527,22 @@ TEST_CASE("new[] size and queue insert/delete index accept real and reject strin
     CHECK(test::design_exit_code(bad_ins) != 0);
     CHECK(bad_ins.err.find("no implicit conversion") != std::string::npos);
 }
+
+// LRM 7.6: a queue or a fixed-size array is assignment compatible with a dynamic array, also
+// where the dynamic array is an element of another container.
+TEST_CASE("a queue or fixed-size array becomes a dynamic-array element") {
+    CHECK(run_capture(R"(
+        module t;
+            typedef int D [];
+            int q [$] = '{1, 2};
+            int f [2] = '{3, 4};
+            D dd [$];
+            initial begin
+                dd.push_back(q);
+                dd.push_back(f);
+                dd.insert(1, q);
+                $display("%p", dd);
+            end
+        endmodule
+    )") == "'{'{1, 2}, '{1, 2}, '{3, 4}}\n");
+}

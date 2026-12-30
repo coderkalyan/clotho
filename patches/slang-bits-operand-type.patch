@@ -1,0 +1,14 @@
+diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs.cpp
+--- a/source/ast/builtins/QueryFuncs.cpp
++++ b/source/ast/builtins/QueryFuncs.cpp
+@@ -156,7 +156,9 @@
+             return comp.getErrorType();
+ 
+         auto& type = *args[0]->type;
+-        if (!type.isBitstreamType() && !type.isFloating() && !type.isUnpackedUnion())
++        // IEEE 1800-2023 20.6.2 refers to 6.24.3 for the legal types, which are the
++        // bit-stream types: no real, event, chandle or unpacked union.
++        if (!type.isBitstreamType())
+             return badArg(context, *args[0]);
+ 
+         if (args[0]->kind == ExpressionKind::DataType && !type.isFixedSize()) {

@@ -3292,7 +3292,10 @@ void mark_from_roots() {
             keep_weak_referents();
         }
         push_event_waiting();
-        if (g.worklist.empty() && g.container_work.empty()) {
+        // A container a record holds is pushed on every pass, marked or not, so the containers
+        // are walked before the test for new objects.
+        drain_containers();
+        if (g.worklist.empty()) {
             break;
         }
         drain();

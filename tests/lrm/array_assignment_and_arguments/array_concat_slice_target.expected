@@ -1,0 +1,3 @@
+constant slice 10 12 13 10 14
+moving slice 10 12 13 aa bb
+dynamic array 4: 20 cc dd 23

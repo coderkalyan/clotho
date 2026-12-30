@@ -7,8 +7,11 @@
 #include "Lower.h"
 
 using namespace clotho;
+using test::Captured;
+using test::count_of_text;
 using test::reject;
 using test::run_capture;
+using test::run_capture_both;
 
 // Assignment patterns `'{...}` (LRM 10.9): positional (Simple), keyed
 // (Structured: member / index / default), and replicated. Packed operands
@@ -236,12 +239,6 @@ TEST_CASE("assignment-pattern lvalue: queue right-hand side is rejected") {
 // container path; the shapes that path does not implement fail loudly instead of
 // being dropped, which is how the initializer used to be lost silently.
 TEST_CASE("associative array literal: unsupported shapes are rejected") {
-    // A whole-array copy `a <= b` now stages through HandleCopyNb; a LITERAL right
-    // -hand side still cannot, because it builds entries in place rather than
-    // deep-copying a handle the NBA region can move.
-    CHECK(reject("module m; int a[int]; initial a <= '{default:1}; endmodule")
-            .find("nonblocking assignment of a literal into an associative array") !=
-          std::string::npos);
     // An aggregate value element needs a per-leaf store per entry.
     CHECK(reject(R"(
         module m;
@@ -503,15 +500,24 @@ TEST_CASE("a slice of a dynamic array of structures is an assignment target") {
 }
 
 // LRM 6.24.3: a cast between two arrays regroups their bits, so its operand is not its value.
-// TODO: #744.
-TEST_CASE("a bit-stream cast between unpacked arrays is refused as part of a value") {
-    for (const std::string_view statement : { "z = {X'(y), 8'd5};", "x <= X'(y);", "x = X'(Y'{y[0], y[1]});" }) {
-        CHECK(reject("module t; typedef byte X [4]; typedef byte Y [2][2];\n"
-                     "Y y = '{'{1, 2}, '{3, 4}}; X x; byte z [5];\n"
-                     "initial begin " +
-                     std::string(statement) + " end endmodule\n")
-                .find("whole unpacked array assignment is not supported") != std::string::npos);
-    }
+TEST_CASE("a bit-stream cast between unpacked arrays as part of a value") {
+    CHECK(run_capture(R"(
+        module t;
+            typedef byte X [4];
+            typedef byte Y [2][2];
+            Y    y = '{'{1, 2}, '{3, 4}};
+            X    x;
+            byte z [5];
+            initial begin
+                z = {X'(y), 8'd5};
+                $display("%0d %0d %0d %0d %0d", z[0], z[1], z[2], z[3], z[4]);
+                x <= X'(y);
+                #1 $display("%0d %0d %0d %0d", x[0], x[1], x[2], x[3]);
+                x = X'(Y'{y[1], y[0]});
+                $display("%0d %0d %0d %0d", x[0], x[1], x[2], x[3]);
+            end
+        endmodule
+    )") == "1 2 3 4 5\n1 2 3 4\n3 4 1 2\n");
 }
 
 TEST_CASE("a cast between structures with the same members is their value") {
@@ -529,4 +535,141 @@ TEST_CASE("a cast between structures with the same members is their value") {
             end
         endmodule
     )") == "'{a:5, b:'{6, 7}} '{s:'{a:5, b:'{6, 7}}, k:8}\n'{a:5, b:'{6, 7}}\n");
+}
+
+// LRM 10.10, 10.8: an array item's elements join the result, each converted to the target's
+// element type, a container element included.
+TEST_CASE("the items of an unpacked array concatenation become elements of the target's type") {
+    CHECK(run_capture(R"(
+        module t;
+            typedef int D [];
+            typedef int Q [$];
+            byte bq [$] = '{-1, 2};
+            real rq [$] = '{2.5, -2.5};
+            int g [2][2] = '{'{5, 6}, '{7, 8}};
+            int q [$] = '{3};
+            D dd [];
+            Q qq [$];
+            D one = '{9};
+            int w [4];
+            initial begin
+                w = {bq, rq};
+                $display("%p", w);
+                dd = {g, q};
+                dd = {dd, q};
+                $display("%p", dd);
+                qq = {g, q};
+                $display("%p", qq);
+                dd[0] = {dd[0], 1};
+                dd = new[1](dd);
+                qq.push_back(one);
+                $display("%p %p", dd, qq[$]);
+            end
+        endmodule
+    )") == "'{-1, 2, 3, -3}\n"
+           "'{'{5, 6}, '{7, 8}, '{3}, '{3}}\n"
+           "'{'{5, 6}, '{7, 8}, '{3}}\n"
+           "'{'{5, 6, 1}} '{9}\n");
+}
+
+// LRM 10.10, 7.6: a concatenation with an item whose size only the run finds, and another
+// number of elements than its fixed-size target has, is a run-time error that writes nothing.
+TEST_CASE("an unpacked array concatenation of the wrong size leaves its fixed-size target alone") {
+    const Captured r = run_capture_both(R"(
+        module t;
+            typedef int A [3];
+            typedef struct { int f [2]; int k; } S;
+            int d [] = '{1, 2};
+            A a = '{7, 8, 9};
+            A n = '{7, 8, 9};
+            S s;
+            int sl [4] = '{4, 4, 4, 4};
+            int i = 1;
+            function automatic void take(ref int r [3]); r = {d}; endfunction
+            function automatic A make(); return {d}; endfunction
+            function automatic A fit(); return {d, 3}; endfunction
+            initial begin
+                a = {d};
+                n <= {d};
+                s = '{f: {d, d}, k: 1};
+                sl[1:2] = {d, 0};
+                sl[i +: 3] = {d};
+                take(a);
+                #1 $display("%p %p %p %p", a, n, s.f, sl);
+                $display("%p", make());
+                a = fit();
+                n <= {d, 3};
+                sl[i +: 3] = {d, 5};
+                #1 $display("%p %p %p", a, n, sl);
+            end
+        endmodule
+    )");
+    CHECK(r.out == "'{7, 8, 9} '{7, 8, 9} '{0, 0} '{4, 4, 4, 4}\n"
+                   "'{0, 0, 0}\n"
+                   "'{1, 2, 3} '{1, 2, 3} '{4, 1, 2, 5}\n");
+    CHECK(count_of_text(r.err, "as many elements") == 7);
+}
+
+// LRM 10.10: an array concatenation is a value in every assignment-like context.
+TEST_CASE("an unpacked array concatenation is an actual, a port connection and a member") {
+    CHECK(run_capture(R"(
+        module s(input int f [3]);
+            initial #1 $display("port %p", f);
+        endmodule
+        module t;
+            typedef int Q [$];
+            int d [] = '{1, 2};
+            int f [3];
+            s u({d, 3});
+            class C;
+                int q [$];
+                int g [3] = {d, 9};
+            endclass
+            function automatic void out(output int o [3], inout Q q); o = {q, 6}; q = {q, q}; endfunction
+            initial begin
+                C c = new;
+                Q q = '{4, 5};
+                c.q = {c.g, c.q, d};
+                out(f, q);
+                $display("%p %p %p %p", c.q, c.g, f, q);
+            end
+        endmodule
+    )") == "'{1, 2, 9, 1, 2} '{1, 2, 9} '{4, 5, 6} '{4, 5, 4, 5}\nport '{1, 2, 3}\n");
+}
+
+// LRM 7.6, 6.21: an assignment of the wrong size does nothing, so a formal argument, a return
+// value and a new queue element have the type's default, not what an earlier one had, and a
+// delayed assignment writes nothing.
+TEST_CASE("a concatenation of the wrong size leaves a new variable at its default") {
+    const Captured r = run_capture_both(R"(
+        module t;
+            typedef int A [3];
+            typedef A Q [$];
+            typedef struct { int f [3]; } S;
+            int d [] = '{1, 2};
+            Q q;
+            A a, x = '{7, 7, 7};
+            bit c = 1;
+            function automatic void show(A v); $write("%p ", v); endfunction
+            function automatic void shows(S v); $write("%p ", v); endfunction
+            function automatic A make(); return {d, 3}; endfunction
+            initial begin
+                repeat (2) begin
+                    show({d, 3});
+                    shows('{f: {d, 3}});
+                    show(c ? {d, 3} : x);
+                    q.push_back({d, 3});
+                    $display("%p %p", make(), q[$]);
+                    a = '{7, 7, 7};
+                    a = #1 {d, 3};
+                    $display("%p", a);
+                    d = '{1, 2, 4, 5};
+                end
+            end
+        endmodule
+    )");
+    CHECK(r.out == "'{1, 2, 3} '{f:'{1, 2, 3}} '{1, 2, 3} '{1, 2, 3} '{1, 2, 3}\n"
+                   "'{1, 2, 3}\n"
+                   "'{0, 0, 0} '{f:'{0, 0, 0}} '{0, 0, 0} '{0, 0, 0} '{0, 0, 0}\n"
+                   "'{7, 7, 7}\n");
 }

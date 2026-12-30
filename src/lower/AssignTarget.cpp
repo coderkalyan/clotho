@@ -19,6 +19,11 @@ Lowerer::AssignTarget Lowerer::bind_target(const Expression& target, hir::Builde
     if (is_positional_array_slice(target)) {
         return { &target, AssignTarget::Slice{ &target.as<RangeSelectExpression>() } };
     }
+    if (const auto* sc = target.as_if<StreamingConcatenationExpression>()) {
+        AssignTarget::Stream stream{ sc, stream_items(*sc) };
+        bind_stream_items(stream.items, b);
+        return { &target, std::move(stream) };
+    }
     if (target.kind == ExpressionKind::Concatenation) {
         const auto&          ops = target.as<ConcatenationExpression>().operands();
         AssignTarget::Concat concat;
@@ -180,6 +185,11 @@ void Lowerer::write_target(const AssignTarget& target,
         b.str_putc(sb->str, sb->index, b.load(sb->chr, l), l);
         return;
     }
+    if (const auto* stream = std::get_if<AssignTarget::Stream>(&target.storage)) {
+        const StreamShape given{ .bits = b.type_of(value).width, .terms = 1 };
+        unpack_stream(*stream, { .bits = value, .type = nullptr }, given, b, l, when);
+        return;
+    }
     // The last operand takes the least significant bits (LRM 11.4.12).
     const auto* concat = std::get_if<AssignTarget::Concat>(&target.storage);
     assert(concat != nullptr && "a slice of an array is not written as a value");
@@ -187,11 +197,18 @@ void Lowerer::write_target(const AssignTarget& target,
     uint32_t    offset = 0;
     for (size_t k = ops.size(); k-- > 0;) {
         const slang::ast::Type& type = *ops[k].expr->type;
-        const ir::Index         bits =
-          offset == 0 ? value : b.binary(hir::Inst::Tag::Srl, value, int_const(offset, 32, b, l), l);
-        write_target(ops[k], b.convert(bits, lower_type(type), type.isSigned(), l), b, l, when);
+        write_target(ops[k], operand_bits(value, offset, type, b, l), b, l, when);
         offset += type.getBitWidth();
     }
+}
+
+ir::Index Lowerer::operand_bits(ir::Index               value,
+                                uint32_t                at,
+                                const slang::ast::Type& type,
+                                hir::Builder&           b,
+                                ir::SourceLoc           l) {
+    const ir::Index bits = at == 0 ? value : b.binary(hir::Inst::Tag::Srl, value, int_const(at, 32, b, l), l);
+    return b.convert(bits, lower_type(type), type.isSigned(), l);
 }
 
 // Assigns the variable `from` of type `type`, as a subroutine's output is (LRM 13.5). A
@@ -204,6 +221,15 @@ void Lowerer::write_target_from(const AssignTarget&     target,
                                 ir::SourceLoc           l,
                                 WriteWhen               when,
                                 bool                    last_use) {
+    if (const auto* stream = std::get_if<AssignTarget::Stream>(&target.storage)) {
+        const bool    value = type.isIntegral() || type.isString();
+        StreamOperand source{ .bits = from, .type = &type };
+        if (value) {
+            source.bits = b.load(from, l);
+        }
+        unpack_stream(*stream, source, stream_shape(type), b, l, when);
+        return;
+    }
     const ir::Ref from_ty = lower_type(type);
     const ir::Ref to_ty   = lower_type(*target.expr->type);
     if (is_handle_ref(from_ty)) {

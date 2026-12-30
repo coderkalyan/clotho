@@ -105,8 +105,24 @@ void Lowerer::fill_from_stream(ir::Place               lv,
                                hir::Builder&           b,
                                ir::SourceLoc           l,
                                WriteWhen               when) {
-    const slang::ast::Type& ct = t.getCanonicalType();
-    const ir::Type          it = std::get<ir::Type>(module_.pool.get(ty));
+    const slang::ast::Type& ct  = t.getCanonicalType();
+    const ir::Type          it  = std::get<ir::Type>(module_.pool.get(ty));
+    const StorageClass      cls = storage_class(ty);
+    if (when.at != hir::When::Now && (cls == StorageClass::String || cls == StorageClass::Container)) {
+        // A string or a container is one update (LRM 10.4.2): the stream fills a temporary now,
+        // and the copy of that is what is deferred.
+        // slang rejects an associative array here: its entries are elements of a dynamically
+        // sized array (LRM 6.21), and a stream fills only those there are.
+        assert(it.kind != ir::Type::Kind::Assoc);
+        const ir::Place temp = make_arg_temp(ty, b, l);
+        fill_from_stream(temp, ty, t, src, b, l);
+        if (cls == StorageClass::String) {
+            assign_place(lv, b.load(temp, l), b, l, when);
+        } else {
+            copy_container(lv, temp, b, l, when, /*last_use=*/true);
+        }
+        return;
+    }
     if (ct.isUnpackedUnion()) {
         const ir::Ref member = lower_type(first_union_member(ct));
         assign_place(union_stream_bits(lv, ct, b, l),
@@ -115,15 +131,6 @@ void Lowerer::fill_from_stream(ir::Place               lv,
                      l,
                      when);
     } else if (ct.isString() || it.kind == ir::Type::Kind::Queue || it.kind == ir::Type::Kind::DynArray) {
-        if (when.at == hir::When::Nonblocking) {
-            // TODO: a string / queue / dynamic-array operand of a nonblocking streaming
-            // target. The destination is resized and then filled, which is not one
-            // deferrable leaf store; a timed update needs the deferred record's
-            // owned-handle tail class (docs/design/intra-assignment-timing.md, R3).
-            unsupported(E(109),
-                        "a nonblocking assignment to a streaming target with a string, queue or "
-                        "dynamic-array operand is not supported");
-        }
         fill_growing(lv, ty, t, src, b, l);
     } else if (ct.isUnpackedArray()) {
         const slang::ast::Type& et   = *ct.getArrayElementType();
@@ -136,7 +143,7 @@ void Lowerer::fill_from_stream(ir::Place               lv,
             fill_elements(filled, int_const(ct.getFixedRange().width(), 64, b, l), it.element, src, b, l);
             emit_agg_copy(lv, filled, ty, b, l, when);
         } else if (src.in_buffer()) {
-            emit_elem_loop(lv, ty, b, l, [&](ir::Place elem, ir::Index) { fill(elem); });
+            emit_elem_loop(lv, ty, b, l, fill);
         } else {
             for (uint32_t k = 0; k < ct.getFixedRange().width(); ++k) {
                 fill(b.elem_select(lv, elem_coord_const(it, k, b, l), ty, l));
@@ -235,6 +242,12 @@ void Lowerer::store_stream(ir::Place                               lv,
     using T                 = hir::Inst::Tag;
     const StreamShape shape = stream_shape(t);
     const auto        k     = [&](uint64_t v) { return int_const(v, 64, b, l); };
+    if (const StreamShape given = stream_shape(sc);
+        given.fixed() && shape.fixed() && inline_stream(shape.bits, given.terms + shape.terms, given.splits_bytes)) {
+        const ir::Ref bits = make_int_type(static_cast<uint32_t>(shape.bits), is_four_state_stream(sc));
+        fill_from_value(lv, ty, t, lower_streaming_concat(sc, bits, b, l), b, l, when);
+        return;
+    }
     build_stream(sc, b, l);
     ir::Index rest = k(0);
     if (shape.grows) {
@@ -252,13 +265,193 @@ void Lowerer::store_stream(ir::Place                               lv,
     } else {
         check_stream_width(sc, shape.bits, b, l);
     }
-    StreamSource    src{ .from = make_stream_cursor(), .four = is_four_state_stream(sc) };
-    const ir::Place cursor = src.cursor().at.lv(b, l);
-    b.assign(cursor, k(0), l);
-    const ir::Place slot = src.cursor().rest.lv(b, l);
-    b.assign(slot, rest, l);
+    fill_from_top(lv, ty, t, rest, is_four_state_stream(sc), b, l, when);
+}
+
+// Fills `lv`, of a type of the fixed size of `bits`.
+void Lowerer::fill_from_value(ir::Place               lv,
+                              ir::Ref                 ty,
+                              const slang::ast::Type& t,
+                              ir::Index               bits,
+                              hir::Builder&           b,
+                              ir::SourceLoc           l,
+                              WriteWhen               when) {
+    StreamSource src{ .from = StreamValue{ .value = bits, .pos = b.type_of(bits).width } };
+    fill_from_stream(lv, ty, t, src, b, l, when);
+}
+
+// Fills `lv` from the stream on top, `rest` bits of it going to what grows, and pops it. `four` is
+// that of StreamSource.
+void Lowerer::fill_from_top(ir::Place               lv,
+                            ir::Ref                 ty,
+                            const slang::ast::Type& t,
+                            ir::Index               rest,
+                            bool                    four,
+                            hir::Builder&           b,
+                            ir::SourceLoc           l,
+                            WriteWhen               when) {
+    StreamSource src{ .from = make_stream_cursor(), .four = four };
+    src.cursor().at.set(int_const(0, 64, b, l), b, l);
+    src.cursor().rest.set(rest, b, l);
     fill_from_stream(lv, ty, t, src, b, l, when);
     b.stream_end(l);
+}
+
+ir::Index Lowerer::stream_misfit(ir::Index rest, ir::Index extra, ir::Index unit, hir::Builder& b, ir::SourceLoc l) {
+    using T                 = hir::Inst::Tag;
+    const auto      k       = [&](uint64_t v) { return int_const(v, 64, b, l); };
+    const ir::Index bitless = b.binary(T::Eq, unit, k(0), l);
+    const ir::Index whole   = b.select(bitless, k(1), unit, l);
+    const ir::Index part    = b.binary(T::UMod, b.binary(T::Sub, rest, extra, l), whole, l);
+    const ir::Index uneven  = b.binary(T::Bor, bitless, b.binary(T::Ne, part, k(0), l), l);
+    const ir::Index few     = b.binary(T::ULt, rest, extra, l);
+    return b.binary(T::Band, b.binary(T::Ne, rest, k(0), l), b.binary(T::Bor, few, uneven, l), l);
+}
+
+// Leaves the bits of the operand of `cv` on top of the buffers, after a check that a value of the
+// type of the cast has as many (LRM 6.24.3). slang checks sizes that are both fixed.
+void Lowerer::put_cast_operand(const ConversionExpression& cv,
+                               const StreamOperand&        source,
+                               hir::Builder&               b,
+                               ir::SourceLoc               l) {
+    using T                = hir::Inst::Tag;
+    const StreamShape from = stream_shape(*cv.operand().type);
+    const StreamShape to   = stream_shape(*cv.type);
+    b.stream_begin(l);
+    put_stream_operand(source, b, l);
+    if (from.fixed() && to.fixed()) {
+        return;
+    }
+    const ir::Index len   = b.stream_length(l);
+    const ir::Index fixed = int_const(to.bits, 64, b, l);
+    ir::Index       bad   = b.binary(T::Ne, len, fixed, l);
+    if (to.grows) {
+        const StreamGrowth growth = stream_growth(*cv.type);
+        const ir::Index    rest   = b.binary(T::Sub, len, fixed, l);
+        bad = b.binary(T::Bor,
+                       b.binary(T::ULt, len, fixed, l),
+                       stream_misfit(rest, int_const(growth.extra, 64, b, l), int_const(growth.unit, 64, b, l), b, l),
+                       l);
+    }
+    fail_stream_if(bad,
+                   "the operand of a bit-stream cast has a number of bits that its type cannot hold (LRM 6.24.3)",
+                   cv.sourceRange,
+                   b,
+                   l);
+}
+
+// Whether `cv` is a cast of a queue or dynamic array to a fixed-size array of equivalent elements
+// that hold members of variable size. Such a cast is the assignment of the one to the other (LRM
+// 6.24.1, 7.6); where the elements have a fixed number of bits, the bit stream gives the same.
+bool Lowerer::copies_elements(const ConversionExpression& cv) {
+    const slang::ast::Type& to   = cv.type->getCanonicalType();
+    const slang::ast::Type& from = cv.operand().type->getCanonicalType();
+    return to.kind == SymbolKind::FixedSizeUnpackedArrayType &&
+           (from.kind == SymbolKind::QueueType || from.kind == SymbolKind::DynamicArrayType) &&
+           from.getArrayElementType()->isEquivalent(*to.getArrayElementType()) &&
+           varies_in_size(*to.getArrayElementType());
+}
+
+// The cast `cv`, one that copies_elements, assigned to `lv`. Another number of elements than the
+// type of the cast has is a run-time error.
+Lowerer::Fits Lowerer::copy_cast_elements(ir::Place                   lv,
+                                          ir::Ref                     ty,
+                                          const ConversionExpression& cv,
+                                          hir::Builder&               b,
+                                          ir::SourceLoc               l,
+                                          WriteWhen                   when) {
+    const ir::Ref            from_ty = lower_type(*cv.operand().type);
+    const Checked<ir::Place> from    = lower_agg_eq_operand(cv.operand(), b);
+    const uint32_t           n       = ir::types::array_dim(std::get<ir::Type>(module_.pool.get(ty)));
+    const ir::Index          sized   = holds_elements(from.value, n, b, l);
+    fail_stream_if(b.unary(hir::Inst::Tag::Bnot, sized, l),
+                   "the operand of a cast does not have as many elements as its type (LRM 7.6)",
+                   cv.sourceRange,
+                   b,
+                   l);
+    emit_where_fits(from.fits, b, l, [&] {
+        if (when.at == hir::When::Now && when.timing == nullptr) {
+            copy_elements_to_array(lv, ty, from.value, from_ty, b, l);
+            return;
+        }
+        // Built apart, and its copy is what is deferred (LRM 9.4.5).
+        const ir::Place built = make_canonical_agg_temp(ty, b, l);
+        copy_elements_to_array(built, ty, from.value, from_ty, b, l);
+        emit_agg_copy(lv, built, ty, b, l, when);
+    });
+    return from.fits;
+}
+
+// Assigns the value of `cv`, a conversion that regroups_bits, to a variable of its type. Returns
+// the condition under which the operand has a value to convert, and nothing is written elsewhere.
+Lowerer::Fits Lowerer::store_regrouped(ir::Place                   lv,
+                                       ir::Ref                     ty,
+                                       const ConversionExpression& cv,
+                                       hir::Builder&               b,
+                                       ir::SourceLoc               l,
+                                       WriteWhen                   when) {
+    if (cv.operand().kind == ExpressionKind::Streaming) {
+        store_stream(lv, ty, *cv.type, cv.operand().as<StreamingConcatenationExpression>(), b, l, when);
+        return {};
+    }
+    if (copies_elements(cv)) {
+        return copy_cast_elements(lv, ty, cv, b, l, when);
+    }
+    const StreamShape   from   = stream_shape(*cv.operand().type);
+    const StreamShape   to     = stream_shape(*cv.type);
+    const StreamOperand source = stream_operand(cv.operand(), b);
+    emit_where_fits(source.fits, b, l, [&] {
+        if (from.fixed() && to.fixed() && inline_stream(to.bits, from.terms + to.terms, /*splits_bytes=*/false)) {
+            fill_from_value(lv, ty, *cv.type, stream_operand_bits(source, b, l), b, l, when);
+            return;
+        }
+        put_cast_operand(cv, source, b, l);
+        const ir::Index fixed = int_const(to.bits, 64, b, l);
+        fill_from_top(lv,
+                      ty,
+                      *cv.type,
+                      b.binary(hir::Inst::Tag::Sub, b.stream_length(l), fixed, l),
+                      cv.operand().type->isFourState(),
+                      b,
+                      l,
+                      when);
+    });
+    return source.fits;
+}
+
+// The value of `cv`, a conversion that regroups_bits, for a packed or string type.
+ir::Index Lowerer::lower_regrouped(const ConversionExpression& cv, hir::Builder& b, ir::SourceLoc l) {
+    const ir::Ref ty = lower_type(*cv.type);
+    if (is_string_ref(ty)) {
+        return b.load(regrouped_place(cv, b).value, l);
+    }
+    if (const auto* sc = cv.operand().as_if<StreamingConcatenationExpression>()) {
+        return lower_streaming_concat(*sc, ty, b, l);
+    }
+    const StreamShape from = stream_shape(*cv.operand().type);
+    if (from.fixed() && inline_stream(from.bits, from.terms, /*splits_bytes=*/false)) {
+        return b.convert(stream_operand_bits(stream_operand(cv.operand(), b), b, l), ty, false, l);
+    }
+    put_cast_operand(cv, stream_operand(cv.operand(), b), b, l);
+    const auto      layout = module_.pool.layout(ty);
+    const ir::Ref   raw    = make_int_type(layout.width, layout.domain == ir::Domain::Four);
+    const ir::Index bits   = b.stream_get(int_const(0, 64, b, l), raw, l);
+    b.stream_end(l);
+    return b.convert(bits, ty, false, l);
+}
+
+// A temporary holding the value of `cv`, a conversion that regroups_bits, of a string or unpacked
+// type, or the type's default where the operand has no value.
+Lowerer::Checked<ir::Place> Lowerer::regrouped_place(const ConversionExpression& cv, hir::Builder& b) {
+    const ir::SourceLoc l  = loc(cv);
+    const ir::Ref       ty = lower_type(*cv.type);
+    const ir::Place     temp =
+      storage_class(ty) == StorageClass::Aggregate ? make_canonical_agg_temp(ty, b, l) : make_arg_temp(ty, b, l);
+    const Fits fits = store_regrouped(temp, ty, cv, b, l);
+    if (fits) {
+        emit_unless(*fits, b, l, [&] { emit_default_init(temp, ty, b, l); });
+    }
+    return { temp, fits };
 }
 
 // Whether `a` and `b`, each a variable or a part of one, may be the same storage. Unlike
@@ -418,6 +611,9 @@ std::vector<Lowerer::StreamItem> Lowerer::stream_items(const StreamingConcatenat
 // like any other; only a `with` range is evaluated later (LRM 11.4.14.4).
 void Lowerer::bind_stream_items(std::span<StreamItem> items, hir::Builder& b) {
     for (StreamItem& item : items) {
+        if (item.target) {
+            continue;
+        }
         const bool place = item.range != nullptr || is_unpacked_array(*item.operand);
         item.target      = place ? bind_place(*item.operand, b) : bind_target(*item.operand, b);
         if (item.range != nullptr && !item.checked) {
@@ -457,7 +653,7 @@ void Lowerer::measure_stream_place(ir::Place               lv,
     const StreamShape       elem    = stream_shape(et);
     const auto              measure = [&](ir::Place e) { measure_stream_place(e, it.element, et, layout, b, l); };
     if (it.kind != ir::Type::Kind::Assoc) {
-        emit_elem_loop(lv, ty, b, l, [&](ir::Place elem, ir::Index) { measure(elem); });
+        emit_elem_loop(lv, ty, b, l, measure);
         return;
     }
     const ir::Index entries = b.convert(b.container_size(lv, l), make_int_type(64, false), false, l);
@@ -780,16 +976,48 @@ void Lowerer::write_stream_range(StreamItem&   item,
     }
 }
 
-// `{>>{...}} = rhs` / `{<<S{...}} = rhs`. The source is evaluated, then the targets are bound,
-// all before any target is written.
+// Takes the stream on top off the buffers, which it cannot stay on while other processes run, and
+// returns its bits in arrays: whole words, and then single bits.
+std::array<ir::Place, 2> Lowerer::hold_stream(bool four_state, hir::Builder& b, ir::SourceLoc l) {
+    using T               = hir::Inst::Tag;
+    const ir::Index len   = b.stream_length(l);
+    const ir::Index words = b.binary(T::Srl, len, int_const(6, 64, b, l), l);
+    const ir::Index whole = b.binary(T::Mul, words, int_const(64, 64, b, l), l);
+    const auto      take  = [&](uint32_t width, ir::Index at, ir::Index count) {
+        const ir::Ref   ty   = dyn_array_type(make_int_type(width, four_state), false);
+        const ir::Place held = make_arg_temp(ty, b, l);
+        b.dyn_array_new(held, b.convert(count, make_int_type(32, false), false, l), std::nullopt, ty, l);
+        b.stream_fill(held, at, !four_state, l);
+        return held;
+    };
+    const std::array<ir::Place, 2> held{ take(64, int_const(0, 64, b, l), words),
+                                         take(1, whole, b.binary(T::Sub, len, whole, l)) };
+    b.stream_end(l);
+    return held;
+}
+
+// `{>>{...}} = rhs` / `{<<S{...}} = rhs`.
 void Lowerer::store_stream_target(const StreamingConcatenationExpression& sc,
                                   const Expression&                       rhs_expr,
                                   hir::Builder&                           b,
                                   ir::SourceLoc                           l,
-                                  WriteWhen                               when) {
-    const auto*             nested = rhs_expr.as_if<StreamingConcatenationExpression>();
-    const StreamShape       given  = nested != nullptr ? stream_shape(*nested) : stream_shape(*rhs_expr.type);
-    std::vector<StreamItem> items  = stream_items(sc);
+                                  WriteWhen                               when,
+                                  const TimingControl*                    wait) {
+    std::vector<StreamItem> items = stream_items(sc);
+    unpack_expression(rhs_expr, items, sc, b, l, when, wait);
+}
+
+// The source is evaluated, then the operands that are not bound yet are bound, all before any is
+// written. `wait` comes between the first two (LRM 9.4.5).
+void Lowerer::unpack_expression(const Expression&                       rhs_expr,
+                                std::span<StreamItem>                   items,
+                                const StreamingConcatenationExpression& sc,
+                                hir::Builder&                           b,
+                                ir::SourceLoc                           l,
+                                WriteWhen                               when,
+                                const TimingControl*                    wait) {
+    const auto*       nested = rhs_expr.as_if<StreamingConcatenationExpression>();
+    const StreamShape given  = nested != nullptr ? stream_shape(*nested) : stream_shape(*rhs_expr.type);
     if (check_stream_target(sc, items, given)) {
         ir::Index bits;
         if (nested != nullptr) {
@@ -797,6 +1025,9 @@ void Lowerer::store_stream_target(const StreamingConcatenationExpression& sc,
               *nested, make_int_type(static_cast<uint32_t>(given.bits), is_four_state_stream(*nested)), b, l);
         } else {
             bits = stream_operand_bits(stream_operand(rhs_expr, b), b, l);
+        }
+        if (wait != nullptr) {
+            lower_intra_timing(*wait, b, l);
         }
         bind_stream_items(items, b);
         unpack_value(bits, items, sc, b, l, when);
@@ -809,8 +1040,16 @@ void Lowerer::store_stream_target(const StreamingConcatenationExpression& sc,
         b.stream_begin(l);
         put_stream_operand(source, b, l);
     }
-    bind_stream_items(items, b);
     const bool four = nested != nullptr ? is_four_state_stream(*nested) : rhs_expr.type->isFourState();
+    if (wait != nullptr) {
+        const std::array<ir::Place, 2> held = hold_stream(four, b, l);
+        lower_intra_timing(*wait, b, l);
+        b.stream_begin(l);
+        for (const ir::Place part : held) {
+            b.stream_put_place(part, l);
+        }
+    }
+    bind_stream_items(items, b);
     unpack_buffer(items, sc, given, four, b, l, when);
 }
 
@@ -865,6 +1104,26 @@ void Lowerer::unpack_value(ir::Index                               all,
     for (StreamItem& item : items) {
         store_stream_item(item, src, b, l, when);
     }
+}
+
+// Assigns `source`, of the shape `given`, to the operands of a target that is bound.
+void Lowerer::unpack_stream(const AssignTarget::Stream& target,
+                            const StreamOperand&        source,
+                            const StreamShape&          given,
+                            hir::Builder&               b,
+                            ir::SourceLoc               l,
+                            WriteWhen                   when) {
+    std::vector<StreamItem> items = target.items;
+    if (check_stream_target(*target.stream, items, given)) {
+        unpack_value(stream_operand_bits(source, b, l), items, *target.stream, b, l, when);
+        return;
+    }
+    b.stream_begin(l);
+    put_stream_operand(source, b, l);
+    // A value has no type of the source where the caller has assembled it.
+    const auto* value = std::get_if<ir::Index>(&source.bits);
+    const bool  four  = value != nullptr ? b.type_of(*value).four_state : source.type->isFourState();
+    unpack_buffer(items, *target.stream, given, four, b, l, when);
 }
 
 // Distributes the stream on top of the buffers over the operands, and pops it.
@@ -940,15 +1199,9 @@ void Lowerer::unpack_buffer(std::span<StreamItem>                   items,
     }
     ir::Index used = need;
     if (may_grow) {
-        const ir::Index grown   = layout.grown.get(b, l);
-        const ir::Index rest    = b.select(grown, b.binary(T::Sub, len, need, l), k(0), l);
-        const ir::Index extra   = layout.extra.get(b, l);
-        const ir::Index unit    = layout.unit.get(b, l);
-        const ir::Index bitless = b.binary(T::Eq, unit, k(0), l);
-        const ir::Index part = b.binary(T::UMod, b.binary(T::Sub, rest, extra, l), b.select(bitless, k(1), unit, l), l);
-        const ir::Index uneven = b.binary(
-          T::Bor, b.binary(T::ULt, rest, extra, l), b.binary(T::Bor, bitless, b.binary(T::Ne, part, k(0), l), l), l);
-        fail(b.binary(T::Band, b.binary(T::Ne, rest, k(0), l), uneven, l), kStreamUneven);
+        const ir::Index grown = layout.grown.get(b, l);
+        const ir::Index rest  = b.select(grown, b.binary(T::Sub, len, need, l), k(0), l);
+        fail(stream_misfit(rest, layout.extra.get(b, l), layout.unit.get(b, l), b, l), kStreamUneven);
         layout.share.set(rest, b, l);
         used = b.select(grown, len, need, l);
     }

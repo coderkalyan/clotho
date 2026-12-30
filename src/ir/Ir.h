@@ -256,6 +256,16 @@ struct StoreNbHold {
     Index assign_site = kNoIndex;
 };
 
+// Extra payload for `handle_copy_nb`; the destination is the enclosing op_extra `op`.
+struct HandleCopyNbInfo {
+    Index src;
+    // Non-zero if `src` is in a temporary with no further use, which the staging handle may take,
+    // leaving it empty.
+    uint32_t last_use = 0;
+
+    static constexpr auto fields = std::tuple{ &HandleCopyNbInfo::src, &HandleCopyNbInfo::last_use };
+};
+
 // Extra payload for `store_nb_delay`: the sampled RHS value and the delay in
 // ticks. The whole-signal lvalue is the enclosing op_extra `op`.
 struct StoreNbDelayInfo : StoreNbHold {
@@ -263,9 +273,13 @@ struct StoreNbDelayInfo : StoreNbHold {
     Index value;
     // Delay in scaled ticks before the store lands.
     Index delay;
+    // Non-zero if `value` is the place of a container in a temporary with no further use, which
+    // the deferred record may take, as in HandleCopyNbInfo.
+    uint32_t last_use = 0;
 
     static constexpr auto fields = std::tuple{ &StoreNbDelayInfo::value,
                                                &StoreNbDelayInfo::delay,
+                                               &StoreNbDelayInfo::last_use,
                                                &StoreNbDelayInfo::force_site,
                                                &StoreNbDelayInfo::assign_site };
 };
@@ -295,12 +309,12 @@ struct StoreNbEventInfo : StoreNbHold {
     // countdown to zero FIRST -- it is then removed from the others (LRM 9.4.5's
     // "N occurrences of the event", where the event is the whole list).
     ExtraRun<IntraTrigger> trigs;
+    // As in StoreNbDelayInfo.
+    uint32_t last_use = 0;
 
-    static constexpr auto fields = std::tuple{ &StoreNbEventInfo::value,
-                                               &StoreNbEventInfo::count,
-                                               &StoreNbEventInfo::trigs,
-                                               &StoreNbEventInfo::force_site,
-                                               &StoreNbEventInfo::assign_site };
+    static constexpr auto fields =
+      std::tuple{ &StoreNbEventInfo::value,    &StoreNbEventInfo::count,      &StoreNbEventInfo::trigs,
+                  &StoreNbEventInfo::last_use, &StoreNbEventInfo::force_site, &StoreNbEventInfo::assign_site };
 };
 
 // Extra payload for `store_nb_gated`: a nonblocking assignment to a variable a
