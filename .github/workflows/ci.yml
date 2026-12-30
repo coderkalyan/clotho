@@ -33,7 +33,7 @@ jobs:
     runs-on:
       - runs-on=${{ github.run_id }}
       - family=c8a+c8i
-      - cpu=4+8
+      - cpu=8+16
       - ram=8+32
       - spot=lowest-price
       - image=ubuntu26-minimal-x64
