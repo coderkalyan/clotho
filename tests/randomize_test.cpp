@@ -1,8 +1,11 @@
 #include <doctest/doctest.h>
 
 #include <cstdio>
+#include <format>
+#include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "Capture.h"
 #include "Lower.h"
@@ -1395,21 +1398,215 @@ TEST_CASE("a size above the limit stops the run with the array and the constrain
     CHECK(run.err.find("data.size() > 20000000;") != std::string::npos);
 }
 
-// The solver also has results whose values are only roughly equally likely, which a run does not
-// take, as it could not say so.
-TEST_CASE("an approximate result of the solver stops the run") {
+// An order of 32 values, x[i] < x[j] for 64 pairs that follow no pattern. Exact draws would have
+// to count the ways that meet it, which none does: each call gets values that are only roughly
+// equally likely.
+std::vector<std::pair<uint32_t, uint32_t>> uneven_pairs() {
+    std::set<std::pair<uint32_t, uint32_t>>    seen;
+    std::vector<std::pair<uint32_t, uint32_t>> pairs;
+    uint32_t                                   state = 1;
+    const auto                                 next  = [&] {
+        state = (state * 1103515245 + 12345) % (1U << 31);
+        return (state >> 16) % 32;
+    };
+    while (pairs.size() < 64) {
+        const uint32_t a = next();
+        const uint32_t b = next();
+        if (a != b && seen.insert(std::minmax(a, b)).second) {
+            pairs.emplace_back(std::min(a, b), std::max(a, b));
+        }
+    }
+    return pairs;
+}
+
+// Those pairs as constraints of their own.
+std::string uneven_order() {
+    std::string order;
+    for (const auto& [low, high] : uneven_pairs()) {
+        order += std::format("x[{}] < x[{}]; ", low, high);
+    }
+    return order;
+}
+
+// The declaration of the arrays `low` and `high`, which hold them.
+std::string uneven_arrays() {
+    std::string low;
+    std::string high;
+    for (const auto& [a, b] : uneven_pairs()) {
+        low += std::format("{}{}", low.empty() ? "" : ", ", a);
+        high += std::format("{}{}", high.empty() ? "" : ", ", b);
+    }
+    return std::format("int low[64] = '{{{}}}; int high[64] = '{{{}}};", low, high);
+}
+
+constexpr std::string_view kUneven = "the values meet the constraints but are not equally likely";
+
+size_t occurrences(std::string_view text, std::string_view word) {
+    size_t n = 0;
+    for (size_t at = text.find(word); at != std::string_view::npos; at = text.find(word, at + word.size())) {
+        ++n;
+    }
+    return n;
+}
+
+// How often a warning about class `name` is in `err`.
+size_t warnings(const std::string& err, std::string_view name) {
+    return occurrences(err, std::format("warning: randomize() of class {}: {}\n", name, kUneven));
+}
+
+// How many warnings are located in line `line` of the source.
+size_t at_line(const std::string& err, int line) {
+    return occurrences(err, std::format("\nsource:{}:", line));
+}
+
+// The values of an approximate result are stored, and the run goes on. The warning is at the
+// call and names five constraints, each once however many iterations of a foreach it has.
+TEST_CASE("an approximate result of the solver is stored and warned about at its call") {
     const test::DesignRun run = test::run_design_captured(R"(
         module m;
-            class Band; rand bit [31:0] a, b; constraint c { a < b; b < a + 5; } endclass
+            class C;
+                rand bit [31:0] x[32];
+                rand bit [31:0] low[8];
+                constraint order { )" + uneven_order() + R"( foreach (low[i]) low[i] < x[0]; }
+            endclass
             initial begin
-                automatic Band band = new;
-                void'(band.randomize());
-                $display("not reached");
+                automatic C c = new;
+                $display("%0d", c.randomize());
+                $display("%0d", c.randomize(null));
             end
         endmodule
     )");
-    CHECK(run.out.empty());
-    CHECK(run.err.find("class Band: the solver reached its limit for exact random values") != std::string::npos);
+    CHECK(run.out == "1\n1\n");
+    CHECK(test::design_exit_code(run) == 0);
+    CAPTURE(run.err);
+    CHECK(warnings(run.err, "C") == 1);
+    CHECK(occurrences(run.err, "warning:") == 1);
+    CHECK(at_line(run.err, 10) == 1);
+    CHECK(run.err.find("note: hardest to meet: block 'order' at source:6:") != std::string::npos);
+    CHECK(occurrences(run.err, "block 'order' at source:6:") == 5);
+    // 64 pairs and the foreach, of which five are named.
+    CHECK(run.err.find(", 60 more") != std::string::npos);
+    CHECK(run.err.find("sizes") == std::string::npos);
+}
+
+TEST_CASE("an approximate result is warned about once for each call and class") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class B;
+                rand bit [31:0] x[32];
+                constraint order { )" + uneven_order() + R"( }
+            endclass
+            class D extends B; endclass
+            function void draw(B b);
+                void'(b.randomize());
+            endfunction
+            initial begin
+                automatic B b = new;
+                automatic D d = new;
+                repeat (3) draw(b);
+                repeat (2) draw(d);
+                repeat (2) void'(b.randomize());
+                void'(b.randomize());
+            end
+        endmodule
+    )");
+    CAPTURE(run.err);
+    CHECK(warnings(run.err, "B") == 3);
+    CHECK(warnings(run.err, "D") == 1);
+    CHECK(at_line(run.err, 9) == 2);
+    CHECK(at_line(run.err, 16) == 1);
+    CHECK(at_line(run.err, 17) == 1);
+}
+
+// Each solve is warned about at the innermost randomize() call: one in a pre_randomize at that
+// line, and what the call around it solves afterwards at its own. The objects a call reaches
+// through rand handles are warned about at that call.
+TEST_CASE("an approximate result is warned about at its own call among nested calls and objects") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class Leaf;
+                rand bit [31:0] x[32];
+                constraint order { )" + uneven_order() + R"( }
+            endclass
+            class Own extends Leaf;
+                Leaf aside = new;
+                function void pre_randomize();
+                    void'(aside.randomize());
+                endfunction
+            endclass
+            class Top;
+                rand Leaf a = new, b = new;
+                Leaf aside = new;
+                function void pre_randomize();
+                    void'(aside.randomize());
+                endfunction
+            endclass
+            initial begin
+                automatic Own own = new;
+                automatic Top top = new;
+                $display("%0d", own.randomize());
+                $display("%0d", top.randomize());
+                $display("%0d", std::randomize(top));
+                $display("%0d %0d", top.a.randomize(null), top.b.randomize(null));
+            end
+        endmodule
+    )");
+    CHECK(run.out == "1\n1\n1\n1 1\n");
+    CAPTURE(run.err);
+    CHECK(warnings(run.err, "Leaf") == 4);
+    CHECK(warnings(run.err, "Own") == 1);
+    CHECK(at_line(run.err, 10) == 1); // Own's pre_randomize
+    CHECK(at_line(run.err, 17) == 1); // Top's, once for both calls of Top
+    CHECK(at_line(run.err, 23) == 1); // own itself
+    CHECK(at_line(run.err, 24) == 1); // top.a and top.b
+    CHECK(at_line(run.err, 25) == 1); // and again from std::randomize
+}
+
+// The constraint of a foreach is named once however many of its iterations miss, with one of
+// them.
+TEST_CASE("an approximate result names the constraint of a foreach with an iteration") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class C;
+                rand bit [31:0] x[32];
+                )" + uneven_arrays() + R"(
+                constraint order { foreach (low[k]) x[low[k]] < x[high[k]]; }
+            endclass
+            initial begin
+                automatic C c = new;
+                $display("%0d %0d", c.randomize(), c.randomize(null));
+            end
+        endmodule
+    )");
+    CHECK(run.out == "1 1\n");
+    CAPTURE(run.err);
+    CHECK(warnings(run.err, "C") == 1);
+    CHECK(occurrences(run.err, "block 'order' at source:6:") == 1);
+    CHECK(run.err.find(" in iteration ") != std::string::npos);
+    CHECK(run.err.find(" more") == std::string::npos);
+}
+
+// The solve that chooses the sizes of arrays can be approximate too (LRM 18.5.7.1).
+TEST_CASE("an approximate choice of array sizes is warned about with the sizes") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class S;
+                rand bit [31:0] x[32];
+                rand bit [7:0] q[];
+                constraint order { )" + uneven_order() + R"( }
+                constraint sizes { q.size() > 0; q.size() < 4; foreach (q[i]) q[i] < 10; }
+            endclass
+            initial begin
+                automatic S s = new;
+                $display("%0d %0d", s.randomize(), s.q.size() >= 1 && s.q.size() <= 3);
+            end
+        endmodule
+    )");
+    CHECK(run.out == "1 1\n");
+    CAPTURE(run.err);
+    CHECK(warnings(run.err, "S") == 1);
+    CHECK(at_line(run.err, 11) == 1);
+    CHECK(run.err.find("note: with the sizes chosen first: q = ") != std::string::npos);
 }
 
 // Where a false guard lets a constraint through at compile time, sizes that wait for each other

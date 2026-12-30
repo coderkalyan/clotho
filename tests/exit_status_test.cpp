@@ -567,6 +567,74 @@ Cli run_cli(const Scratch& s, std::string_view source) {
 
 } // namespace
 
+// A call that takes long leaves a first Ctrl-C unanswered until the next time step, so the
+// handler says which call that is.
+TEST_CASE("sigint: the first Ctrl-C in a randomize() says which one it is, the second ends the run") {
+    const Scratch s;
+    // The two factors of a 62-bit number, which no draw finds.
+    const fs::path design = s.write("design.sv",
+                                    "module top;\n"
+                                    "  class Factors;\n"
+                                    "    rand bit [31:0] x, y;\n"
+                                    "    constraint c { 64'(x) * 64'(y) == 64'd1073741789 * 64'd1073741827;\n"
+                                    "                   x > 1; y > 1; }\n"
+                                    "  endclass\n"
+                                    "  initial begin\n"
+                                    "    automatic Factors f = new;\n"
+                                    "    $display(\"solving\");\n"
+                                    "    $fflush;\n"
+                                    "    void'(f.randomize());\n"
+                                    "  end\n"
+                                    "endmodule\n");
+    Child          child(design, s.path("stdout.txt"), s.path("stderr.txt"));
+    REQUIRE(poll_until([&] { return read(s.path("stdout.txt")).find("solving") != std::string::npos; }, seconds(120)));
+    // The call follows that line at once; give it the time to start.
+    std::this_thread::sleep_for(milliseconds(300));
+
+    child.signal(SIGINT);
+    REQUIRE(poll_until([&] { return read(s.path("stderr.txt")).ends_with("\n"); }, seconds(60)));
+    const std::string err = read(s.path("stderr.txt"));
+    CAPTURE(err);
+    CHECK(err.starts_with("clotho: still in randomize() of class Factors at "));
+    CHECK(err.ends_with("design.sv:11\n"));
+    CHECK(child.running());
+
+    child.signal(SIGINT);
+    const std::optional<int> status = child.wait(seconds(120));
+    REQUIRE_MESSAGE(status.has_value(), "the second SIGINT did not end the run");
+    REQUIRE(WIFSIGNALED(*status));
+    CHECK(WTERMSIG(*status) == SIGINT);
+}
+
+TEST_CASE("sigint: a Ctrl-C after a randomize() has returned says nothing of it") {
+    const Scratch  s;
+    const fs::path design = s.write("design.sv",
+                                    "module top;\n"
+                                    "  class C;\n"
+                                    "    rand bit [3:0] x;\n"
+                                    "    constraint c { x > 1; }\n"
+                                    "  endclass\n"
+                                    "  logic clk = 0;\n"
+                                    "  always #5 clk = ~clk;\n"
+                                    "  initial begin\n"
+                                    "    automatic C c = new;\n"
+                                    "    void'(c.randomize());\n"
+                                    "    #1 $display(\"running\");\n"
+                                    "    $fflush;\n"
+                                    "  end\n"
+                                    "endmodule\n");
+    Child          child(design, s.path("stdout.txt"), s.path("stderr.txt"));
+    REQUIRE(poll_until([&] { return read(s.path("stdout.txt")).find("running") != std::string::npos; }, seconds(120)));
+
+    child.signal(SIGINT);
+    const std::optional<int> status = child.wait(seconds(120));
+    REQUIRE_MESSAGE(status.has_value(), "the run did not stop after SIGINT");
+    const std::string err = read(s.path("stderr.txt"));
+    CAPTURE(err);
+    CHECK(interrupted_at_ns(err).has_value());
+    CHECK(err.find("randomize") == std::string::npos);
+}
+
 TEST_CASE("exit status: `clotho run` exits 1 after a $fatal and 0 after $finish(2) and $error") {
     const Scratch s;
     const Cli     fatal = run_cli(s, with_body("$fatal(1, \"giving up\");"));
