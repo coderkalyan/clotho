@@ -247,7 +247,7 @@ impl Component {
     ) -> Option<Vec<(Expr, Domain)>> {
         let known = |expr: Expr| match states[expr.index()] {
             Value::Known(value) => Some(value),
-            Value::Random | Value::Error => None,
+            Value::Random | Value::Error(_) => None,
         };
         let mut wanted = Vec::new();
         for &(id, _) in &self.constraints {

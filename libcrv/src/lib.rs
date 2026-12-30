@@ -113,6 +113,6 @@ mod width;
 pub use call::{Call, CallPart};
 pub use model::{BlockId, ConstraintId, DistItem, Expr, Model, ModelBuilder, Variable};
 pub use random::RandomSource;
-pub use request::{Link, ModelId, Part, Value};
+pub use request::{Cause, Link, ModelId, Part, Value};
 pub use solver::{PartConstraint, Solution, SolveError, Solver};
 pub use width::Width;

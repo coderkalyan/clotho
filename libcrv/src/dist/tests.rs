@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use crate::model::{DistItem, Expr, Model, ModelBuilder};
 use crate::reference::{One, SplitMix64, require, weighted};
-use crate::request::{Link, Part, Request, Value};
+use crate::request::{Cause, Link, Part, Request, Value};
 use crate::solver::{SolveError, Solver};
 use crate::width::Width;
 
@@ -684,7 +684,13 @@ fn an_error_in_any_item_is_one_of_the_constraint() {
     let block = m.block();
     m.dist(block, &[c], x, &items);
     let model = m.finish();
-    let values = |c| [Value::Known(7), Value::Error, Value::Known(c)];
+    let values = |c| {
+        [
+            Value::Known(7),
+            Value::Error(Cause::Invalid),
+            Value::Known(c),
+        ]
+    };
     match call(model.clone(), &values(1)) {
         Err(SolveError::InvalidConstraint {
             part: 0,
@@ -1380,7 +1386,7 @@ fn reach_reports_every_variable_whose_error_fails_a_call() {
         let (model, values, text) = random_problem(seed);
         for at in 0..values.len() {
             let mut failing = values.clone();
-            failing[at] = Value::Error;
+            failing[at] = Value::Error(Cause::Invalid);
             let failed = call(model.clone(), &failing);
             if !matches!(failed, Err(SolveError::InvalidConstraint { .. })) {
                 continue;
@@ -1438,7 +1444,7 @@ fn an_error_is_seen_beside_what_decides_the_boolean() {
         let (expr, items) = build(&mut m, x, error);
         let block = m.block();
         m.dist(block, &[], expr, &items);
-        let failed = call(m.finish(), &[Value::Known(1), Value::Error]);
+        let failed = call(m.finish(), &[Value::Known(1), Value::Error(Cause::Invalid)]);
         assert!(
             matches!(failed, Err(SolveError::InvalidConstraint { .. })),
             "{name}: {failed:?}"

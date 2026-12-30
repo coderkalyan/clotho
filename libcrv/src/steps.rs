@@ -486,7 +486,7 @@ impl<C: Choose> Drawing<'_, C> {
             let operand = |operand: Expr| {
                 let value = match states[operand.index()] {
                     Value::Known(value) => Some(value),
-                    Value::Error => None,
+                    Value::Error(_) => None,
                     Value::Random => buffer[operand.index()],
                 };
                 (model.width(operand), value)
