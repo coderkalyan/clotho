@@ -133,18 +133,13 @@ fn width(bits: u32) -> Width {
 }
 
 /// Planning proves that five 2-bit values cannot all differ. A call returns that
-/// proof although another component, which was made first, reaches the limit of work.
+/// proof before it draws anything, also for a component that was made first.
 #[test]
 fn a_proof_from_planning_comes_before_drawing() {
     let mut m = ModelBuilder::new();
-    let [x, y] = [(); 2].map(|()| {
-        let factor = m.variable(width(32)).expr();
-        m.zero_extend(factor, width(64))
-    });
-    let product = m.multiply(x, y);
-    let target = m.constant(width(64), 1_073_741_789 * 1_073_741_827);
-    let equal = m.equal(product, target);
-    require(&mut m, equal);
+    let [x, y] = [(); 2].map(|()| m.variable(width(32)).expr());
+    let ordered = m.less(x, y);
+    require(&mut m, ordered);
     let few: Vec<_> = (0..5).map(|_| m.variable(width(2)).expr()).collect();
     let unique = m.unique(&few);
     require(&mut m, unique);
@@ -154,8 +149,9 @@ fn a_proof_from_planning_comes_before_drawing() {
         values: &values,
         enabled: &enabled,
     };
-    let result = solve(&mut One::new(model), request, 1);
-    assert_eq!(result, Ok(None));
+    let mut solver = One::new(model);
+    let result = solver.solve(request, &mut || panic!("a value was drawn"));
+    assert!(matches!(result, Ok(None)), "{result:?}");
 }
 
 /// `(x & (x - 1)) == 0`: `x` is a power of two or 0, which a value drawn from its
@@ -189,7 +185,7 @@ fn a_split_group_is_drawn_alike_by_a_used_solver_and_a_new_one() {
     // The same words, for solvers that have done nothing.
     let mut twin = seeded(1);
     let solve = |solver: &mut One, random: &mut _| {
-        let drawn = solver.solve(request, random).expect("within the limit");
+        let drawn = solver.solve(request, random).expect("no error");
         exact(drawn).to_vec()
     };
     for _ in 0..5 {
@@ -661,8 +657,7 @@ fn wide_variables_can_be_ordered() {
     }
 }
 
-/// Narrowing proves this one, so the answer is that there is no solution rather than
-/// that the limit of work was reached.
+/// Narrowing proves that there is no solution, without trying values.
 #[test]
 fn disjoint_values_cannot_be_equal() {
     let mut m = ModelBuilder::new();
