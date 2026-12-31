@@ -21,9 +21,10 @@ program, so it never needs deoptimization. Normative.
   instance of a unit bumps the same counters, and the counts are per definition.
   Code is shared at that grain, and a per-instance split would cost a record
   field and memory per instance for information no consumer uses. An instance of
-  no unit is an owner of its own; code of no instance belongs to root. A body is
-  keyed in its owner by kind and ordinal: a process by its def-local ordinal, a
-  subroutine by its ordinal in the unit, a root subroutine by its id.
+  no unit is an owner of its own, and so are a package and a class of one. Other
+  code of no instance belongs to root. A body is keyed in its owner by kind and
+  ordinal: a process by its def-local ordinal, a subroutine by its ordinal in the
+  unit.
 - A body's layout is a pure function of its IR and of which calls can end the
   run (`feedback::layout_body`): its probes, and its reported branches in
   instruction order with each edge's count.
