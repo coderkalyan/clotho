@@ -10,11 +10,12 @@ use crate::model::{
     BlockId, ConstraintId, DistItem, Distribution, Expr, ListOperation, Model, ModelBuilder, Node,
     SoftKind,
 };
-use crate::request::{Link, Part};
+use crate::request::{Link, Part, Value};
+use crate::settle::evaluate_states;
 use crate::width::Width;
 
-/// What joining the parts of a call gives. It depends only on the models and the links
-/// of the parts.
+/// What joining the parts of a call gives. It depends on the models and the links of
+/// the parts, and on the known values of the members of `Contains` lists.
 pub(crate) struct Joined {
     /// The variables are those of the parts in order, the linked ones left out, the
     /// blocks and constraints those of the parts in order. It has no lists.
@@ -26,6 +27,10 @@ pub(crate) struct Joined {
 
 /// Joins the `models` of the `parts`. Panics if a link is not as [`Link`] requires or a
 /// member not as [`Part::member`] does.
+///
+/// The members of a `Contains` list that have known values in the call are one set in
+/// [`Joined::model`], which reads none of their variables. Not where a part has a
+/// `disable soft`, which asks what each soft constraint reads.
 pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
     let mut builder = ModelBuilder::new();
     let mut variables = Vec::new();
@@ -51,6 +56,9 @@ pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
     // expressions. Making them first, as here, would reorder the nodes of its model,
     // which can change the values that a seed gives.
     let listed = !members.is_empty();
+    let sets = !parts.iter().any(|part| models[part.model.0].disables());
+    // The value in this call of each variable, and of each expression made so far.
+    let (mut given, mut states) = (Vec::new(), Vec::new());
     if listed {
         for part in parts {
             let model = &models[part.model.0];
@@ -61,7 +69,10 @@ pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
                         Some(&start) => variables[start + at],
                         None => unreachable!("a link is to an earlier variable"),
                     },
-                    None => builder.variable(model.width(expr)).index(),
+                    None => {
+                        given.push(part.values[variable]);
+                        builder.variable(model.width(expr)).index()
+                    }
                 };
                 variables.push(number);
             }
@@ -81,7 +92,15 @@ pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
                     })
                     .collect()
             };
-            exprs[number] = builder.append(model, |variable, _| Some(own[variable]), outputs);
+            let contains = |list| matches!(model.list(list).0, ListOperation::Contains);
+            if sets && (0..model.lists()).any(contains) {
+                let made = states.len()..builder.model.nodes().len();
+                states.resize(made.end, Value::Random);
+                let made = made.map(|index| builder.model.expression(index));
+                evaluate_states(&builder.model, &given, made, &mut states);
+            }
+            let same = |variable: usize, _: &[usize]| Some(own[variable]);
+            exprs[number] = builder.append(model, same, outputs, &states);
         }
     }
     for (number, part) in parts.iter().enumerate() {
@@ -96,7 +115,7 @@ pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
                 })
             };
             // Without members, a list has none.
-            exprs[number] = builder.append(model, same, |_| Vec::new());
+            exprs[number] = builder.append(model, same, |_| Vec::new(), &[]);
             let made = model.variables().iter().map(|expr| {
                 let expr = exprs[number][expr.index()];
                 let Node::Variable(made) = *builder.model.node(expr) else {
@@ -223,12 +242,14 @@ impl ModelBuilder {
     /// Adds the expressions of `model` after those here. Variable `n` of it becomes
     /// variable `same(n, earlier)` here, which has to have its width, or else a new one;
     /// `earlier` is what the variables before `n` became. `members(n)` gives the outputs
-    /// of the members of its list `n`. Returns what each expression became.
+    /// of the members of its list `n`, and `states` is as
+    /// [`expand`](Self::expand) takes it. Returns what each expression became.
     fn append(
         &mut self,
         model: &Model,
         mut same: impl FnMut(usize, &[usize]) -> Option<usize>,
         members: impl Fn(usize) -> Vec<Vec<Expr>>,
+        states: &[Value],
     ) -> Vec<Expr> {
         let mut variables = Vec::with_capacity(model.variables().len());
         let mut exprs: Vec<Expr> = Vec::with_capacity(model.nodes().len());
@@ -252,7 +273,8 @@ impl ModelBuilder {
                 let operands: Vec<Expr> =
                     operands.iter().map(|&each| exprs[each.index()]).collect();
                 let members = members(number as usize);
-                self.expand(operation, *width, operands[0], &operands[1..], &members)
+                let (present, operands) = (operands[0], &operands[1..]);
+                self.expand(operation, *width, present, operands, &members, states)
             } else if let Node::Sum(ref operands) = *node {
                 // The sum of a list's members is part of a sum that the list is in,
                 // which the solver draws operand by operand. A caller flattens the sums

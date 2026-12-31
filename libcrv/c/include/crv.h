@@ -362,8 +362,8 @@ enum crv_list_operation
    */
   CRV_LIST_OPERATION_CONTAINS,
   /**
-   * The member at the position that the operand gives, each with a value and a
-   * Boolean that says whether it may be selected.
+   * The member at the position that the operand gives, from 0, each with one output.
+   * One whose value is an error cannot be selected.
    */
   CRV_LIST_OPERATION_ELEMENT,
 };
