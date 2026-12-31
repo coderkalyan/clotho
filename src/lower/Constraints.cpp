@@ -2470,10 +2470,6 @@ private:
     // Whether the code of a call may compute `e` as statements do: it reads no random
     // variable, and holds neither a connective, which decides which errors are hidden
     // (LRM 18.5.12), nor an operation over a whole array, which statements do otherwise.
-    bool is_input(const Expression& e) {
-        return !reads_random(e) && !holds_connective(e) && !holds_list(e);
-    }
-
     Term truth(Term t) {
         if (t.width == 1) {
             return t;
@@ -2533,7 +2529,7 @@ private:
     // an x value or a division by zero beside it fails the call (docs/lrm/989.md), and an input
     // has one of the two. One with a call is computed whole.
     bool one_input(const Expression& e) {
-        if (reads_random(e) || holds_connective(e)) {
+        if (reads_random(e) || holds_connective(e) || holds_list(e)) {
             return false;
         }
         if (!in_soft_) {
@@ -3133,7 +3129,7 @@ private:
         const ir::Ref ty = l_.lower_type(type);
         Term          lo{};
         Term          hi{};
-        if (is_input(a) && is_input(b)) {
+        if (one_input(a) && one_input(b)) {
             lo                  = new_variable(width);
             const uint32_t at   = variables_ - 1;
             hi                  = new_variable(width);
