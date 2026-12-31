@@ -308,7 +308,7 @@ milestones its shapes fall in:
   whole integral property with one mode bit.
   - [ ] **Constraint blocks** — `solve … before`, `inside` and `unique` over an array, and
     function calls.
-  - [ ] **Random variables in constraints** — array reductions, random indexes, whole arrays,
+  - [ ] **Random variables in constraints** — random indexes, whole arrays,
     sizes of handle arrays or sizes that wait for each other, `randc`, `static` or over-64-bit
     variables, and reads of a `rand` variable through a handle.
   - [ ] **Inline constraints of `std::randomize`** — a class handle argument, a part of a

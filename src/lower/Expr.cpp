@@ -1843,15 +1843,19 @@ std::optional<std::pair<int64_t, int64_t>> Lowerer::const_select(const Expressio
     if (!right) {
         return std::nullopt;
     }
-    switch (rs->getSelectionKind()) {
+    return selected_bounds(rs->getSelectionKind(), *left, *right);
+}
+
+std::pair<int64_t, int64_t> Lowerer::selected_bounds(RangeSelectionKind kind, int64_t left, int64_t right) {
+    switch (kind) {
         case RangeSelectionKind::Simple:
-            return std::pair<int64_t, int64_t>{ std::min(*left, *right), std::max(*left, *right) };
+            return { std::min(left, right), std::max(left, right) };
         case RangeSelectionKind::IndexedUp:
-            return std::pair<int64_t, int64_t>{ *left, int64_t{ *left } + *right - 1 };
+            return { left, left + right - 1 };
         case RangeSelectionKind::IndexedDown:
-            return std::pair<int64_t, int64_t>{ int64_t{ *left } - *right + 1, *left };
+            return { left - right + 1, left };
     }
-    return std::nullopt;
+    std::unreachable();
 }
 
 // What `select`, one of a PlacePath, selects from.

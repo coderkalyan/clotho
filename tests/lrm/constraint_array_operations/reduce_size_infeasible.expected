@@ -1,0 +1,4 @@
+succeeds: 1
+fails: 1
+success with size other than 3: 0
+failed call changes the array: 0
