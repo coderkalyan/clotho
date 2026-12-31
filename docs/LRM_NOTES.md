@@ -467,9 +467,8 @@ handle it is called on adds nothing, and neither does anything the method's body
 selects the object (`objs[i].get()` waits on `i`). A stream, a cast or a bit count of an
 array of handles adds nothing either, since it uses the handles only to reach the
 objects (11.4.14.1). `@*`, `wait` and `@(expr)` read the
-handle of such a call as they read any variable (9.4.2.2, 9.4.3). A virtual interface is
-not a class object, so `always_comb` over `vif.a` waits on the member and on `vif`, and
-a method called through one is a hierarchical call, analyzed as a normal function. A
+handle of such a call as they read any variable (9.4.2.2, 9.4.3). That `always_comb` over
+`vif.a` waits on the member and on `vif` departs from the LRM (`docs/lrm/1013.md`). A
 static property is a variable of the class, not a reference through an object, and
 keeps its own signal, and a static method called by its class scope is a normal
 function too. A body that reads through a handle cannot be statically subscribed, so it
