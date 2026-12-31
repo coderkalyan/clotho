@@ -1462,7 +1462,7 @@ private:
               }
               for (const slang::ast::SetMember& member : n.members()) {
                   if (member.kind == slang::ast::SetMember::Kind::NotNumeric) {
-                      refuse(E(405), n, "inside over an array, queue or string is not supported in a constraint");
+                      refuse(E(405), n, "inside over an array, queue, string or handle is not supported in a constraint");
                   }
               }
               v.visitDefault(n);
@@ -2151,17 +2151,20 @@ private:
         for (size_t k = 0; k < n.members().size(); ++k) {
             const slang::ast::SetMember& each = n.members()[k];
             if (each.kind == Kind::NotNumeric) {
-                refuse(E(405), at, "inside over an array, queue or string is not supported in a constraint");
+                refuse(E(405), at, "inside over an array, queue, string or handle is not supported in a constraint");
             }
             if (each.kind == Kind::Tolerance) {
                 members.push_back(within_tolerance((*each.equality)->as<slang::ast::BinaryExpression>(),
                                                    n.rangeList()[k]->as<slang::ast::ValueRangeExpression>()));
                 continue;
             }
-            if (join_member(each, joins)) {
+            // The width of `$` in a range that has one.
+            const auto*    range = n.rangeList()[k]->as_if<slang::ast::ValueRangeExpression>();
+            const uint32_t own   = range != nullptr ? range->valueWidth : 0;
+            if (join_member(each, own, joins)) {
                 continue;
             }
-            members.push_back(member(each));
+            members.push_back(member(each, own));
         }
         for (const Join& j : joins) {
             members.push_back(j.is_signed ? model_.inside_signed(j.value, j.signed_ranges)
@@ -2175,7 +2178,7 @@ private:
     // its comparisons, also a range with a bound of another type, to which slang adds `low <= high`. Where the value
     // reads no random variable each comparison is one term, so that constants fold and state is computed in the
     // call, at any width.
-    crv::Expr member(const slang::ast::SetMember& of) {
+    crv::Expr member(const slang::ast::SetMember& of, uint32_t own) {
         using slang::ast::BinaryExpression;
         const auto comparison = [](const std::optional<const Expression*>& c) {
             return c ? (*c)->as_if<BinaryExpression>() : nullptr;
@@ -2194,13 +2197,47 @@ private:
             }
         }
         std::optional<crv::Expr> all;
+        const auto require = [&](crv::Expr also) { all = all ? model_.and_(*all, also) : also; };
         for (const auto& c : { of.equality, of.low.comparison, of.high.comparison, of.nonEmpty }) {
             if (c) {
-                const crv::Expr t = truth(term(**c)).expr;
-                all               = all ? model_.and_(*all, t) : t;
+                require(truth(term(**c)).expr);
+            }
+        }
+        // A `$` bound has no comparison. A value that the members widen can be past it.
+        if (own != 0) {
+            const auto&       any   = of.equality ? of.equality : of.low.comparison ? of.low.comparison : of.high.comparison;
+            const Expression& value = (*any)->as<BinaryExpression>().left();
+            for (const bool upper : { false, true }) {
+                if ((upper ? of.high : of.low).isDollar) {
+                    if (const std::optional<crv::Expr> within = within_dollar(value, own, upper)) {
+                        require(*within);
+                    }
+                }
             }
         }
         return *all;
+    }
+
+    // The highest and lowest value of `width` bits in a signed or an unsigned order.
+    static std::pair<int64_t, int64_t> signed_extremes(uint32_t width) {
+        const int64_t top = width == 64 ? INT64_MAX : (int64_t{ 1 } << (width - 1)) - 1;
+        return { -top - 1, top };
+    }
+
+    // Whether `value`, as a comparison has it, is not beyond `$`, the highest or lowest value of
+    // `own` bits in the order of that comparison (LRM 11.4.13). None where it cannot be.
+    std::optional<crv::Expr> within_dollar(const Expression& value, uint32_t own, bool upper) {
+        const Term term_ = term(value);
+        const bool is_signed = value.type->isSigned();
+        if (own >= term_.width || (!upper && !is_signed)) {
+            return std::nullopt;
+        }
+        const auto [low, high] = signed_extremes(own);
+        const uint64_t bits    = !is_signed ? mask(own) : static_cast<uint64_t>(upper ? high : low);
+        const crv::Expr end    = constant(term_.width, bits).expr;
+        const crv::Expr from   = upper ? term_.expr : end;
+        const crv::Expr to     = upper ? end : term_.expr;
+        return is_signed ? model_.less_equal_signed(from, to) : model_.less_equal(from, to);
     }
 
     // Whether the value is in the tolerance range `range` (LRM 11.4.13). `compared` is the
@@ -2268,7 +2305,7 @@ private:
     // Adds one member to `joins` when its comparisons are constant bounds on one value in one type: `value == c`,
     // or `value >= lo` and `value <= hi`, or either alone. A comparison with no value (both sides constant) is not
     // of that form. Returns false when the member is not of that form, and nothing is added.
-    bool join_member(const slang::ast::SetMember& member, std::vector<Join>& joins) {
+    bool join_member(const slang::ast::SetMember& member, uint32_t own, std::vector<Join>& joins) {
         std::optional<crv::Expr> value;
         uint32_t                 width     = 0;
         bool                     is_signed = false;
@@ -2315,13 +2352,19 @@ private:
             const bool negative = ((bits >> (width - 1)) & 1) != 0;
             return static_cast<int64_t>(negative ? bits | ~mask(width) : bits);
         };
-        // Constant bounds out of order in this type hold for no value (LRM 11.4.13). The member is left to its
+        // A `$` side is the extreme of the width of `$`.
+        const uint32_t reach        = own != 0 && own < width ? own : width;
+        const auto [bottom_s, top_s] = signed_extremes(reach);
+        const uint64_t top_u        = mask(reach);
+        // Bounds out of order in this type hold for no value (LRM 11.4.13). The member is left to its
         // comparisons, which keep an evaluation error in the value (LRM 18.5.12).
-        if (low && high && (is_signed ? number(*low) > number(*high) : *low > *high)) {
+        const int64_t  lo_s = point ? number(*point) : low ? number(*low) : bottom_s;
+        const int64_t  hi_s = point ? number(*point) : high ? number(*high) : top_s;
+        const uint64_t lo_u = point ? *point : low ? *low : 0;
+        const uint64_t hi_u = point ? *point : high ? *high : top_u;
+        if (is_signed ? lo_s > hi_s : lo_u > hi_u) {
             return false;
         }
-        const uint64_t top_u = mask(width);
-        const int64_t  top_s = width == 64 ? INT64_MAX : (int64_t{ 1 } << (width - 1)) - 1;
         Join*          join  = nullptr;
         for (Join& j : joins) {
             if (j.value.number == value->number && j.width == width && j.is_signed == is_signed) {
@@ -2333,13 +2376,9 @@ private:
             join = &joins.back();
         }
         if (is_signed) {
-            const int64_t lo = point ? number(*point) : low ? number(*low) : -top_s - 1;
-            const int64_t hi = point ? number(*point) : high ? number(*high) : top_s;
-            join->signed_ranges.push_back({ lo, hi });
+            join->signed_ranges.push_back({ lo_s, hi_s });
         } else {
-            const uint64_t lo = point ? *point : low ? *low : 0;
-            const uint64_t hi = point ? *point : high ? *high : top_u;
-            join->ranges.push_back({ lo, hi });
+            join->ranges.push_back({ lo_u, hi_u });
         }
         return true;
     }

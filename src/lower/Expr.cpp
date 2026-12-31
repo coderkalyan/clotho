@@ -1258,8 +1258,17 @@ Lowerer::InsideBounds Lowerer::inside_range_bounds(const ValueRangeExpression& v
     const ir::SourceLoc l = loc(vr);
     if (vr.rangeKind == ValueRangeKind::Simple) {
         const auto bound = [&](const Expression& e, bool high) {
-            return is_unbounded_bound(e) ? type_extreme(ty, is_signed, high, b, loc(e))
-                                         : b.convert(lower_expr(e, b), ty, is_signed, loc(e));
+            if (!is_unbounded_bound(e)) {
+                return b.convert(lower_expr(e, b), ty, is_signed, loc(e));
+            }
+            // `$` is a value of the width that the value of the set has by itself (11.4.13),
+            // which the other members can widen past.
+            const uint32_t width = module_.pool.layout(ty).width;
+            if (vr.valueWidth == 0 || vr.valueWidth >= width) {
+                return type_extreme(ty, is_signed, high, b, loc(e));
+            }
+            const ir::Ref own = make_int_type(vr.valueWidth, false);
+            return b.convert(type_extreme(own, is_signed, high, b, loc(e)), ty, is_signed, loc(e));
         };
         const ir::Index lo = bound(a, false);
         const ir::Index hi = bound(vr.right(), true);

@@ -1,0 +1,172 @@
+diff --git a/include/slang/ast/expressions/OperatorExpressions.h b/include/slang/ast/expressions/OperatorExpressions.h
+index 7c053f474..9c291af45 100644
+--- a/include/slang/ast/expressions/OperatorExpressions.h
++++ b/include/slang/ast/expressions/OperatorExpressions.h
+@@ -453,6 +453,9 @@ public:
+     ValueRangeKind rangeKind;
+     // Type of A before propagateType widens it to the comparison type (11.4.13).
+     const Type* leftType;
++    // For a range with `$` in a set, the width of the integral value that the set is
++    // about, by itself: `$` is a value of that width (11.4.13). 0 where it has none.
++    bitwidth_t valueWidth = 0;
+ 
+     ValueRangeExpression(const Type& type, ValueRangeKind rangeKind, Expression& left,
+                          Expression& right, SourceRange sourceRange) :
+diff --git a/scripts/diagnostics.txt b/scripts/diagnostics.txt
+index a17aeaa46..0d2a96661 100644
+--- a/scripts/diagnostics.txt
++++ b/scripts/diagnostics.txt
+@@ -803,6 +803,7 @@ warning comparison-mismatch ComparisonMismatch "comparison between operands of d
+ warning sign-compare SignCompare "comparison of differently signed types ({} and {})"
+ warning case-type CaseTypeMismatch "comparison of different types in '{}' statement ({} and {})"
+ warning case-outside-range CaseOutsideRange "'{}' item with {} bits can never match the {} bit case expression"
++warning dollar-below-value DollarBelowValue "'$' is the lowest or highest value of the {}-bit type of the left operand, so values beyond it are not in the set"
+ warning bitwise-rel-precedence BitwiseRelPrecedence "'{}' has lower precedence than '{}'; '{}' will be evaluated first"
+ note NotePrecedenceBitwiseFirst "place parentheses around the '{}' expression to evaluate it first"
+ note NotePrecedenceSilence "place parentheses around the '{}' expression to silence this warning"
+@@ -1304,7 +1305,7 @@ error CommandLineError "{}"
+ // Following are groups of diagnostics, to make it easy to control them from the command line.
+ // The default group is the set of warnings that are enabled by default.
+ 
+-group default = { default-arg-earlier-formal real-underflow real-overflow vector-overflow int-overflow unconnected-input-port
++group default = { dollar-below-value default-arg-earlier-formal real-underflow real-overflow vector-overflow int-overflow unconnected-input-port
+                   unconnected-output-port unconnected-inout-port null-port
+                   unconnected-unnamed-port redef-macro unknown-pragma unknown-warning-option
+                   extra-pragma-args expected-diag-arg unknown-diag-arg pragma-diag-level explicit-static
+diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
+index e6c86b75b..08c0ea9c0 100644
+--- a/source/ast/expressions/OperatorExpressions.cpp
++++ b/source/ast/expressions/OperatorExpressions.cpp
+@@ -48,6 +48,54 @@ static std::optional<bitwidth_t> evalEffectiveWidth(const ASTContext& context,
+     return width;
+ }
+ 
++// Whether `expr` can have a value beyond its own type where it is evaluated in a wider one.
++static bool canExceedItsType(const Expression& expr) {
++    auto& value = expr.unwrapImplicitConversions();
++    if (value.kind == ExpressionKind::UnaryOp) {
++        auto& unary = value.as<UnaryExpression>();
++        switch (unary.op) {
++            case UnaryOperator::Minus:
++            case UnaryOperator::BitwiseNot:
++                return true;
++            case UnaryOperator::Plus:
++                return canExceedItsType(unary.operand());
++            default:
++                return false;
++        }
++    }
++    if (value.kind == ExpressionKind::ConditionalOp) {
++        auto& conditional = value.as<ConditionalExpression>();
++        return canExceedItsType(conditional.left()) || canExceedItsType(conditional.right());
++    }
++    if (value.kind != ExpressionKind::BinaryOp)
++        return false;
++
++    auto& binary = value.as<BinaryExpression>();
++    switch (binary.op) {
++        case BinaryOperator::Add:
++        case BinaryOperator::Subtract:
++        case BinaryOperator::Multiply:
++        case BinaryOperator::Power:
++        case BinaryOperator::LogicalShiftLeft:
++        case BinaryOperator::ArithmeticShiftLeft:
++        case BinaryOperator::BinaryXnor:
++            return true;
++        case BinaryOperator::Divide:
++        case BinaryOperator::Mod:
++        case BinaryOperator::BinaryAnd:
++        case BinaryOperator::BinaryOr:
++        case BinaryOperator::BinaryXor:
++        case BinaryOperator::LogicalShiftRight:
++        case BinaryOperator::ArithmeticShiftRight:
++            // The most negative value divided by -1 is one past the highest.
++            if (binary.op == BinaryOperator::Divide && binary.type->isSigned())
++                return true;
++            return canExceedItsType(binary.left()) || canExceedItsType(binary.right());
++        default:
++            return false;
++    }
++}
++
+ bool Expression::bindMembershipExpressions(const ASTContext& context, TokenKind keyword,
+                                            bool requireIntegral, bool unwrapUnpacked,
+                                            bool allowTypeReferences, bool allowValueRange,
+@@ -159,6 +207,10 @@ bool Expression::bindMembershipExpressions(const ASTContext& context, TokenKind
+                 canBeStrings = false;
+ 
+             auto& range = bound->as<ValueRangeExpression>();
++            if (valueRes.type->isIntegral() &&
++                (range.left().type->isUnbounded() || range.right().type->isUnbounded())) {
++                range.valueWidth = valueRes.type->getBitWidth();
++            }
+             checkType(range.left(), *range.left().type);
+             if (range.rangeKind == ValueRangeKind::Simple)
+                 checkType(range.right(), *range.right().type);
+@@ -194,6 +246,20 @@ bool Expression::bindMembershipExpressions(const ASTContext& context, TokenKind
+     if (bad)
+         return false;
+ 
++    // `$` is a value of the value's own type, which an operator that can carry past that
++    // type leaves behind where the other members widen it.
++    if (type->isIntegral() && canExceedItsType(valueRes)) {
++        for (auto result : results) {
++            if (result->kind == ExpressionKind::ValueRange) {
++                auto width = result->as<ValueRangeExpression>().valueWidth;
++                if (width && width < type->getBitWidth()) {
++                    context.addDiag(diag::DollarBelowValue, result->sourceRange) << width;
++                    break;
++                }
++            }
++        }
++    }
++
+     size_t index = 0;
+     for (auto result : results) {
+         // const_casts here are because we want the result array to be constant and
+@@ -2809,19 +2875,42 @@ ConstantValue ValueRangeExpression::checkInside(EvalContext& context,
+         cvr = std::move(upper);
+     }
+ 
+-    // If a side is unbounded, that comparison is just always true.
++    // An unbounded side is the lowest or highest value of the value's own type, in the
++    // order of the comparison (11.4.13). That comparison is true unless the value is
++    // wider than that type.
++    auto dollar = [&](bool upper) -> ConstantValue {
++        if (!valueWidth || !val.isInteger() || val.integer().getBitWidth() <= valueWidth)
++            return SVInt(1);
++
++        auto width = val.integer().getBitWidth();
++        bool isSigned = val.integer().isSigned();
++        SVInt end(width, 0, isSigned);
++        if (upper || isSigned) {
++            auto ones = isSigned ? valueWidth - 1 : valueWidth;
++            if (ones)
++                end = (~SVInt(ones, 0, false)).zext(width);
++            if (!upper)
++                end = ~end;
++            end.setSigned(isSigned);
++        }
++        return OpInfo::eval(upper ? BinaryOperator::LessThanEqual
++                                  : BinaryOperator::GreaterThanEqual,
++                            val, end);
++    };
++
++    // A range with two bounds is empty where they are reversed.
+     const bool checkOrdered =
+         rangeKind == ValueRangeKind::Simple && !cvl.isUnbounded() && !cvr.isUnbounded();
+     ConstantValue ordered = checkOrdered ? OpInfo::eval(BinaryOperator::LessThanEqual, cvl, cvr)
+                                          : ConstantValue(SVInt(1));
+ 
+     if (cvl.isUnbounded())
+-        cvl = SVInt(1);
++        cvl = dollar(false);
+     else
+         cvl = OpInfo::eval(BinaryOperator::GreaterThanEqual, val, cvl);
+ 
+     if (cvr.isUnbounded())
+-        cvr = SVInt(1);
++        cvr = dollar(true);
+     else
+         cvr = OpInfo::eval(BinaryOperator::LessThanEqual, val, cvr);
+ 
