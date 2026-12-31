@@ -633,7 +633,7 @@ private:
 
     // ---- Lists: a constraint over all elements of an array ----------------------------
     //
-    // A reduction over an array has as many terms as the array has
+    // A reduction or `inside` over an array has as many terms as the array has
     // elements in the call. The model holds a list for each, and after its part a loop gives
     // one member part per element, each of a small model of its own whose output is what the
     // element gives (crv's lists). One path serves random and state arrays.
@@ -664,6 +664,12 @@ private:
         auto scan  = slang::ast::makeVisitor(
           [&](auto& v, const slang::ast::CallExpression& n) {
               found |= reduction_of(n) != nullptr;
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::InsideExpression& n) {
+              for (const Expression* member : n.rangeList()) {
+                  found |= member->type->isUnpackedArray();
+              }
               v.visitDefault(n);
           });
         e.visit(scan);
@@ -749,6 +755,11 @@ private:
         const auto*       range = array.as_if<slang::ast::RangeSelectExpression>();
         const Expression* base  = range != nullptr ? &range->value() : &array;
         std::optional<RandomRef> random = random_of(*base);
+        if (base->kind == ExpressionKind::SimpleAssignmentPattern ||
+            base->kind == ExpressionKind::StructuredAssignmentPattern ||
+            base->kind == ExpressionKind::ReplicatedAssignmentPattern) {
+            refuse(E(412), *base, "an array written as a pattern in a constraint is not supported");
+        }
         // Any other array is computed by the code of the call, before the solve: it may read
         // nothing that the solve chooses, and nothing that statements compute otherwise.
         if (!random && (reads_random(*base) || holds_list(*base) || holds_inside(*base))) {
@@ -891,6 +902,21 @@ private:
         out_.loop(cond, more, each, step, /*bottom_test*/ false, l);
     }
 
+    // The same, over the singular elements, descending into the elements that are arrays
+    // (LRM 11.4.13, 18.5.4).
+    void walk_leaves(const Element&                             of,
+                     const Lowerer::DeclIndexMap&               map,
+                     ir::SourceLoc                              l,
+                     const std::function<void(const Element&)>& body) {
+        walk(of, map, l, [&](const Element& element, const Lowerer::TempCell&) {
+            if (element.type->isUnpackedArray()) {
+                walk_leaves(element, Lowerer::decl_index_map(*element.type), l, body);
+            } else {
+                body(element);
+            }
+        });
+    }
+
     // Where in the source a list stands, which the sheets of its members take over. A list
     // keeps it: the loops of the members are emitted after the whole model is translated.
     struct Context {
@@ -990,13 +1016,42 @@ private:
         return { list.expr, width };
     }
 
+    // Whether `value` is an element of the array `member` of a set (LRM 11.4.13), `compared`
+    // being their comparison, which gives the types of both.
+    Term contains(const slang::ast::BinaryExpression& compared, const Expression& member) {
+        const slang::ast::Type& type      = *compared.right().type;
+        const uint32_t          width     = type.getBitWidth();
+        const bool              is_signed = type.isSigned();
+        check_width(width, member);
+        const Term      value     = term(compared.left());
+        const Source    of        = source(member);
+        const Present   there     = present(of, nullptr);
+        const crv::Expr operand[] = { value.expr };
+        const crv::List list      = model_.list(CRV_LIST_OPERATION_CONTAINS, 1, there.expr, operand);
+        lists.emplace_back(reads_outer_iterator(member) ? std::nullopt : std::optional(member.sourceRange),
+                           list.index,
+                           [this, from = context(), of, there, width, is_signed, &member, number = list.index](
+                             ir::Index owner, const Member& part) {
+                               const ir::SourceLoc l = l_.loc(member);
+                               emit_members(of, there, [&](const Element& walked) {
+                                   walk_leaves(walked, of.map, l, [&](const Element& leaf) {
+                                       one_member(from, owner, part, number, [&](ConstraintBuilder& sheet) {
+                                           const Term v = sheet.element_term(leaf, member);
+                                           sheet.model_.output(sheet.resize(v, width, is_signed).expr);
+                                       });
+                                   });
+                               });
+                           });
+        return { list.expr, 1 };
+    }
+
     // Refuses the index of a select that the code of a call cannot compute.
     void check_index(const Expression& index, const Expression& at) {
         if (index_reads_random(index)) {
             refuse(E(412), at, "a random index in a constraint is not supported");
         }
         if (holds_list(index)) {
-            refuse(E(412), at, "an index with a reduction is not supported in a constraint");
+            refuse(E(412), at, "an index with a reduction or `inside` over an array is not supported in a constraint");
         }
     }
 
@@ -1009,7 +1064,7 @@ private:
         }
     }
 
-    // The array or slice `e` of a reduction.
+    // The array or slice `e` of a reduction or `inside`.
     void check_array(const Expression& e) {
         // At every depth: a list walks its array by position.
         for (const slang::ast::Type* type = &e.type->getCanonicalType(); type->isUnpackedArray();
@@ -2140,10 +2195,21 @@ private:
               }
               for (const slang::ast::SetMember& member : n.members()) {
                   if (member.kind == slang::ast::SetMember::Kind::NotNumeric) {
-                      refuse(E(405), n, "inside over an array, queue or string is not supported in a constraint");
+                      refuse(E(405),
+                             n,
+                             "inside over a string, or over an array of strings, handles or other values that are not "
+                             "numbers, "
+                             "is not supported in a constraint");
                   }
               }
-              v.visitDefault(n);
+              n.left().visit(v);
+              for (const Expression* member : n.rangeList()) {
+                  if (member->type->isUnpackedArray()) {
+                      check_array(*member);
+                  } else {
+                      member->visit(v);
+                  }
+              }
           },
           [&](auto&, const slang::ast::DistExpression& n) { refuse(E(405), n, "dist constraints are not supported"); },
           [&](auto& v, const slang::ast::ElementSelectExpression& n) {
@@ -2841,8 +2907,17 @@ private:
         std::vector<crv::Expr> members;
         for (size_t k = 0; k < n.members().size(); ++k) {
             const slang::ast::SetMember& each = n.members()[k];
+            if (n.rangeList()[k]->type->isUnpackedArray() && each.equality) {
+                members.push_back(
+                  contains((*each.equality)->as<slang::ast::BinaryExpression>(), *n.rangeList()[k]).expr);
+                continue;
+            }
             if (each.kind == Kind::NotNumeric) {
-                refuse(E(405), at, "inside over an array, queue or string is not supported in a constraint");
+                refuse(
+                  E(405),
+                  at,
+                  "inside over a string, or over an array of strings, handles or other values that are not numbers, "
+                  "is not supported in a constraint");
             }
             if (each.kind == Kind::Tolerance) {
                 members.push_back(within_tolerance((*each.equality)->as<slang::ast::BinaryExpression>(),

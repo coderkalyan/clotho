@@ -1023,10 +1023,6 @@ refused "constraint_arrays/same_object_twice" TODO: Random variables in constrai
 refused "constraint_arrays/randomize_nonrand_array" TODO: randomize(x) naming a non-rand property
 refused "constraint_blocks/foreach_state_guard" TODO: Random variables in constraints
 refused "constraint_blocks/foreach_state_of_handles" TODO: Random variables in constraints
-refused "constraint_blocks/inside_array" TODO: Constraint blocks
-refused "constraint_blocks/inside_array_two_state" TODO: Constraint blocks
-refused "constraint_blocks/inside_random_set" TODO: Random variables in constraints
-refused "constraint_blocks/inside_array_four_state" TODO: Constraint blocks
 refused "constraint_blocks/real_guard" TODO: Constraint blocks
 refused "random_variables_and_randomize/rand_range" TODO: Random variables in constraints
 refused "random_variables_and_randomize/rand_real" TODO: `rand real`
@@ -1789,7 +1785,6 @@ refused "constraint_mode/off_function_order" TODO: Constraint blocks
 refused "constraint_mode/off_randc" TODO: Random variables in constraints
 refused "constraint_mode/off_soft" TODO: Constraint blocks
 refused "constraint_mode/unnamed_member_object" TODO: Random variables in constraints
-refused "inline_constraints/caller_array" TODO: Constraint blocks: inside over an array
 refused "inline_constraints/child_by_receiver" TODO: Random variables in constraints: a rand variable read through a handle
 refused "inline_constraints/caller_string" TODO: Constraint blocks: a string operand
 refused "inline_constraints/inline_solve_before" TODO: Constraint blocks
