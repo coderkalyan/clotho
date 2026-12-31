@@ -47,6 +47,7 @@ public:
     // remains in `scratch_` as the root region, so an unclosed region is not a
     // crash: it silently absorbs its contents into the body. Rolling back is what
     // keeps that from happening.
+    using BasicBuilder::AtRoot;
     using BasicBuilder::Mark;
     using BasicBuilder::mark;
     using BasicBuilder::rollback;

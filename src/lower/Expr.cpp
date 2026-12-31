@@ -2486,7 +2486,7 @@ ir::Place Lowerer::lower_member_lvalue(const MemberAccessExpression& ma,
             // Evaluate the object expression for any side effects (it may be a
             // call), then discard it and address the shared signal.
             (void)lower_expr(ma.value(), b);
-            return b.signal(declare_static_prop(*prop), l);
+            return b.signal(signal_of(*prop), l);
         }
         // `obj.prop` (LRM 8.4): load the object handle (a value), then a
         // handle-deref + field select rooted at the object body. The base
@@ -2858,7 +2858,7 @@ ir::Place Lowerer::value_lvalue(const ValueSymbol& vs, hir::Builder& b, ir::Sour
     // static method. Resolve it to its shared signal before any frame/this path.
     if (const auto* prop = vs.as_if<slang::ast::ClassPropertySymbol>()) {
         if (prop->lifetime == slang::ast::VariableLifetime::Static) {
-            return b.signal(declare_static_prop(*prop), l);
+            return b.signal(signal_of(*prop), l);
         }
     }
     if (default_scope_.this_object) {

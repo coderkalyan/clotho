@@ -1661,25 +1661,20 @@ ir::Signal Lowerer::signal_of(const ValueSymbol& sym) {
                     "modport expression port with a non-trivial connection "
                     "expression is not supported");
     }
-    const auto it = sigmap_.find(&csym);
-    if (it != sigmap_.end()) {
+    // A static class property, and a static local of a method, which a sibling method can name
+    // (`visit.cr`) before the body declaring it lowers, are declared by whatever names them
+    // first, and initialized before anything reads them.
+    const auto*             prop   = csym.as_if<slang::ast::ClassPropertySymbol>();
+    const bool              shared = prop != nullptr && prop->lifetime == slang::ast::VariableLifetime::Static;
+    const SubroutineSymbol* method = static_local_method(csym);
+    if (shared || method != nullptr) {
+        const ir::Signal sig =
+          shared ? declare_static_prop(*prop) : declare_method_static(*method, csym.as<VariableSymbol>());
+        ensure_static_init(csym, sig);
+        return sig;
+    }
+    if (const auto it = sigmap_.find(&csym); it != sigmap_.end()) {
         return it->second;
-    }
-    if (csym.kind == SymbolKind::ClassProperty &&
-        csym.as<slang::ast::ClassPropertySymbol>().lifetime == slang::ast::VariableLifetime::Static) {
-        // A static class property gets persistent module-signal storage
-        // (declare_static_prop): eagerly for an initialized property, on first
-        // access otherwise, and the value paths do that themselves. A reference
-        // that arrives here instead --
-        // `@(C::e)` on a static event property, which resolves through
-        // event_signal -- must trigger the same registration rather than report
-        // the property as unknown.
-        return declare_static_prop(csym.as<slang::ast::ClassPropertySymbol>());
-    }
-    if (const SubroutineSymbol* method = static_local_method(csym)) {
-        // A sibling method's hierarchical name (`visit.cr`) can be lowered before
-        // the body declaring the static.
-        return declare_method_static(*method, csym.as<VariableSymbol>());
     }
     unsupported(E(382), "reference to unknown signal '" + std::string(csym.name) + "'");
 }
@@ -2117,18 +2112,10 @@ ir::Signal Lowerer::register_static_member(const slang::ast::Symbol& decl,
 // the class (and its derived classes), not part of the per-object body. Like a
 // static function local — persistent module-signal storage, keyed by the
 // property symbol, class-qualified name — but resolved wherever the property is
-// referenced (`obj.p`, `C::p`, or a bare `p` in a method). Declared EAGERLY for
-// every class the design elaborates (init_static_class_props): LRM 6.21 runs a
-// static's initializer "only once at the beginning of simulation", reader or
-// no reader, so waiting for an access site would silently skip a write-only
-// property (UVM's whole factory registration). Access sites still land here
-// first when they precede the eager pass (a package variable's initializer
-// reading `C::x`); the sigmap_ cache is what makes the two paths meet at one
-// signal and ONE queued initializer. The initializer runs at time zero via the
-// PreInit process (LRM 8.9.2), like a module-level static variable.
+// referenced (`obj.p`, `C::p`, or a bare `p` in a method). This makes the storage only;
+// what reads the property goes through signal_of, which initializes it.
 ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& prop) {
-    const auto it = sigmap_.find(&prop);
-    if (it != sigmap_.end()) {
+    if (const auto it = sigmap_.find(&prop); it != sigmap_.end()) {
         return it->second;
     }
     if (globals_ != nullptr && this != globals_ && is_global_scope(prop.getParentScope())) {
@@ -2151,29 +2138,60 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
     if (const auto again = sigmap_.find(&prop); again != sigmap_.end()) {
         return again->second;
     }
-    const ir::Signal sig           = register_static_member(prop, prop.name, pty, to_source_loc(prop.location));
+    const ir::Signal sig = register_static_member(prop, prop.name, pty, to_source_loc(prop.location));
     sigmap_[&prop]       = sig;
-    const std::optional<Home> home = home_of(prop.getParentScope());
+    return sig;
+}
 
-    // Queue the initializer once (this is the first-access path). LRM 8.9's own
-    // example initializes a static property with `$fopen("data", "r")`, so this
-    // is not restricted to constant expressions.
+void Lowerer::ensure_static_init(const ValueSymbol& sym, ir::Signal sig) {
+    if (!owners_->initialized_statics.insert(static_cast<uint32_t>(sig)).second) {
+        return;
+    }
+    const Scope* scope = sym.getParentScope();
+    while (scope->asSymbol().kind == SymbolKind::StatementBlock || scope->asSymbol().kind == SymbolKind::Subroutine) {
+        scope = scope->asSymbol().getParentScope();
+    }
+    // A package or `$unit` static has one initializer for the design, on the Lowerer that
+    // owns it.
+    Lowerer&                    owner = globals_ != nullptr && is_global_scope(scope) ? *globals_ : *this;
+    const Restore<const Scope*> at(owner.scope_, scope);
+    owner.lower_static_init(sym, sig);
+}
+
+void Lowerer::lower_static_init(const ValueSymbol& sym, ir::Signal sig) {
+    // A static initializer belongs to no call or object: with no frame, a stray reference to
+    // one fails loudly instead of reading whichever frame or object is being lowered.
+    const Restore<FnCtx*>       no_frame(fn_ctx_, nullptr);
+    const Restore<DefaultScope> no_default(default_scope_, {});
+    HomePreInit                 init(*this, home_of(sym.getParentScope()));
+    // The initializer runs whether or not the code that first uses the static does: that can be
+    // one arm of a `?:` in another initializer, or the `with` of an array method.
+    std::optional<hir::Builder::AtRoot> at_root;
+    if (preinit_) {
+        at_root.emplace(*preinit_);
+    }
+    if (const auto* prop = sym.as_if<ClassPropertySymbol>()) {
+        lower_static_prop_init(*prop, sig);
+    } else {
+        lower_var_initializer(sym.as<VariableSymbol>());
+    }
+    if (at_root) {
+        at_root->keep();
+        at_root.reset();
+    }
+    init.commit();
+}
+
+void Lowerer::lower_static_prop_init(const ClassPropertySymbol& prop, ir::Signal sig) {
+    const ir::Ref pty = lower_type(prop.getType());
+    // LRM 8.9's own example initializes a static property with `$fopen("data", "r")`, so
+    // this is not restricted to constant expressions.
     if (const Expression* init = prop.getInitializer()) {
-        HomePreInit home_init(*this, home);
         if (!preinit_) {
             preinit_.emplace(module_, this);
         }
         hir::Builder&       pb = *preinit_;
         const ir::SourceLoc il = loc(*init);
-        // A static property's initializer is class scope, not any method's
-        // frame: LRM 8.11 permits `this` only inside a non-static method, so
-        // nothing here may bind to a frame local or to an object. First access
-        // can happen from inside an unrelated method body or another class's
-        // property initializer, so drop both handles — a stray non-static
-        // reference then fails loudly instead of silently reading whichever
-        // frame / object happened to be mid-lowering.
-        const Restore<FnCtx*>                  no_frame(fn_ctx_, nullptr);
-        const Restore<DefaultScope>            no_default(default_scope_, {});
         if (is_aggregate(prop.getType()) || is_unpacked_container(prop.getType())) {
             // The shared slot is ordinary aggregate signal storage (register_signal
             // with the lowered type, exactly like a module-level variable), so an
@@ -2194,21 +2212,15 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
             const ir::Index val = coerce(lower_expr(*init, pb), *init->type, pty, pb, il);
             pb.assign(dst, val, il);
         }
-        home_init.commit();
     } else if (aggregate_has_field_defaults(prop.getType())) {
         // No initializer of its own: the field-level defaults its struct type
         // declares (LRM 7.2.1), once, as for a module-level variable.
-        HomePreInit home_init(*this, home);
         if (!preinit_) {
             preinit_.emplace(module_, this);
         }
-        const ir::SourceLoc                    pl = to_source_loc(prop.location);
-        const Restore<FnCtx*>                  no_frame(fn_ctx_, nullptr);
-        const Restore<DefaultScope>            no_default(default_scope_, {});
+        const ir::SourceLoc pl = to_source_loc(prop.location);
         emit_field_defaults(preinit_->signal(sig, pl), prop.getType(), *preinit_, pl);
-        home_init.commit();
     }
-    return sig;
 }
 
 // True if `vs` is a static-lifetime procedural local, i.e. one whose storage

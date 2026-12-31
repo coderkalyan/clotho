@@ -1568,6 +1568,9 @@ struct UnitOwners {
     ankerl::unordered_dense::map<std::string, uint32_t> names;
     // The variables of packages and `$unit` that have a signal (register_unit_signal).
     ankerl::unordered_dense::set<const slang::ast::Symbol*> unit_variables;
+    // The signals of the statics whose declaration initializer is lowered or being lowered
+    // (Lowerer::ensure_static_init).
+    ankerl::unordered_dense::set<uint32_t> initialized_statics;
     // The companion signals made so far (companion_signal), keyed
     // "<signal><suffix>".
     ankerl::unordered_dense::map<std::string, ir::Signal> companions;
@@ -7595,15 +7598,10 @@ private:
     // the signals), and initialized in the instance's own PreInit segment (Emit).
     void declare_interface_statics(const SubroutineSymbol& sub, bool collect);
 
-    // A static local of a class method, declared ahead of its body: by a
+    // The storage of a static local of a class method, made ahead of its body: by a
     // hierarchical name that reaches it first, and for an initialized one by the
     // class's time-zero pass (init_static_props_of).
     ir::Signal declare_method_static(const SubroutineSymbol& sub, const VariableSymbol& vs);
-
-    // The static locals whose declaration initializer declare_interface_statics or
-    // declare_method_static already lowered: lower_var_decl must not lower it again
-    // at the first call.
-    ankerl::unordered_dense::set<const VariableSymbol*> static_init_done_;
 
     // The signal a dump shows for each dumped formal (declare_static_formal).
     ankerl::unordered_dense::map<const FormalArgumentSymbol*, ir::Signal> formal_mirror_sigs_;
@@ -7843,6 +7841,17 @@ private:
     ir::Signal declare_static_return(const SubroutineSymbol& sub);
 
     ir::Signal declare_static_prop(const slang::ast::ClassPropertySymbol& prop);
+
+    // Lower the declaration initializer of `sym`, a static class property or a static local,
+    // unless that is done: an initializer runs exactly once (LRM 6.21). `sig` is its signal.
+    // Declaring a static only makes its storage, which registration needs too (a port
+    // connected to it, a `force` of it). What names a class property or a static local of a
+    // method gets the signal from signal_of, which calls this, so that the initializer runs
+    // ahead of the use. Any other static local is initialized when its declaration is lowered,
+    // or with the interface instance that has the subroutine.
+    void ensure_static_init(const ValueSymbol& sym, ir::Signal sig);
+    void lower_static_init(const ValueSymbol& sym, ir::Signal sig);
+    void lower_static_prop_init(const slang::ast::ClassPropertySymbol& prop, ir::Signal sig);
 
     bool is_static_local(const VariableSymbol& vs, bool force_frame) const;
 

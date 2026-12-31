@@ -885,6 +885,29 @@ protected:
     // business here.
     void rollback(Mark m);
 
+    // While one lives, instructions go to the end of the root region instead of the innermost
+    // open one, so they run whichever way the branches being built go, and once if those are
+    // loops. They must not use a value made in an open region. Without `keep` (the emission
+    // threw), they are discarded.
+    class AtRoot {
+    public:
+        explicit AtRoot(BasicBuilder& b);
+        ~AtRoot();
+        AtRoot(const AtRoot&)            = delete;
+        AtRoot& operator=(const AtRoot&) = delete;
+        void    keep() {
+            kept_ = true;
+        }
+
+    private:
+        BasicBuilder& b_;
+        // The open regions and what they hold, set aside.
+        std::vector<Index>  open_;
+        std::vector<size_t> starts_;
+        Mark                mark_{};
+        bool                kept_ = false;
+    };
+
     // A body of module `m`: its constants and types are interned in `m.pool`, and
     // the signals and functions it names are `m`'s.
     explicit BasicBuilder(Module& m)

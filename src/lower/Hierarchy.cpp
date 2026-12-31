@@ -985,7 +985,7 @@ void Lowerer::init_globals(const Compilation& comp, const RootSymbol& root) {
     // including a parameterized specialization named only in a typedef: LRM 6.21
     // requires the initialization "only once at the beginning of simulation",
     // and LRM 8.9 lets a static property be used without any object existing,
-    // so waiting for an access site (declare_static_prop's other callers) would
+    // so waiting for an access site (signal_of's other callers) would
     // silently skip a property nobody reads. UVM's factory registration is
     // exactly that shape: uvm_registry.svh's `local static bit m__initialized =
     // __deferred_init()` has no reader at all. After the variable loops for the
@@ -1012,18 +1012,15 @@ void Lowerer::finalize_globals() {
     finalize_preinit(ir::Process::no_scope);
 }
 
-// Force declaration -- and thereby time-zero initialization -- of every static
-// class property, and every static local of a method, with an initializer declared
-// under `scope`. declare_static_prop (declare_method_static) is idempotent through
-// sigmap_, so an access site reaching the same property (before or after this)
-// never queues the initializer twice; a class with no initialized statics
-// contributes nothing. Initializers run in declaration order
+// Initialize every static class property, and every static local of a method, with
+// an initializer declared under `scope`, unless whatever reads it already has
+// (signal_of); a class with no initialized statics contributes nothing.
+// Initializers run in declaration order
 // within a class; across classes the order is collect_class_types's walk
 // (declaration order, specializations by rendered name), which the LRM leaves
 // implementation-defined. An initializer that READS another class's static
-// forces that property's declaration mid-emission (value_lvalue ->
-// declare_static_prop appends the whole nested store first), so it observes the
-// initialized value, not the power-up one.
+// gets its initializer in ahead of itself (signal_of appends the whole nested
+// store first), so it observes the initialized value, not the power-up one.
 void Lowerer::init_static_class_props(const Scope& scope) {
     std::vector<const ClassType*> classes;
     collect_class_types(scope, classes);
@@ -1081,7 +1078,7 @@ void Lowerer::init_static_props_of(const std::vector<const ClassType*>& classes)
                 for (const VariableSymbol* vs : static_locals_of(*sub)) {
                     if (vs->getInitializer() != nullptr || aggregate_has_field_defaults(vs->getType())) {
                         cur_range_ = slang::SourceRange{ vs->location, vs->location };
-                        recover([&] { declare_method_static(*sub, *vs); });
+                        recover([&] { (void)signal_of(*vs); });
                     }
                 }
                 continue;
@@ -1092,7 +1089,7 @@ void Lowerer::init_static_props_of(const std::vector<const ClassType*>& classes)
                 continue;
             }
             cur_range_ = slang::SourceRange{ prop->location, prop->location };
-            recover([&] { declare_static_prop(*prop); });
+            recover([&] { (void)signal_of(*prop); });
         }
     }
 }

@@ -680,10 +680,7 @@ void Lowerer::declare_interface_statics(const SubroutineSymbol& sub, bool collec
         return;
     }
     for (const VariableSymbol* vs : statics) {
-        if (vs->getInitializer() != nullptr || aggregate_has_field_defaults(vs->getType())) {
-            lower_var_initializer(*vs);
-            static_init_done_.insert(vs);
-        }
+        ensure_static_init(*vs, sigmap_.at(vs));
     }
 }
 
@@ -694,7 +691,7 @@ void Lowerer::declare_interface_statics(const SubroutineSymbol& sub, bool collec
 // lowered before the method's body or with no call of the method at all, and for an
 // initialized one by its class's time-zero pass (init_static_props_of), so its
 // initializer runs once before any process (6.8) whether or not anything calls the
-// method. The body, when it is built, finds the signal and the initializer done.
+// method (ensure_static_init).
 //
 // Deliberate reading: 23.6 says objects declared in automatic tasks and functions
 // cannot be reached by hierarchical name, and class methods are automatic (6.21);
@@ -716,23 +713,10 @@ ir::Signal Lowerer::declare_method_static(const SubroutineSymbol& sub, const Var
         return sig;
     }
     const Restore<const Scope*> scope(scope_, sub.getParentScope());
-    ir::Signal                  sig;
-    {
-        FnCtx ctx;
-        ctx.name_prefix = std::string(sub.name) + ".";
-        const FnScope fn_scope(*this, &ctx);
-        sig = declare_static_local(vs);
-    }
-    if (vs.getInitializer() != nullptr || aggregate_has_field_defaults(vs.getType())) {
-        // As lower_var_decl does for a static it reaches first.
-        const Restore<FnCtx*>     no_frame(fn_ctx_, nullptr);
-        const std::optional<Home> home = home_of(vs.getParentScope());
-        HomePreInit               init(*this, home);
-        lower_var_initializer(vs);
-        init.commit();
-        static_init_done_.insert(&vs);
-    }
-    return sig;
+    FnCtx                       ctx;
+    ctx.name_prefix = std::string(sub.name) + ".";
+    const FnScope fn_scope(*this, &ctx);
+    return declare_static_local(vs);
 }
 
 // True for a scope that depends on no module instance: inside a package or

@@ -91,9 +91,51 @@ void BasicBuilder<I>::rollback(Mark m) {
     // Nor may a mark of the abandoned run name an instruction of the next one.
     std::erase_if(override_marks_, [&](const auto& kv) { return kv.first >= m.insts; });
     extra_.resize(m.extra);
-    scratch_.resize(m.scratch);
+    // AtRoot can have put some of the abandoned instructions ahead of the regions that were
+    // open at the mark, so they are picked out by index, and the regions move down.
+    size_t kept   = 0;
+    size_t region = 0;
+    for (size_t k = 0; k < scratch_.size(); ++k) {
+        for (; region < region_starts_.size() && region_starts_[region] == k; ++region) {
+            region_starts_[region] = kept;
+        }
+        if (static_cast<uint32_t>(scratch_[k]) < m.insts) {
+            scratch_[kept++] = scratch_[k];
+        }
+    }
+    for (; region < region_starts_.size(); ++region) {
+        region_starts_[region] = kept;
+    }
+    assert(kept == m.scratch);
+    scratch_.resize(kept);
     // The memo covers instructions that no longer exist past the mark.
     types_.resize(std::min<size_t>(types_.size(), m.insts));
+}
+
+template<class I>
+BasicBuilder<I>::AtRoot::AtRoot(BasicBuilder& b)
+  : b_(b)
+  , starts_(std::move(b.region_starts_)) {
+    b_.region_starts_.clear();
+    if (!starts_.empty()) {
+        const auto open = b_.scratch_.begin() + static_cast<std::ptrdiff_t>(starts_.front());
+        open_.assign(open, b_.scratch_.end());
+        b_.scratch_.erase(open, b_.scratch_.end());
+    }
+    mark_ = b_.mark();
+}
+
+template<class I>
+BasicBuilder<I>::AtRoot::~AtRoot() {
+    if (!kept_) {
+        b_.rollback(mark_);
+    }
+    assert(b_.region_starts_.empty());
+    for (size_t& start : starts_) {
+        start += b_.scratch_.size() - mark_.scratch;
+    }
+    b_.scratch_.insert(b_.scratch_.end(), open_.begin(), open_.end());
+    b_.region_starts_ = std::move(starts_);
 }
 
 template<class I>

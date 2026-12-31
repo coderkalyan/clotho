@@ -107,7 +107,7 @@ Lowerer::RandDomain Lowerer::rand_domain(const slang::ast::Type& ty) {
 // and, with `history`, the cycle history of a `static randc` (LRM 18.4.2). Both
 // are 2-state storage, so the property starts active with an unused history.
 ir::Signal Lowerer::static_rand_state(const slang::ast::ClassPropertySymbol& prop, bool history) {
-    return companion_signal(declare_static_prop(prop),
+    return companion_signal(signal_of(prop),
                             history ? "$rand.randc" : "$rand.off",
                             history ? rng_state_type() : make_int_type(1, false));
 }
@@ -211,7 +211,7 @@ Lowerer::RandPlaces Lowerer::rand_places(const RandProp&  p,
                                                : std::nullopt,
                            .mode    = object_mode(rd.vars, body, class_ref, ordinal, b, l) };
     }
-    return RandPlaces{ .value   = b.signal(declare_static_prop(*p.sym), l),
+    return RandPlaces{ .value   = b.signal(signal_of(*p.sym), l),
                        .history = p.cyclic ? std::optional(b.signal(static_rand_state(*p.sym, true), l)) : std::nullopt,
                        .mode    = static_mode(*p.sym, b, l) };
 }
@@ -3512,7 +3512,7 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression&         call,
     for (const auto& [target, bound] : values) {
         const auto* prop = whole_static_rand(*target);
         if (prop != nullptr) {
-            const std::array<ir::Operand, 2> args{ session, b.signal(declare_static_prop(*prop), l) };
+            const std::array<ir::Operand, 2> args{ session, b.signal(signal_of(*prop), l) };
             (void)b.rand_query(ir::RandOp::Take, args, u64, l);
         }
     }

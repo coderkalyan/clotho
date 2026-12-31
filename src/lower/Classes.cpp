@@ -1313,7 +1313,7 @@ void Lowerer::emit_class_property_inits(const slang::ast::ClassType& clt, ir::In
     }
     for (const auto& prop : clt.membersOfType<slang::ast::ClassPropertySymbol>()) {
         // A static property is not per-object: it has one shared slot,
-        // initialized once at time zero in PreInit (declare_static_prop), not on
+        // initialized once at time zero in PreInit (ensure_static_init), not on
         // every `new`.
         const Expression* init = prop.getInitializer();
         if (is_static(prop) || init == nullptr) {
@@ -1326,7 +1326,7 @@ void Lowerer::emit_class_property_inits(const slang::ast::ClassType& clt, ir::In
             // associative array property: the same element-wise, handle-
             // aware store a module-level declaration initializer takes
             // (lower_var_initializer) and a static property's shared slot
-            // takes (declare_static_prop) -- LRM 8.7 runs a property
+            // takes (lower_static_prop_init) -- LRM 8.7 runs a property
             // initializer as part of construction, the same declaration-
             // initializer semantics as those two, just per-object rather
             // than per-frame or once. A plain `assign` (the two arms below)
