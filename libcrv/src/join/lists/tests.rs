@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use crate::model::{Expr, ListOperation, Model, ModelBuilder, Node};
 use crate::reference::{SplitMix64, evaluate_all_with, for_seeds, state_value_with};
 use crate::request::{Borrowed, Cause, Link, Member, ModelId, Part, Value};
+use crate::soft::SoftOutcome;
 use crate::solver::{SolveError, Solver};
 use crate::width::Width;
 
@@ -803,6 +804,53 @@ fn element(member: Member, width: Width, same_as: Option<(usize, usize)>) -> Spe
         member: Some(member),
         borrowed: Vec::new(),
     }
+}
+
+/// A soft constraint on an element that does not exist, past the last member or of an
+/// array that is not there, is discarded (18.5.13, 18.5.7.1); one on a member whose
+/// value is an error, or at a position that is one, fails the call.
+#[test]
+fn a_soft_constraint_on_a_missing_element_is_discarded() {
+    let width = Width::new(2).unwrap();
+    let call = |present: u64, position: Value, member: Value| {
+        let mut builder = ModelBuilder::new();
+        let index = builder.variable(width).expr();
+        let x = builder.variable(width).expr();
+        let present = builder.constant(Width::BOOLEAN, present);
+        let chosen = builder
+            .list(ListOperation::Element, width, present, &[index])
+            .expr();
+        let same = builder.equal(x, chosen);
+        let block = builder.block();
+        builder.soft(block, &[], same, &[0]);
+        let owner = Spec {
+            model: builder.finish(),
+            values: vec![position, Value::Random],
+            enabled: vec![true],
+            links: Vec::new(),
+            member: None,
+            borrowed: Vec::new(),
+        };
+        let mut one = element(Member { part: 0, list: 0 }, width, None);
+        one.values = vec![member];
+        let call = Call::new(vec![owner, one]);
+        let (mut solver, ids) = call.solver();
+        let mut generator = SplitMix64(1);
+        let mut random = move || generator.next();
+        let solved = solver.solve(&call.parts(&ids), &mut random);
+        solved.map(|solution| {
+            let soft = solution.expect("a soft constraint fails no call").soft;
+            soft.iter().map(|soft| soft.outcome).collect::<Vec<_>>()
+        })
+    };
+    let (at, past) = (Value::Known(0), Value::Known(1));
+    let value = Value::Known(2);
+    let error = Value::Error(Cause::Invalid);
+    assert_eq!(call(1, at, value), Ok(vec![SoftOutcome::Kept]));
+    assert_eq!(call(1, past, value), Ok(vec![SoftOutcome::Missing]));
+    assert_eq!(call(0, at, value), Ok(vec![SoftOutcome::Missing]));
+    assert!(call(1, at, error).is_err());
+    assert!(call(1, error, value).is_err());
 }
 
 /// The number of solutions of the call, checked.
