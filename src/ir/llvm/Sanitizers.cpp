@@ -70,7 +70,8 @@ void BodyEmitter::add_elem_bounds_check(LValueInfo&       target,
                                         int32_t           left,
                                         int32_t           right) {
     // A place need not be loaded or stored to be used, so an `attempt` is left where it is formed.
-    if (check_attempt(FaultKind::Index, [&] { return inrange; })) {
+    check_index_known(unknown);
+    if (check_attempt(FaultKind::NoElement, [&] { return inrange; })) {
         return;
     }
     if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
@@ -124,9 +125,14 @@ void BodyEmitter::emit_string_bounds_check(Index              at,
                                        Index              idx_expr,
                                        const std::string& name,
                                        bool               is_write) {
+    // A read past the end is 0 (LRM Table 6-9), which an `attempt` body goes on with.
+    if (in_attempt() && !is_write) {
+        return;
+    }
     llvm::Value* len   = nullptr;
     llvm::Value* index = nullptr;
     check_index(
+      FaultKind::NoElement,
       is_write,
       [&] {
           len   = b_.CreateCall(RUNTIME_FN(rt_string_len), { str });
@@ -152,7 +158,11 @@ void BodyEmitter::emit_queue_bounds_check(Index             at,
     llvm::Value* len     = nullptr;
     llvm::Value* index   = nullptr;
     llvm::Value* unknown = nullptr;
+    if (in_attempt()) {
+        check_index_known(any_unknown(idx_expr));
+    }
     check_index(
+      FaultKind::NoElement,
       /*is_write=*/true,
       [&] {
           len                        = container_len(handle, named.type);
@@ -177,6 +187,7 @@ void BodyEmitter::emit_queue_bounds_check(Index             at,
 void BodyEmitter::emit_empty_pop_bounds_check(Index at, llvm::Value* handle, const LValueInfo& named) {
     llvm::Value* len = nullptr;
     check_index(
+      FaultKind::NoElement,
       /*is_write=*/false,
       [&] {
           len = container_len(handle, named.type);
@@ -197,6 +208,7 @@ void BodyEmitter::emit_assoc_key_bounds_check(llvm::Value* kvalid, const LValueI
         return;
     }
     check_index(
+      FaultKind::UnknownIndex,
       is_write,
       [&] { return kvalid; },
       [&] {
@@ -282,7 +294,7 @@ void BodyEmitter::emit_bounds_call(const BoundsCheck& bc, bool is_write) {
 
 void BodyEmitter::emit_bounds_reports(const LValueInfo& lv, bool is_write) {
     for (const BoundsCheck& bc : lv.bounds_checks) {
-        check_index(is_write, [&] { return bc.inrange; }, [&] { return bc; });
+        check_index(FaultKind::NoElement, is_write, [&] { return bc.inrange; }, [&] { return bc; });
     }
 }
 

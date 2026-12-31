@@ -298,7 +298,7 @@ void Lowerer::report_outside(const StreamRange&      r,
                       {},
                       l,
                       /*defer=*/0,
-                      ir::FaultKind::Index);
+                      ir::FaultKind::NoElement);
       },
       /*unlikely=*/true);
 }

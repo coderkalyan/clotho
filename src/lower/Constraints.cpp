@@ -760,15 +760,14 @@ private:
         if (softs_ == nullptr || !softs_->any) {
             return;
         }
-        const auto is = [&](ir::FaultKind kind) {
-            const ir::Ref i32 = l_.make_int_type(32, false);
-            return out_.binary(hir::Inst::Tag::Eq,
-                               fault,
-                               out_.constant(l_.module_.pool.put_int(i32, static_cast<uint32_t>(kind)), l),
-                               l);
-        };
-        const ir::Index missing =
-          out_.binary(hir::Inst::Tag::Bor, is(ir::FaultKind::Index), is(ir::FaultKind::NullHandle), l);
+        const ir::Ref i32    = l_.make_int_type(32, false);
+        const auto    number = [&](uint32_t v) { return out_.constant(l_.module_.pool.put_int(i32, v), l); };
+        // The missing kinds are those from 1 to kLastMissingFault: one comparison, in which
+        // None wraps around.
+        const ir::Index missing = out_.binary(hir::Inst::Tag::ULt,
+                                              out_.binary(hir::Inst::Tag::Sub, fault, number(1), l),
+                                              number(static_cast<uint32_t>(ir::kLastMissingFault)),
+                                              l);
         out_.open_region();
         for (const uint32_t variable : variables) {
             const std::array<ir::Operand, 1> args{ word(variable, l) };
@@ -2386,10 +2385,11 @@ private:
         const Lowerer::RandElement element =
           l_.rand_element_at(place, shape, indexes, count, /*hold=*/names_.call == nullptr, out_, l);
         if (!ref.selects.empty()) {
-            require(out_,
-                    out_.unary(hir::Inst::Tag::Lnot, element.valid, l),
-                    ref.selects.front()->selector(),
-                    ir::FaultKind::Index);
+            const Expression& at = ref.selects.front()->selector();
+            if (element.unknown) {
+                require(out_, *element.unknown, at, ir::FaultKind::UnknownIndex);
+            }
+            require(out_, out_.unary(hir::Inst::Tag::Lnot, element.valid, l), at, ir::FaultKind::NoElement);
         }
         return element;
     }

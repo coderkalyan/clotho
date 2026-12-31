@@ -258,6 +258,7 @@ void BodyEmitter::lower_assoc_traverse(Index i, Inst::Tag tag) {
     const auto check_invalid = [&](auto&& valid) {
         std::optional<Guarded> arr;
         check_index(
+          FaultKind::UnknownIndex,
           /*is_write=*/false,
           [&] {
               llvm::Value* const ok = valid();
