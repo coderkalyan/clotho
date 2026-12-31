@@ -2,7 +2,7 @@
 
 //! The models of the parts of a call as one model.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use smallvec::SmallVec;
 
@@ -52,6 +52,9 @@ pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
     // list that it borrows from, by the same.
     // Ordered, so that the order of the parts does not depend on a hash.
     let mut borrowed: BTreeMap<(usize, usize), (usize, usize)> = BTreeMap::new();
+    // The set borrowed from, the model that borrows and its set of members, where the
+    // members are checked to fit.
+    let mut fitted = HashSet::new();
     for (number, part) in parts.iter().enumerate() {
         for &each in part.borrowed {
             let from = check_borrowed(models, parts, number, each);
@@ -69,9 +72,11 @@ pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
                 !members.contains_key(&(number, group)),
                 "part {number} borrows for a list that has members of its own"
             );
-            for &member in members.get(&from).into_iter().flatten() {
-                let taken = &models[parts[member].model.0];
-                check_fits(model, group, taken, member);
+            if fitted.insert((from, part.model, group)) {
+                for &member in members.get(&from).into_iter().flatten() {
+                    let taken = &models[parts[member].model.0];
+                    check_fits(model, group, taken, member);
+                }
             }
         }
     }
@@ -84,6 +89,11 @@ pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
     // which can change the values that a seed gives.
     let listed = !members.is_empty();
     let sets = !parts.iter().any(|part| models[part.model.0].disables());
+    // The sets of members that lists borrow, and what a list on one gives where it is
+    // there, by operation, width and operands. Every list with the same gives that, so
+    // that its members are combined once however many parts borrow them.
+    let lent: HashSet<(usize, usize)> = borrowed.values().copied().collect();
+    let mut combined: HashMap<Combination, Expr> = HashMap::new();
     // The value in this call of each variable, and of each expression made so far.
     let (mut given, mut states) = (Vec::new(), Vec::new());
     if listed {
@@ -108,19 +118,7 @@ pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
             let part = &parts[number];
             let model = &models[part.model.0];
             let own = &variables[starts[number]..];
-            let outputs = |list: usize| -> Vec<Vec<Expr>> {
-                let group = (number, model.list_members(list));
-                let group = borrowed.get(&group).unwrap_or(&group);
-                let members = members.get(group).into_iter().flatten();
-                members
-                    .map(|&member| {
-                        let outputs = models[parts[member].model.0].outputs().iter();
-                        outputs
-                            .map(|output| exprs[member][output.index()])
-                            .collect()
-                    })
-                    .collect()
-            };
+
             let contains = |list| matches!(model.list(list).0, ListOperation::Contains);
             if sets && (0..model.lists()).any(contains) {
                 let made = states.len()..builder.model.nodes().len();
@@ -129,7 +127,33 @@ pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
                 evaluate_states(&builder.model, &given, made, &mut states);
             }
             let same = |variable: usize, _: &[usize]| Some(own[variable]);
-            exprs[number] = builder.append(model, same, outputs, &states);
+            let value = |builder: &mut ModelBuilder,
+                         list: usize,
+                         operation: ListOperation,
+                         width: Width,
+                         operands: &[Expr]| {
+                let set = (number, model.list_members(list));
+                let set = borrowed.get(&set).copied().unwrap_or(set);
+                let key = (lent.contains(&set))
+                    .then(|| (set, operation, width, SmallVec::from_slice(operands)));
+                if let Some(&value) = key.as_ref().and_then(|key| combined.get(key)) {
+                    return value;
+                }
+                let outputs: Vec<Vec<Expr>> = (members.get(&set).into_iter().flatten())
+                    .map(|&member| {
+                        let outputs = models[parts[member].model.0].outputs().iter();
+                        outputs
+                            .map(|output| exprs[member][output.index()])
+                            .collect()
+                    })
+                    .collect();
+                let value = builder.expand(operation, width, operands, &outputs, &states);
+                if let Some(key) = key {
+                    combined.insert(key, value);
+                }
+                value
+            };
+            exprs[number] = builder.append(model, same, value);
         }
     }
     for (number, part) in parts.iter().enumerate() {
@@ -144,7 +168,10 @@ pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
                 })
             };
             // Without members, a list has none.
-            exprs[number] = builder.append(model, same, |_| Vec::new(), &[]);
+            let value = |builder: &mut ModelBuilder, _, operation, width, operands: &[Expr]| {
+                builder.expand(operation, width, operands, &[], &[])
+            };
+            exprs[number] = builder.append(model, same, value);
             let made = model.variables().iter().map(|expr| {
                 let expr = exprs[number][expr.index()];
                 let Node::Variable(made) = *builder.model.node(expr) else {
@@ -171,6 +198,10 @@ pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
         variables,
     }
 }
+
+/// The set of members of a list, by its part and number, with the operation, width and
+/// operands of the list.
+type Combination = ((usize, usize), ListOperation, Width, SmallVec<[Expr; 1]>);
 
 /// The part and variable that variable `variable` of `part` is linked to, if it is.
 fn linked(part: &Part, variable: usize) -> Option<(usize, usize)> {
@@ -366,15 +397,14 @@ fn check(models: &[Model], earlier: &[Part], model: &Model, links: &[Link]) {
 impl ModelBuilder {
     /// Adds the expressions of `model` after those here. Variable `n` of it becomes
     /// variable `same(n, earlier)` here, which has to have its width, or else a new one;
-    /// `earlier` is what the variables before `n` became. `members(n)` gives the outputs
-    /// of the members of its list `n`, and `states` is as
-    /// [`expand`](Self::expand) takes it. Returns what each expression became.
+    /// `earlier` is what the variables before `n` became. `combine` gives what its list
+    /// with that number, operation, width and operands is where it is there. Returns
+    /// what each expression became.
     fn append(
         &mut self,
         model: &Model,
         mut same: impl FnMut(usize, &[usize]) -> Option<usize>,
-        members: impl Fn(usize) -> Vec<Vec<Expr>>,
-        states: &[Value],
+        mut combine: impl FnMut(&mut Self, usize, ListOperation, Width, &[Expr]) -> Expr,
     ) -> Vec<Expr> {
         let mut variables = Vec::with_capacity(model.variables().len());
         let mut exprs: Vec<Expr> = Vec::with_capacity(model.nodes().len());
@@ -397,9 +427,13 @@ impl ModelBuilder {
             {
                 let operands: Vec<Expr> =
                     operands.iter().map(|&each| exprs[each.index()]).collect();
-                let members = members(number as usize);
                 let (present, operands) = (operands[0], &operands[1..]);
-                self.expand(operation, *width, present, operands, &members, states)
+                let value = combine(self, number as usize, operation, *width, operands);
+                if let Node::Constant(1) = self.model.node(present) {
+                    value
+                } else {
+                    self.defined_where(&[present], value)
+                }
             } else if let Node::Sum(ref operands) = *node {
                 // The sum of a list's members is part of a sum that the list is in,
                 // which the solver draws operand by operand. A caller flattens the sums

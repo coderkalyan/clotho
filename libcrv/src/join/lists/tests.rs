@@ -1280,6 +1280,39 @@ fn lender(width: Width) -> [Spec; 2] {
     [owner, member]
 }
 
+/// Without members, a list is the identity of its operation in its own width, also where
+/// it borrows: no member fixes that width.
+#[test]
+fn borrowed_lists_of_an_empty_set_keep_their_widths() {
+    let part = |width: u32| {
+        let width = Width::new(width).unwrap();
+        owner(1, width, |builder, variables| {
+            let present = builder.constant(Width::BOOLEAN, 1);
+            let all = builder.list(ListOperation::And, width, present, &[]);
+            builder.equal(variables[0], all.expr())
+        })
+    };
+    let borrowing = |width| Spec {
+        borrowed: vec![Borrowed {
+            list: 0,
+            part: 0,
+            other: 0,
+        }],
+        ..part(width)
+    };
+    // A member of a list of its own, which leaves the others empty: `join` shares only in a
+    // call that has members.
+    let width = Width::new(2).unwrap();
+    let other = owner(0, width, |builder, _| {
+        let present = builder.constant(Width::BOOLEAN, 1);
+        let all = builder.list(ListOperation::Unique, Width::BOOLEAN, present, &[]);
+        all.expr()
+    });
+    let member = element(Member { part: 3, list: 0 }, width, None);
+    let specs = vec![part(2), borrowing(2), borrowing(3), other, member];
+    assert_eq!(solutions(specs), 4);
+}
+
 /// What a part reads through a borrowed list is what `disable soft` and a walk see it
 /// read.
 #[test]
