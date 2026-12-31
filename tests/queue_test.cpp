@@ -1694,6 +1694,7 @@ TEST_CASE("the runtime bitcode calls nothing but runtime functions left out of i
                                               "rt_key_encode_nested",
                                               "rt_queue_assign",
                                               "rt_queue_delete_all",
+                                              "rt_queue_discard",
                                               "rt_queue_drop_tail",
                                               "rt_queue_grow",
                                               "rt_string_assign",
