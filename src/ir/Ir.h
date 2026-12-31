@@ -1378,12 +1378,16 @@ struct CrvModelInfo {
     ExtraIndex                  names      = {}; // by key, each ended by a NUL
     uint32_t                    names_size    = 0;
     uint32_t                    chooses_sizes = 0;
+    // What the priorities of the soft constraints of a part of the model begin with, and 1 more
+    // than the index of its first soft constraint or `disable soft`, or 0.
+    uint32_t rank = 1;
+    uint32_t soft = 0;
 
     static constexpr auto fields =
-      std::tuple{ &CrvModelInfo::model,        &CrvModelInfo::model_size, &CrvModelInfo::class_name,
-                  &CrvModelInfo::class_size,   &CrvModelInfo::variables,  &CrvModelInfo::blocks,
-                  &CrvModelInfo::constraints,  &CrvModelInfo::names,      &CrvModelInfo::names_size,
-                  &CrvModelInfo::chooses_sizes };
+      std::tuple{ &CrvModelInfo::model,         &CrvModelInfo::model_size, &CrvModelInfo::class_name,
+                  &CrvModelInfo::class_size,    &CrvModelInfo::variables,  &CrvModelInfo::blocks,
+                  &CrvModelInfo::constraints,   &CrvModelInfo::names,      &CrvModelInfo::names_size,
+                  &CrvModelInfo::chooses_sizes, &CrvModelInfo::rank,       &CrvModelInfo::soft };
 };
 
 // A constraint of a CrvModel.
@@ -1404,6 +1408,9 @@ struct CrvModel {
     std::vector<std::string_view> names{};
     // The model of a class whose solves choose sizes.
     bool chooses_sizes = false;
+    // As in CrvModelInfo.
+    uint32_t rank = 1;
+    uint32_t soft = 0;
 };
 
 // Extra payload for the two randomization session tags.

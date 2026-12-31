@@ -1322,6 +1322,11 @@ struct rt_crv_model {
     const char* const*               names; // by key, in the model of a class whose solves choose sizes
     uint32_t                         name_count;
     uint32_t                         chooses_sizes;
+    // What the priorities of the soft constraints of a part of this model begin with: for a
+    // root part all of it, for an iteration of a `foreach` after those of the part around it
+    // and before the iteration (crv_part).
+    uint32_t rank;
+    uint32_t soft; // 1 more than the index of the first soft constraint or `disable soft`, or 0
 };
 
 // One solve: rt_crv_begin; then the parts, each the values of its variables followed by

@@ -569,7 +569,9 @@ llvm::Constant* BodyEmitter::crv_model_global(const RandInfo& info) {
                       llvm::ConstantInt::get(i32, model.blocks),
                       name_table,
                       llvm::ConstantInt::get(i32, names.size()),
-                      llvm::ConstantInt::get(i32, model.chooses_sizes) }),
+                      llvm::ConstantInt::get(i32, model.chooses_sizes),
+                      llvm::ConstantInt::get(i32, model.rank),
+                      llvm::ConstantInt::get(i32, model.soft) }),
                   "crv.model");
 }
 
