@@ -14,7 +14,7 @@ use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
 use crate::dist::{self, Cluster};
 use crate::evaluate::evaluate;
 use crate::kept::Carried;
-use crate::model::{ConstraintId, Expr, Model, Node, Soft, SoftKind};
+use crate::model::{ConstraintId, Expr, Model, Node, SoftKind};
 use crate::narrow::{DisjointSets, Group, Narrowed};
 use crate::plan::Plan;
 use crate::plan::split::{Outcome, Split};
@@ -332,15 +332,8 @@ impl Component {
     ) {
         let holds = self.holding(model, request, scratch, solution);
         for &(id, expr) in &self.constraints {
-            let preferred = matches!(
-                model.soft(id),
-                Some(Soft {
-                    kind: SoftKind::Prefer { .. },
-                    ..
-                })
-            );
             assert!(
-                preferred || holds(expr),
+                prefers(model, id) || holds(expr),
                 "a drawn value breaks constraint {}",
                 id.index()
             );
