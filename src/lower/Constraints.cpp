@@ -2328,58 +2328,6 @@ private:
         return found->second;
     }
 
-    // Emits, in an attempt, the code that finds what `ref` selects. One that selects no element
-    // ends the attempt.
-    Lowerer::RandElement element_of(const RandRef& ref, ir::SourceLoc l) {
-        const uint32_t           own   = ref.own;
-        const Lowerer::RandShape shape = Lowerer::rand_shape(*vars_[own].type);
-        const ir::Place          place = naming_.place(own);
-        // In the index of a queue, `$` is its last element (LRM 7.10.4), of the size it has
-        // in this solve.
-        const Lowerer::Restore<std::optional<Lowerer::QueueDollarCtx>> dollar(l_.queue_dollar_);
-        std::optional<ir::Index>                                       count;
-        if (!ref.selects.empty() && shape.dynamic()) {
-            count = sizes_ != nullptr ? naming_.extent(own, false) : naming_.current(own);
-            if (shape.dims.front().array->kind == slang::ast::SymbolKind::QueueType) {
-                l_.queue_dollar_ = Lowerer::QueueDollarCtx{ place, l_.lower_type(*shape.dims.front().array), count };
-            }
-        }
-        std::vector<ir::Index> indexes;
-        indexes.reserve(ref.selects.size());
-        for (const slang::ast::ElementSelectExpression* s : ref.selects) {
-            indexes.push_back(l_.lower_index(s->selector(), out_));
-        }
-        // An argument of std::randomize is random: nothing of it is read.
-        const Lowerer::RandElement element =
-          l_.rand_element_at(place, shape, indexes, count, /*hold=*/names_.call == nullptr, out_, l);
-        if (!ref.selects.empty()) {
-            const Expression& at = ref.selects.front()->selector();
-            if (element.unknown) {
-                require(out_, *element.unknown, at, ir::FaultKind::UnknownIndex);
-            }
-            require(out_, out_.unary(hir::Inst::Tag::Lnot, element.valid, l), at, ir::FaultKind::NoElement);
-        }
-        return element;
-    }
-
-    // An operand of `disable soft` that selects no variable is an evaluation error (LRM 18.5.12,
-    // docs/lrm/1009.md): adds, under the guards around the statement, that `ref` selects one.
-    void require_operand(const RandRef& ref, const Expression& operand, slang::SourceRange at) {
-        const ir::SourceLoc l      = l_.loc(operand);
-        const Term          there  = new_variable(1);
-        const uint32_t      number = variables_ - 1;
-        give(l, { number }, [&] {
-            (void)element_of(ref, l);
-            l_.give_value(
-              out_, word(number, l), out_.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 1), l), l);
-        });
-        crv::Expr selects = there.expr;
-        for (const crv::Expr when : std::views::reverse(path_)) {
-            selects = model_.implies(when, selects);
-        }
-        add(at, selects);
-    }
-
     // Says that `variable` is the size of the dynamic array or queue `prop`.
     void name_size(uint32_t prop, uint32_t variable, ir::SourceLoc l) {
         naming_.name(prop, variable, word(0, l), true, naming_.current(prop));
@@ -2396,7 +2344,34 @@ private:
         }
         counted_.clear();
         const ir::Index fault = attempt(l, [&] {
-            const Lowerer::RandElement element = element_of(ref, l);
+            const Lowerer::RandShape shape = Lowerer::rand_shape(*vars_[own].type);
+            const ir::Place          place = naming_.place(own);
+            // In the index of a queue, `$` is its last element (LRM 7.10.4), of the size it has
+            // in this solve.
+            const Lowerer::Restore<std::optional<Lowerer::QueueDollarCtx>> dollar(l_.queue_dollar_);
+            std::optional<ir::Index>                                       count;
+            if (!ref.selects.empty() && shape.dynamic()) {
+                count = sizes_ != nullptr ? naming_.extent(own, false) : naming_.current(own);
+                if (shape.dims.front().array->kind == slang::ast::SymbolKind::QueueType) {
+                    l_.queue_dollar_ =
+                      Lowerer::QueueDollarCtx{ place, l_.lower_type(*shape.dims.front().array), count };
+                }
+            }
+            std::vector<ir::Index> indexes;
+            indexes.reserve(ref.selects.size());
+            for (const slang::ast::ElementSelectExpression* s : ref.selects) {
+                indexes.push_back(l_.lower_index(s->selector(), out_));
+            }
+            // An argument of std::randomize is random: nothing of it is read.
+            const Lowerer::RandElement element =
+              l_.rand_element_at(place, shape, indexes, count, /*hold=*/names_.call == nullptr, out_, l);
+            if (!ref.selects.empty()) {
+                const Expression& at = ref.selects.front()->selector();
+                if (element.unknown) {
+                    require(out_, *element.unknown, at, ir::FaultKind::UnknownIndex);
+                }
+                require(out_, out_.unary(hir::Inst::Tag::Lnot, element.valid, l), at, ir::FaultKind::NoElement);
+            }
             naming_.name(own, variable, element.number, false, element.held);
         });
         mark_missing(fault, { variable }, l);
@@ -2890,9 +2865,6 @@ private:
             refuse(E(405),
                    target,
                    "disable soft of a variable that is not a random variable of the object is not supported");
-        }
-        if (!ref->selects.empty()) {
-            require_operand(*ref, target, at);
         }
         const crv::Variable operands[] = { model_variable(*ref, target) };
         const auto          priority   = priority_of(item);
