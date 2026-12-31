@@ -888,7 +888,8 @@ LowerResult lower_design(slang::ast::Compilation&                            com
         globals.set_rng_classes(&rng_classes);
         globals.set_unit_owners(&unit_owners);
         globals.set_foreign_calls(&foreign_calls);
-        globals.lower_globals(comp, root);
+        globals.register_globals(comp, root);
+        globals.init_globals(comp, root);
 
         std::optional<LowerError> port_needs_flag;
         std::vector<std::unique_ptr<Lowerer>> tops;
@@ -914,7 +915,8 @@ LowerResult lower_design(slang::ast::Compilation&                            com
             lw.set_unit_owners(&unit_owners);
             lw.set_foreign_calls(&foreign_calls);
             lw.set_inferred_clocks(&inferred_clocks);
-            lw.lower_top(*top, prefix);
+            lw.collect_top(*top, prefix);
+            lw.emit_top();
             // Exported functions resolve in the scope that owns them: the scopes this top
             // walked (its own instances) through `lw`, whose lowered bodies address its own
             // instance state, and the $unit/package ones, which have no instance

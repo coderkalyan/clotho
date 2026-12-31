@@ -1818,17 +1818,21 @@ public:
     std::optional<ir::Signal> vif_member_rep_quiet(const slang::ast::Symbol&             member,
                                                    const slang::ast::InstanceBodySymbol* named);
 
-    void lower_top(const InstanceSymbol& top, std::string_view prefix);
+    void collect_top(const InstanceSymbol& top, std::string_view prefix);
+
+    void emit_top();
 
     // LRM 25.9. A call through a handle runs the body of the instance the handle names, so
     // every instance of the type gets its own body of each subroutine so called. Once every
     // top is lowered: until then an instance may be missing.
     static void build_vif_targets(VifDefs& defs);
 
-    // Ends the top that lower_top lowered, after build_vif_targets.
+    // Ends the top that emit_top lowered, after build_vif_targets.
     void finish_top();
 
-    void lower_globals(const Compilation& comp, const RootSymbol& root);
+    void register_globals(const Compilation& comp, const RootSymbol& root);
+
+    void init_globals(const Compilation& comp, const RootSymbol& root);
 
     void finalize_globals();
 
@@ -1848,7 +1852,7 @@ public:
     void seed_signals(const ankerl::unordered_dense::map<const ValueSymbol*, ir::Signal>& seed);
 
     // Point this top's Lowerer at the shared globals Lowerer (the one
-    // lower_globals ran on), so a package/$unit-scope subroutine call can
+    // register_globals ran on), so a package/$unit-scope subroutine call can
     // delegate its lowering there instead of duplicating it per top (see
     // function_id's is_global_subroutine check). `g` must outlive every call
     // made through this Lowerer.
@@ -8724,7 +8728,7 @@ private:
 
     ir::Module& module_;
     // Scope tree of the top instance this Lowerer walks, handed to the module in
-    // lower_top. scope_stack_ tracks the path from the top to the instance
+    // finish_top. scope_stack_ tracks the path from the top to the instance
     // currently being lowered; register_signal records into its back().
     ir::InstanceScope               top_scope_;
     std::vector<ir::InstanceScope*> scope_stack_;
@@ -8764,7 +8768,7 @@ private:
     // the net (alloc_driver_slot).
     ankerl::unordered_dense::map<uint64_t, uint32_t> scope_slots_;
     // Interface ports bound to an interface instance, as Collect meets them;
-    // lower_top resolves each instance to its scope (ir::Attribution::iface_ports).
+    // emit_top resolves each instance to its scope (ir::Attribution::iface_ports).
     struct PendingIfacePort {
         uint32_t                              scope = 0;
         std::string                           port;
@@ -9240,8 +9244,10 @@ private:
     // the instance body each one is written in.
     ankerl::unordered_dense::map<const slang::ast::ValueSymbol*, std::vector<const Expression*>> writes_;
     ankerl::unordered_dense::map<const Expression*, const slang::ast::InstanceBodySymbol*>       write_in_;
+    // The prefix of the names under the top collect_top was given, empty when it is the only one.
+    std::string top_prefix_;
     // Every value symbol this top's hierarchy reads somewhere (net_is_read), built on
-    // the first question and valid for the top lower_top was given.
+    // the first question and valid for the top collect_top was given.
     const InstanceSymbol*                                        top_inst_      = nullptr;
     bool                                                         reads_scanned_ = false;
     ankerl::unordered_dense::set<const slang::ast::ValueSymbol*> read_syms_;

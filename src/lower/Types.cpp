@@ -828,7 +828,7 @@ void Lowerer::emit_const_seed(ir::Place                   lhs,
 }
 
 // Register the Variable members of a package or `$unit` scope as signals
-// (see lower_globals). Only `Variable` needs action here: nets can't
+// (see register_globals). Only `Variable` needs action here: nets can't
 // legally appear at this scope (LRM 26.2 / A.1.2), and every other member
 // kind (typedefs, parameters, functions/tasks, imports, classes, ...)
 // either folds at each reference or lowers lazily at its own call/use site
@@ -861,7 +861,7 @@ void Lowerer::register_global_scope_signals(const Scope& scope) {
 // The declaration initializers of the same scope, as this Lowerer's pre-init
 // process. Separate from registration because an initializer lowers arbitrary
 // code -- a call whose body reads another global -- and must therefore run only
-// once EVERY global scope is registered (lower_globals sequences the two).
+// once EVERY global scope is registered (register_globals, then init_globals).
 void Lowerer::init_global_scope_signals(const Scope& scope) {
     scope_ = &scope;
     for (const Symbol& m : scope.members()) {
@@ -1563,7 +1563,7 @@ void Lowerer::collect_scope_signals(
 // open. Storage the compiler adds goes through register_hidden_signal
 // instead, so the scope tree lists exactly the declared signals. scope_stack_ is
 // empty only on the standalone Lowerer that registers package/$unit-scope
-// state (globals; see lower_globals) — those signals belong to no top's
+// state (globals; see register_globals) — those signals belong to no top's
 // InstanceScope tree (no signal_scope_ entry either), and the backend already
 // treats an unclaimed signal as a flat root-level field (build_state_types).
 ir::Signal Lowerer::register_signal(ir::SignalInfo info, const Symbol* decl) {
