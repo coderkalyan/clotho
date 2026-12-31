@@ -755,6 +755,43 @@ fn soft_constraints_of_several_parts() {
 /// `if (bad) disable soft x;` with an error in `bad` is reported there, not at the
 /// soft constraint that it would discard.
 #[test]
+fn an_operand_of_a_disable_soft_without_a_value_is_an_error() {
+    // `soft x == 5; if (g) disable soft y;`
+    let model = model(4, |m, [x, y, g], block| {
+        let five = is(m, x, 5);
+        m.soft(block, &[], five, &[0]);
+        let on = m.truncate(g, width(1));
+        let y = variable(m, y);
+        m.disable_soft(block, &[on], &[y], &[1]);
+    });
+    let zero = Value::Known(0);
+    for missing in [Cause::Missing, Cause::Invalid] {
+        // Also under a condition on random variables.
+        for g in [Value::Known(1), Value::Random] {
+            let failed = solve(&model, &[Value::Random, Value::Error(missing), g], 1);
+            assert!(failed.is_err(), "{failed:?}");
+        }
+        // A false condition on state removes the statement.
+        let removed = [Value::Random, Value::Error(missing), zero];
+        assert_eq!(call(&model, &removed).1, [(0, Kept)]);
+    }
+    // Also one inside a condition on random variables: `if (g) if (s) disable soft y;`.
+    let nested = self::model(4, |m, [x, y, g, s], block| {
+        let five = is(m, x, 5);
+        m.soft(block, &[], five, &[0]);
+        let outer = m.truncate(g, width(1));
+        let inner = m.truncate(s, width(1));
+        let y = variable(m, y);
+        m.disable_soft(block, &[outer, inner], &[y], &[1]);
+    });
+    let missing = Value::Error(Cause::Missing);
+    let removed = [Value::Random, missing, Value::Random, zero];
+    assert_eq!(call(&nested, &removed).1, [(0, Kept)]);
+    let applies = [Value::Random, missing, Value::Random, Value::Known(1)];
+    assert!(solve(&nested, &applies, 1).is_err());
+}
+
+#[test]
 fn an_error_in_the_condition_of_a_disable_soft_is_its_own() {
     let model = model(4, |m, [x, n], block| {
         let five = is(m, x, 5);
