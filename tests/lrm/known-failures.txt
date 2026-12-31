@@ -1012,6 +1012,8 @@ refused "random_variables_and_randomize/rand_mode_struct_in_constraint" TODO: `r
 refused "constraint_array_operations/reduce_arguments" TODO: randomize(x) naming a non-rand property
 refused "constraint_array_operations/reduce_inactive" TODO: `rand_mode()` on a subelement
 refused "constraint_array_operations/reduce_nested_sizes" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
+refused "constraint_array_operations/unique_inactive_element" TODO: `rand_mode()` on a subelement
+bug "constraint_array_operations/unique_one_element_row" #1509 a missing row of one element is an error
 refused "constraint_arrays/contained_objects" TODO: Random variables in constraints
 refused "constraint_arrays/nonrand_handle_array" TODO: Random variables in constraints
 refused "constraint_arrays/same_object_twice" TODO: Random variables in constraints
@@ -1785,29 +1787,13 @@ refused "constraint_forms/tolerance_activity_argument" TODO: randomize(x) naming
 refused "constraint_forms/unique_activity_argument" TODO: randomize(x) naming a non-rand property
 refused "constraint_forms/unique_inactive_element" TODO: `rand_mode()` on a subelement
 refused "constraint_forms/tolerance_real_amount_random_center" #1366 a real tolerance with a random operand
-refused "constraint_forms/legal_unique_array_types" #1377 unique over an array or a slice
-refused "constraint_forms/legal_unique_part_select" #1377 unique over an array or a slice
-refused "constraint_forms/legal_unique_randc_array" #1377 unique over an array or a slice
-refused "constraint_forms/legal_unique_range" #1377 unique over an array or a slice
-refused "constraint_forms/unique_all_state" #1377 unique over an array or a slice
-refused "constraint_forms/unique_foreach_rows" #1377 unique over an array or a slice
-refused "constraint_forms/unique_foreach_state_rows" #1377 unique over an array or a slice
-refused "constraint_forms/unique_group" #1377 unique over an array or a slice
-refused "constraint_forms/unique_infeasible" #1377 unique over an array or a slice
-refused "constraint_forms/unique_leaves" #1377 unique over an array or a slice
-refused "constraint_forms/unique_outside_the_array" #1377 unique over an array or a slice
-refused "constraint_forms/unique_overlapping_slices" #1377 unique over an array or a slice
-refused "constraint_forms/unique_repeated_element" #1377 unique over an array or a slice
-refused "constraint_forms/unique_repeated_state" #1377 unique over an array or a slice
-refused "constraint_forms/unique_single" #1377 unique over an array or a slice
-refused "constraint_forms/unique_slice_down" #1377 unique over an array or a slice
-refused "constraint_forms/unique_slice_outside" #1377 unique over an array or a slice
-refused "constraint_forms/unique_slice_position" #1377 unique over an array or a slice
-refused "constraint_forms/unique_sorted" #1377 unique over an array or a slice
-refused "constraint_forms/unique_state_members" #1377 unique over an array or a slice
-refused "constraint_forms/unique_state_slice_outside" #1377 unique over an array or a slice
-refused "constraint_forms/unique_state_slice_position" #1377 unique over an array or a slice
-refused "constraint_forms/unique_x_outside_slice" #1377 unique over an array or a slice
+refused "constraint_forms/unique_outside_the_array" #1481 a slice that reaches outside its array
+refused "constraint_forms/unique_slice_down" #1481 a slice that is not a constant one of a fixed array
+refused "constraint_forms/unique_slice_outside" #1481 a slice that is not a constant one of a fixed array
+refused "constraint_forms/unique_slice_position" #1481 a slice that is not a constant one of a fixed array
+refused "constraint_forms/unique_state_slice_outside" #1481 a slice that is not a constant one of a fixed array
+refused "constraint_forms/unique_state_slice_position" #1481 a slice that is not a constant one of a fixed array
+refused "constraint_forms/unique_state_array_element" #1507 an array listed with its own element
 refused "inline_constraints/vif_class_block" #1419
 refused "inline_constraints/vif_class_block_constrained" #1419
 refused "inline_constraints/vif_class_block_member" #1419

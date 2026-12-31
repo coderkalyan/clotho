@@ -29,3 +29,28 @@
          }
          else {
              const auto& range = item->as<ValueRangeExpressionSyntax>();
+--- a/include/slang/ast/expressions/OperatorExpressions.h
++++ b/include/slang/ast/expressions/OperatorExpressions.h
+@@ -204,10 +204,10 @@
+ /// types of its own operands.
+ struct SetMember {
+     enum class Kind : uint8_t {
+-        Value,     ///< one value, compared with `==`
++        Value,     ///< one value, or each element of an array, compared with `==`
+         Range,     ///< a range of values
+         Tolerance, ///< a tolerance range `[A +/- B]` or `[A +%- B]`
+-        NotNumeric ///< an array, a queue, a string or anything else with no comparisons
++        NotNumeric ///< a string, an array of strings or handles, or anything else with no comparisons
+     };
+ 
+     /// A bound of a Range.
+@@ -222,7 +222,8 @@
+     Kind kind = Kind::NotNumeric;
+ 
+     /// `value == member` of a Value, and `value == A` of a Tolerance, which only says in what
+-    /// types the two compare. For the range `[$:$]`, `value == value`.
++    /// types the two compare. For the range `[$:$]`, `value == value`. For an array, the right
++    /// side is an EmptyArgumentExpression that stands for one element.
+     std::optional<const Expression*> equality;
+ 
+     Bound low;

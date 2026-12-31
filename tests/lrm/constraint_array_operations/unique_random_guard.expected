@@ -1,0 +1,3 @@
+failed: 0
+on: equal 0, different 1
+off: equal 1, different 1
