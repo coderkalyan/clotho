@@ -376,9 +376,17 @@ public:
                 number();
                 found.any = true;
                 break;
-            default:
+            case ConstraintKind::Invalid:
+            case ConstraintKind::Uniqueness:
+            case ConstraintKind::SolveBefore:
                 break;
         }
+    }
+
+    // Of a solve without a soft constraint, for a builder that is given none.
+    static const Softs& no_softs() {
+        static const Softs none;
+        return none;
     }
 
     ConstraintBuilder(Lowerer&                                     lowerer,
@@ -387,10 +395,10 @@ public:
                       const Naming&                                naming,
                       const Sizes*                                 sizes = nullptr,
                       const Lowerer::InlineCall*                   call  = nullptr,
-                      const Softs*                                 softs = nullptr)
+                      const Softs&                                 softs = no_softs())
       : l_(lowerer)
-      , softs_(softs)
       , call_(call)
+      , softs_(softs)
       , vars_(vars)
       , out_(out)
       , naming_(naming)
@@ -431,7 +439,7 @@ public:
         nested_ = true;
         set_item(loop.item);
         loop_vars_ = loop.variables;
-        rank_   = softs_->number.at(loop.node);
+        rank_ = softs_.number.at(loop.node);
         guards_ = loop.guards;
         source_ = loop.source;
         kind_   = loop.kind;
@@ -626,7 +634,7 @@ public:
         table_.blocks      = static_cast<uint32_t>(units.size());
         table_.constraints = std::move(constraints_);
         table_.rank        = rank_;
-        table_.soft        = first_soft_;
+        table_.soft        = first_soft_ ? *first_soft_ + 1 : 0;
         return std::move(table_);
     }
 
@@ -1817,7 +1825,7 @@ private:
     // one is discarded (docs/lrm/989.md). Without soft constraints nothing tells them from
     // other variables without a value.
     void mark_missing(ir::Index fault, std::initializer_list<uint32_t> variables, ir::SourceLoc l) {
-        if (softs_ == nullptr || !softs_->any) {
+        if (!softs_.any) {
             return;
         }
         const ir::Ref i32    = l_.make_int_type(32, false);
@@ -4296,15 +4304,15 @@ private:
 
     // The priority of the soft constraint or `disable soft` `c` among those of its model.
     std::array<uint32_t, 1> priority_of(const slang::ast::Constraint& c) const {
-        return { softs_->number.at(&c) };
+        return { softs_.number.at(&c) };
     }
 
     // add_made for a soft constraint or a `disable soft`, noting the model's first one.
     template<typename Make>
     void add_soft(slang::SourceRange at, Make&& make) {
         add_made(at, std::forward<Make>(make));
-        if (first_soft_ == 0) {
-            first_soft_ = static_cast<uint32_t>(constraints_.size());
+        if (!first_soft_) {
+            first_soft_ = static_cast<uint32_t>(constraints_.size()) - 1;
         }
     }
 
@@ -4596,6 +4604,7 @@ private:
     Lowerer&                                                          l_;
     // The call whose inline block is translated, or null for the constraints of a class.
     const Lowerer::InlineCall*                                        call_;
+    const Softs&                                                      softs_;
     std::span<const Lowerer::ConstraintVariable>                      vars_;
     hir::Builder&                                                     out_;
     const Naming&                                                     naming_;
@@ -4626,13 +4635,12 @@ private:
     std::vector<std::pair<RandomRef, crv::Variable>> random_;
     // The source extent, block name and sized arrays of each constraint, in the order they were made.
     std::vector<ir::CrvConstraint> constraints_;
-    const Softs*                   softs_;
     // What the priorities of the soft constraints of a part of the model begin with: the rank
     // of the class's model is 1 and that of an inline block's 2, so that the inline ones are
     // higher; that of a `foreach` body is the number of its `foreach` (Softs).
     uint32_t rank_ = 1;
-    // 1 more than the index of the model's first soft constraint or `disable soft`, or 0.
-    uint32_t first_soft_ = 0;
+    // The index of the model's first soft constraint or `disable soft`, where it has one.
+    std::optional<uint32_t> first_soft_;
     // The blocks of the model (see units), and the source block of the constraints being
     // translated with that block's flag (select_block).
     std::vector<crv::BlockId> blocks_;
@@ -5165,7 +5173,7 @@ Lowerer::NamedVariables Lowerer::describe_parts(const ConstraintParts& of, hir::
                                .range = loop.node->arrayRef.sourceRange,
                                .loc   = this->loc(loop.node->arrayRef),
                                .body  = [&](hir::Builder&) {
-                            ConstraintBuilder               sheet(*this, variables, b, naming, size_uses, call, &softs);
+                            ConstraintBuilder               sheet(*this, variables, b, naming, size_uses, call, softs);
                             const Restore<ConstraintScope*> scope(constraint_scope_, &sheet);
                             sheet.body(loop);
                             const ir::Index at = b.load(count.lv(b, l), l);
@@ -5201,7 +5209,7 @@ Lowerer::NamedVariables Lowerer::describe_parts(const ConstraintParts& of, hir::
               }
           });
       };
-    ConstraintBuilder model(*this, variables, b, naming, size_uses, call, &softs);
+    ConstraintBuilder model(*this, variables, b, naming, size_uses, call, softs);
     if (call != nullptr) {
         model.inline_block();
     }
