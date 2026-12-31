@@ -450,6 +450,37 @@ fn parts_of_a_solve_have_keys_of_their_own() {
     let _ = Call::new().solve(&mut solver, &[part, part], &mut move || source.next());
 }
 
+#[test]
+#[should_panic(expected = "no part has the key 0, for which a choice is carried")]
+fn a_part_with_something_carried_is_in_the_next_solve() {
+    let mut solver = Solver::new();
+    let id = solver.add(model(|m, [ack, size], sizes, elements| {
+        evenly(m, sizes, ack, 2);
+        let same = m.equal(size, ack);
+        m.constraint(sizes, same);
+        let low = is(m, size, 1);
+        m.constraint(elements, low);
+    }));
+    let solves = [(SIZES, &[1][..], 0), (&[true, true], &[], 1)];
+    let mut source = SplitMix64(1);
+    let mut random = move || source.next();
+    let mut call = Call::new();
+    for (enabled, sizes, key) in solves {
+        let part = CallPart {
+            part: Part {
+                model: id,
+                values: &[Value::Random; 2],
+                enabled,
+                links: &[],
+                priority: &[],
+            },
+            key,
+            sizes,
+        };
+        let _ = call.solve(&mut solver, &[part], &mut random);
+    }
+}
+
 /// The calls of `a[0] == n; a[0] < 3; soft n == size;` with `n` from 1 to 4.
 fn one_soft_size(size: u64) {
     let mut solver = Solver::new();

@@ -224,9 +224,12 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   keeps a size only when all blocks that use it take part and it shares none with a size that
   waits. A loop over an array whose size is still to be chosen does not run, since all it reads
   waits. The generated code then describes the parts again, iterating and indexing the arrays at
-  their chosen sizes (`rt_crv_size`), until a solve takes every block. Only the sizes are kept
-  from one solve to the next, and the arrays are resized in the assign step, so a call that
-  fails changes nothing. Sizes that wait for each other are not supported (E0419).
+  their chosen sizes (`rt_crv_size`), until a solve takes every block. The runtime keeps the sizes
+  from one solve to the next. libcrv keeps what else a later solve needs, in a `crv::Call`, one
+  for each object in a call: each part has a key that stands for the same part in every solve,
+  made of the part whose `foreach` it is an iteration of, its model and the iteration. The arrays
+  are resized in the assign step, so a call that fails changes nothing. Sizes that wait for each
+  other are not supported (E0419).
 - A variable that is not active in a call (rand_mode, or `randomize(x)` leaves it
   out) is a state value in the solve (18.8, 18.11).
 - A constraint form that is not supported is a compile error at its construct

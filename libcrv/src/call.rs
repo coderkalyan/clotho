@@ -68,8 +68,9 @@ impl Call {
     /// The result is approximate also where something carried has been given up.
     ///
     /// Panics as [`Solver::solve`] does, if two of the parts have one
-    /// [key](CallPart::key), and for a soft constraint over a size that the call would
-    /// have to probe, as the [module](self) says.
+    /// [key](CallPart::key), if none has the key of a part that a choice is carried
+    /// for, and for a soft constraint over a size that the call would have to probe,
+    /// as the [module](self) says.
     pub fn solve<'s>(
         &mut self,
         solver: &'s mut Solver,
@@ -80,6 +81,17 @@ impl Call {
         keys.sort_unstable();
         if let Some(pair) = keys.windows(2).find(|pair| pair[0] == pair[1]) {
             panic!("two parts of a solve have the key {}", pair[0]);
+        }
+        // A caller may leave out a part that nothing was chosen for, as one whose
+        // constraints every earlier solve left out. A choice carried for a part that
+        // is gone would be required of nothing, or the keys do not stand for the
+        // same parts in all solves.
+        let gone = self
+            .carried
+            .keys()
+            .find(|(key, _)| keys.binary_search(key).is_err());
+        if let Some(&(key, _)) = gone {
+            panic!("no part has the key {key}, for which a choice is carried");
         }
         let mut choices = Choices::default();
         let (mut constraints, mut values) = (0, 0);

@@ -2886,7 +2886,10 @@ Lowerer::NamedVariables Lowerer::describe_parts(const ConstraintParts& of, hir::
     };
     // Closes the part of `sheet`, whose inputs have their values, that of iteration
     // `iteration` of its foreach. The class's part gives the flags of its source blocks.
-    const auto part = [&](ConstraintBuilder& sheet, ir::Index iteration, const std::vector<ir::Index>* source_flags) {
+    const auto part = [&](ConstraintBuilder&            sheet,
+                          ir::Index                     iteration,
+                          ir::Index                     parent,
+                          const std::vector<ir::Index>* source_flags) {
         if (source_flags != nullptr) {
             for (size_t first = 0; first < sheet.units.size(); first += 64) {
                 ir::Index bits = word(0);
@@ -2900,8 +2903,8 @@ Lowerer::NamedVariables Lowerer::describe_parts(const ConstraintParts& of, hir::
                 b.rand_ctl(ir::RandOp::CrvBlock, args, l);
             }
         }
-        const std::array<ir::Operand, 1> args{ iteration };
-        b.rand_model(ir::RandOp::CrvPart, args, sheet.finish(name), ir::Ref::Invalid, l);
+        const std::array<ir::Operand, 2> args{ iteration, parent };
+        return b.rand_model(ir::RandOp::CrvPart, args, sheet.finish(name), u64, l);
     };
     // Whether the condition of `cell` and those around it hold.
     const auto holding = [&](const TempCell& cell) {
@@ -2943,11 +2946,16 @@ Lowerer::NamedVariables Lowerer::describe_parts(const ConstraintParts& of, hir::
         }
         return cells;
     };
-    // Runs `loop` where `cells`, its conditions, say so, with a part of the model of its body
-    // in each iteration.
+    // Runs `loop`, one of the part `parent`, where `cells`, its conditions, say so, with a part
+    // of the model of its body in each iteration.
     using Cells = std::vector<std::optional<TempCell>>;
-    const std::function<void(const ConstraintBuilder::Loop&, const Cells&, const std::vector<ir::Index>*)> run =
-      [&](const ConstraintBuilder::Loop& loop, const Cells& cells, const std::vector<ir::Index>* block_flags) {
+    using Run =
+      std::function<void(const ConstraintBuilder::Loop&, const Cells&, ir::Index, const std::vector<ir::Index>*)>;
+    const Run run =
+      [&](const ConstraintBuilder::Loop& loop,
+          const Cells&                   cells,
+          ir::Index                      parent,
+          const std::vector<ir::Index>*  block_flags) {
           const DeclScope decl(*this, scope_of(*loop.from));
           // The iterations of this run of the loop.
           const TempCell count = make_temp_cell(u64, "foreach_iteration");
@@ -2960,11 +2968,11 @@ Lowerer::NamedVariables Lowerer::describe_parts(const ConstraintParts& of, hir::
                             const Restore<ConstraintScope*> scope(constraint_scope_, &sheet);
                             sheet.body(loop);
                             const ir::Index at = b.load(count.lv(b, l), l);
-                            part(sheet, at, nullptr);
+                            const ir::Index number = part(sheet, at, parent, nullptr);
                             b.assign(count.lv(b, l), b.binary(hir::Inst::Tag::Add, at, word(1), l), l);
                             const Cells inner = evaluate(sheet, nullptr);
                             for (const ConstraintBuilder::Loop& nested : sheet.loops) {
-                                run(nested, inner, nullptr);
+                                run(nested, inner, number, nullptr);
                             }
                         } };
           const ir::Index none =
@@ -3021,8 +3029,8 @@ Lowerer::NamedVariables Lowerer::describe_parts(const ConstraintParts& of, hir::
     if (size_uses != nullptr) {
         model.describe_class();
     }
-    part(model, word(ir::kCrvRootPart), flag_of);
-    const Cells cells = evaluate(model, flag_of);
+    const ir::Index root  = part(model, word(ir::kCrvRootPart), word(ir::kCrvRootPart), flag_of);
+    const Cells     cells = evaluate(model, flag_of);
     if (call != nullptr) {
         call->describe();
     }
@@ -3030,7 +3038,7 @@ Lowerer::NamedVariables Lowerer::describe_parts(const ConstraintParts& of, hir::
         // A loop reads how many elements its array has, and names it as its block does.
         const Restore<ConstraintScope*> scope(constraint_scope_, call != nullptr ? &model : constraint_scope_);
         for (const ConstraintBuilder::Loop& loop : model.loops) {
-            in_constraint_block(loop.from->block, b, [&] { run(loop, cells, flag_of); });
+            in_constraint_block(loop.from->block, b, [&] { run(loop, cells, root, flag_of); });
         }
     }
     return named;
