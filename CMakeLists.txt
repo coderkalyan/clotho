@@ -460,13 +460,14 @@ FetchContent_Declare(
   # expression. The value now parses as a data type when it is no expression, and the
   # override reaches the type parameter's builder through the hierarchy override node,
   # keyed by its declarator like a value parameter's (LRM 6.20.3, 23.10.2). Not upstream.
-  # slang-string-unbounded-range: `s inside {["m":$]}`, `case (s) inside ["m":$]` and
-  # `r inside {[5.0:$]}` (IEEE 1800-2023 11.4.13) aborted in ConversionExpression::
-  # makeImplicit's assertion (a slang Debug build; a Release one went on): ValueRange-
-  # Expression::propagateType converted the `$` bound to `string` or `real`, which an
-  # unbounded literal is not assignable to. A `$` over either now stays unconverted;
-  # the lowerer reads the literal itself (is_unbounded_bound), and a string has no lowest
-  # or highest value, so that side bounds nothing. Not upstream.
+  # slang-string-unbounded-range: `s inside {["m":$]}`, `case (s) inside ["m":$]`,
+  # `r inside {[5.0:$]}` and `e inside {[B:$]}` over an enum (IEEE 1800-2023 11.4.13)
+  # aborted in ConversionExpression::makeImplicit's assertion (a slang Debug build; a
+  # Release one went on): ValueRangeExpression::propagateType converted the `$` bound to
+  # the type of the set, which an unbounded literal is not assignable to where it is
+  # `string`, `real` or an enum. A `$` over these now stays unconverted; the lowerer
+  # reads the literal itself (is_unbounded_bound), and a string has no lowest or highest
+  # value, so that side bounds nothing. Not upstream.
   #
   # slang-class-super-new-block: slang found a `super.new` only as the constructor's
   # first statement itself, so one inside `begin ... end` or after a label (LRM 8.15's
