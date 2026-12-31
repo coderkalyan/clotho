@@ -1172,6 +1172,65 @@ TEST_CASE("virtual interface: recursive static function shares its return variab
     )") == "1 0\n");
 }
 
+// `always_comb` follows a member read through a handle (docs/lrm/1013.md), in the block or
+// in a function through a local handle, though a top on either side of the block's
+// declares the instance, and though the block's own top has an instance too.
+TEST_CASE("virtual interface: always_comb follows a member of an instance under another top") {
+    CHECK(run_capture(R"(
+        interface bus; int n = 0; endinterface
+        package p; virtual bus v; endpackage
+        module user #(parameter int T = 1);
+          bus own();
+          int direct, local_handle;
+          function automatic int get();
+            virtual bus h = p::v;
+            return h == null ? -1 : h.n;
+          endfunction
+          always_comb direct = p::v == null ? -1 : p::v.n;
+          always_comb local_handle = get();
+          initial begin
+            #T $display("%m %0d %0d", direct, local_handle);
+            #20 $display("%m %0d %0d", direct, local_handle);
+          end
+        endmodule
+        module a_top; user #(1) u(); endmodule
+        module m_top; bus b(); initial begin p::v = b; #10 b.n = 7; end endmodule
+        module z_top; user #(2) u(); endmodule
+    )") == "a_top.u 0 0\nz_top.u 0 0\na_top.u 7 7\nz_top.u 7 7\n");
+}
+
+// Clotho warns that a handle is always null when the design has no instance of its interface.
+// An instance counts wherever it is: under a later top, or under the only one while a class or
+// an initializer that uses the handle is lowered first.
+TEST_CASE("virtual interface: the warning that no instance exists is given only when none does") {
+    const auto warns = [](std::string_view src) {
+        const LowerResult r = lower_text(src);
+        REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+        return r.diagnostic_text().find("no instance of interface 'ifc' exists") != std::string::npos;
+    };
+    CHECK_FALSE(warns(R"(
+        interface ifc; int n = 0; endinterface
+        package p; class H; static virtual ifc v; endclass endpackage
+        module t1; initial begin #1; $display("%0d", p::H::v.n); end endmodule
+        module t2; ifc a(); initial p::H::v = a; endmodule
+    )"));
+    CHECK_FALSE(warns(R"(
+        interface ifc; int n = 0; endinterface
+        class T;
+          rand int x; virtual ifc v;
+          function void post_randomize(); v.n++; endfunction
+        endclass
+        T first = new;
+        int ok = first.randomize();
+        module top; ifc b(); initial first.v = b; endmodule
+    )"));
+    CHECK(warns(R"(
+        interface ifc; int n = 0; endinterface
+        package p; class H; static virtual ifc v; endclass endpackage
+        module top; initial if (p::H::v != null) $display("%0d", p::H::v.n); endmodule
+    )"));
+}
+
 // LRM 23.3.1, 25.9: two top modules each calling through their own handle run
 // the subroutine on their own instances; slang attaches the shared placeholder
 // body to whichever top declared the virtual type first.

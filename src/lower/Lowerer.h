@@ -1569,8 +1569,9 @@ struct UnitOwners {
     // The variables of packages and `$unit` that have a signal (register_unit_signal).
     ankerl::unordered_dense::set<const slang::ast::Symbol*> unit_variables;
     // The signals of the statics whose declaration initializer is lowered or being lowered
-    // (Lowerer::ensure_static_init).
-    ankerl::unordered_dense::set<uint32_t> initialized_statics;
+    // (Lowerer::ensure_static_init). Unset until every top is collected: an initializer is
+    // code, and none is lowered before that.
+    std::optional<ankerl::unordered_dense::set<uint32_t>> initialized_statics;
     // The companion signals made so far (companion_signal), keyed
     // "<signal><suffix>".
     ankerl::unordered_dense::map<std::string, ir::Signal> companions;
@@ -1596,7 +1597,7 @@ struct UnitOwners {
 // slang resolves `vif.sig` against a PLACEHOLDER instance body it caches once per
 // (interface definition, parameter values) -- never against a real elaborated
 // instance -- so the member symbol a vif access hands over is in no `sigmap_`.
-// `insts` records every real interface instance that was lowered, with its scope
+// `instances` records every real interface instance of the design, with its scope
 // and its own members by name; a placeholder is matched to one of them by
 // `InstanceBodySymbol::hasSameType`, which is exactly the LRM's type identity
 // (same definition, all parameter values equal). That REPRESENTATIVE supplies the
@@ -1672,8 +1673,22 @@ struct VifMethod {
     bool built    = false;
 };
 
+// Every interface instance of the design. A handle can hold any of them, whichever top uses
+// it (LRM 25.9), so a body that reads the list needs all of them. Collect adds each top's
+// instances, and seal() ends that. Reading before it or adding after it is an internal error.
+class VifInstances {
+public:
+    void add(VifInstance inst);
+    void                         seal();
+    std::span<const VifInstance> all() const;
+
+private:
+    std::vector<VifInstance> list_;
+    bool                     sealed_ = false;
+};
+
 struct VifDefs {
-    std::vector<VifInstance> insts;
+    VifInstances instances;
     // Placeholder bodies named by a `virtual` declaration somewhere in the design.
     std::vector<const slang::ast::InstanceBodySymbol*> wanted;
     // By slot of Module::vif_methods.
@@ -1827,7 +1842,7 @@ public:
 
     // LRM 25.9. A call through a handle runs the body of the instance the handle names, so
     // every instance of the type gets its own body of each subroutine so called. Once every
-    // top is lowered: until then an instance may be missing.
+    // top is lowered: until then a body can add a call.
     static void build_vif_targets(VifDefs& defs);
 
     // Ends the top that emit_top lowered, after build_vif_targets.

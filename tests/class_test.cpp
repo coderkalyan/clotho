@@ -182,13 +182,8 @@ TEST_CASE("class inheritance: extends-args base constructor") {
 // property or constructs the class. Every expectation below is Verilator 5.050's
 // (iverilog cannot parse the package form).
 
-// The eager pass's known consequence, removed: a package/$unit class forced to
-// lower BEFORE any top (here by its own static initializer) used to build its
-// vtable-forced method bodies at the end of lower_globals, where a virtual
-// interface member wait found an EMPTY instance registry -- each top's Collect
-// pass fills it -- and warned virtual-interface-never-bound even though the top
-// elaborates the interface. Those bodies now drain at the first top's phase
-// boundary instead, so the wait binds the instance and wakes.
+// A class that a static initializer constructs, before any module's code is lowered, can wait
+// on an interface instance that a module declares (LRM 25.9).
 TEST_CASE("class static property: eager class with a vif wait in a task still binds the interface") {
     constexpr std::string_view src = R"(
         interface bus_if; logic clk; endinterface

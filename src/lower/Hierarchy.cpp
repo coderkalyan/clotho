@@ -477,7 +477,7 @@ void Lowerer::register_iface_instance(const slang::ast::InstanceBodySymbol& body
                                                .drives     = cv.drives });
         }
     }
-    vif_defs_->insts.push_back(std::move(rec));
+    vif_defs_->instances.add(std::move(rec));
 }
 
 // The representative's record for a clockvar reached through a handle, or
@@ -499,7 +499,7 @@ std::optional<VifClockVar> Lowerer::vif_clockvar(const slang::ast::ClockVarSymbo
                       std::string(named->getDefinition().name) + "', a separate instance the handle does not name");
     }
     const std::string key = std::string(cb.name) + "." + std::string(cv.name);
-    for (const VifInstance& inst : vif_defs_->insts) {
+    for (const VifInstance& inst : vif_defs_->instances.all()) {
         if (!inst.body->hasSameType(placeholder)) {
             continue;
         }
@@ -543,7 +543,7 @@ ir::Place Lowerer::vif_null_place(const slang::ast::Type& type, hir::Builder& b,
 // names it. Registered by register_iface_instance during Collect, so every
 // instance in the design is present by the time any body lowers.
 uint32_t Lowerer::iface_scope_of(const InstanceSymbol& inst) {
-    for (const VifInstance& rec : vif_defs_->insts) {
+    for (const VifInstance& rec : vif_defs_->instances.all()) {
         if (rec.body == &inst.body) {
             return rec.scope;
         }
@@ -640,7 +640,7 @@ std::optional<ir::Signal> Lowerer::vif_member_signal(const slang::ast::Symbol&  
     // TODO: suppression. Clotho's own diagnostic codes have no `-Wno-<code>`
     // path yet (apply_severity_policy re-ranks slang's engine only), so a
     // deliberate forward declaration cannot silence this.
-    for (const VifInstance& inst : vif_defs_->insts) {
+    for (const VifInstance& inst : vif_defs_->instances.all()) {
         if (inst.body->hasSameType(placeholder)) {
             // An instance DOES exist; the member itself is what has no storage
             // (a parameter, or a shape with no lowering here yet).
@@ -688,7 +688,7 @@ std::optional<ir::Signal> Lowerer::vif_instance_signal(const VifInstance&       
 std::optional<ir::Signal> Lowerer::vif_rep_lookup(const slang::ast::Symbol&             m,
                                                   const slang::ast::InstanceBodySymbol& placeholder) {
     const std::vector<uint32_t> path = member_ordinal_path(m, placeholder);
-    for (const VifInstance& inst : vif_defs_->insts) {
+    for (const VifInstance& inst : vif_defs_->instances.all()) {
         if (inst.body->hasSameType(placeholder)) {
             return vif_instance_signal(inst, m, path);
         }
@@ -796,15 +796,13 @@ void Lowerer::push_vif_edges(const VifRead&             read,
     // Every instance of one definition lays its members out alike, so the representative
     // serves them all; the instance is what picks the waiter list.
     const slang::ast::InstanceBodySymbol& body = *vif_member_body(*read.member);
-    for (const VifInstance& inst : vif_defs_->insts) {
+    for (const VifInstance& inst : vif_defs_->instances.all()) {
         if (inst.body->hasSameType(body)) {
             edge(b.iface_ref(inst.scope, l), false);
         }
     }
 }
 
-// TODO: an instance under a later top is not in the list yet, here and in push_vif_edges
-// (docs/TODO.md).
 void Lowerer::add_vif_signals(const VifRead& read, std::vector<ir::WaitEvent>& out) {
     const slang::ast::Symbol* m = read.member;
     if (const auto* mp = m->as_if<slang::ast::ModportPortSymbol>()) {
@@ -815,7 +813,7 @@ void Lowerer::add_vif_signals(const VifRead& read, std::vector<ir::WaitEvent>& o
         return;
     }
     const std::vector<uint32_t> path = member_ordinal_path(*m, *body);
-    for (const VifInstance& inst : vif_defs_->insts) {
+    for (const VifInstance& inst : vif_defs_->instances.all()) {
         if (!inst.body->hasSameType(*body)) {
             continue;
         }
@@ -864,7 +862,7 @@ void Lowerer::emit_top() {
     const InstanceSymbol&  top    = *top_inst_;
     const std::string_view prefix = top_prefix_;
     for (const PendingIfacePort& p : iface_ports_) {
-        for (const VifInstance& rec : vif_defs_->insts) {
+        for (const VifInstance& rec : vif_defs_->instances.all()) {
             if (rec.body == p.body) {
                 owners_->attribution.iface_ports.push_back({ .scope = p.scope, .port = p.port, .target = rec.scope });
                 break;
@@ -901,14 +899,9 @@ void Lowerer::emit_top() {
     // that the top's signals and scope tree are complete. Before the finalizers,
     // which close the processes a body's own lowering can still contribute to.
     drain_pending_bodies();
-    // The drain above pulls the shared globals Lowerer's queue too. Its
-    // vtable-forced package/$unit class-method bodies wait for THIS boundary
-    // on purpose (see init_globals): only now has Collect registered the
-    // interface instances this top elaborates, so a virtual-interface member
-    // access inside a class task resolves instead of warning never-bound. A
-    // body drained here may append function-static initializers to the
-    // globals PreInit builder, which init_globals already finalized; flush
-    // them into a process of their own, still ahead of this top's initializers.
+    // The drain above pulls the shared globals Lowerer's queue too. A body drained here
+    // may append function-static initializers to the globals PreInit builder, which
+    // init_globals already finalized; flush them into a process of their own.
     if (globals_ != nullptr && globals_ != this) {
         globals_->finalize_preinit(ir::Process::no_scope);
     }
@@ -961,20 +954,18 @@ void Lowerer::register_globals(const Compilation& comp, const RootSymbol& root) 
 // Lower the declaration initializers of what register_globals registered, and of the
 // static properties of package and `$unit` classes, into this Lowerer's PreInit process,
 // so a package variable initializes exactly once regardless of how many tops import it.
+// Runs once every top is collected and before any is emitted: an initializer can use the
+// interface instances of every top, and its process runs ahead of every top's.
 void Lowerer::init_globals(const Compilation& comp, const RootSymbol& root) {
+    assert(!preinit_ && "registration lowers no initializer");
     // The variables, then the class statics, because each lowers code that may read what
     // came before: an initializer can call a function that reads any global, so every
     // global has to be registered first, and a class static's initializer may read any of
     // those.
     //
-    // A VTABLE-FORCED method body (function_id under defer_bodies_) is NOT
-    // drained here, on purpose: a package/$unit class task may wait on or
-    // assign through a virtual interface member, and the interface instances a
-    // handle can name are registered by each top's Collect pass, which has not
-    // run yet. The first top's drain_pending_bodies pulls this Lowerer's queue
-    // (and finalize_globals drains any remainder), so those bodies build once
-    // the registry is complete. Initializer EXPRESSIONS still lower right
-    // here -- only bodies they merely reserved wait.
+    // A method body that laying out a class reserved (function_id under
+    // defer_bodies_) is not built here. The first top's drain_pending_bodies
+    // pulls this Lowerer's queue, and finalize_globals drains any remainder.
     for (const PackageSymbol* pkg : comp.getPackages()) {
         init_global_scope_signals(*pkg);
     }
@@ -1002,11 +993,9 @@ void Lowerer::init_globals(const Compilation& comp, const RootSymbol& root) {
 
 // The globals Lowerer's last phase, run by lower_compilation once every top
 // has lowered: build any package/$unit class-method body still queued (a
-// design with no top instance, or a body the last top's own drain queued) --
-// every top's interface instances are registered by now, which is what those
-// bodies were deferred FOR (see init_globals) -- then flush the
-// function-static initializers they may have appended into a PreInit process
-// of their own.
+// design with no top instance, or a body the last top's own drain queued),
+// then flush the function-static initializers they may have appended into a
+// PreInit process of their own.
 void Lowerer::finalize_globals() {
     drain_pending_bodies();
     finalize_preinit(ir::Process::no_scope);

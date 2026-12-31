@@ -889,7 +889,6 @@ LowerResult lower_design(slang::ast::Compilation&                            com
         globals.set_unit_owners(&unit_owners);
         globals.set_foreign_calls(&foreign_calls);
         globals.register_globals(comp, root);
-        globals.init_globals(comp, root);
 
         std::optional<LowerError> port_needs_flag;
         std::vector<std::unique_ptr<Lowerer>> tops;
@@ -916,13 +915,23 @@ LowerResult lower_design(slang::ast::Compilation&                            com
             lw.set_foreign_calls(&foreign_calls);
             lw.set_inferred_clocks(&inferred_clocks);
             lw.collect_top(*top, prefix);
+        }
+        // Everything from here lowers bodies, and a body can use a handle to an instance
+        // under any top.
+        vif_defs.instances.seal();
+        unit_owners.initialized_statics.emplace();
+        globals.init_globals(comp, root);
+        for (size_t i = 0; i < tops.size(); ++i) {
+            Lowerer& lw = *tops[i];
+            // Again, for the statics that the initializers declared.
+            lw.seed_signals(globals.sigmap());
             lw.emit_top();
             // Exported functions resolve in the scope that owns them: the scopes this top
             // walked (its own instances) through `lw`, whose lowered bodies address its own
             // instance state, and the $unit/package ones, which have no instance
             // multiplicity, through the shared `globals` delegation in function_id --
             // so only the first top collects them.
-            lw.collect_dpi_exports(comp, /*collect_globals=*/top == root.topInstances.front());
+            lw.collect_dpi_exports(comp, /*collect_globals=*/i == 0);
         }
         Lowerer::build_vif_targets(vif_defs);
         for (const std::unique_ptr<Lowerer>& lw : tops) {
@@ -969,9 +978,9 @@ LowerResult lower_design(slang::ast::Compilation&                            com
         // Which interface instances a virtual interface handle can name: every
         // elaborated instance whose body has the same type (definition plus
         // parameter values, LRM 25.9) as some `virtual` declaration's placeholder.
-        // The set is design-wide and only complete now, after every top: an
-        // instance under one top can be handed to a class the next top constructs.
-        for (const VifInstance& inst : vif_defs.insts) {
+        // Which types are wanted is only known now, after every body: any of them can declare
+        // a handle.
+        for (const VifInstance& inst : vif_defs.instances.all()) {
             const auto type = std::ranges::find_if(
               vif_defs.wanted, [&](const slang::ast::InstanceBodySymbol* w) { return inst.body->hasSameType(*w); });
             if (type != vif_defs.wanted.end()) {

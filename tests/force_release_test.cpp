@@ -168,6 +168,48 @@ endmodule
 )") == "9 9\n");
 }
 
+// The order of static initializers is the tool's choice. Clotho initializes package variables
+// before class statics, and a static that another initializer reads ahead of that reader. A
+// `force` of the static changes neither.
+TEST_CASE("force: a class static starts with its initializer's value") {
+    CHECK(run_capture_finish(R"(
+        package p;
+          int x = 5;
+          function int f(); return x + 1; endfunction
+          class C;
+            static int forced = f();
+            static int plain = f();
+          endclass
+        endpackage
+        module top;
+          initial begin
+            $display("%0d %0d", p::C::forced, p::C::plain);
+            force p::C::forced = 9;
+            #1 $display("%0d %0d", p::C::forced, p::C::plain);
+          end
+        endmodule
+    )") == "6 6\n9 6\n");
+    CHECK(run_capture_finish(R"(
+        package p;
+          class C;
+            static function int next(); static int id = 10; id++; return id; endfunction
+            static function int peek(); return kept.n; endfunction
+            static function int kept(); static int n = 20; return n; endfunction
+          endclass
+          int first = C::next();
+          int peeked = C::peek();
+        endpackage
+        module top;
+          initial begin
+            $display("%0d %0d %0d", p::first, p::C::next(), p::peeked);
+            force p::C::next.id = 50;
+            force p::C::kept.n = 60;
+            #1 $display("%0d %0d", p::C::next(), p::C::peek());
+          end
+        endmodule
+    )") == "11 12 20\n50 60\n");
+}
+
 // randomize() assigns the random variables of an object, and a static one is shared by every
 // instance (LRM 18.4), so a force of it overrides the assignment (10.6.2). `rand` draws a
 // value and `randc` takes the next of its permutation (18.4.2).
