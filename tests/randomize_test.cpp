@@ -1200,7 +1200,7 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
             "    rand bit [3:0] a[2]; static rand bit [3:0] s; rand bit [64:0] w; int st[2]; bit kk; string str; rand "
             "bit signed [3:0] sg; int sv; int unsigned us; logic [3:0] la[2]; logic [3:0] lq[$]; real rv;\n"
             "    static rand bit [3:0] sa[2]; rand N hs[2]; rand bit [64:0] wa[2]; rand bit [3:0] m[2][2]; static rand "
-            "int sd[]; int aa[int]; int am[2][int];\n"
+            "int sd[]; int aa[int]; int am[2][int]; typedef bit [3:0] A2[2];\n"
             "    constraint k { ") +
           std::string(item) +
           " }\n    function bit f(); return 1; endfunction\n  endclass\n"
@@ -1214,36 +1214,12 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("x dist {1 := 1, 2 := 2};", "dist constraints are not supported", "E0405");
     refused("solve x before y; x < y;", "solve ... before is not supported", "E0405");
     refused("disable soft x;", "disable soft is not supported", "E0405");
-    refused("x inside {st};", "inside over an array, queue or string is not supported in a constraint", "E0405");
-    refused("(4'd5 inside {la}) -> x == 3;",
-            "inside over an array, queue or string is not supported in a constraint",
-            "E0405");
-    refused(
-      "(x inside {la}) -> y == 3;", "inside over an array, queue or string is not supported in a constraint", "E0405");
-    refused("y inside {lq};", "inside over an array, queue or string is not supported in a constraint", "E0405");
-    refused(
-      "(kk ? 5 : 9) inside {st};", "inside over an array, queue or string is not supported in a constraint", "E0405");
     refused("x == 1 -> soft y == 2;", "soft constraints are not supported", "E0405");
     refused("x inside {[(kk ? 5 : 9) +/- 1.5]};",
             "a tolerance range with `?:`, a logical operator or a reduction in A or B needs an integral tolerance, "
             "and a relative one operands of at most 53 bits",
             "E0405");
     refused("if (rv) y == 2;", "a constraint over a value that is not integral is not supported", "E0413");
-    refused("if (x == 1) y == 2; else x inside {st};",
-            "inside over an array, queue or string is not supported in a constraint",
-            "E0405");
-    refused(
-      "(x inside {st}) || y == 1;", "inside over an array, queue or string is not supported in a constraint", "E0405");
-    refused(
-      "if (x inside {st}) y == 1;", "inside over an array, queue or string is not supported in a constraint", "E0405");
-    refused("y inside {[0 : (x inside {st})]};",
-            "inside over an array, queue or string is not supported in a constraint",
-            "E0405");
-    refused(
-      "x == 1 -> x inside {st};", "inside over an array, queue or string is not supported in a constraint", "E0405");
-    refused("if (x == 1) x inside {st}; else y == 2;",
-            "inside over an array, queue or string is not supported in a constraint",
-            "E0405");
     const std::string_view takes_reals = "a tolerance range with a random operand needs an integral tolerance, and "
                                          "a relative one operands of at most 53 bits";
     refused("x inside {[y +/- 1.5]};", takes_reals, "E0405");
@@ -1294,6 +1270,11 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("a.sum() with ((item > 0 ? st : st).sum()) == 1;", computed, "E0412");
     refused("x == (st.sum() > 0 ? st : st).sum();", computed, "E0412");
     refused("x == (sv inside {1} ? st : st).product();", computed, "E0412");
+    refused("x inside {aa};", associative, "E0412");
+    refused("x inside {am};", associative, "E0412");
+    refused("x inside {A2'{4'd1, 4'd3}};", "an array written as a pattern in a constraint is not supported", "E0412");
+    refused("x inside {(y == 1 ? st : st)};", computed, "E0412");
+    refused("x inside {(st.sum() > 0 ? st : st)};", computed, "E0412");
     refused("sa.sum() == 4'd1;", "a static rand variable in a constraint is not supported", "E0411");
     refused("m[sv inside {1}].sum() == 1;", "this expression is not supported in a constraint", "E0415");
     refused("unique {a[x +: 1], y};", "a unique constraint over an array or a slice is not supported", "E0412");
@@ -1301,14 +1282,20 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
                                    "bounds inside it";
     refused("lq.sum() with (1) == lq[0:1].sum();", slice, "E0412");
     refused("st[sv +: 1].sum() == 1;", slice, "E0412");
-    refused("x inside {a};", "inside over an array, queue or string is not supported in a constraint", "E0405");
+    refused("x inside {st[sv +: 1]};", slice, "E0412");
+    refused("x inside {lq[0:1]};", slice, "E0412");
+    refused("x inside {m[y]};", "a random index in a constraint is not supported", "E0412");
     // The iterator of a reduction over a random array is a random variable (18.5.7.2).
     refused("a.sum() with (st[item]) == 1;", "a random index in a constraint is not supported", "E0412");
-    refused("x == st[st.sum()];",
-            "an index with a reduction is not supported in a constraint",
+    refused("x == st[sv inside {st}];",
+            "an index with a reduction or `inside` over an array is not supported in a constraint",
+            "E0412");
+    refused("x inside {st[st.sum()]};",
+            "an index with a reduction or `inside` over an array is not supported in a constraint",
             "E0412");
     const std::string_view wide = "a constraint over a vector wider than 64 bits is not supported";
     refused("wa.sum() == 1;", wide, "E0416");
+    refused("x inside {wa};", wide, "E0416");
     refused("sa[0] == x;", "a static rand variable in a constraint is not supported", "E0411");
     refused("foreach (sa[i]) x != i;", "a static rand variable in a constraint is not supported", "E0411");
     refused("foreach (hs[i]) hs[i].v < 4;",
@@ -1571,6 +1558,7 @@ TEST_CASE("a use of a rand dynamic array or queue that nothing solves is refused
         { "h.d[0] == 3;", "E0409" },
         { "foreach (h.d[i]) y != i;", "E0409" },
         { "rh.d.sum() == 3;", "E0409" },
+        { "y inside {rh.d};", "E0409" },
         // The size of an array of handles is random too.
         { "hd.size() == 1;", "E0412" },
         // Through a rand handle the array is a random variable of another object, whose size
