@@ -473,6 +473,14 @@ impl Distribution {
         self.condition().into_iter().chain(self.numbers())
     }
 
+    /// What choosing an item looks at: what each matches, and whether the ranges have
+    /// values. The constraint need not be computed from these, as it may test several
+    /// items as one set.
+    pub(crate) fn looked_at(&self) -> impl Iterator<Item = Expr> {
+        let some = self.some.iter().copied().flatten();
+        self.matches.iter().copied().chain(some)
+    }
+
     /// The weights and bounds of the items, and whether their ranges have values.
     pub(crate) fn numbers(&self) -> impl Iterator<Item = Expr> {
         let items = self.items.iter().flat_map(DistItem::numbers);
@@ -1124,6 +1132,49 @@ impl ModelBuilder {
         Some(members.fold(first, |any, member| self.or(any, member)))
     }
 
+    /// [`any_of`](Self::any_of), with the members that are tests of one value for a
+    /// set joined into one test for their union, which narrowing turns into the values
+    /// that the value can have.
+    #[track_caller]
+    fn any_as_sets(&mut self, members: impl IntoIterator<Item = Expr>) -> Option<Expr> {
+        let mut others = Vec::new();
+        let mut sets: Vec<(Expr, Vec<RangeInclusive<u64>>)> = Vec::new();
+        let mut positions = HashMap::new();
+        for member in members {
+            let Node::Inside { value, ref ranges } = *self.model.node(member) else {
+                others.push(member);
+                continue;
+            };
+            let ranges: Vec<_> = ranges.iter().map(|range| range.low..=range.high).collect();
+            let at = *positions.entry(value).or_insert_with(|| {
+                sets.push((value, Vec::new()));
+                sets.len() - 1
+            });
+            sets[at].1.extend(ranges);
+        }
+        for (value, ranges) in sets {
+            others.push(self.inside(value, &ranges));
+        }
+        self.any_of(others)
+    }
+
+    /// Whether `low` and `high` are constants with `low <= high`, as signed numbers
+    /// if `signed`.
+    fn constants_in_order(&self, low: Expr, high: Expr, signed: bool) -> bool {
+        let (Node::Constant(from), Node::Constant(to)) =
+            (self.model.node(low), self.model.node(high))
+        else {
+            return false;
+        };
+        // Flipping the sign bit puts two's complement numbers in unsigned order.
+        let flip = if signed {
+            1 << (self.width(low).bits() - 1)
+        } else {
+            0
+        };
+        (from ^ flip) <= (to ^ flip)
+    }
+
     /// Requires, while `block` is enabled and each of the `guards` is 1, that
     /// `expr` matches one of the `items` with a weight that is not 0, and weighs its
     /// values as `expr dist { items }` does (18.5.3): an item is chosen in proportion
@@ -1190,9 +1241,14 @@ impl ModelBuilder {
                 DistItem::Value { matches, value, .. } => {
                     self.require("dist", position, matches, Width::BOOLEAN);
                     // An error in the value is one of the item, also where what the
-                    // item matches does not read it.
-                    let defined = self.defined(value);
-                    Some(self.and(matches, defined))
+                    // item matches does not read it. A constant has none.
+                    match self.model.node(value) {
+                        Node::Constant(_) => Some(matches),
+                        _ => {
+                            let defined = self.defined(value);
+                            Some(self.and(matches, defined))
+                        }
+                    }
                 }
                 DistItem::Range {
                     matches,
@@ -1211,7 +1267,10 @@ impl ModelBuilder {
                         false => self.less_equal(low, high),
                     };
                     some[position] = Some(ordered);
-                    Some(self.and(matches, ordered))
+                    match self.constants_in_order(low, high, signed) {
+                        true => Some(matches),
+                        false => Some(self.and(matches, ordered)),
+                    }
                 }
                 DistItem::Default { within, .. } => {
                     self.require("dist", position, within, Width::BOOLEAN);
@@ -1225,7 +1284,7 @@ impl ModelBuilder {
             _ => None,
         });
         let unlisted = otherwise.map(|within| {
-            let others = self.any_of(listed.iter().flatten().copied());
+            let others = self.any_as_sets(listed.iter().flatten().copied());
             let others = others.unwrap_or_else(|| self.constant(Width::BOOLEAN, 0));
             let other = self.logical_not(others);
             self.and(within, other)
@@ -1253,7 +1312,7 @@ impl ModelBuilder {
             .collect();
         // Strict throughout, so that an undefined value or an error anywhere in the
         // distribution is one of the constraint.
-        let member = self.any_of(weighed);
+        let member = self.any_as_sets(weighed);
         let member = member.expect("an item");
         // Also where no item reads the expression.
         let defined = self.defined(expr);

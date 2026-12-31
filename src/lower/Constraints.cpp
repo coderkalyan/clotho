@@ -2419,11 +2419,23 @@ private:
         return { model_.in_range(x.expr, lo.expr, hi.expr, type.isSigned()), lo.expr, hi.expr, type.isSigned() };
     }
 
+    // Member `of` of a set as an item of a `dist`: whether the value is in it. Constant bounds on
+    // one value are the solver's `inside`, as for that operator, which the solver joins with those
+    // of the other items.
+    crv::Expr item_matches(const slang::ast::SetMember& of) {
+        std::vector<Join> joins;
+        if (!join_member(of, joins)) {
+            return member(of);
+        }
+        const Join& j = joins.front();
+        return j.is_signed ? model_.inside_signed(j.value, j.signed_ranges) : model_.inside(j.value, j.ranges);
+    }
+
     // Range `of` of a set as an item of a `dist`. The two bounds are of one type: that of
     // `low <= high` where slang made that comparison, and else that of the value's comparisons.
     Counted counted(const slang::ast::SetMember& of) {
         using slang::ast::BinaryExpression;
-        const crv::Expr matches = member(of);
+        const crv::Expr matches = item_matches(of);
         // Beside a value that is not integral, a `$` side has no bound.
         if (!of.low || !of.high) {
             refuse(
@@ -2654,7 +2666,7 @@ private:
             const bool per_each = !item.weight || item.weight->kind == slang::ast::DistExpression::DistWeight::PerValue;
             if (member.kind == Kind::Value) {
                 const auto& equal = (*member.equality)->as<slang::ast::BinaryExpression>();
-                items.push_back(crv::value_item(this->member(member), term(equal.right()).expr, weight));
+                items.push_back(crv::value_item(item_matches(member), term(equal.right()).expr, weight));
                 continue;
             }
             const Counted range = member.kind == Kind::Tolerance

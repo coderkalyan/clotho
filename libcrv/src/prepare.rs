@@ -12,7 +12,7 @@ use smallvec::SmallVec;
 
 use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
 use crate::dist::{self, Cluster};
-use crate::model::{ConstraintId, Expr, Model, Node, SoftKind};
+use crate::model::{ConstraintId, Distribution, Expr, Model, Node, SoftKind};
 use crate::narrow::{DisjointSets, Group, Narrowed};
 use crate::plan::Plan;
 use crate::plan::split::{Outcome, Split};
@@ -87,8 +87,11 @@ impl Connections {
 
         let nodes = model.nodes().len();
         let mut reached = vec![false; nodes];
-        for &(_, expr) in &constraints {
+        for &(id, expr) in &constraints {
             reached[expr.index()] = true;
+            for looked_at in model.dist(id).into_iter().flat_map(Distribution::looked_at) {
+                reached[looked_at.index()] = true;
+            }
         }
         for expr in declared
             .iter()
@@ -188,6 +191,8 @@ impl Connections {
             } = own;
             roots.extend(constraints.iter().map(|&(_, expr)| expr));
             roots.extend(&declared);
+            let dists = constraints.iter().filter_map(|&(id, _)| model.dist(id));
+            roots.extend(dists.flat_map(Distribution::looked_at));
             let mut within = Vec::new();
             while let Some(expr) = roots.pop() {
                 if std::mem::replace(&mut found[expr.index()], number) != number {
@@ -370,7 +375,19 @@ impl Component {
         let mut required = Vec::with_capacity(self.constraints.len() + self.declared.len());
         required.extend(random.filter(|expr| states[expr.index()] == Value::Random));
         required.extend_from_slice(&self.declared);
-        let others: Vec<Expr> = others.iter().map(|&(_, expr)| expr).collect();
+        // What choosing an item looks at is kept, where the distribution may apply. A
+        // test that is an error is one of a soft distribution that is discarded.
+        let known = |expr: Expr| match states[expr.index()] {
+            Value::Known(value) => Some(value),
+            Value::Random | Value::Error(_) => None,
+        };
+        let dists = (self.constraints.iter()).filter_map(|&(id, _)| model.dist(id));
+        let looked_at = dists
+            .filter(|dist| dist.applies(known) != Some(false))
+            .flat_map(Distribution::looked_at)
+            .filter(|expr| !matches!(states[expr.index()], Value::Error(_)));
+        let others = others.iter().map(|&(_, expr)| expr);
+        let others: Vec<Expr> = others.chain(looked_at).collect();
         let within = &self.within;
         let narrowed = Narrowed::within(model, states, &required, &others, within, &mut work);
         (narrowed, work.used())

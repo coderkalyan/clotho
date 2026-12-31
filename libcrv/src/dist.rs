@@ -97,6 +97,7 @@ fn random_below(model: &Model, roots: impl Iterator<Item = Expr>, states: &[Valu
 /// Calls `visit` with each bit of a random variable that `expr` is computed from, as
 /// `64 * variable + position`. A part of a variable, its low bits or those above a
 /// constant right shift, reads those alone; any other operator all of its operands.
+/// The arm of `?:` that a known condition does not select is not read (11.4.11).
 fn bits_read(model: &Model, states: &[Value], expr: Expr, visit: &mut impl FnMut(usize)) {
     let all = |expr: Expr| model.width(expr).max_value();
     let mut pending = vec![(expr, all(expr))];
@@ -115,16 +116,28 @@ fn bits_read(model: &Model, states: &[Value], expr: Expr, visit: &mut impl FnMut
                 operand,
             } => pending.push((operand, wanted & all(operand))),
             Node::Binary {
-                operator: BinaryOperator::ShiftRight,
+                operator: operator @ (BinaryOperator::ShiftRight | BinaryOperator::ShiftRightSigned),
                 left,
                 right,
             } if let Node::Constant(amount) = *model.node(right) => {
-                let read = u32::try_from(amount)
-                    .ok()
-                    .and_then(|by| wanted.checked_shl(by));
-                pending.push((left, read.unwrap_or(0) & all(left)));
+                let width = model.width(left).bits();
+                let by = u32::try_from(amount).map_or(width, |by| by.min(width));
+                let mut read = wanted.checked_shl(by).unwrap_or(0) & all(left);
+                // A signed shift fills the positions that it frees with the sign.
+                let filled = wanted.checked_shr(width - by).unwrap_or(0) != 0;
+                if operator == BinaryOperator::ShiftRightSigned && filled {
+                    read |= 1 << (width - 1);
+                }
+                pending.push((left, read));
             }
-            ref node => pending.extend(node.operands().map(|each| (each, all(each)))),
+            ref node => {
+                let known = |expr: Expr| match states[expr.index()] {
+                    Value::Known(value) => Some(value),
+                    Value::Random | Value::Error(_) => None,
+                };
+                let operands = node.relevant_operands(known);
+                pending.extend(operands.map(|each| (each, all(each))));
+            }
         }
     }
 }
