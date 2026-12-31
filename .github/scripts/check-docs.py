@@ -29,6 +29,7 @@ from lrm_notes import (
 
 SLUG = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 # Clotho's numbered diagnostics: the page E0012.md documents what the source writes E(12).
+VERSION = re.compile(r"\d+\.\d+\.\d+(-[a-z]+\.\d+)?")
 CODE = re.compile(r"[EW][0-9]{4}")
 CODE_USE = re.compile(r"\b([EW])\(([0-9]+)\)")
 COMMENT = re.compile(r"//.*")
@@ -98,11 +99,15 @@ def check_error(slug, meta, root):
     if status == "retired":
         if not is_text(meta.get("status_note")):
             yield "status_note: a retired code needs one"
+        if not VERSION.fullmatch(str(meta.get("retired_in", ""))):
+            yield "retired_in: a retired code needs the version of the first release without it"
         for key in ("code", "tests"):
             if key in meta:
                 yield f"{key}: a retired code is not in the source"
-    elif "status_note" in meta:
-        yield "status_note: only a retired code has one"
+    else:
+        for key in ("status_note", "retired_in"):
+            if key in meta:
+                yield f"{key}: only a retired code has one"
 
     if "clauses" in meta:
         yield from check_clauses(meta["clauses"])
@@ -143,6 +148,7 @@ COLLECTIONS = {
             "reason",
             "origin",
             "status",
+            "retired_in",
             "status_note",
             "clauses",
             "code",
