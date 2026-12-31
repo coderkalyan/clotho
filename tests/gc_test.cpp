@@ -916,6 +916,79 @@ TEST_CASE("gc: objects reachable only from a container in a static class propert
     CHECK(st.collections > 0);
 }
 
+// Methods of a package's classes, its functions and a module store in statics of the package. Their
+// code is not in root's module, so it finds the flag and card bytes of a static through a constant. Each
+// round stores new objects after collections have seen the static, so a store that the collector
+// misses frees an object that is still used.
+TEST_CASE("gc: objects reachable only from the statics of a package and its classes survive") {
+    constexpr std::string_view src = R"(
+        package pk;
+            class Cell; int v; function new(int v); this.v = v; endfunction endclass
+            class First; static Cell unrelated[$]; static Cell one; endclass
+            Cell last;
+            Cell shelf[string];
+            Cell given[int];
+            class Outside; static Cell queued[$]; static Cell latest; endclass
+            class Store;
+                static Cell queued[$];
+                static Cell keyed[int];
+                static Cell fixed[3];
+                static Cell latest;
+                static function void add(int v);
+                    Cell c;
+                    c = new(v);        queued.push_back(c);
+                    c = new(v + 100);  keyed[v] = c;
+                    c = new(v + 200);  fixed[v % 3] = c;
+                    c = new(v + 300);  latest = c;
+                endfunction
+                static function int total();
+                    int s = 0;
+                    foreach (queued[i]) s += queued[i].v;
+                    foreach (keyed[k]) s += keyed[k].v;
+                    foreach (fixed[i]) if (fixed[i] != null) s += fixed[i].v;
+                    return s + latest.v;
+                endfunction
+            endclass
+            function automatic void put(int v);
+                Cell c;
+                c = new(v + 400);  last = c;
+                c = new(v + 500);  shelf[$sformatf("k%0d", v)] = c;
+            endfunction
+            function automatic int total();
+                int s = last.v;
+                foreach (shelf[k]) s += shelf[k].v;
+                return s;
+            endfunction
+            function automatic int from_module();
+                int s = Outside::latest.v;
+                foreach (Outside::queued[i]) s += Outside::queued[i].v;
+                foreach (given[k]) s += given[k].v;
+                return s;
+            endfunction
+        endpackage
+        module m;
+            pk::Cell sink;
+            initial begin
+                for (int v = 0; v < 6; v++) begin
+                    pk::Store::add(v);
+                    pk::put(v);
+                    sink = new(v + 600);  pk::Outside::queued.push_back(sink);
+                    sink = new(v + 700);  pk::Outside::latest = sink;
+                    sink = new(v + 800);  pk::given[v] = sink;
+                    for (int i = 0; i < 64; i++) sink = new(-1);
+                    #1;
+                end
+                $display("%0d %0d %0d", pk::Store::total(), pk::total(), pk::from_module());
+            end
+        endmodule
+    )";
+    // 0 + ... + 5, the same + 6 * 100, 203 + 204 + 205, 305; 405, 15 + 6 * 500; and 705, 15 + 6 * 600, 15 + 6 * 800.
+    const std::string expected = "1547 3420 9135\n";
+    check_cadences(src, expected);
+    const rt_gc_stats st = run_stats(src, expected, cadence_stress);
+    CHECK(st.collections > 0);
+}
+
 // A container declared inside a process body. `automatic` does not put it in a
 // coroutine frame -- per the header above it is signal storage, so it belongs to
 // the static container table exactly like the module-scope cases. What `automatic`

@@ -48,7 +48,7 @@ void BodyEmitter::emit_dynamic_register(Signal sig, uint32_t edge) {
     llvm::Value*      q       = wait_base(WaitPart::Dynamic, sig, edge);
     auto*             i32     = b_.getInt32Ty();
     llvm::Value*      len     = b_.CreateLoad(i32, len_ptr);
-    llvm::Value* cap =
+    llvm::Value*      cap =
       port_reachable(s) && binding_of(s) != no_bind
         ? static_cast<llvm::Value*>(b_.CreateLoad(i32, port_elem_ptr(s, design_.port_of(s)->dyn[edge].cap)))
         : b_.getInt32(static_cast<uint32_t>(design_.sched_state_.wait_dyn_ty[i][edge]->getNumElements()));
@@ -337,9 +337,12 @@ void DesignEmitter::build_wait_queues() {
                 sched_state_.wait_dyn_gv[i][e] = new llvm::GlobalVariable(
                   env_->llmod, arr, false, llvm::GlobalValue::InternalLinkage,
                   llvm::ConstantAggregateZero::get(arr), base + "dyn." + edge_suffix(e));
-                sched_state_.wait_dyn_len_gv[i][e] = new llvm::GlobalVariable(
-                  env_->llmod, i32, false, llvm::GlobalValue::InternalLinkage,
-                  llvm::ConstantInt::get(i32, 0), base + "dyn." + edge_suffix(e) + ".len");
+                sched_state_.wait_dyn_len_gv[i][e] = new llvm::GlobalVariable(env_->llmod,
+                                                                              i32,
+                                                                              false,
+                                                                              llvm::GlobalValue::InternalLinkage,
+                                                                              llvm::ConstantInt::get(i32, 0),
+                                                                              base + "dyn." + edge_suffix(e) + ".len");
             }
         }
     }

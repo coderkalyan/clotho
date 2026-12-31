@@ -468,6 +468,13 @@ llvm::Value* BodyEmitter::port_cell(const PortLayout& pl, llvm::Value* port, uin
     return b_.CreateLoad(cell_ty(pl.cells[cell]), b_.CreateStructGEP(design_.port_ty(pl), port, cell));
 }
 
+llvm::Value* BodyEmitter::load_static_ptr(llvm::GlobalVariable* ptr) {
+    assert(ptr != nullptr && "the static is stored in the root state");
+    auto* const li = b_.CreateLoad(raw_ptr_ty(), design_.sym(ptr));
+    li->setMetadata(llvm::LLVMContext::MD_invariant_load, llvm::MDNode::get(ctx_, {}));
+    return li;
+}
+
 llvm::Value* BodyEmitter::storage_ptr(const SignalSlot& s) {
     // A local net of the group being lowered lives in the group's alloca.
     if (!local_alloca_.empty()) {
@@ -496,6 +503,9 @@ llvm::Value* BodyEmitter::storage_ptr(const SignalSlot& s) {
     }
     const std::array<llvm::Value*, 2> idx{ b_.getInt32(0), b_.getInt32(s.element) };
     if (s.anchor == SignalSlot::no_anchor) {
+        if (!env_->is_root) {
+            return load_static_ptr(design_.static_ptrs_[&s - design_.slots_.data()]);
+        }
         return b_.CreateInBoundsGEP(design_.state_tys_.root, design_.sym(design_.state_global_), idx);
     }
     const bool   own  = s.anchor == own_anchor_ && ctx_override_ == nullptr;
@@ -580,6 +590,30 @@ void DesignEmitter::emit_state_global() {
                                               "clotho.state");
     state_gv->setAlignment(llvm::Align(64));
     state_global_ = state_gv;
+
+    const StateRegion& root      = layout_->root();
+    const auto         static_at = [&](uint64_t offset, const std::string& name) {
+        auto* const ptr   = raw_ptr_ty();
+        auto* const place = llvm::ConstantExpr::getInBoundsGetElementPtr(b_.getInt8Ty(), state_gv, b_.getInt64(offset));
+        return new llvm::GlobalVariable(env_->llmod, ptr, /*isConstant=*/true, llvm::GlobalValue::InternalLinkage, place,
+                                        "clotho.static." + name);
+    };
+    static_ptrs_.assign(slots_.size(), nullptr);
+    static_flag_ptrs_.assign(slots_.size(), nullptr);
+    for (size_t i = 0; i < slots_.size(); ++i) {
+        const SignalSlot& s = slots_[i];
+        if (s.anchor != SignalSlot::no_anchor || !s.stored) {
+            continue;
+        }
+        const std::string& name = mod_.signals()[i].name;
+        static_ptrs_[i]         = static_at(root.fields.offset(s.field), name);
+        if (s.cflag_base != StateLayout::none) {
+            static_flag_ptrs_[i] = static_at(root.fields.offset(root.flags) + s.cflag_base, name + ".flags");
+        }
+    }
+    if (root.cards != StateRegion::none) {
+        state_cards_ptr_ = static_at(root.fields.offset(root.cards), "cards");
+    }
 
     state_gvs_.reserve(tree_.size());
     for (uint32_t a = 0; a < tree_.size(); ++a) {

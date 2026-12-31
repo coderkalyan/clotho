@@ -96,7 +96,7 @@ struct SchedState {
 
     std::vector<std::array<llvm::ArrayType*, 3>>       wait_dyn_ty;
 
-    std::vector<std::array<llvm::GlobalVariable*, 3>>  wait_dyn_len_gv;
+    std::vector<std::array<llvm::GlobalVariable*, 3>> wait_dyn_len_gv;
 
     // Sentinel object so waits and `.triggered` on a null event handle need no branch.
     llvm::GlobalVariable*                              event_null_gv = nullptr;

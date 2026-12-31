@@ -173,6 +173,14 @@ backend consumes (`clotho run --stat=units` reports what is still split).
   pointer); and one port per signal anything writes (waiter lists, ids,
   dump-var index, shadow fields). A port is a function of the signal's facts
   alone, so another unit's code names no offset of the owner's record.
+- A package, `$unit` and each specialization of a class declared in either are units
+  without instances. Their code is in their own LLVM module and their statics are in
+  root's state. An offset in that state changes when any of these units gains a
+  static, so unit code reads the address of a static from a constant that root
+  defines. A class declared in a module belongs to that module's unit. A class of a
+  package that is specialized with a type of a module is a unit too, but the
+  instances of that module each have its statics. Functions that belong to the whole
+  design are in a unit called `$glue`.
 - Instance state is not nested: each instance owns a state global
   (`@clotho.inst.<hier>.state`) holding only its own signals, and a struct
   with its children nested as fields would bake the whole design's layout
@@ -225,6 +233,10 @@ Each makes lowered IR depend on something outside the unit:
   ids minted in design-wide tables (partition renumbers them per unit).
 - A package or `$unit` class lowered once per Lowerer that reaches it, with an
   ordinal in its import name (`own_function`).
+- Design-wide numbers of the variables of packages and classes, in the code that uses
+  them: their places in the storage of nonblocking assignments and in the table of
+  static waiters, their numbers in a dump that covers the whole design, and their
+  numbers as the event of a delayed nonblocking assignment.
 - Resolvers for nets driven from several scopes other than through inout
   ports; a top's own PreInit processes storing into children's state by
   import (a root is never shared, so nothing splits on it).

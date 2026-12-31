@@ -165,12 +165,12 @@ void DesignEmitter::declare_class_identities() {
         if (cd.name.empty()) {
             class_identities_.emplace(cd.type_id, nullptr);
         } else {
-            declare(class_identities_, cd.type_id, "clotho.class." + cd.name);
+            declare(class_identities_, cd.type_id, kClassIdentity + cd.name);
         }
     }
     for (const Module::IfaceClass& i : mod_.iface_classes()) {
-        declare(class_identities_, i.type_id, "clotho.class." + i.name);
-        declare(iface_table_ids_, i.table_id, "clotho.iface." + i.table_name);
+        declare(class_identities_, i.type_id, kClassIdentity + i.name);
+        declare(iface_table_ids_, i.table_id, kIfaceIdentity + i.table_name);
     }
 }
 
@@ -959,6 +959,8 @@ void BodyEmitter::emit_gc_state_barrier(const LValue& v, uint64_t bytes, GcWrite
     const bool     in_payload = !v.epoch_chain.empty();
     const bool     container  = in_payload || what == GcWrite::Container;
     const int64_t  sig_off    = static_cast<int64_t>(region.fields.offset(s.field));
+    // Its place in the state is not known here (DesignEmitter::static_ptrs_).
+    const bool     by_ptr     = s.anchor == SignalSlot::no_anchor && !env_->is_root;
     auto*          i64        = b_.getInt64Ty();
     llvm::Value*   addr       = in_payload ? v.epoch_chain.front() : slot_ptr(v);
     const uint64_t span       = in_payload ? 1 : bytes;
@@ -977,16 +979,31 @@ void BodyEmitter::emit_gc_state_barrier(const LValue& v, uint64_t bytes, GcWrite
         const int64_t flags_off = static_cast<int64_t>(region.fields.offset(region.flags)) + s.cflag_base;
         llvm::Value* rel = b_.CreateSub(addr_int, base_int);
         llvm::Value* idx = b_.CreateLShr(rel, b_.getInt64(RT_GC_CFLAG_SHIFT));
-        llvm::Value* off = b_.CreateAdd(idx, b_.getInt64(static_cast<uint64_t>(flags_off - sig_off)));
-        llvm::Value* ptr = b_.CreateGEP(b_.getInt8Ty(), v.gc_state_base, off);
+        llvm::Value* ptr = nullptr;
+        if (by_ptr) {
+            ptr = b_.CreateGEP(b_.getInt8Ty(),
+                               load_static_ptr(design_.static_flag_ptrs_[static_cast<uint32_t>(v.gc_state_sig)]), idx);
+        } else {
+            llvm::Value* off = b_.CreateAdd(idx, b_.getInt64(static_cast<uint64_t>(flags_off - sig_off)));
+            ptr              = b_.CreateGEP(b_.getInt8Ty(), v.gc_state_base, off);
+        }
         clean            = b_.CreateICmpEQ(b_.CreateLoad(b_.getInt8Ty(), ptr, "gc.flag"), b_.getInt8(0));
     } else {
         assert(region.cards != StateRegion::none && "a signal that holds a handle is in a region with card bytes");
         const int64_t cards_off = static_cast<int64_t>(region.fields.offset(region.cards));
-        llvm::Value* rel = b_.CreateAdd(b_.CreateSub(addr_int, base_int), b_.getInt64(static_cast<uint64_t>(sig_off)));
-        llvm::Value* idx = b_.CreateLShr(rel, b_.getInt64(RT_GC_CARD_SHIFT));
-        llvm::Value* off = b_.CreateAdd(idx, b_.getInt64(static_cast<uint64_t>(cards_off - sig_off)));
-        llvm::Value* ptr = b_.CreateGEP(b_.getInt8Ty(), v.gc_state_base, off);
+        llvm::Value* ptr = nullptr;
+        if (by_ptr) {
+            llvm::Value* state = b_.CreatePtrToInt(design_.sym(design_.state_global_), i64);
+            llvm::Value* idx   = b_.CreateLShr(b_.CreateSub(addr_int, state), b_.getInt64(RT_GC_CARD_SHIFT));
+            ptr                = b_.CreateGEP(b_.getInt8Ty(),
+                                              load_static_ptr(design_.state_cards_ptr_), idx);
+        } else {
+            llvm::Value* rel =
+              b_.CreateAdd(b_.CreateSub(addr_int, base_int), b_.getInt64(static_cast<uint64_t>(sig_off)));
+            llvm::Value* idx = b_.CreateLShr(rel, b_.getInt64(RT_GC_CARD_SHIFT));
+            llvm::Value* off = b_.CreateAdd(idx, b_.getInt64(static_cast<uint64_t>(cards_off - sig_off)));
+            ptr              = b_.CreateGEP(b_.getInt8Ty(), v.gc_state_base, off);
+        }
         clean            = b_.CreateICmpEQ(b_.CreateLoad(b_.getInt8Ty(), ptr, "gc.card"), b_.getInt8(0));
     }
     llvm::CondBrInst* br = b_.CreateCondBr(clean, cold, done);

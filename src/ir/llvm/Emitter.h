@@ -74,6 +74,11 @@ namespace clotho::ir::backend {
 // Print `e` to stderr, with its source line and a caret where `resolve` can supply them.
 void report_backend_error(const BackendError& e, const LocResolver& resolve);
 
+// What the names of the symbols start with whose address identifies a class, and the declaration and
+// methods of an interface class (DesignEmitter::declare_class_identities). All hold the same byte.
+inline constexpr const char* kClassIdentity = "clotho.class.";
+inline constexpr const char* kIfaceIdentity = "clotho.iface.";
+
 struct ModuleEnv {
     llvm::Module& llmod;
     // True for the module that defines every design-wide global.

@@ -7940,7 +7940,10 @@ private:
     void note_specialization(const slang::ast::InstanceSymbol& inst, uint32_t scope);
     // The unit a symbol declared in `scope` belongs to: the nearest enclosing
     // registered scope's, else the glue unit's.
-    const ir::Owner& owner_in(const slang::ast::Scope* scope) const;
+    ir::Owner owner_in(const slang::ast::Scope* scope) const;
+    static std::string class_unit_name(const slang::ast::ClassType& cls);
+    // Makes `scope` a unit of its own, without instances.
+    ir::Owner own_static(const slang::ast::Scope& scope, std::string name) const;
     // The instance body of the unit a symbol declared in `scope` belongs to, when
     // that unit is an instance's: the frame its members' names are relative to
     // (unit_path). Null for a package's or `$unit`'s unit and the glue unit, whose

@@ -85,12 +85,12 @@ private:
 
     void assign_id_fields();
 
-    ModuleEnv& unit_env(uint32_t anchor);
+    ModuleEnv& unit_env(const InstanceTree::CodeOwner& owner);
 
     // The name of the state struct, without its suffix.
     std::string unit_name(uint32_t anchor) const;
 
-    // The LLVM module code goes to: its unit's when split, and root for code of no instance.
+    // The LLVM module code goes to: its unit's when split, and root for code of no unit.
     // Every site that decides where a group, subroutine, entry or counter array goes asks
     // here, so callers and callees agree on the module.
     ModuleEnv* home_env(const InstanceTree::CodeOwner& owner);
@@ -612,6 +612,14 @@ private:
     // through (see shadow_ptr for the mis-speculation hazard it defuses).
     llvm::GlobalVariable*   shadow_base_gv_ = nullptr;
     llvm::GlobalVariable*   state_global_ = nullptr;
+    // Where the code of units without instances finds the statics: for each signal in the root
+    // state, a constant with its address and, if it holds a container of handles, one with the
+    // address of its flag bytes, and one with the address of the card bytes. Root itself, which
+    // has the layout, does not use them. An offset in the code of a class would change with the
+    // statics of others.
+    std::vector<llvm::GlobalVariable*> static_ptrs_;
+    std::vector<llvm::GlobalVariable*> static_flag_ptrs_;
+    llvm::GlobalVariable*              state_cards_ptr_ = nullptr;
     // Slot-type memo, one `{ iW }` / `{ i(2W)[, iW] }` per (width, domain, has_z).
     std::vector<std::tuple<uint32_t, bool, bool, llvm::StructType*>> slot_types_;
     std::vector<SignalSlot> slots_;

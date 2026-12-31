@@ -59,7 +59,7 @@ struct FlatInstance {
 // Module::unit_names. A definition that is one unit is named by its definition
 // name alone, so what calls into it (a hierarchical or package call names the
 // callee's symbol) does not change when its body is edited. Units that share a
-// definition name (parameterizations, a class specialization) add a hash of their
+// definition name (parameterizations) add a hash of their
 // printed body, children by definition name, and units that still print alike
 // without being merged (the same body over different subtrees) take a count, in
 // unit order, so keys stay unique.

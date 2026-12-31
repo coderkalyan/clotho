@@ -182,12 +182,13 @@ void DesignEmitter::run() {
     for (const std::unique_ptr<ModuleEnv>& env : unit_envs_) {
         apply_profile(env->llmod, profile_);
     }
-    // Address-significant globals in unit modules must not be local so copies relink cleanly.
+    // `--tier-up` compiles copies of functions while the design runs, which refer to the globals of
+    // the first compilation by name.
     std::vector<llvm::Module*> exported;
-    for (const std::unique_ptr<ModuleEnv>& env : unit_envs_) {
-        exported.push_back(&env->llmod);
-    }
     if (config_.tier_up_after.has_value()) {
+        for (const std::unique_ptr<ModuleEnv>& env : unit_envs_) {
+            exported.push_back(&env->llmod);
+        }
         exported.push_back(&root_env_.llmod);
     }
     for (llvm::Module* const m : exported) {
@@ -401,7 +402,10 @@ Emitter::LoweredBody DesignEmitter::for_instance(const SharedBody& rep, uint32_t
 }
 
 ModuleEnv* DesignEmitter::home_env(const InstanceTree::CodeOwner& owner) {
-    return config_.split && owner.instance != InstanceTree::none ? &unit_env(owner.instance) : &root_env_;
+    if (!config_.split || (owner.instance == InstanceTree::none && owner.unit == InstanceScope::no_unit)) {
+        return &root_env_;
+    }
+    return &unit_env(owner);
 }
 
 std::string DesignEmitter::unit_name(uint32_t anchor) const {
@@ -412,15 +416,12 @@ std::string DesignEmitter::unit_name(uint32_t anchor) const {
     return name;
 }
 
-ModuleEnv& DesignEmitter::unit_env(uint32_t anchor) {
-    const Instance& inst = tree_[anchor];
-    auto [it, inserted]  = unit_env_of_.try_emplace(
-      std::pair{ inst.decl.unit,
-                 inst.decl.unit != InstanceScope::no_unit ? StateLayout::none : layout_->region_of(anchor) },
-      nullptr);
+ModuleEnv& DesignEmitter::unit_env(const InstanceTree::CodeOwner& owner) {
+    const bool has_unit = owner.unit != InstanceScope::no_unit;
+    auto [it, inserted] = unit_env_of_.try_emplace(
+      std::pair{ owner.unit, has_unit ? StateLayout::none : layout_->region_of(owner.instance) }, nullptr);
     if (inserted) {
-        const std::string name =
-          inst.decl.unit != InstanceScope::no_unit ? tree_.code_symbol(anchor) : unit_name(anchor);
+        const std::string name = has_unit ? tree_.code_symbol(owner) : unit_name(owner.instance);
         auto m = std::make_unique<llvm::Module>(name, ctx_);
         m->setTargetTriple(root_env_.llmod.getTargetTriple());
         m->setDataLayout(root_env_.llmod.getDataLayout());
