@@ -11,6 +11,8 @@
 #include <llvm/IR/Module.h>
 #include <llvm/Support/raw_ostream.h>
 
+#include "ir/llvm/Emitter.h"
+
 namespace clotho::ir::backend {
 
 namespace {
@@ -129,12 +131,18 @@ static bool is_sink(const llvm::GlobalVariable& gv) {
            name.starts_with("clotho.str.sink");
 }
 
+// These compare by name, since their contents are equal.
+static bool is_class_identity(const llvm::GlobalVariable& gv) {
+    return gv.getName().starts_with(kClassIdentity) || gv.getName().starts_with(kIfaceIdentity);
+}
+
 void CodeText::gather(const llvm::Constant* c, ankerl::unordered_dense::set<const llvm::Constant*>& seen) {
     if (!seen.insert(c).second) {
         return;
     }
     if (const auto* gv = llvm::dyn_cast<llvm::GlobalVariable>(c)) {
-        if (gv->getParent() == fn_->getParent() && gv->hasLocalLinkage() && gv->hasInitializer() && (gv->isConstant() || is_sink(*gv))) {
+        if (gv->getParent() == fn_->getParent() && gv->hasLocalLinkage() && gv->hasInitializer() &&
+            (gv->isConstant() || is_sink(*gv)) && !is_class_identity(*gv)) {
             constants_.emplace(operand_token(gv), gv);
             gather(gv->getInitializer(), seen);
         }
