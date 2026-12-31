@@ -14,6 +14,7 @@ refused "constraint_array_operations/index_object_member" #1407 a rand variable 
 refused "constraint_array_operations/index_random_object_queue" #1407 a rand variable through a handle
 refused "constraint_array_operations/index_row_random_size" #182 a dynamic array inside another array
 refused "constraint_array_operations/index_unique_random_rows" #182 a queue inside another array
+bug "constraint_array_operations/index_inverse_permutation" #1523 a permutation and its inverse with bounds does not finish
 bug "constraint_array_operations/index_error_no_element_causes" #1522 an error of a member only excludes its index
 bug "constraint_array_operations/index_unique_same_state_element" #1426 one state element selected twice is compared with itself
 refused "constraint_array_operations/index_unique_same_element" #1426 two items with random indexes in `unique`
