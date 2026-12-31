@@ -4108,17 +4108,15 @@ private:
     // `c`, or the parts of it of the kind being translated, as a constraint of the model, and
     // one for each `dist` in them.
     void constrain(const slang::ast::Constraint& c) {
-        crv::Expr whole = holds(c);
-        // A `dist` by itself says all of it.
-        const auto* e = c.as_if<slang::ast::ExpressionConstraint>();
-        if (e != nullptr && e->expr.kind == ExpressionKind::Dist) {
+        std::optional<crv::Expr> whole = holds(c);
+        if (!whole) {
             return;
         }
         // holds has left on the path the guards of a foreach body alone.
         for (const crv::Expr when : std::views::reverse(path_)) {
-            whole = model_.implies(when, whole);
+            whole = model_.implies(when, *whole);
         }
-        add(range_of(c), whole);
+        add(range_of(c), *whole);
     }
 
     // Adds `value dist { items }` (LRM 18.5.3), at `at`, to the model as a constraint of its
@@ -4189,12 +4187,15 @@ private:
         condition_ = around;
     }
 
-    // Whether `c` holds, inside the guard `predicate` of an `->` or `if`, whose node is `when`.
-    crv::Expr under(const Expression& predicate, bool negated, crv::Expr when, const slang::ast::Constraint& c) {
+    // holds(c) inside the guard `predicate` of an `->` or `if`, whose node is `when`.
+    std::optional<crv::Expr> under(const Expression&             predicate,
+                                   bool                          negated,
+                                   crv::Expr                     when,
+                                   const slang::ast::Constraint& c) {
         const std::optional<size_t> around = condition_;
         const bool                  random = enter_guard({ &predicate, negated });
         path_.push_back(negated ? model_.logical_not(when) : when);
-        const crv::Expr h = holds(c);
+        const std::optional<crv::Expr> h = holds(c);
         path_.pop_back();
         leave_guard(random, around);
         return h;
@@ -4204,26 +4205,31 @@ private:
     // leaves its body out, so the body restricts nothing (LRM 18.5.5, 18.5.6). The guard is a node of the
     // model, so an evaluation error in it is an error of the whole constraint (LRM 18.5.12). A guarded body is
     // one constraint, and an if/else is one select. A `dist` is not part of that: the model has
-    // it as a constraint of its own, under the guards around it.
-    crv::Expr holds(const slang::ast::Constraint& c) {
+    // it as a constraint of its own, under the guards around it, and an error in one of them is one of
+    // the `dist`. Nothing is returned where `c` leaves no condition to add here: it is such a
+    // constraint, or what stands in it is, or waits for other sizes (kind_).
+    std::optional<crv::Expr> holds(const slang::ast::Constraint& c) {
         using slang::ast::ConstraintKind;
         if (kind_ != nullptr && c.kind != ConstraintKind::List && other_kind(c)) {
-            return model_.constant(1, 1);
+            return std::nullopt;
         }
         switch (c.kind) {
             case ConstraintKind::List: {
                 // The items of a set are constraints each, not a conjunction: an error in one is an error of the
                 // set even when another item is false (LRM 18.5.5, 18.5.12), so they join with the strict and_.
+                const auto&              items = c.as<slang::ast::ConstraintList>().list;
                 std::optional<crv::Expr> all;
-                for (const slang::ast::Constraint* item : c.as<slang::ast::ConstraintList>().list) {
-                    // One of another kind is true here, and adds nothing.
-                    if (kind_ != nullptr && other_kind(*item)) {
-                        continue;
+                for (const slang::ast::Constraint* item : items) {
+                    if (const std::optional<crv::Expr> h = holds(*item)) {
+                        all = all ? model_.and_(*all, *h) : *h;
                     }
-                    const crv::Expr h = holds(*item);
-                    all               = all ? model_.and_(*all, h) : h;
                 }
-                return all ? *all : model_.constant(1, 1);
+                // An empty set holds. That is a condition all the same: an error in a guard around it
+                // is one of the constraint (LRM 18.5.12).
+                if (items.empty()) {
+                    return model_.constant(1, 1);
+                }
+                return all;
             }
             case ConstraintKind::Expression: {
                 const auto& item = c.as<slang::ast::ExpressionConstraint>();
@@ -4232,22 +4238,30 @@ private:
                 }
                 if (const auto* d = item.expr.as_if<slang::ast::DistExpression>()) {
                     dist(*d, range_of(c));
-                    return model_.constant(1, 1);
+                    return std::nullopt;
                 }
                 return predicate(item.expr);
             }
             case ConstraintKind::Implication: {
                 const auto&     item = c.as<slang::ast::ImplicationConstraint>();
-                const crv::Expr when = predicate(item.predicate);
-                return model_.implies(when, under(item.predicate, false, when, item.body));
+                const crv::Expr                when = predicate(item.predicate);
+                const std::optional<crv::Expr> body = under(item.predicate, false, when, item.body);
+                return body ? std::optional(model_.implies(when, *body)) : std::nullopt;
             }
             case ConstraintKind::Conditional: {
                 const auto&     item = c.as<slang::ast::ConditionalConstraint>();
-                const crv::Expr when = predicate(item.predicate);
-                const crv::Expr then = under(item.predicate, false, when, item.ifBody);
-                return item.elseBody != nullptr
-                         ? model_.select(when, then, under(item.predicate, true, when, *item.elseBody))
-                         : model_.implies(when, then);
+                const crv::Expr                when = predicate(item.predicate);
+                const std::optional<crv::Expr> then = under(item.predicate, false, when, item.ifBody);
+                if (item.elseBody == nullptr) {
+                    return then ? std::optional(model_.implies(when, *then)) : std::nullopt;
+                }
+                const std::optional<crv::Expr> other = under(item.predicate, true, when, *item.elseBody);
+                if (!then && !other) {
+                    return std::nullopt;
+                }
+                const auto      arm = [&](const std::optional<crv::Expr>& h) { return h ? *h : model_.constant(1, 1); };
+                const crv::Expr taken = arm(then);
+                return model_.select(when, taken, arm(other));
             }
             case ConstraintKind::Uniqueness:
                 return unique_group(c.as<slang::ast::UniquenessConstraint>());
