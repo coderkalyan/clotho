@@ -14,87 +14,14 @@ refused "constraint_array_operations/index_object_member" #1407 a rand variable 
 refused "constraint_array_operations/index_random_object_queue" #1407 a rand variable through a handle
 refused "constraint_array_operations/index_row_random_size" #182 a dynamic array inside another array
 refused "constraint_array_operations/index_unique_random_rows" #182 a queue inside another array
-refused "constraint_slices/block_off" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/bound_array_size" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/bound_expressions" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/bound_signedness" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/bound_size_chain" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/bound_size_method" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/bound_wide" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/bound_x_indexed" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/bound_x_inside" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/bound_x_operator" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/bound_x_queue" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/bound_x_unique" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/bounds_pre_randomize" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/dollar_of_each_queue" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/dynamic_new_size" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/dynamic_new_size_outside" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/element_x" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/foreach_prefix" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/foreach_row_positions" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/foreach_window" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/forms_together" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/four_state_random" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/guard_false" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/guard_null_handle" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/guard_random" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/guard_random_error" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/guard_size" #1481 a slice that is not a constant one of a fixed array
 refused "constraint_slices/handle_random" #1407 a rand variable through a handle
 refused "constraint_slices/handle_state" #1407 a rand variable through a handle
-refused "constraint_slices/inactive_array" #1481 a slice that is not a constant one of a fixed array
 refused "constraint_slices/inactive_bounds" #1420 a slice bound that is a rand variable, also while it is off
 refused "constraint_slices/inactive_element" #1517 `rand_mode()` on an element
-refused "constraint_slices/index_array" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/index_queue" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/index_random_elements" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/indexed_direction" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/indexed_dynamic_random" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/indexed_narrow_base" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/indexed_negative_range" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/indexed_queue" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/indexed_queue_dollar" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/inline_bounds" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/inside_dollar" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/inside_empty_result" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/inside_queue" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/inside_random_elements" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/inside_rows" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/missing_row" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/outside_count" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/outside_declared_down" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/outside_declared_range" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/outside_dynamic" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/outside_fixed" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/outside_inside" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/outside_unique" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/queue_bounds" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/queue_clipped" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/queue_constant_bounds_new_size" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/queue_dollar" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/queue_dollar_new_size" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/queue_inverted" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/queue_outside" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/queue_random_elements" #1481 a slice that is not a constant one of a fixed array
 refused "constraint_slices/randomize_arguments" #1420 a slice bound that is a rand variable, also in a call that does not pick it
 refused "constraint_slices/randomize_not_rand" TODO: randomize(x) naming a non-rand property
-refused "constraint_slices/reduce_element_types" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/reduce_empty_slice" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/reduce_operators" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/reduce_random_types" #1481 a slice that is not a constant one of a fixed array
 refused "constraint_slices/rows_new_sizes" #182 a queue inside another array
-refused "constraint_slices/rows_of_array" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/rows_of_different_size" #1481 a slice that is not a constant one of a fixed array
 refused "constraint_slices/scope_random_array" #1482 an array that is an argument of `std::randomize`
-refused "constraint_slices/scope_state_queue" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/slice_of_row" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/unique_dynamic_new_size" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/unique_foreach_size" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/unique_one_member_outside" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/unique_state_slice" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/unique_two_members_outside" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_slices/unread_x" #1481 a slice that is not a constant one of a fixed array
 bug "constraint_array_operations/index_error_no_element_causes" #1522 an error of a member only excludes its index
 bug "constraint_array_operations/index_unique_same_state_element" #1426 one state element selected twice is compared with itself
 refused "constraint_array_operations/index_unique_same_element" #1426 two items with random indexes in `unique`
@@ -1894,12 +1821,6 @@ refused "constraint_forms/tolerance_activity_argument" TODO: randomize(x) naming
 refused "constraint_forms/unique_activity_argument" TODO: randomize(x) naming a non-rand property
 refused "constraint_forms/unique_inactive_element" TODO: `rand_mode()` on a subelement
 refused "constraint_forms/tolerance_real_amount_random_center" #1366 a real tolerance with a random operand
-refused "constraint_forms/unique_outside_the_array" #1481 a slice that reaches outside its array
-refused "constraint_forms/unique_slice_down" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_forms/unique_slice_outside" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_forms/unique_slice_position" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_forms/unique_state_slice_outside" #1481 a slice that is not a constant one of a fixed array
-refused "constraint_forms/unique_state_slice_position" #1481 a slice that is not a constant one of a fixed array
 refused "constraint_forms/unique_state_array_element" #1507 an array listed with its own element
 refused "inline_constraints/vif_class_block" #1419
 refused "inline_constraints/vif_class_block_constrained" #1419

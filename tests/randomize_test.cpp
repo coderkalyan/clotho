@@ -1249,13 +1249,17 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
       "unique {st, st[h.v]};", "a constraint that reads a rand variable through a handle is not supported", "E0409");
     refused("sa.sum() == 4'd1;", "a static rand variable in a constraint is not supported", "E0411");
     refused("m[sv inside {1}].sum() == 1;", "this expression is not supported in a constraint", "E0415");
-    const std::string_view slice = "a constraint over a slice is supported only for a fixed array, with constant "
-                                   "bounds inside it";
-    refused("unique {a[x +: 1], y};", slice, "E0412");
-    refused("lq.sum() with (1) == lq[0:1].sum();", slice, "E0412");
-    refused("st[sv +: 1].sum() == 1;", slice, "E0412");
-    refused("x inside {st[sv +: 1]};", slice, "E0412");
-    refused("x inside {lq[0:1]};", slice, "E0412");
+    // A bound of a slice is computed as an index is.
+    const std::string_view bound = "a slice with a random bound is not supported in a constraint";
+    refused("unique {a[x +: 1], y};", bound, "E0412");
+    refused("st[x +: 1].sum() == 1;", bound, "E0412");
+    refused("sv inside {st[y +: 1]};", bound, "E0412");
+    refused("sv inside {lq[0:x]};", bound, "E0412");
+    refused("lq.sum() with (1) == lq[y -: 1].sum();", bound, "E0412");
+    refused("x inside {lq[0:st.sum()]};",
+            "an index with a reduction or `inside` over an array is not supported in a constraint",
+            "E0412");
+    refused("x inside {lq[(sv inside {1}):$]};", "this expression is not supported in a constraint", "E0415");
     refused("unique {st, st[y]};", part_of, "E0412");
     const std::string_view query = "a query that reads a random variable to give its answer is not supported in a "
                                    "constraint";

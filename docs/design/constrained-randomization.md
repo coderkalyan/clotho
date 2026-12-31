@@ -183,7 +183,11 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   element gives, such as the value of a `with` expression. Joining the parts replaces each list
   with operators on the members' outputs, so random and state arrays take one path and the
   solver has no case of its own for them. A list says whether its array can be reached, and
-  where it cannot, as through a null handle, no member is described.
+  where it cannot, as through a null handle, no member is described. A constant slice of a fixed
+  array inside it is walked by the indexes of its type. For any other slice, the code that
+  reaches the array also computes the first index and the number of elements: of a queue what
+  the queue has of the slice, with `$` and its end taken from the size of this solve (7.10.1),
+  and of another array the whole slice, which cannot be reached if an element is outside.
 - An element of a fixed or dynamic array or a queue that an index with a random variable selects
   is a list too: the solver picks a member by the position of the element (18.5.7.1). Each member
   translates what has the select, with the select standing for that member's element, so that
@@ -379,8 +383,8 @@ A constraint form that the solver does not support is refused at its construct b
 `solve … before`, a tolerance
 range with a random operand that takes real arithmetic, a string in the set of `inside`, a real value in a constraint such as
 `if (r)` with a real `r`, a random index of a packed value or an associative array, a `foreach` over an
-array that a random index selects, a `unique` with more than one item that has a random index, an array query or `$bits` (LRM 20.6.2, 20.7) that reads a random variable to give its answer, an index that holds a reduction or such an `inside`, a reduction, `inside` or `unique` over an associative
-array, over a slice other than a constant one of a fixed array, or over an array that is an argument
+array that a random index selects, a `unique` with more than one item that has a random index, an array query or `$bits` (LRM 20.6.2, 20.7) that reads a random variable to give its answer, an index or slice bound that holds a reduction or such an `inside`, a slice with a random bound, a reduction, `inside` or `unique` over an associative
+array, or over an array that is an argument
 of `std::randomize` or one that is computed from a random variable, a reduction or `inside`, a `rand` array or sub-array compared or otherwise read as a whole, the size of a `rand` dynamic array or queue of class handles (E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
 through a handle that is not the object's own. A function call is refused too, except a cast (LRM 6.24.1)
 and `$countones`, `$onehot` and `$onehot0` (LRM 20.9), which are translated also

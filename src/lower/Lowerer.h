@@ -7681,7 +7681,9 @@ private:
                                                  ir::Index     unknown,
                                                  ir::Place     queue,
                                                  hir::Builder& b,
-                                                 ir::SourceLoc l);
+                                                 ir::SourceLoc l,
+                                                 // The queue's size, else read here.
+                                                 std::optional<ir::Index> held = std::nullopt);
 
     // Restore a saved piece of Lowerer state when the scope exits — on the throwing
     // path too. A lowering failure is an exception that `recover` catches per member

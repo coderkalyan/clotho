@@ -228,12 +228,22 @@ public:
         std::vector<Index>      selects{};
         const slang::ast::Type* type = nullptr;
     };
+    // Where the elements of a slice are that the source does not show: the index of the first
+    // and their number, which the code of the call leaves in cells. `from_zero` for a slice of a
+    // queue, which is a queue of its own, numbered from 0 (LRM 7.10.1).
+    struct Window {
+        Lowerer::TempCell first;
+        Lowerer::TempCell count;
+        bool              from_zero = false;
+    };
     // An array, or an element of one: random variables of the object, or state at `place`,
-    // which is emitted anew wherever it is read.
+    // which is emitted anew wherever it is read. With `window`, the slice of it that the
+    // window holds.
     struct Element {
         std::optional<RandomRef>                random;
         std::function<ir::Place(hir::Builder&)> place;
         const slang::ast::Type*                 type = nullptr;
+        std::optional<Window>                   window{};
     };
     // The nodes that stand for an element, by the symbol of the iterator of a `with` clause over
     // a random array, or by the select itself for one whose element the solver chooses.
@@ -491,6 +501,14 @@ public:
               n.value().visit(v);
               const Lowerer::Restore<bool> state(in_state_, true);
               n.selector().visit(v);
+          },
+          // The bounds of a slice of an array are indexes too.
+          [&](auto& v, const slang::ast::RangeSelectExpression& n) {
+              found |= maybe(n);
+              n.value().visit(v);
+              const Lowerer::Restore<bool> state(in_state_, in_state_ || n.value().type->isUnpackedArray());
+              n.left().visit(v);
+              n.right().visit(v);
           });
         e.visit(scan);
         return found;
@@ -931,7 +949,7 @@ private:
                                                                                               const Member& member) {
               const ir::SourceLoc l = l_.loc(select);
               emit_members(of, there, [&](const Element& walked) {
-                  walk(walked, of.map, l, [&](const Element& element, const Lowerer::TempCell&) {
+                  walk(walked, of.map, l, [&](const Element& element, const auto&, const auto&) {
                       one_member(from, owner, member, number, [&](ConstraintBuilder& sheet) {
                           const ScopedItem item(sheet.bound_, &select, element);
                           const Term       v = translate(sheet);
@@ -980,16 +998,8 @@ private:
         const ir::SourceLoc l      = l_.loc(queue);
         const std::optional<RandomRef> random = random_of(queue);
         give(l, { number }, [&] {
-            const ir::Ref i32 = l_.make_int_type(32, false);
-            ir::Index     count{};
-            if (random && random->selects.empty()) {
-                count = sizes_ != nullptr ? naming_.extent(random->prop, false) : naming_.current(random->prop);
-                if (sizes_ != nullptr && sizes_->set[random->prop]) {
-                    counted_.push_back(random->prop);
-                }
-            } else {
-                count = out_.container_size(l_.lower_array_operand(queue, out_).value, l);
-            }
+            const ir::Ref   i32   = l_.make_int_type(32, false);
+            ir::Index       count = solve_count(random, [&] { return l_.lower_array_operand(queue, out_).value; }, l);
             const ir::Index one = out_.constant(l_.module_.pool.put_int(i32, 1), l);
             l_.give_value(out_,
                           word(number, l),
@@ -997,6 +1007,23 @@ private:
                           l);
         });
         return t;
+    }
+
+    // The number of elements that an array without a fixed size has in this solve: for a
+    // random one of the object taken whole, the count of the call, else that of the container
+    // at `place()`.
+    template<typename Place>
+    ir::Index solve_count(const std::optional<RandomRef>& random, Place&& place, ir::SourceLoc l) {
+        if (!random || !random->selects.empty()) {
+            return out_.container_size(place(), l);
+        }
+        if (sizes_ == nullptr) {
+            return naming_.current(random->prop);
+        }
+        if (sizes_->set[random->prop]) {
+            counted_.push_back(random->prop);
+        }
+        return naming_.extent(random->prop, false);
     }
 
     // Whether `e` holds a `$` that means the last element of the queue it indexes: one in the
@@ -1016,6 +1043,8 @@ private:
         const Expression*        base; // that of a slice, else `array`
         std::optional<RandomRef> random;
         Lowerer::DeclIndexMap    map; // of the elements read
+        // The slice, where its elements are not those that its type says (see Window).
+        const slang::ast::RangeSelectExpression* window = nullptr;
         // What the nodes of `base` stand for, for the loops emitted after their scope.
         Bound bound;
     };
@@ -1038,7 +1067,12 @@ private:
                    "not supported");
         }
         return {
-            .array = &array, .base = base, .random = random, .map = Lowerer::decl_index_map(*array.type), .bound = bound_
+            .array  = &array,
+            .base   = base,
+            .random = random,
+            .map    = Lowerer::decl_index_map(*array.type),
+            .window = range != nullptr && !is_constant_slice(*range) ? range : nullptr,
+            .bound  = bound_,
         };
     }
 
@@ -1054,7 +1088,67 @@ private:
         std::optional<ir::Index> fault{};
         // The flag of the block that the list is in (on_), which the members are under.
         std::optional<ir::Index> on{};
+        std::optional<Window>    window{};
     };
+
+    // Emits the window of the slice `of`. Of a queue it is what the queue has of the slice
+    // (LRM 7.10.1); of any other array each element of the slice has to be there (18.5.12).
+    // An x or z bit in a bound is an error (18.3).
+    void slice_window(const Source& of, const Window& to) {
+        using T                                        = hir::Inst::Tag;
+        const slang::ast::RangeSelectExpression& rs    = *of.window;
+        const ir::SourceLoc                      l     = l_.loc(rs);
+        const slang::ast::Type&                  array = of.base->type->getCanonicalType();
+        // `[a:b]` of a fixed array has constant bounds, so it comes here only where it
+        // reaches outside its array.
+        if (array.hasFixedRange() && rs.getSelectionKind() == slang::ast::RangeSelectionKind::Simple) {
+            require(out_, out_.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 1), l), rs);
+            return;
+        }
+        const ir::Place          place = l_.lower_array_operand(*of.base, out_).value;
+        std::optional<ir::Index> size;
+        if (!array.hasFixedRange()) {
+            size = solve_count(of.random, [&] { return place; }, l);
+        }
+        std::pair<ir::Index, ir::Index> ends;
+        if (to.from_zero) {
+            ends = l_.lower_queue_bounds(rs, { .src = place, .qty = l_.lower_type(array), .count = size }, out_);
+        } else {
+            const ir::Index left  = l_.lower_select_bound(rs.left(), std::nullopt, out_, l);
+            const ir::Index right = l_.lower_select_bound(rs.right(), std::nullopt, out_, l);
+            ends                  = l_.select_ends(rs, left, right, out_);
+        }
+        const uint32_t width = std::max(out_.type_of(ends.first).width, out_.type_of(ends.second).width);
+        const ir::Ref  wide  = l_.make_int_type(width, false);
+        const ir::Ref  i32   = l_.make_int_type(32, false);
+        // put_int zero-extends past 64 bits.
+        const auto number = [&](int64_t v) {
+            const ir::Ref i64 = l_.make_int_type(64, false);
+            return out_.convert(
+              out_.constant(l_.module_.pool.put_int(i64, static_cast<uint64_t>(v)), l), wide, true, l);
+        };
+        const auto known = [&](ir::Index v) {
+            const ir::ValueType type = out_.type_of(v);
+            require(out_, out_.unary(T::IsUnknown, v, l), rs);
+            const ir::Index two = type.four_state ? out_.to_two(v, l_.make_int_type(type.width, false), l) : v;
+            return out_.convert(two, wide, true, l);
+        };
+        ir::Index       first = known(ends.first);
+        const ir::Index last  = known(ends.second);
+        ir::Index       count = out_.binary(T::Add, out_.binary(T::Sub, last, first, l), number(1), l);
+        if (to.from_zero) {
+            const ir::Index known_bounds = out_.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 0), l);
+            std::tie(first, count)       = l_.cut_to_queue(first, count, known_bounds, place, out_, l, size);
+        } else {
+            const ir::Index low  = number(size ? 0 : array.getFixedRange().lower());
+            const ir::Index high = size ? out_.binary(T::Sub, out_.convert(*size, wide, false, l), number(1), l)
+                                        : number(array.getFixedRange().upper());
+            require(
+              out_, out_.binary(T::Bor, out_.binary(T::SLt, first, low, l), out_.binary(T::SLt, high, last, l), l), rs);
+        }
+        out_.assign(to.first.lv(out_, l), out_.convert(first, i32, false, l), l);
+        out_.assign(to.count.lv(out_, l), out_.convert(count, i32, false, l), l);
+    }
 
     // `body` are the expressions that the members translate, whose sizes the list waits for too.
     Present present(const Source& of, std::span<const Expression* const> body) {
@@ -1066,12 +1160,19 @@ private:
         // it as random until then.
         const bool walked = of.random && std::ranges::all_of(of.random->selects,
                                                              [](const Index& i) { return i.select == nullptr; });
-        if (walked && !sized) {
+        if (walked && !sized && of.window == nullptr) {
             return { .expr = model_.constant(1, 1), .on = on_ };
         }
         const ir::SourceLoc l      = l_.loc(*of.array);
         const Term          t      = new_variable(1);
         const uint32_t      number = variables_ - 1;
+        std::optional<Window> window;
+        if (of.window != nullptr) {
+            const ir::Ref i32 = l_.make_int_type(32, false);
+            window = Window{ .first     = l_.make_temp_cell(i32, "crv_slice_first"),
+                             .count     = l_.make_temp_cell(i32, "crv_slice_count"),
+                             .from_zero = of.base->type->getCanonicalType().kind == slang::ast::SymbolKind::QueueType };
+        }
         if (sized) {
             listed(*prop);
             naming_.dep(number, *prop, ir::CrvDepKind::Read);
@@ -1086,8 +1187,17 @@ private:
                 e->visit(scan);
             }
         }
-        const ir::Index fault = mark_reached(*of.base, number, "crv_list_fault");
-        return { .expr = t.expr, .fault = fault, .on = on_ };
+        // The bounds of a slice can read sizes that the call chooses.
+        counted_.clear();
+        const ir::Index fault = mark_reached(*of.base, number, "crv_list_fault", [&] {
+            if (window) {
+                slice_window(of, *window);
+            }
+        });
+        if (sizes_ != nullptr) {
+            depends_on_counted({ number });
+        }
+        return { .expr = t.expr, .fault = fault, .on = on_, .window = window };
     }
 
     // Emits the loops of the members of a list where its array is there, `body` for each
@@ -1097,7 +1207,7 @@ private:
         const auto          emit = [&] {
             const Lowerer::Restore<ConstraintScope*> scope(l_.constraint_scope_, this);
             const Lowerer::Restore<Bound>            bound(bound_, of.bound);
-            Element array{ .random = of.random, .place = {}, .type = of.base->type.get() };
+            Element array{ .random = of.random, .place = {}, .type = of.base->type.get(), .window = there.window };
             if (array.random) {
                 array.random->type = array.type;
             }
@@ -1122,12 +1232,14 @@ private:
         });
     }
 
-    // Emits a loop over the positions of the array `of`, from 0, with `body` for the element
-    // at each and the cell of the position.
-    void walk(const Element&                                                                 of,
-              const Lowerer::DeclIndexMap&                                                   map,
-              ir::SourceLoc                                                                  l,
-              const std::function<void(const Element& element, const Lowerer::TempCell& k)>& body) {
+    // What a loop over elements gives for each: the element, and its index (LRM 7.12.4) as
+    // `map` of the position in `position`.
+    using Walked =
+      std::function<void(const Element& element, const Lowerer::TempCell& position, const Lowerer::DeclIndexMap& map)>;
+
+    // Emits a loop over the positions of the array `of`, or of its window, from 0, with
+    // `body` for the element at each. `map` gives the index of the element at a position.
+    void walk(const Element& of, const Lowerer::DeclIndexMap& map, ir::SourceLoc l, const Walked& body) {
         using T                         = hir::Inst::Tag;
         const ir::Ref           i32     = l_.make_int_type(32, false);
         const auto              integer = [&](uint64_t v) { return out_.constant(l_.module_.pool.put_int(i32, v), l); };
@@ -1135,7 +1247,9 @@ private:
         const Lowerer::TempCell bound   = l_.make_temp_cell(i32, "crv_positions");
         const Lowerer::TempCell at      = l_.make_temp_cell(i32, "crv_index");
         ir::Index               count{};
-        if (map.fixed) {
+        if (of.window) {
+            count = out_.load(of.window->count.lv(out_, l), l);
+        } else if (map.fixed) {
             count = integer(map.fixed_count);
         } else if (of.random) {
             // Never the length of a loop, which asks for the walk of the sizes: that walk has
@@ -1154,7 +1268,8 @@ private:
 
         out_.open_region();
         const ir::Index position = out_.load(k.lv(out_, l), l);
-        const ir::Index index    = l_.decl_index_at(map, position, i32, out_, l);
+        const ir::Index index = of.window ? out_.binary(T::Add, out_.load(of.window->first.lv(out_, l), l), position, l)
+                                          : l_.decl_index_at(map, position, i32, out_, l);
         out_.assign(at.lv(out_, l), index, l);
         const slang::ast::Type& type = *of.type->getArrayElementType();
         Element                 element{ .random = {}, .place = {}, .type = &type };
@@ -1167,7 +1282,12 @@ private:
         element.place       = [this, place = of.place, at, array, l](hir::Builder& b) {
             return b.elem_select(place(b), b.load(at.lv(b, l), l), array, l);
         };
-        body(element, k);
+        if (!of.window) {
+            body(element, k, map);
+        } else {
+            // The index in the array, but the position in a slice of a queue.
+            body(element, of.window->from_zero ? k : at, {});
+        }
         const ir::ExtraSlice each = out_.close_region();
 
         out_.open_region();
@@ -1182,7 +1302,7 @@ private:
                      const Lowerer::DeclIndexMap&               map,
                      ir::SourceLoc                              l,
                      const std::function<void(const Element&)>& body) {
-        walk(of, map, l, [&](const Element& element, const Lowerer::TempCell&) {
+        walk(of, map, l, [&](const Element& element, const auto&, const auto&) {
             if (element.type->isUnpackedArray()) {
                 walk_leaves(element, Lowerer::decl_index_map(*element.type), l, body);
             } else {
@@ -1276,12 +1396,12 @@ private:
                   l_.declare_storage(iterator->as<slang::ast::VariableSymbol>(), /*force_frame*/ true);
               }
               emit_members(of, there, [&](const Element& walked) {
-                  walk(walked, of.map, l, [&](const Element& element, const Lowerer::TempCell& k) {
+                  walk(walked, of.map, l, [&](const Element& element, const auto& position, const auto& map) {
                       if (iterator != nullptr && !element.random) {
                           const ir::Place item = l_.value_lvalue(*iterator, out_, l);
                           l_.emit_agg_copy(item, element.place(out_), l_.lower_type(*element.type), out_, l);
                       }
-                      l_.iter_stack_.push_back({ .var = iterator, .index = k, .map = of.map });
+                      l_.iter_stack_.push_back({ .var = iterator, .index = position, .map = map });
                       one_member(from, owner, member, number, [&](ConstraintBuilder& sheet) {
                           const ScopedItem item(
                             sheet.bound_, iterator, element.random ? std::optional(element) : std::nullopt);
@@ -1384,12 +1504,30 @@ private:
         }
         refuse_overlaps(state_operands(c));
         // A group of one member has no effect, whatever the member is (docs/lrm/991.md).
-        if (c.items.size() == 1 && c.items.front()->type->isSingular()) {
+        if ((c.items.size() == 1 && c.items.front()->type->isSingular()) || is_one_element_group(c)) {
             return model_.constant(1, 1);
         }
         return over_index(
                  chosen, c, 1, body, [&c](ConstraintBuilder& sheet) { return Term{ sheet.unique_group(c), 1 }; })
           .expr;
+    }
+
+    // Whether the group of `c` is one slice, written once or more, whose type says that it has
+    // one leaf element.
+    static bool is_one_element_group(const slang::ast::UniquenessConstraint& c) {
+        const Expression& first = *c.items.front();
+        if (first.kind != ExpressionKind::RangeSelect ||
+            !std::ranges::all_of(c.items, [&](const Expression* item) { return item->isEquivalentTo(first); })) {
+            return false;
+        }
+        const slang::ast::Type* type = &first.type->getCanonicalType();
+        while (const auto* array = type->as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
+            if (array->range.width() != 1) {
+                return false;
+            }
+            type = &array->elementType.getCanonicalType();
+        }
+        return !type->isUnpackedArray();
     }
 
     // `unique` over its group (LRM 18.5.4): the variables listed and the leaf elements of the
@@ -1420,6 +1558,10 @@ private:
             }
             if (item->type->isUnpackedArray()) {
                 check_array(*item);
+                // Nothing is read of the only member, which may not be there (docs/lrm/991.md).
+                if (is_one_element_group(c)) {
+                    continue;
+                }
                 arrays.push_back(source(*item));
                 there.push_back(present(arrays.back(), {}));
             } else {
@@ -1511,7 +1653,14 @@ private:
             if (!left || !right) {
                 return std::nullopt;
             }
-            return Lowerer::selected_bounds(range.getSelectionKind(), *left, *right);
+            const auto ends = Lowerer::selected_bounds(range.getSelectionKind(), *left, *right);
+            // An inverted slice of a queue, or one before it, has no element (LRM 7.10.1).
+            if (range.value().type->isQueue() &&
+                ((range.getSelectionKind() == slang::ast::RangeSelectionKind::Simple && *left > *right) ||
+                 ends.second < std::max<int64_t>(ends.first, 0))) {
+                return std::nullopt;
+            }
+            return ends;
         };
         const auto [array_a, selects_a] = path(a);
         const auto [array_b, selects_b] = path(b);
@@ -1537,9 +1686,11 @@ private:
     }
 
     // Refuses the index of a select that the code of a call cannot compute.
-    void check_index(const Expression& index, const Expression& at) {
+    void check_index(const Expression& index,
+                     const Expression& at,
+                     const char*       random = "a random index in a constraint is not supported") {
         if (index_reads_random(index)) {
-            refuse(E(412), at, "a random index in a constraint is not supported");
+            refuse(E(412), at, random);
         }
         if (holds_list(index)) {
             refuse(E(412), at, "an index with a reduction or `inside` over an array is not supported in a constraint");
@@ -1569,14 +1720,12 @@ private:
             return;
         }
         if (const auto* range = e.as_if<slang::ast::RangeSelectExpression>()) {
-            if (!is_constant_slice(*range)) {
-                refuse(E(412),
-                       e,
-                       "a constraint over a slice is supported only for a fixed array, with constant bounds "
-                       "inside it");
+            // A bound is computed as an index is, by the code of the call.
+            for (const Expression* bound : { &range->left(), &range->right() }) {
+                check_index(*bound, e, "a slice with a random bound is not supported in a constraint");
+                check_statement_index(*bound);
+                check(*bound);
             }
-            check(range->left());
-            check(range->right());
             check_array(range->value());
             return;
         }
@@ -1989,12 +2138,17 @@ private:
         return t.expr;
     }
 
-    // Gives variable `number` the value 1 where `array` is there, and returns the fault of
-    // reaching it (see reached).
-    ir::Index mark_reached(const Expression& array, uint32_t number, const char* cell) {
+    // Gives variable `number` the value 1 where `array` is there and `also` does not fail, and
+    // returns the fault of reaching it (see reached).
+    ir::Index mark_reached(
+      const Expression&            array,
+      uint32_t                     number,
+      const char*                  cell,
+      const std::function<void()>& also = [] {}) {
         const ir::SourceLoc l = l_.loc(array);
         return reached(l, cell, [&] {
             read_array(array, l);
+            also();
             const ir::Index one = out_.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 1), l);
             l_.give_value(out_, word(number, l), one, l);
         });
