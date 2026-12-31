@@ -402,7 +402,7 @@ std::vector<crv::PartConstraint> softs_with(const crv::SolveResult& result, crv_
     return found;
 }
 
-enum class WarningKind : uint64_t { Approximate };
+enum class WarningKind : uint64_t { Approximate, Missing };
 
 // The key under which the warning of `kind` of the call of `session` is said once: a key of its
 // own for each kind, class and call. An address takes 48 bits, and the classes of a design are
@@ -448,6 +448,25 @@ void warn_approximate(uint64_t session, const crv::SolveResult& result) {
         if (chose_any()) {
             report.notes.push_back(chosen_note());
         }
+        return report;
+    });
+}
+
+// Holds in `session` the warning for soft constraints that a solve discarded because they read
+// an element or object that does not exist, to be said once for each randomize() call and
+// class.
+void warn_missing(uint64_t session, const crv::SolveResult& result) {
+    const std::vector<crv::PartConstraint> missing = softs_with(result, CRV_SOFT_OUTCOME_MISSING);
+    if (missing.empty()) {
+        return;
+    }
+    const rt_crv_model* const model = g_parts.front().model;
+    rand_warn(session, warning_key(session, WarningKind::Missing), [&] {
+        Report report{ .kind     = ReportKind::Warning,
+                       .headline = fmt::format("{}: a soft constraint is discarded, as it reads an array element or "
+                                               "object that does not exist",
+                                               call_of(model->class_name)) };
+        report.notes.push_back(constraints_note("discarded: ", missing));
         return report;
     });
 }
@@ -790,6 +809,7 @@ uint64_t solve_sized(uint64_t session, uint64_t* rng) {
             return failed(result);
         }
         warn_approximate(session, result);
+        warn_missing(session, result);
         g_names.solve(result.values);
         // A size chosen earlier that this solve did not name.
         for (const auto& [key, size] : sized.chosen) {
@@ -904,6 +924,7 @@ uint64_t solve_sized(uint64_t session, uint64_t* rng) {
         sized.chosen.emplace_back(key, static_cast<uint32_t>(size));
     }
     warn_approximate(session, result);
+    warn_missing(session, result);
     return 2;
 }
 
@@ -1036,6 +1057,13 @@ extern "C" uint64_t rt_crv_size(uint32_t key, uint64_t current, uint32_t loop) {
     return current;
 }
 
+extern "C" void rt_crv_missing(uint32_t variable) {
+    const size_t at = (g_parts.empty() ? 0 : g_parts.back().values) + variable;
+    if (g_values.size() <= at || g_values[at].kind == CRV_VALUE_KIND_ERROR) {
+        set_value(variable, crv::missing_value);
+    }
+}
+
 extern "C" void rt_crv_forget(uint64_t session) {
     results_of(session).clear();
 }
@@ -1049,6 +1077,7 @@ extern "C" uint64_t rt_crv_solve(uint64_t session, uint64_t* rng) {
         return failed(result);
     }
     warn_approximate(session, result);
+    warn_missing(session, result);
     g_names.solve(result.values);
     std::swap(results_of(session), g_names); // cleared by the next rt_crv_begin
     return 1;
