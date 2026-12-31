@@ -3367,41 +3367,9 @@ private:
     // Whether the integral `e` is one input of the model, which the code of a call may compute
     // as statements do: it reads no random variable, and holds neither a connective, which
     // decides which errors are hidden (LRM 18.5.12), nor an operation over a whole array, which
-    // statements do otherwise. In a soft constraint, one that does more than read an element or object that
-    // may not exist is translated operator by operator: a missing value discards the constraint,
-    // an x value or a division by zero beside it fails the call (docs/lrm/989.md), and an input
-    // has one of the two. One with a call is computed whole.
+    // statements do otherwise.
     bool one_input(const Expression& e) {
-        if (reads_random(e) || holds_connective(e) || holds_list(e) || (dollar_ && holds_dollar(e))) {
-            return false;
-        }
-        if (!in_soft_) {
-            return true;
-        }
-        const Expression& read = e.unwrapImplicitConversions();
-        using Kind             = slang::ast::ExpressionKind;
-        if (read.kind == Kind::NamedValue || read.kind == Kind::HierarchicalValue || read.kind == Kind::MemberAccess ||
-            read.kind == Kind::ElementSelect || read.kind == Kind::RangeSelect) {
-            return true;
-        }
-        bool missable = false;
-        bool calls    = false;
-        auto scan     = slang::ast::makeVisitor(
-          [&](auto& v, const slang::ast::ElementSelectExpression& n) {
-              missable |= n.value().type->isUnpackedArray();
-              v.visitDefault(n);
-          },
-          [&](auto& v, const slang::ast::MemberAccessExpression& n) {
-              const slang::ast::Type& through = n.value().type->getCanonicalType();
-              missable |= through.isClass() || through.isVirtualInterface();
-              v.visitDefault(n);
-          },
-          [&](auto& v, const slang::ast::CallExpression& n) {
-              calls = true;
-              v.visitDefault(n);
-          });
-        e.visit(scan);
-        return !missable || calls;
+        return !reads_random(e) && !holds_connective(e) && !holds_list(e) && !(dollar_ && holds_dollar(e));
     }
 
     // The operands of the chain of additions of `width` that `i` is. An addition of that width is
@@ -4338,8 +4306,7 @@ private:
     // Adds `soft` constraint `item`, at `at`, under the guards around it (LRM 18.5.13).
     void soft(const slang::ast::ExpressionConstraint& item, slang::SourceRange at) {
         check_soft(at);
-        const auto                   priority = priority_of(item);
-        const Lowerer::Restore<bool> softly(in_soft_, true);
+        const auto priority = priority_of(item);
         if (const auto* d = item.expr.as_if<slang::ast::DistExpression>()) {
             const auto [value, items] = dist_items(*d);
             add_soft(at, [&](crv::BlockId block) { return model_.soft_dist(block, path_, value, items, priority); });
@@ -4647,8 +4614,6 @@ private:
     hir::Builder                                                      scratch_builder_;
     crv::Builder                                                      model_;
     ankerl::unordered_dense::map<const slang::ast::Symbol*, uint32_t> prop_index_;
-    // Whether what is translated is what stands after `soft` (one_input).
-    bool in_soft_ = false;
     // Whether new_input is lowering an input: its reads and divisors are tested (see read).
     bool                                                              in_input_ = false;
     // Whether this builder looks for sizes (find_sizes), or translates a foreach body.
