@@ -1,6 +1,6 @@
 // 9.2.2.2.1, 25.9: a virtual interface is a variable, so reading through it puts
-// it in the list. That the member read is in the list too is a ruling: 25.9 bars
-// members from sensitivity lists, but its own example waits for one.
+// it in the list. That the member read is in the list too is a departure from the
+// LRM (docs/lrm/1013.md).
 // 9.2.2.2: the run at time zero does not depend on the operand.
 interface ifc;
   logic a = 1;
