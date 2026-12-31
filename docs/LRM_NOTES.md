@@ -4231,7 +4231,9 @@ Ruled by the LRM judges (Inferred). Code: `src/runtime/NumberText.h` (`RealReade
 
 - An operator that gives x, a handle that has no object, and an x or z
   value make an evaluation error in a constraint. A constant with x bits or a division by zero
-  is one too. Only `&&`, `||`, a false left side of `->`, and the unselected arm of `?:` discard
+  is one too. An element reached through a random index is read only for the chosen index, so an
+  x in it, a null handle in it or an x in the row it selects excludes that index value
+  (docs/lrm/1010.md). Only `&&`, `||`, a false left side of `->`, and the unselected arm of `?:` discard
   it. An error that follows from state alone fails `randomize()` with a run-time error; one that
   depends on random values only excludes those values (18.3, 18.5.12, 11.3.5, 11.4.3; for an
   invalid index, docs/lrm/4.md).
@@ -4466,8 +4468,8 @@ not name it. Code: `src/lower/Random.cpp`. Tests: `tests/lrm/constraint_mode`.
 
 - The sizes are chosen by the constraints that do not depend on the elements of an array without a
   size. A constraint depends on the elements when it iterates the array, names one of them,
-  reduces it or uses it whole in `unique` or `inside`, and an `if` or `->` over a braced set is
-  one constraint for each member (18.5.6). Inferred.
+  reduces it, uses it whole in `unique` or `inside` or selects from it with a random index, and
+  an `if` or `->` over a braced set is one constraint for each member (18.5.6). Inferred.
 - Only the sizes are kept. The other variables of that solve are chosen again with the elements,
   under all constraints (18.3; 18.5.7.1 makes only the size state). Inferred.
 - A chosen size that leaves no solution fails `randomize()`, without another size being tried, and

@@ -1202,16 +1202,23 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
           bits, "the bits of an object that can have a random variable are not supported in a constraint", "E0409");
     }
     refused("a == a;", "a whole random array in a constraint is not supported", "E0412");
-    refused("x == a[y];", "a random index in a constraint is not supported", "E0412");
-    refused("a[y] == 1;", "a random index in a constraint is not supported", "E0412");
-    refused("foreach (st[i]) a[y] > i;", "a random index in a constraint is not supported", "E0412");
+    // A random index of a packed value or an associative array.
     refused("x[y] == 1;", "a random index in a constraint is not supported", "E0412");
-    refused("x == a[a[0]];", "a random index in a constraint is not supported", "E0412");
-    refused("foreach (a[i]) a[a[i]] == i;", "a random index in a constraint is not supported", "E0412");
+    refused("aa[y] == 1;", "a random index in a constraint is not supported", "E0412");
+    // What a `foreach` iterates is named by constant selects (18.5.7.1).
+    refused(
+      "foreach (m[y][i]) m[y][i] < x;", "a foreach over an array selected by a random index is not supported", "E0412");
+    // A handle is no operand beside a random variable (18.3).
+    refused("hs[y] != null;",
+            "an operand of a constraint that is a handle may not depend on a random variable",
+            "E0418",
+            ErrorReason::Illegal);
     refused("m[0] == m[1];", "a whole random array in a constraint is not supported", "E0412");
     refused("wa[0] == 1;", "a constraint over a vector wider than 64 bits is not supported", "E0416");
     refused("unique {x, sa[0]};", "a static rand variable in a constraint is not supported", "E0411");
-    refused("unique {x, a[y]};", "a random index in a constraint is not supported", "E0412");
+    refused("unique {a[y], x, a[x]};",
+            "a unique constraint with more than one item that has a random index is not supported",
+            "E0412");
     const std::string_view associative = "a constraint over an associative array is not supported";
     refused("aa.sum() == 1;", associative, "E0412");
     refused("am.sum() with (1) == 1;", associative, "E0412");
@@ -1249,13 +1256,12 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("st[sv +: 1].sum() == 1;", slice, "E0412");
     refused("x inside {st[sv +: 1]};", slice, "E0412");
     refused("x inside {lq[0:1]};", slice, "E0412");
-    refused("x inside {m[y]};", "a random index in a constraint is not supported", "E0412");
+    refused("unique {st, st[y]};", part_of, "E0412");
     const std::string_view query = "a query that reads a random variable to give its answer is not supported in a "
                                    "constraint";
     refused("sv == $size(lq, y);", query, "E0412");
     refused("sv == $size(str, y);", query, "E0412");
     refused("sv == $size(dyn, y);", query, "E0412");
-    refused("sv == $size(am[y]);", query, "E0412");
     // A cast of a random value to a string is computed to be queried.
     refused("sv == $size(string'(y));", query, "E0412");
     refused("sv == $bits(string'(y));", query, "E0412");
@@ -1270,8 +1276,6 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("sv == $size(st, h.q.size());", through, "E0409");
     refused("foreach (hs[i]) sv == $size(st, hs[i].v);", through, "E0409");
     refused("sv == $size(st, (sv === 1) + 1);", "4-state operators are illegal", "E0418", ErrorReason::Illegal);
-    // The iterator of a reduction over a random array is a random variable (18.5.7.2).
-    refused("a.sum() with (st[item]) == 1;", "a random index in a constraint is not supported", "E0412");
     refused("x == st[sv inside {st}];",
             "an index with a reduction or `inside` over an array is not supported in a constraint",
             "E0412");
@@ -1320,9 +1324,16 @@ endmodule
         CAPTURE(item);
         CHECK(clotho::test::check_error(lower_text(r), reason, message).rendered.find(":3:") != std::string::npos);
     };
-    in_scope("st[k] == 1;", ErrorReason::Unsupported, "a random index in a constraint is not supported");
-    in_scope("st[m.k] == 1;", ErrorReason::Unsupported, "a random index in a constraint is not supported");
-    in_scope("a[k] == 1;", ErrorReason::Unsupported, "a random index in a constraint is not supported");
+    // An array of which only an element is an argument is neither a random array nor state,
+    // for a random index to choose from.
+    {
+        const LowerResult r = lower_text(R"(module m;
+  int k, t[2][2];
+  initial void'(std::randomize(k, t[1][0]) with { t[k][0] == 1; });
+endmodule
+)");
+        clotho::test::check_error(r, ErrorReason::Unsupported, "an array or struct that holds an argument");
+    }
     in_scope("a == b;",
              ErrorReason::Illegal,
              "a comparison of a whole array or struct that holds a random variable is illegal");

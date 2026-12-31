@@ -1856,6 +1856,22 @@ public:
         globals_ = g;
     }
 
+    // The two numbers by which the parts of a solve, whose functions different Lowerers may
+    // make, name the node `node` of a constraint, at `at` in the source: its offsets in its
+    // buffer, and its index among the nodes of the design at those offsets, which copies that
+    // slang makes of an operand, the uses of a macro and the specializations of a class share.
+    // Neither holds a buffer number, which an edit of another file can shift: the code of a
+    // unit does not depend on the rest of the design, so that its compiled object is found.
+    std::pair<uint64_t, uint32_t> constraint_node(const void* node, slang::SourceRange at) {
+        Lowerer& shared           = globals_ != nullptr ? *globals_ : *this;
+        const auto [known, added] = shared.constraint_nodes_.try_emplace(node);
+        if (added) {
+            const uint64_t place = uint64_t{ at.start().offset() } << 32 | static_cast<uint32_t>(at.end().offset());
+            known->second        = { place, shared.constraint_places_[place]++ };
+        }
+        return known->second;
+    }
+
     // Point this Lowerer at the inference verdicts the analysis pass produced
     // (LRM 16.14.6). Null when the pass did not run -- lowering then only accepts
     // an explicit clocking event, which is a refusal rather than a wrong answer.
@@ -9196,6 +9212,10 @@ private:
     // Lowerer built without one (e.g. tests that lower a single module with no
     // packages in play).
     Lowerer* globals_ = nullptr;
+    // What constraint_node has given, by node, and the number of nodes at each place; in the
+    // shared Lowerer.
+    ankerl::unordered_dense::map<const void*, std::pair<uint64_t, uint32_t>> constraint_nodes_;
+    ankerl::unordered_dense::map<uint64_t, uint32_t>                         constraint_places_;
     // Inference verdicts for concurrent assertions (see set_inferred_clocks).
     // Null when nothing populated it.
     const InferredClockMap* inferred_clocks_ = nullptr;
