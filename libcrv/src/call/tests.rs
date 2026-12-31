@@ -6,10 +6,12 @@
 use std::collections::BTreeMap;
 
 use super::{Call, CallPart};
+use crate::budget::with_limits_divided;
 use crate::model::{BlockId, DistItem, Expr, Model, ModelBuilder};
 use crate::reference::SplitMix64;
 use crate::request::{ModelId, Part, Value};
 use crate::solver::{SolveError, Solver};
+use crate::steps::Choices;
 use crate::width::Width;
 
 fn width(bits: u32) -> Width {
@@ -755,10 +757,10 @@ fn an_order_before_a_size_counts_in_later_solves() {
     }
 }
 
-/// `d dist {0 := 1, 1 := 1}; d -> n == 1; solve x before n;` with a size `n` and
-/// elements that require `a == x && a < 3`. Where the size solve has drawn `x == 3`,
-/// its value is given up and the item of `d` stays, so that `d` is 1 in half of the
-/// calls.
+/// `d dist {0 := 1, 1 := 1}; d -> n == 1; x + d != 4; solve x before n;` with a size
+/// `n` and elements that require `a == x && a < 3`. Where the size solve has drawn
+/// `x == 3`, `d` is 0 there, and the value of `x` is given up while the item of `d`
+/// stays: `d` is 1 in 3 of 8 calls.
 #[test]
 fn a_value_is_given_up_before_an_item() {
     let mut solver = Solver::new();
@@ -772,10 +774,10 @@ fn a_value_is_given_up_before_an_item() {
         let one = is(m, n, 1);
         let implies = m.implies(set, one);
         m.constraint(sizes, implies);
-        // Ties `x` to `d`, also where the size is known.
+        // Ties `x` to `d`, also where the size is known: not both 3 and 1.
         let sum = m.add(x, d);
-        let limit = number(m, 100);
-        let within = m.less(sum, limit);
+        let four = number(m, 4);
+        let within = m.not_equal(sum, four);
         m.constraint(sizes, within);
         let before = m.variable_at(2).expect("x");
         let after = m.variable_at(1).expect("n");
@@ -792,8 +794,246 @@ fn a_value_is_given_up_before_an_item() {
         rounds: &[(SIZES, &[1])],
     };
     let (counts, approximate) = count(&mut solver, &solves, 20_000);
-    assert_near(share(&counts, |v| v.unwrap()[0] == 1), 0.5);
+    assert_near(share(&counts, |v| v.unwrap()[0] == 1), 0.375);
     assert_near(approximate, 0.25);
+}
+
+/// One solve of the model that chooses the variables `sizes`: the numbers of the
+/// variables whose values it keeps for the later solves, and whether it is
+/// approximate.
+fn kept_values(
+    solver: &mut Solver,
+    id: ModelId,
+    variables: usize,
+    sizes: &[usize],
+    seed: u64,
+) -> (Vec<usize>, bool) {
+    let part = Part {
+        model: id,
+        values: &vec![Value::Random; variables],
+        enabled: &[true],
+        links: &[],
+        priority: &[],
+        member: None,
+        borrowed: &[],
+    };
+    let mut choices = Choices {
+        sizes: sizes.to_vec(),
+        ..Choices::default()
+    };
+    let mut source = SplitMix64(seed);
+    let mut random = move || source.next();
+    let approximate = solver.run(&[part], &mut random, &mut choices);
+    let approximate = approximate.expect("no error").expect("a solution");
+    let mut kept: Vec<usize> = choices.chosen.values.iter().map(|&(v, _)| v).collect();
+    kept.sort_unstable();
+    (kept, approximate)
+}
+
+/// `solve x before n2; solve n2 before y; solve y before z;` with sizes `n1` and `n2`,
+/// where only a constraint that always holds ties `n1` to `y`: `x` is chosen ahead of
+/// a size and `y` is not, though it is solved before the size `n1`.
+#[test]
+fn only_what_is_chosen_ahead_of_a_size_is_kept() {
+    let mut solver = Solver::new();
+    let id = solver.add({
+        let mut m = ModelBuilder::new();
+        let [x, n1, y, n2, z] = [(); 5].map(|()| m.variable(width(8)));
+        let block = m.block();
+        for (variable, range) in [(x, 0..=1), (n1, 1..=2), (y, 0..=3), (n2, 1..=2), (z, 0..=3)] {
+            let inside = m.inside(variable.expr(), std::slice::from_ref(&range));
+            m.constraint(block, inside);
+        }
+        let limit = number(&mut m, 100);
+        let sum = m.add(y.expr(), n1.expr());
+        let within = m.less(sum, limit);
+        m.constraint(block, within);
+        for (cause, value, then, other) in [(n2, 1, y, 1), (y, 0, z, 0), (x, 0, n2, 1)] {
+            let cause = is(&mut m, cause.expr(), value);
+            let then = is(&mut m, then.expr(), other);
+            let implies = m.implies(cause, then);
+            m.constraint(block, implies);
+        }
+        m.solve_before(block, &[x], &[n2]);
+        m.solve_before(block, &[n2], &[y]);
+        m.solve_before(block, &[y], &[z]);
+        m.finish()
+    });
+    for seed in 0..20 {
+        let (kept, approximate) = kept_values(&mut solver, id, 5, &[1, 3], seed);
+        assert_eq!((kept, approximate), (vec![0], false));
+    }
+}
+
+/// `x -> hash(p) == C && p < 2^15; n == 2 -> !x; solve x before p, n;` with a size
+/// `n`: where `x` is drawn as 1 the ordering is dropped, and nothing is kept.
+#[test]
+fn a_solve_that_drops_its_orderings_keeps_nothing_ahead_of_them() {
+    let mut solver = Solver::new();
+    let id = solver.add({
+        let mut m = ModelBuilder::new();
+        let x = m.variable(width(1));
+        let p = m.variable(width(16));
+        let n = m.variable(width(8));
+        let block = m.block();
+        let mut h = p.expr();
+        for (factor, shift) in [(0x2b5a5 & 0xffff, 7), (0x1d34d & 0xffff, 9)] {
+            let factor = m.constant(width(16), factor);
+            h = m.multiply(h, factor);
+            let shift = m.constant(width(16), shift);
+            let high = m.shift_right(h, shift);
+            h = m.xor(h, high);
+        }
+        let hash = |p: u64| {
+            let h = (p * 0x2b5a5) & 0xffff;
+            let h = ((h ^ (h >> 7)) * 0x1d34d) & 0xffff;
+            h ^ (h >> 9)
+        };
+        // Only a `p` of 2^15 or more hashes to this.
+        let target = m.constant(width(16), hash(0xffff));
+        let equal = m.equal(h, target);
+        let limit = m.constant(width(16), 1 << 15);
+        let below = m.less(p.expr(), limit);
+        for condition in [equal, below] {
+            let implies = m.implies(x.expr(), condition);
+            m.constraint(block, implies);
+        }
+        let range = m.inside(n.expr(), std::slice::from_ref(&(1..=2)));
+        m.constraint(block, range);
+        let two = is(&mut m, n.expr(), 2);
+        let clear = m.logical_not(x.expr());
+        let implies = m.implies(two, clear);
+        m.constraint(block, implies);
+        m.solve_before(block, &[x], &[p, n]);
+        m.finish()
+    });
+    let mut seen = [false; 2];
+    for seed in 0..20 {
+        let (kept, approximate) = kept_values(&mut solver, id, 3, &[2], seed);
+        let expected: &[usize] = if approximate { &[] } else { &[0] };
+        assert_eq!(kept, expected, "seed {seed}");
+        seen[usize::from(approximate)] = true;
+    }
+    assert_eq!(seen, [true; 2]);
+}
+
+/// `solve x before q, y, p; solve q, y, p before n;` with a size `n`, where no item of
+/// `y dist` can be completed or refuted: the solve stops weighing and takes the
+/// solution it holds, and of what that holds only `x` was chosen ahead of the size.
+#[test]
+fn a_solve_that_stops_early_keeps_what_it_has_fixed() {
+    let mut solver = Solver::new();
+    let id = solver.add({
+        let mut m = ModelBuilder::new();
+        let x = m.variable(width(1));
+        let q = m.variable(width(2));
+        let y = m.variable(width(1));
+        let p = m.variable(width(16));
+        let n = m.variable(width(8));
+        let block = m.block();
+        let mut h = p.expr();
+        for (factor, shift) in [(0x2b5a5 & 0xffff, 7), (0x1d34d & 0xffff, 9)] {
+            let factor = m.constant(width(16), factor);
+            h = m.multiply(h, factor);
+            let shift = m.constant(width(16), shift);
+            let high = m.shift_right(h, shift);
+            h = m.xor(h, high);
+        }
+        let hash = |p: u64| {
+            let h = (p * 0x2b5a5) & 0xffff;
+            let h = ((h ^ (h >> 7)) * 0x1d34d) & 0xffff;
+            h ^ (h >> 9)
+        };
+        let target = m.constant(width(16), hash(0xffff));
+        let equal = m.equal(h, target);
+        let limit = m.constant(width(16), 1 << 15);
+        let below = m.less(p.expr(), limit);
+        for condition in [equal, below] {
+            let implies = m.implies(y.expr(), condition);
+            m.constraint(block, implies);
+        }
+        let items = [(1, 200), (0, 1)].map(|(value, weight)| {
+            let (value, weight) = (m.constant(width(1), value), number(&mut m, weight));
+            m.value_item(y.expr(), value, weight)
+        });
+        m.dist(block, &[], y.expr(), &items);
+        let range = m.inside(n.expr(), std::slice::from_ref(&(1..=2)));
+        m.constraint(block, range);
+        let three = m.constant(width(2), 3);
+        let low = m.equal(q.expr(), three);
+        let not_low = m.logical_not(low);
+        let implies = m.implies(x.expr(), not_low);
+        m.constraint(block, implies);
+        let zero = m.constant(width(2), 0);
+        let none = m.equal(q.expr(), zero);
+        let one = is(&mut m, n.expr(), 1);
+        let implies = m.implies(none, one);
+        m.constraint(block, implies);
+        let differ = m.not_equal(q.expr(), three);
+        let implies = m.implies(y.expr(), differ);
+        m.constraint(block, implies);
+        m.solve_before(block, &[x], &[q, y, p]);
+        m.solve_before(block, &[q, y, p], &[n]);
+        m.finish()
+    });
+    for seed in 0..20 {
+        let (kept, approximate) = kept_values(&mut solver, id, 5, &[4], seed);
+        assert!(approximate, "seed {seed}");
+        assert_eq!(kept, [0], "seed {seed}");
+    }
+}
+
+/// `soft hash(p) == C; x -> n == 1; p == 0 -> !x; solve x before n;` with a size `n`,
+/// with limits so small that some draws fail after the choice of what to keep: such a
+/// call takes the solution of a try, and nothing of it is kept.
+#[test]
+fn a_solve_that_takes_the_solution_of_a_try_keeps_nothing() {
+    let mut solver = Solver::new();
+    let id = solver.add({
+        let mut m = ModelBuilder::new();
+        let x = m.variable(width(1));
+        let p = m.variable(width(12));
+        let n = m.variable(width(8));
+        let block = m.block();
+        let mut h = p.expr();
+        for (factor, shift) in [(0x5a5, 3), (0x34d, 5)] {
+            let factor = m.constant(width(12), factor);
+            h = m.multiply(h, factor);
+            let shift = m.constant(width(12), shift);
+            let high = m.shift_right(h, shift);
+            h = m.xor(h, high);
+        }
+        let hash = |p: u64| {
+            let h = (p * 0x5a5) & 0xfff;
+            let h = ((h ^ (h >> 3)) * 0x34d) & 0xfff;
+            h ^ (h >> 5)
+        };
+        let target = m.constant(width(12), hash(77));
+        let equal = m.equal(h, target);
+        m.soft(block, &[], equal, &[1]);
+        let range = m.inside(n.expr(), std::slice::from_ref(&(1..=2)));
+        m.constraint(block, range);
+        let one = is(&mut m, n.expr(), 1);
+        let implies = m.implies(x.expr(), one);
+        m.constraint(block, implies);
+        // Ties `p` to `n` for good: the constraint always holds.
+        let wide = m.zero_extend(p.expr(), width(16));
+        let size = m.zero_extend(n.expr(), width(16));
+        let sum = m.add(wide, size);
+        let limit = m.constant(width(16), 0xffff);
+        let within = m.less(sum, limit);
+        m.constraint(block, within);
+        m.solve_before(block, &[x], &[n]);
+        m.finish()
+    });
+    with_limits_divided(20, || {
+        // The draws of these seeds fail after the choice, and that of seed 0 does not.
+        for seed in [2, 3, 6] {
+            let found = kept_values(&mut solver, id, 3, &[2], seed);
+            assert_eq!(found, (vec![], true), "seed {seed}");
+        }
+        assert_eq!(kept_values(&mut solver, id, 3, &[2], 0).0, [0]);
+    });
 }
 
 /// A circle of orderings fails the first solve.

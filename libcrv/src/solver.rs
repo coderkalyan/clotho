@@ -158,6 +158,8 @@ pub struct Solver {
     /// first block.
     starts: Vec<usize>,
     block_starts: Vec<usize>,
+    /// The position of the first value of each part of the last call.
+    value_starts: Vec<usize>,
     /// Each at its [`ModelId::index`].
     models: Vec<Model>,
     scratch: Scratch,
@@ -311,18 +313,13 @@ impl Solver {
             block += part.enabled.len();
             variable += part.values.len();
         }
-        // The last part that starts at or before the number has it.
-        let part_of = |starts: &[usize], number: usize| {
-            let part = starts.partition_point(|&start| start <= number) - 1;
-            (part, number - starts[part])
-        };
         self.walk.walk(
             &joined.model,
             &self.values,
             &self.enabled,
             |block, number| {
-                let (part, block) = part_of(&blocks, block);
-                let (variable_part, variable) = part_of(&variables, number);
+                let (part, block) = part_and_number(block, &blocks);
+                let (variable_part, variable) = part_and_number(number, &variables);
                 visit(Reached {
                     part,
                     block,
@@ -376,8 +373,11 @@ impl Solver {
         }
         self.starts.clear();
         self.block_starts.clear();
-        let (mut start, mut block_start) = (0, 0);
+        self.value_starts.clear();
+        let (mut start, mut block_start, mut value_start) = (0, 0, 0);
         for part in parts {
+            self.value_starts.push(value_start);
+            value_start += part.values.len();
             self.starts.push(start);
             start += self.models[part.model.0].constraint_count();
             self.block_starts.push(block_start);
@@ -443,6 +443,12 @@ impl Solver {
         if !self.weights.contains(&dist) {
             self.weights.push(dist);
         }
+    }
+
+    /// The part of the last [`run`](Self::run) that has the value at this position,
+    /// and the number of its variable there.
+    pub(crate) fn variable_of(&self, position: usize) -> (usize, usize) {
+        part_and_number(position, &self.value_starts)
     }
 
     /// The values that [`run`](Self::run) left.
@@ -557,8 +563,9 @@ fn in_parts(constraint: ConstraintId, starts: &[usize]) -> PartConstraint {
     PartConstraint { part, constraint }
 }
 
-/// The part that has the constraint or block with this number in the joined model,
-/// and its number there, `starts` having the number of the first of each part.
+/// The part that has the constraint, block or value with this number among those of
+/// all parts, and its number there, `starts` having the number of the first of each
+/// part.
 fn part_and_number(number: usize, starts: &[usize]) -> (usize, usize) {
     // Of parts without any, which start where the next does, the last.
     let part = starts.partition_point(|&start| start <= number) - 1;
@@ -699,15 +706,7 @@ fn solve_model(
         }
         let kept = &drawing.choices.outcomes[outcomes..];
         component.verify(model, request, kept, drawing.scratch, drawing.solution);
-        keep(
-            model,
-            request,
-            component,
-            &heights,
-            drawing.choices,
-            chosen,
-            drawing.solution,
-        );
+        keep(model, component, drawing.choices, chosen);
     }
     let mut approximate = drawing.approximate;
     let dropped = &drawing.choices.dropped;
@@ -745,31 +744,14 @@ fn give_up(model: &Model, component: &Component, choices: &mut Choices) -> bool 
     carried.give_up(model, component, dropped)
 }
 
-/// Settles what a later solve has to keep of a component that has been drawn:
-/// nothing without a size of this solve in it, and else what has been chosen since
-/// `chosen`, with the value in the solution of each variable that is ordered before
-/// one of its sizes.
-fn keep(
-    model: &Model,
-    request: Request,
-    component: &Component,
-    heights: &[u32],
-    choices: &mut Choices,
-    chosen: (usize, usize),
-    solution: &[u64],
-) {
-    let size = |variable: &usize| choices.sizes.binary_search(variable).is_ok();
-    let height = |variable: usize| heights.get(variable).copied().unwrap_or(0);
-    let lowest = component.numbers(model).filter(size).map(height).min();
-    let Some(lowest) = lowest else {
+/// Forgets what has been chosen for a component since `chosen`, unless one of its
+/// variables is a size of this solve: a later solve has to keep only what is chosen
+/// with a size.
+fn keep(model: &Model, component: &Component, choices: &mut Choices, chosen: (usize, usize)) {
+    let size = |variable: usize| choices.sizes.binary_search(&variable).is_ok();
+    if !component.numbers(model).any(size) {
         choices.chosen.back(chosen);
-        return;
-    };
-    let before = component.numbers(model).filter(|&variable| {
-        height(variable) > lowest && request.values[variable] == Value::Random && !size(&variable)
-    });
-    let before: Vec<(usize, u64)> = before.map(|v| (v, solution[v])).collect();
-    choices.chosen.values.extend(before);
+    }
 }
 
 #[cfg(test)]

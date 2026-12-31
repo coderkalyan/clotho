@@ -55,6 +55,23 @@ pub(crate) struct Cluster {
     pub(crate) narrowed: Narrowed,
 }
 
+impl Cluster {
+    /// The cluster as a call without orderings has it, except for
+    /// [`crossed`](Self::crossed), which stays.
+    pub(crate) fn unordered(&self, model: &Model, states: &[Value]) -> Cluster {
+        let dists = self.stages.iter().flat_map(|stage| &stage.dists);
+        let mut dists: Vec<ConstraintId> = dists.copied().collect();
+        dists.sort_unstable_by_key(|id| id.index());
+        Cluster {
+            variables: self.variables.clone(),
+            steps: Vec::new(),
+            stages: stages(model, &dists, states, &self.variables),
+            crossed: self.crossed.clone(),
+            narrowed: self.narrowed.clone(),
+        }
+    }
+}
+
 /// The distributions whose items are chosen at the same time.
 pub(crate) struct Stage {
     pub(crate) dists: Vec<ConstraintId>,
