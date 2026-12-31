@@ -103,6 +103,85 @@ llvm::Expected<std::unique_ptr<llvm::orc::ObjectLayer>> linking_layer(CodegenSpe
     llvm_unreachable("a JIT does not link an executable");
 }
 
+// Links the objects of a design without telling ORC which of them refer to which. ORC would keep
+// each one waiting for all it depends on, directly or not, and update the ones that wait whenever
+// one is linked, which takes time quadratic in the number of objects if they refer to each other.
+// The design runs only when all of them are linked, which wait() ensures instead.
+class LinkTogether : public llvm::orc::ObjectLinkingLayer::Plugin {
+public:
+    // Concerns the objects of `jd` only. A tier-up adds others later, and looks each one up.
+    explicit LinkTogether(const llvm::orc::JITDylib& jd)
+      : jd_(jd) {}
+
+    void modifyPassConfig(llvm::orc::MaterializationResponsibility& mr,
+                          llvm::jitlink::LinkGraph&,
+                          llvm::jitlink::PassConfiguration& config) override {
+        if (&mr.getTargetJITDylib() != &jd_) {
+            return;
+        }
+        {
+            const std::lock_guard<std::mutex> lock(mu_);
+            ++linking_;
+        }
+        // The addresses of external symbols are known by now, and ORC ignores absolute ones.
+        config.PreFixupPasses.push_back([](llvm::jitlink::LinkGraph& g) {
+            std::vector<llvm::jitlink::Symbol*> resolved;
+            for (llvm::jitlink::Symbol* const s : g.external_symbols()) {
+                if (s->getAddress()) {
+                    resolved.push_back(s);
+                }
+            }
+            for (llvm::jitlink::Symbol* const s : resolved) {
+                g.makeAbsolute(*s, s->getAddress());
+            }
+            return llvm::Error::success();
+        });
+    }
+
+    llvm::Error notifyEmitted(llvm::orc::MaterializationResponsibility& mr) override {
+        done(mr, true);
+        return llvm::Error::success();
+    }
+
+    llvm::Error notifyFailed(llvm::orc::MaterializationResponsibility& mr) override {
+        done(mr, false);
+        return llvm::Error::success();
+    }
+
+    llvm::Error notifyRemovingResources(llvm::orc::JITDylib&, llvm::orc::ResourceKey) override {
+        return llvm::Error::success();
+    }
+
+    void notifyTransferringResources(llvm::orc::JITDylib&, llvm::orc::ResourceKey, llvm::orc::ResourceKey) override {}
+
+    // Returns when every object that a symbol already looked up needs is linked, directly or
+    // through another: an object counts from before it has addresses, and one that refers to it is
+    // not linked until it has. False if one failed, which ORC has reported.
+    bool wait() {
+        std::unique_lock<std::mutex> lock(mu_);
+        cv_.wait(lock, [&] { return linking_ == 0; });
+        return !failed_;
+    }
+
+private:
+    void done(const llvm::orc::MaterializationResponsibility& mr, bool ok) {
+        if (&mr.getTargetJITDylib() != &jd_) {
+            return;
+        }
+        const std::lock_guard<std::mutex> lock(mu_);
+        assert(linking_ != 0 && "an object that is done was being linked");
+        --linking_;
+        failed_ |= !ok;
+        cv_.notify_all();
+    }
+
+    const llvm::orc::JITDylib& jd_;
+    std::mutex                 mu_;
+    std::condition_variable    cv_;
+    size_t                     linking_ = 0;
+    bool                       failed_  = false;
+};
+
 // Write `text` to `path`, or say on stderr that `option`'s file cannot be opened.
 void write_text(const std::string& text, const std::string& path, const char* option) {
     std::FILE* const f = std::fopen(path.c_str(), "wb");
@@ -271,6 +350,12 @@ int run_jit(Module&                           m,
     // defunct". Declared before everything that looks symbols up, so it runs after.
     const llvm::scope_exit wait_for_compiles(
       [&] { (*jit)->getExecutionSession().getExecutorProcessControl().getDispatcher().shutdown(); });
+
+    std::shared_ptr<LinkTogether> together;
+    if (jitlink) {
+        together = std::make_shared<LinkTogether>((*jit)->getMainJITDylib());
+        static_cast<llvm::orc::ObjectLinkingLayer&>((*jit)->getObjLinkingLayer()).addPlugin(together);
+    }
 
     // Every object the JIT links, the design's and a --dpi-lib one alike, passes
     // through the transform layer. On Windows on Arm, LLVM 23's RuntimeDyld mislinks a
@@ -483,6 +568,9 @@ int run_jit(Module&                           m,
     auto       sym      = (*jit)->lookup("clotho_main");
     if (!sym) {
         llvm::errs() << "jit: " << llvm::toString(sym.takeError()) << "\n";
+        return -1;
+    }
+    if (together != nullptr && !together->wait()) {
         return -1;
     }
     if (stat) {
