@@ -216,8 +216,8 @@ void Lowerer::find_range_uses(std::span<StreamItem> before, StreamItem& item) {
             operands.push_back(i);
         }
     };
-    // Whether assigning `operand` can change the size of `array`. TODO: a write to the element after the last of a
-    // queue is to add it (#164), so then an element can.
+    // Whether assigning `operand` can change the size of `array`. TODO: #1488, a write to the element after the last of
+    // a queue appends it, so then an element can.
     const auto resizes = [&](const Expression& operand, const Expression& array) {
         return type_holds(lower_type(*operand.type), lower_type(*array.type));
     };
@@ -833,8 +833,8 @@ void Lowerer::follow_selects(const SelectPath&     read,
             }
         } else if (tag == Tag::ElemSelect) {
             // By address, which an element that does not exist has none of (LRM 7.4.5). The indices of one
-            // element differ where a `ref` formal has another range than its actual. TODO: a write to the one after
-            // the last of a queue is to add it (#164).
+            // element differ where a `ref` formal has another range than its actual. TODO: #1458, a read of the
+            // element that a write appends after the last of a queue is not given its value.
             require(same_place(x, y, b, l));
         } else if (tag == Tag::AssocSelect) {
             const std::optional<ir::Index> same = same_entry(x, y, b, l);

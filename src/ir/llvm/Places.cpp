@@ -9,6 +9,34 @@ namespace clotho::ir::backend {
 // kept past the operation that asks for it: code that runs in between can move a container's
 // elements, and only the operation knows whether an absent entry is to be allocated.
 Guarded BodyEmitter::place(Index i, Access access) {
+    return walk_place(i, access, { i, b_.getTrue() });
+}
+
+Guarded BodyEmitter::place_for_load(Index i, llvm::SmallVectorImpl<QueueAppend>& appends) {
+    return walk_place(i, Access::Create, { i, b_.getTrue(), &appends });
+}
+
+void BodyEmitter::undo_appends(llvm::ArrayRef<QueueAppend> appends, llvm::Value* stored) {
+    // The inner queue of a nested append lies in the outer element, so it goes first.
+    for (const QueueAppend& a : llvm::reverse(appends)) {
+        auto* const fn   = b_.GetInsertBlock()->getParent();
+        auto* const undo = llvm::BasicBlock::Create(ctx_, "queue.append.undo", fn);
+        auto* const cont = llvm::BasicBlock::Create(ctx_, "queue.append.kept", fn);
+        b_.CreateCondBr(b_.CreateAnd(a.grew, b_.CreateNot(stored)), undo, cont);
+        b_.SetInsertPoint(undo);
+        llvm::Value* const len = load_sequence(a.handle, a.type).len;
+        engine_call(RUNTIME_FN(rt_queue_delete_idx),
+                    { a.handle, design_.elem_ops_global(a.type), b_.CreateSub(len, b_.getInt64(1)) });
+        b_.CreateBr(cont);
+        b_.SetInsertPoint(cont);
+    }
+}
+
+Guarded BodyEmitter::method_place(Index i, llvm::Value* writes) {
+    return walk_place(i, Access::Create, { i, writes });
+}
+
+Guarded BodyEmitter::walk_place(Index i, Access access, const PlaceUse& use) {
     const Inst::Payload& p = ir_->payload(i);
     // The verdict of a select from a packed value is in its mask, not in `valid()`.
     const auto whole = [this, access] {
@@ -19,34 +47,35 @@ Guarded BodyEmitter::place(Index i, Access access) {
     switch (ir_->tag(i)) {
         case Inst::Tag::BitSelect:
             whole();
-            return packed_place(place(p.binary.l, access), i, p.binary.r, 1, BoundsWhat::Bit);
+            return packed_place(walk_place(p.binary.l, access, use), i, p.binary.r, 1, BoundsWhat::Bit);
         case Inst::Tag::DynPartSelect: {
             whole();
             const auto dps = ir_->extra_data<DynPartSelect>(p.op_extra.extra);
-            return packed_place(place(p.op_extra.op, access), i, dps.offset, dps.width, BoundsWhat::Part);
+            return packed_place(walk_place(p.op_extra.op, access, use), i, dps.offset, dps.width, BoundsWhat::Part);
         }
         case Inst::Tag::PartSelect:
             whole();
-            return const_part_place(place(p.op_extra.op, access), ir_->extra_data<PartSelect>(p.op_extra.extra));
+            return const_part_place(walk_place(p.op_extra.op, access, use),
+                                    ir_->extra_data<PartSelect>(p.op_extra.extra));
         case Inst::Tag::ElemSelect: {
             const auto es   = ir_->extra_data<ElemSelect>(p.op_extra.extra);
-            Guarded    base = place(p.op_extra.op, access);
+            Guarded    base = walk_place(p.op_extra.op, access, use);
             return std::get<Type>(mod_.pool.get(base.type)).kind == Type::Kind::UnpackedArray
                      ? fixed_elem_place(std::move(base), i, es)
-                     : container_elem_place(base, i, es, access);
+                     : container_elem_place(base, i, es, access, use);
         }
         case Inst::Tag::ArrSlice:
-            return slice_place(place(p.op_extra.op, access), ir_->extra_data<ArrSlice>(p.op_extra.extra));
+            return slice_place(walk_place(p.op_extra.op, access, use), ir_->extra_data<ArrSlice>(p.op_extra.extra));
         case Inst::Tag::MemberSelect: {
             const auto ms = ir_->extra_data<MemberSelect>(p.op_extra.extra);
-            return design_.agg_member(place(p.op_extra.op, access), ms.field_index);
+            return design_.agg_member(walk_place(p.op_extra.op, access, use), ms.field_index);
         }
         case Inst::Tag::AssocSelect: {
             const auto aa = ir_->extra_data<AssocArg>(p.op_extra.extra);
-            return entry_place(place(p.op_extra.op, access), aa.arg, access);
+            return entry_place(walk_place(p.op_extra.op, access, use), aa.arg, access);
         }
         case Inst::Tag::AssocDefault:
-            return entry_place(place(p.op_type.op, access), std::nullopt, access);
+            return entry_place(walk_place(p.op_type.op, access, use), std::nullopt, access);
         default:
             return path_root(i);
     }
@@ -155,26 +184,193 @@ Guarded BodyEmitter::slice_place(Guarded lv, const ArrSlice& as) {
     return lv;
 }
 
+// A new element's fixed arrays have their ranges, its queues are empty, so that only index 0
+// writes them, and its dynamic arrays and strings are empty for good; an associative array
+// takes any valid key (LRM 7.4.5, 7.8.6, 7.10.1, 11.5.1).
+llvm::Value* BodyEmitter::path_in_new_element(Index top, Index at) {
+    llvm::Value* inside = b_.getTrue();
+    const auto   need   = [&](llvm::Value* cond) { inside = b_.CreateAnd(inside, cond); };
+    for (Index i = top; i != at;) {
+        const Inst::Payload& p = ir_->payload(i);
+        switch (ir_->tag(i)) {
+            case Inst::Tag::ElemSelect: {
+                const auto  es   = ir_->extra_data<ElemSelect>(p.op_extra.extra);
+                const Type& type = std::get<Type>(mod_.pool.get(es.array_type));
+                const Plane idx  = value_of(es.index);
+                if (type.kind == Type::Kind::UnpackedArray) {
+                    need(fixed_elem_pos(idx, type_of(es.index), type.left, type.right).in_range);
+                } else if (type.kind == Type::Kind::Queue) {
+                    need(elem_index_below(idx, type_of(es.index), b_.getInt64(0)).at_end);
+                } else {
+                    need(b_.getFalse());
+                }
+                need(b_.CreateNot(any_unknown(es.index)));
+                i = p.op_extra.op;
+                continue;
+            }
+            case Inst::Tag::BitSelect:
+            case Inst::Tag::DynPartSelect: {
+                const bool bit = ir_->tag(i) == Inst::Tag::BitSelect;
+                const auto dps =
+                  bit ? DynPartSelect{ p.binary.r, 1 } : ir_->extra_data<DynPartSelect>(p.op_extra.extra);
+                const Index base   = bit ? p.binary.l : p.op_extra.op;
+                auto* const offset = select_index(value_of(dps.offset), type_of(dps.offset));
+                // Some bit of [offset, offset + width) is one of the base's.
+                need(b_.CreateICmpSGT(offset, b_.getInt64(-static_cast<int64_t>(dps.width))));
+                need(b_.CreateICmpSLT(offset, b_.getInt64(type_of(base).width)));
+                need(b_.CreateNot(any_unknown(dps.offset)));
+                i = base;
+                continue;
+            }
+            case Inst::Tag::AssocSelect: {
+                const auto aa  = ir_->extra_data<AssocArg>(p.op_extra.extra);
+                AssocKey   key = normalize_assoc_key_value(aa.arg, aa.assoc_type);
+                if (key.raw && key.fallible) {
+                    key.valid = raw_key_valid(key);
+                }
+                if (key.valid != nullptr) {
+                    need(key.valid);
+                }
+                i = p.op_extra.op;
+                continue;
+            }
+            case Inst::Tag::AssocDefault:
+                i = p.op_type.op;
+                continue;
+            case Inst::Tag::PartSelect: {
+                const auto    ps    = ir_->extra_data<PartSelect>(p.op_extra.extra);
+                const int64_t first = static_cast<int32_t>(ps.lsb);
+                const int64_t width = static_cast<int32_t>(ps.msb) - first + 1;
+                need(b_.getInt1(first + width > 0 && first < type_of(p.op_extra.op).width));
+                i = p.op_extra.op;
+                continue;
+            }
+            // Its positions are constants inside the array, and a member is always there.
+            case Inst::Tag::ArrSlice:
+            case Inst::Tag::MemberSelect:
+                i = p.op_extra.op;
+                continue;
+            default:
+                internal_error("internal: a select of a queue element's place of an unknown kind");
+        }
+    }
+    return inside;
+}
+
+llvm::Value* BodyEmitter::append_past_end(const Guarded&    box,
+                                          llvm::Value*      handle,
+                                          Index             at,
+                                          const ElemSelect& es,
+                                          const PlaceUse&   use) {
+    llvm::Value* const len     = load_sequence(handle, box.type).len;
+    llvm::Value*       appends = b_.CreateAnd(elem_index_below(value_of(es.index), type_of(es.index), len).at_end,
+                                              b_.CreateNot(any_unknown(es.index)));
+    // A queue that is an element which is not there is a throwaway, which takes no element.
+    if (box.valid() != nullptr) {
+        appends = b_.CreateAnd(appends, box.valid());
+    }
+    // An operation that writes nothing in a new element never appends one.
+    if (const auto* c = llvm::dyn_cast<llvm::ConstantInt>(use.writes); c != nullptr && c->isZero()) {
+        return appends;
+    }
+    auto* const fn    = b_.GetInsertBlock()->getParent();
+    auto* const from  = b_.GetInsertBlock();
+    auto* const check = llvm::BasicBlock::Create(ctx_, "queue.append.check", fn);
+    auto* const grow  = llvm::BasicBlock::Create(ctx_, "queue.append", fn);
+    auto* const cont  = llvm::BasicBlock::Create(ctx_, "queue.append.cont", fn);
+    // Appending is the rare path, weighted as an invalid select is (Guarded::when_valid).
+    b_.CreateCondBr(appends, check, cont, llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
+    b_.SetInsertPoint(check);
+    // Only a write that writes something in the element creates it (LRM 7.4.5).
+    b_.CreateCondBr(b_.CreateAnd(use.writes, path_in_new_element(use.top, at)), grow, cont);
+    b_.SetInsertPoint(grow);
+    llvm::Value* const took = engine_call(RUNTIME_FN(rt_queue_append_default),
+                                          { handle,
+                                            design_.elem_ops_global(box.type),
+                                            queue_bound_of(box),
+                                            alloc_site_global(loc_text(at), "queue", queue_site_name(box)) });
+    emit_gc_container_barrier(box);
+    auto* const        grown = b_.GetInsertBlock();
+    llvm::Value* const grew  = b_.CreateICmpNE(took, b_.getInt32(0));
+    b_.CreateBr(cont);
+    b_.SetInsertPoint(cont);
+    if (use.appends != nullptr) {
+        llvm::PHINode* const appended = b_.CreatePHI(b_.getInt1Ty(), 3);
+        appended->addIncoming(b_.getFalse(), from);
+        appended->addIncoming(b_.getFalse(), check);
+        appended->addIncoming(grew, grown);
+        use.appends->push_back({ handle, appended, box.type });
+    }
+    return appends;
+}
+
+llvm::Value* BodyEmitter::pointer_if(llvm::Value* ok, llvm::function_ref<llvm::Value*()> make, llvm::Value* otherwise) {
+    if (ok == nullptr) {
+        return make();
+    }
+    auto* const fn   = b_.GetInsertBlock()->getParent();
+    auto* const then = llvm::BasicBlock::Create(ctx_, "place.do", fn);
+    auto* const cont = llvm::BasicBlock::Create(ctx_, "place.cont", fn);
+    auto* const from = b_.GetInsertBlock();
+    b_.CreateCondBr(ok, then, cont);
+    b_.SetInsertPoint(then);
+    llvm::Value* const made = make();
+    auto* const        end  = b_.GetInsertBlock();
+    b_.CreateBr(cont);
+    b_.SetInsertPoint(cont);
+    auto* const phi = b_.CreatePHI(raw_ptr_ty(), 2);
+    phi->addIncoming(otherwise, from);
+    phi->addIncoming(made, end);
+    return phi;
+}
+
 // An element of a dynamic array (LRM 7.5) or a queue (7.10). The buffer is addressed only
-// below its length, and an x or z index is invalid like one out of range (7.4.5).
-Guarded BodyEmitter::container_elem_place(const Guarded& box, Index at, const ElemSelect& es, Access access) {
+// below its length, and an x or z index is invalid like one out of range (7.4.5). A write
+// to element [$+1] of a queue appends it first (7.10.1).
+Guarded BodyEmitter::container_elem_place(const Guarded&    box,
+                                          Index             at,
+                                          const ElemSelect& es,
+                                          Access            access,
+                                          const PlaceUse&   use) {
     const DynElem e = design_.dynarr_elem(box.type);
     // A write to an element is a change of the container (LRM 9.4.3).
-    const bool           writes = access == Access::Create || access == Access::Existing;
-    llvm::Value* const   handle = lv_handle_ptr(box, writes ? HandleUse::Mutate : HandleUse::Read);
-    const SequenceFields seq    = load_sequence(handle, box.type);
+    const bool         queue  = is_queue_type(box.type);
+    const bool         writes = access != Access::Read && access != Access::Probe;
+    llvm::Value* const handle = lv_handle_ptr(box, writes ? HandleUse::Mutate : HandleUse::Read);
+    const std::optional<llvm::Value*> appends =
+      queue && access == Access::Create ? std::optional(append_past_end(box, handle, at, es, use)) : std::nullopt;
+    const SequenceFields seq = load_sequence(handle, box.type);
 
     const ElemBelow    ei      = elem_index_below(value_of(es.index), type_of(es.index), seq.len);
     llvm::Value* const unknown = any_unknown(es.index);
-    llvm::Value* const inrange = b_.CreateAnd(ei.below, b_.CreateNot(unknown));
-    llvm::Value* const pos     = sequence_slot(seq, ei.idx64);
+    llvm::Value*       inrange = b_.CreateAnd(ei.below, b_.CreateNot(unknown));
+    llvm::Value*       pos     = sequence_slot(seq, ei.idx64);
+    llvm::Value*       data    = seq.data;
+    // A write would append element [$+1], so a probe of it is valid, and what is selected
+    // below it is read from what the new element would hold.
+    if (queue && access == Access::Probe) {
+        llvm::Value* const next = b_.CreateAnd(ei.at_end, b_.CreateNot(unknown));
+        inrange                 = b_.CreateOr(inrange, next);
+        if (e.is_agg || e.is_handle) {
+            data = pointer_if(
+              next,
+              [&]() -> llvm::Value* {
+                  llvm::Value* const sink = e.is_agg ? static_cast<llvm::Value*>(design_.agg_sink_global(e.elem_type))
+                                                     : design_.handle_sink_global(e.elem_type);
+                  reset_value(e.elem_type, sink);
+                  return sink;
+              },
+              data);
+            pos = b_.CreateSelect(next, b_.getInt64(0), pos);
+        }
+    }
 
     LValue el;
     if (e.is_agg || e.is_handle) {
-        el = dyn_agg_elem_lvalue(box, e, seq.data, pos);
+        el = dyn_agg_elem_lvalue(box, e, data, pos);
     } else {
         el.type          = e.elem_type;
-        el.base          = b_.CreateInBoundsGEP(e.slot_ty, seq.data, cast(pos, 32, false));
+        el.base          = b_.CreateInBoundsGEP(e.slot_ty, data, cast(pos, 32, false));
         el.slot_ty       = e.slot_ty;
         el.is_signal     = box.is_signal;
         el.sig           = box.sig;
@@ -191,13 +387,15 @@ Guarded BodyEmitter::container_elem_place(const Guarded& box, Index at, const El
     }
     el.epoch_chain = box.epoch_chain;
     el.epoch_chain.push_back(b_.CreateStructGEP(handle_slot_ty(box.type), handle, handle_epoch_field(box.type)));
-    return element_select(el, box, at, es.index, inrange, unknown, seq.len);
+    llvm::Value* const legal = appends ? b_.CreateOr(inrange, *appends) : inrange;
+    return element_select(el, box, at, es.index, inrange, unknown, seq.len, legal);
 }
 
 // The entry `key` of an associative array, or without a key the array's `'{default: v}` slot
-// (LRM 7.9.11). `Create` allocates an absent entry (7.8.7), `Read` and `Existing` do not
+// (LRM 7.9.11). `Create` and `Reference` allocate an absent entry (7.8.7), `Read` and `Existing` do not
 // (7.8.6); an absent entry and an x or z key give a place that is not valid.
 Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, Access access) {
+    const bool            creates    = access == Access::Create || access == Access::Reference;
     const Ref             assoc_type = map.type;
     const DynElem         e          = design_.dynarr_elem(assoc_type);
     const Ref             elem       = e.elem_type;
@@ -245,31 +443,10 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
         return key_call(
           k, k.raw ? RUNTIME_FN(rt_assoc_get_raw) : RUNTIME_FN(rt_assoc_get_ptr), { handle, k.ptr, k.desc });
     };
-    auto* const null = llvm::ConstantPointerNull::get(raw_ptr_ty());
-    // `make()` where `ok` holds and `otherwise` where not; a null `ok` always holds.
-    const auto pointer_if = [&](llvm::Value* ok, auto&& make, llvm::Value* otherwise) -> llvm::Value* {
-        if (ok == nullptr) {
-            return make();
-        }
-        auto* const fn   = b_.GetInsertBlock()->getParent();
-        auto* const then = llvm::BasicBlock::Create(ctx_, "entry.do", fn);
-        auto* const cont = llvm::BasicBlock::Create(ctx_, "entry.cont", fn);
-        auto* const from = b_.GetInsertBlock();
-        b_.CreateCondBr(ok, then, cont);
-        b_.SetInsertPoint(then);
-        llvm::Value* const made = make();
-        auto* const        end  = b_.GetInsertBlock();
-        b_.CreateBr(cont);
-        b_.SetInsertPoint(cont);
-        auto* const phi = b_.CreatePHI(raw_ptr_ty(), 2);
-        phi->addIncoming(otherwise, from);
-        phi->addIncoming(made, end);
-        return phi;
-    };
-
+    auto* const  null  = llvm::ConstantPointerNull::get(raw_ptr_ty());
     llvm::Value* slot  = nullptr;
     llvm::Value* found = nullptr;
-    if (access == Access::Create) {
+    if (creates) {
         // A new entry holds its key while its element is built, and that collects where
         // the element holds events: the array is recorded before the call too, so that the
         // first such collection finds what the key names.
@@ -281,12 +458,12 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
     }
     if (!key) {
         slot = dflt();
-    } else if (access == Access::Create && k.raw) {
+    } else if (creates && k.raw) {
         slot = engine_call(RUNTIME_FN(rt_assoc_put_raw), { handle, ops, k.ptr, k.desc, site() });
         if (k.fallible) {
             found = b_.CreateIsNotNull(slot);
         }
-    } else if (access == Access::Create) {
+    } else if (creates) {
         slot = pointer_if(
           k.valid,
           [&]() -> llvm::Value* {
@@ -342,7 +519,7 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
         }
     }
 
-    if (key && access == Access::Create) {
+    if (key && creates) {
         barrier();
     }
 

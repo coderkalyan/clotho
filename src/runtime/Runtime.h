@@ -1055,7 +1055,8 @@ enum {
 // and the file is left alone. Returns 0.
 // An `@` address of the file outside the range the task names ends the load with an error,
 // the words before it staying loaded (LRM 21.4); `site` locates that and the load's other
-// diagnostics at the call (null for none). Returns the number of leaves the load changed.
+// diagnostics at the call (null for none). Returns the number of leaves the load changed,
+// and sets `*stored`, unless that is null, if the load stored any.
 uint32_t rt_readmem(const char*    path_buf,
                     uint32_t       path_len,
                     uint8_t*       mm_base,
@@ -1073,7 +1074,8 @@ uint32_t rt_readmem(const char*    path_buf,
                     int64_t        start,
                     int64_t        finish,
                     uint32_t       flags,
-                    const rt_loc*  site);
+                    const rt_loc*  site,
+                    uint8_t*       stored);
 
 // -- Value-change dump (VCD, LRM 1800-2023 §21.7; design in docs/design/waveforms.md) --
 //
@@ -1748,6 +1750,11 @@ typedef struct rt_queue {
 // allocated (fatal). Called only when `h->len == h->cap`: the queue engine (Queue.cpp)
 // tests that itself, so that the test inlines into a design and this does not.
 void rt_queue_grow(rt_queue* h, const rt_elem_ops* ops, uint64_t at, const void* elem, const rt_alloc_site* site);
+
+// Append one element at its type's default value: what a write to element [$+1] does first
+// (LRM 7.10.1). A queue at its bound stays as it is and reports the overflow (7.10.5).
+// Returns whether the queue took the element.
+uint32_t rt_queue_append_default(rt_queue* h, const rt_elem_ops* ops, uint64_t bound, const rt_alloc_site* site);
 
 // Destroy the elements of a bounded queue past its limit and keep the first
 // `bound + 1` (LRM 7.10.5: elements beyond the bound are discarded), then report the overflow at `site`

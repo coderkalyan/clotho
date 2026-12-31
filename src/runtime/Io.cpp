@@ -1312,6 +1312,7 @@ public:
 
     void put(int64_t leaf, uint64_t* must, uint64_t* may, uint64_t* z) {
         const int64_t idx = index(leaf);
+        stored_           = true;
         if (before_.empty()) {
             mem_put(dest_, idx, must, may, z);
             return;
@@ -1330,6 +1331,10 @@ public:
         return changed_;
     }
 
+    bool stored() const {
+        return stored_;
+    }
+
 private:
     MemDest              dest_;
     int64_t              left_;
@@ -1338,6 +1343,7 @@ private:
     int64_t              word_count_;
     std::vector<uint8_t> before_;
     int64_t              row_     = 0;
+    bool                 stored_  = false;
     uint32_t             changed_ = 0;
 };
 
@@ -2152,7 +2158,8 @@ extern "C" uint32_t rt_readmem(const char*    path_buf,
                                int64_t        start,
                                int64_t        finish,
                                uint32_t       flags,
-                               const rt_loc*  site) {
+                               const rt_loc*  site,
+                               uint8_t*       stored) {
     const bool hex          = (flags & rt_mem_hex) != 0;
     const bool has_start    = (flags & rt_mem_start) != 0;
     const bool has_finish   = (flags & rt_mem_finish) != 0;
@@ -2217,6 +2224,9 @@ extern "C" uint32_t rt_readmem(const char*    path_buf,
         return 0;
     }
     load_words(sink, order, buf, args);
+    if (stored != nullptr && sink.stored()) {
+        *stored = 1;
+    }
     return sink.changed();
 }
 

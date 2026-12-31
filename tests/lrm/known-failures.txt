@@ -52,7 +52,7 @@ bug "selects_and_concatenation/string_repl_constant" #383 legal code rejected
 bug "set_membership_and_streaming/inside_member_width" #473 one sign and width for the whole set
 bug "set_membership_and_streaming/inside_range_mixed_sign" #473 one sign and width for the whole set
 bug "set_membership_and_streaming/inside_sign_per_member" #473 one sign and width for the whole set
-bug "set_membership_and_streaming/stream_with_range_appended_element" #164 a write to the element after the last is dropped
+bug "set_membership_and_streaming/stream_with_range_appended_element" #1458 a range reads 0 from a queue element that the statement appends
 bug "set_membership_and_streaming/stream_with_beyond_end_struct" #225 member initializers ignored in array elements
 bug "assignment_operators/illegal_enum_increment" #504 illegal code accepted
 bug "assignment_operators/illegal_module_initializer" #504 illegal code accepted
@@ -234,7 +234,6 @@ bug "random_variables_and_randomize/rand_mode_handle_element" #564 `rand_mode` a
 bug "random_variables_and_randomize/rand_mode_handle_shared" #564 `rand_mode` acts on the object, not the handle
 bug "random_variables_and_randomize/rand_mode_handle_variable" #564 `rand_mode` acts on the object, not the handle
 bug "random_generation_and_stability/range_named_arguments" #383 legal code rejected
-bug "random_generation_and_stability/scope_append" #1146 a write by an index one past a queue's end appends nothing
 bug "random_generation_and_stability/scope_sensitivity_unnamed" #460 @* does not wait on an argument of std::randomize that no constraint names
 bug "random_generation_and_stability/static_initializer" #571 no initialization RNG per instance
 bug "random_generation_and_stability/static_process_per_instance" #571 no initialization RNG per instance
@@ -482,7 +481,7 @@ bug "associative_arrays/enum_int_index" #383 legal code rejected
 bug "associative_arrays/event_member" #734 an event read from a nonexistent associative-array entry is not null, and #730 warnings the LRM requires for invalid container indices are off or missing
 bug "associative_arrays/int_index_real" #504 illegal code accepted
 bug "associative_arrays/literal_drops_default" #730 warnings the LRM requires for invalid container indices are off or missing
-bug "associative_arrays/method_allocates" #225 member initializers ignored in array elements, and #164 `$+1` as an index
+bug "associative_arrays/method_allocates" #225 member initializers ignored in array elements
 bug "associative_arrays/nested_ref_args" #225 member initializers ignored in array elements
 bug "associative_arrays/nested_write_forms" #225 member initializers ignored in array elements
 bug "associative_arrays/read_missing_array" #730 warnings the LRM requires for invalid container indices are off or missing
@@ -589,14 +588,12 @@ bug "time_and_simulation_control/finish_out_of_range" #826 `$finish(3)` is accep
 bug "time_and_simulation_control/timeformat_out_of_range" #576 `$timeformat` accepts units and precision numbers outside the legal range
 bug "query_functions/bits_class_name_illegal" #814 `$bits` of a class name is accepted
 bug "query_functions/bits_constant_string_illegal" #504 illegal code accepted
-bug "query_functions/bits_containers" #164 `$+1` as an index
 bug "query_functions/bounds_part_select" #815 a part-select or slice keeps the selected indices as its range
 bug "query_functions/bounds_slice" #815 a part-select or slice keeps the selected indices as its range
 bug "query_functions/dimensions_element_nonarray" #816 array queries count a dimension for enum, packed struct or string elements
 bug "query_functions/dimensions_enum" #816 array queries count a dimension for enum, packed struct or string elements
 bug "query_functions/isunbounded_dollar_illegal" #504 illegal code accepted
 bug "query_functions/isunbounded_variable_illegal" #504 illegal code accepted
-bug "query_functions/query_dynamic_member" #164 `$+1` as an index
 bug "query_functions/size_constant_element_illegal" #504 illegal code accepted
 bug "query_functions/size_inner_dynamic_type_illegal" #504 illegal code accepted
 bug "query_functions/typename_constant_element_illegal" #504 illegal code accepted
@@ -658,7 +655,6 @@ refused "logic_operators/equality_size_and_keys" #109 `==` on associative arrays
 refused "selects_and_concatenation/function_select" #424 select of a call
 refused "selects_and_concatenation/legal_concat_inout_port" TODO: Net merging and aliasing below a whole net: `inout` / `ref` port that is a select, or connection that is a select or concatenation
 refused "set_membership_and_streaming/inside_dollar_parameter" #474 a `$` parameter as a bound
-refused "assignment_operators/target_dynamic_elements" #164 `$+1` as an index
 refused "assignment_operators/value_queue" #343 the inner assignment is dropped
 refused "set_membership_and_streaming/inside_queue_of_arrays" TODO: By-value aggregate and container values: `inside` set member that is a container with non-singular elements
 refused "delays_and_wait/delay_1step" #454 `#1step` as a delay
@@ -880,7 +876,6 @@ refused "port_connections/unconnected_trireg" TODO: Per-bit strength on net valu
 refused "port_connections/port_select_inout" TODO: Net merging and aliasing below a whole net
 refused "parameters/defparam_last_wins" #114 the first defparam wins
 refused "parameters/defparam_untyped_target" #72 defparam of an untyped parameter
-refused "parameters/dollar_literal" #164 `$+1` as an index
 refused "parameters/unbounded_value_range" #474 a `$` parameter as a bound
 refused "hierarchical_names/checker_instance" #138 checkers
 refused "hierarchical_names/formal_by_path" #73 a formal reached by path, and #175
@@ -1653,18 +1648,6 @@ refused "associative_arrays/literal_nested" TODO: Associative-array literal with
 refused "associative_arrays/literal_typed" #723 a typed associative-array literal is refused as an operand
 refused "associative_arrays/wildcard_wide" #57 Associative-array wildcard `[*]` index wider than 64 bits is refused
 refused "associative_arrays/wildcard_wide_zeros" #57 Associative-array wildcard `[*]` index wider than 64 bits is refused
-refused "queues/append_compound" #164 `$+1` as an index
-refused "queues/append_inner" #164 `$+1` as an index
-refused "queues/append_empty" #164 `$+1` as an index
-refused "queues/append_index" #164 `$+1` as an index
-refused "queues/append_new" #164 `$+1` as an index
-refused "queues/bounded_append_overflow" #164 `$+1` as an index
-refused "queues/dollar_arithmetic_member" #164 `$+1` as an index
-refused "queues/dollar_arithmetic_nested" #164 `$+1` as an index
-refused "queues/dollar_arithmetic" #164 `$+1` as an index
-refused "queues/method_on_next" #164 `$+1` as an index
-refused "queues/read_dollar_plus_one" #164 `$+1` as an index
-refused "queues/ref_nonexistent" #164 `$+1` as an index
 refused "array_locator_methods/concurrent_calls" #694 a queue pattern as a default argument value is refused
 refused "array_locator_methods/empty_assoc_source" #65 locator methods on an associative array are refused
 refused "array_locator_methods/find_index_narrow_key" #65 locator methods on an associative array are refused
