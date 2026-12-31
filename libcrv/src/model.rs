@@ -281,6 +281,9 @@ pub(crate) enum Node {
         index: Expr,
         /// Constants that fit the width of the expression.
         entries: Box<[u64]>,
+        /// An index past the end is of something that does not exist
+        /// ([`Cause::Missing`](crate::Cause::Missing)); else it is an invalid one.
+        missing: bool,
     },
     /// Whether the operands, at least two and in ascending order here, are all
     /// different.
@@ -944,7 +947,11 @@ impl ModelBuilder {
                 let ranges = ranges.iter().map(|range| range.low..=range.high);
                 self.inside(value, &ranges.collect::<Vec<_>>())
             }
-            Node::Table { index, ref entries } => self.table(index, width, entries),
+            Node::Table {
+                index,
+                ref entries,
+                missing,
+            } => self.table_of(index, width, entries, missing),
             Node::Unique(ref operands) => self.unique(operands),
             Node::Sum(ref operands) => self.sum(width, operands),
             Node::List { .. } => unreachable!("a list is made with its members"),
@@ -1065,6 +1072,19 @@ impl ModelBuilder {
     /// Panics if a condition is not a Boolean.
     #[track_caller]
     pub fn defined_where(&mut self, conditions: &[Expr], value: Expr) -> Expr {
+        self.only_where(conditions, value, false)
+    }
+
+    /// [`defined_where`](Self::defined_where) for conditions that say whether what
+    /// `value` is read from exists: where they are 0, `value` is missing, so that a
+    /// soft constraint that reads it is discarded (18.5.13).
+    #[track_caller]
+    pub(crate) fn present_where(&mut self, conditions: &[Expr], value: Expr) -> Expr {
+        self.only_where(conditions, value, true)
+    }
+
+    #[track_caller]
+    fn only_where(&mut self, conditions: &[Expr], value: Expr, missing: bool) -> Expr {
         self.require_all("defined_where", conditions, Width::BOOLEAN);
         let Some(defined) = (conditions.iter().copied()).reduce(|all, next| self.and(all, next))
         else {
@@ -1072,7 +1092,7 @@ impl ModelBuilder {
         };
         let width = self.width(value);
         let not = self.not(defined);
-        let undefined = self.table(not, width, &[0]);
+        let undefined = self.table_of(not, width, &[0], missing);
         self.select(defined, value, undefined)
     }
 
@@ -1927,6 +1947,13 @@ impl ModelBuilder {
     /// Panics if there is none or one does not fit.
     #[track_caller]
     pub fn table(&mut self, index: Expr, width: Width, entries: &[u64]) -> Expr {
+        self.table_of(index, width, entries, false)
+    }
+
+    /// [`table`](Self::table), or one whose index past the end is of something that
+    /// does not exist.
+    #[track_caller]
+    fn table_of(&mut self, index: Expr, width: Width, entries: &[u64], missing: bool) -> Expr {
         assert!(
             !entries.is_empty(),
             "`table`, operand 1: the table has no entries"
@@ -1939,7 +1966,12 @@ impl ModelBuilder {
             );
         }
         let entries = entries.into();
-        self.push(Node::Table { index, entries }, width)
+        let node = Node::Table {
+            index,
+            entries,
+            missing,
+        };
+        self.push(node, width)
     }
 
     /// The number of ones in `value`, modulo 2^width.

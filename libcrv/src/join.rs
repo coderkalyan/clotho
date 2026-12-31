@@ -432,7 +432,7 @@ impl ModelBuilder {
                 if let Node::Constant(1) = self.model.node(present) {
                     value
                 } else {
-                    self.defined_where(&[present], value)
+                    self.present_where(&[present], value)
                 }
             } else if let Node::Sum(ref operands) = *node {
                 // The sum of a list's members is part of a sum that the list is in,
