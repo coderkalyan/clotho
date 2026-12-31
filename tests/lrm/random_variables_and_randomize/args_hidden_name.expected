@@ -1,0 +1,5 @@
+handle of a later class: ok=20 derived=1 base=0
+handle: ok=20 derived=1 base=0
+bare: ok=20 derived=1 base=0
+base handle: ok=20 derived=0 base=1
+super: ok=20 derived=0 base=1

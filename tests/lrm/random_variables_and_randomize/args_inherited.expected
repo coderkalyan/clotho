@@ -1,0 +1,19 @@
+handle with: ok=20 x=1 held=0 y=0 range=1
+base method: ok=20 x=1 held=0 y=0 range=0
+base method with: ok=20 x=1 held=0 y=0 range=1
+bare: ok=20 x=1 held=0 y=0 range=0
+bare with: ok=20 x=1 held=0 y=0 range=1
+this: ok=20 x=1 held=0 y=0 range=0
+this with: ok=20 x=1 held=0 y=0 range=1
+super: ok=20 x=1 held=0 y=0 range=0
+super with: ok=20 x=1 held=0 y=0 range=1
+formal: ok=20 x=1 held=0 y=0 range=1
+own and inherited: ok=20 x=1 held=0 y=1 range=1
+extern: ok=20 x=1 held=0 y=0 range=1
+nested: ok=20 x=1 held=0 y=0 range=1
+parameterized base: ok=20 x=1 held=0 y=0 range=0
+type parameter base: ok=20 x=1 held=0 y=0 range=0
+protected: ok=20 x=1 held=0 y=0 range=0
+protected with: ok=20 x=1 held=0 y=0 range=1
+static: ok=20 x=1 held=0 y=0 range=0
+static with: ok=20 x=1 held=0 y=0 range=0
