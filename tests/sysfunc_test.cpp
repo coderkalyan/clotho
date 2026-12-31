@@ -6,6 +6,7 @@
 #include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Refusal.h"
 
 using namespace clotho;
 using test::run_capture;
@@ -83,41 +84,49 @@ TEST_CASE("the string conversions have one value in constants and at run time") 
     CHECK(first.starts_with("0 5 "));
 }
 
-// `$bits` of an operand that is, or holds, a class handle counts the bits of the objects
-// the handles refer to: a derived class's members after its base's, nothing for a null
-// handle (LRM 20.6.2 over 11.4.14.1). The size of the handle's declared class is none of
-// that. It was 32 for a null `B h` (LRM: 0) and for a `D` object behind it (LRM: 96), and
-// slang folded it. Measuring the object needs the walk streaming a class handle needs
-// too, so such a call is refused wherever it stands. iverilog 13 parses none of these,
-// so the LRM is the oracle.
-TEST_CASE("$bits of a class handle with dynamic members is refused") {
-    const LowerResult r = lower_text(R"(
-        module m;
-          class C; int x; string s; endclass
-          C c;
-          initial begin c = new; $display("%0d", $bits(c)); end
-        endmodule
-    )");
-    CHECK_FALSE(r.ok);
-    CHECK_MESSAGE(r.diagnostic_text().find("$bits of a class handle") != std::string::npos, r.diagnostic_text());
-}
-
-TEST_CASE("$bits of an operand that holds a class handle is refused") {
-    const std::string decls = "class B; int a; endclass\n class D extends B; int b, c; endclass\n"
-                              "typedef struct { int x; B h; } s_t;\n"
-                              "B h, arr[2], q[$], aa[string]; D d; s_t s, sa[2];\n";
-    // A null and a derived-object handle, a struct and a struct array holding one, an
-    // array, queue and associative array of them, and a member and an element. (An
-    // unpacked union holding one is refused earlier: it takes integral members only.)
-    for (const std::string operand : { "h", "d", "s", "sa", "arr", "q", "aa", "s.h", "arr[1]" }) {
+// `$bits` of an operand that is, or holds, a class handle counts what a bit-stream cast of it takes
+// (LRM_NOTES 59): the members that the class of the handle has, or nothing for a null handle.
+TEST_CASE("$bits of a class handle is refused where it would run a call or an assignment (LRM 20.6.2)") {
+    const auto bits = [](std::string_view operand) {
+        return lower_text(R"(
+            module t;
+                class C; byte q [$]; endclass
+                C one, arr [4], q [$];
+                int i, n;
+                function int f(); return i++; endfunction
+                initial n = $bits()" +
+                          std::string(operand) + R"();
+            endmodule
+        )");
+    };
+    for (const std::string_view operand : { "arr[i++]", "arr[f()]", "arr[(i = 2)]", "q[$urandom]" }) {
         CAPTURE(operand);
-        const LowerResult r = lower_text(prog(decls, "d = new; h = d; $display(\"%0d\", $bits(" + operand + "));"));
-        CHECK_FALSE(r.ok);
-        CHECK_MESSAGE(r.diagnostic_text().find("$bits of a class handle") != std::string::npos, r.diagnostic_text());
+        CHECK(
+          clotho::test::check_error(bits(operand), clotho::ErrorReason::Unsupported, "$bits of a class handle").code ==
+          "E0301");
+    }
+    for (const std::string_view operand : { "one", "arr", "arr[i + 1]", "q[q.size() - 1]" }) {
+        CAPTURE(operand);
+        CHECK(bits(operand).ok);
     }
 }
 
-// What the refusal leaves alone: a class data type, whose size is slang's -- the bits of the
+TEST_CASE("$bits of an operand that holds a class handle counts the members of the objects") {
+    const std::string decls = "class B; int a; endclass\n class D extends B; int b; string t; endclass\n"
+                              "typedef struct { int x; B h; } s_t;\n"
+                              "B h, arr[2], q[$], aa[string]; D d; s_t s, sa[2];\n";
+    const std::string setup = "d = new; h = d; d.t = \"ab\"; s.h = d; q = '{h, null, h}; aa[\"k\"] = d; ";
+    const std::pair<std::string, std::string> cases[] = {
+        { "h", "32" }, { "d", "80" },  { "s", "64" },   { "sa", "64" },    { "arr", "0" },
+        { "q", "64" }, { "aa", "32" }, { "s.h", "32" }, { "arr[1]", "0" },
+    };
+    for (const auto& [operand, bits] : cases) {
+        CAPTURE(operand);
+        CHECK(run_capture(prog(decls, setup + "$display(\"%0d\", $bits(" + operand + "));")) == bits + "\n");
+    }
+}
+
+// A class data type has a size too, which is slang's -- the bits of the
 // class's properties, the base class's first -- and an integral property read through a
 // handle. LRM 20.6.2 defines `$bits(data_type)` and 6.24.3 lists classes among the bit-stream
 // types, but `$bits` of a class name is illegal (docs/lrm/27.md). Until #814 is fixed, Clotho

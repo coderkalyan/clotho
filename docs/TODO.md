@@ -114,9 +114,6 @@ milestones its shapes fall in:
     is not produced, so an ambiguous `?:` over an aggregate holding an unpacked union is refused.
   - [ ] **Unpacked tagged union in `force` / `release`, DPI and container elements** (7.3.2) —
     each position is refused for the unpacked form.
-- [~] **Bit-level stream buffer** (11.4.14, 6.24.3; M3) — streams are built in a run-time
-  buffer, which does not yet reach class objects.
-  - [ ] **Class object in a stream** (11.4.14.1, 20.6.2) — refused, also under `$bits`.
 
 ### Assignment, events and processes
 

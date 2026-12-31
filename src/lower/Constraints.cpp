@@ -41,6 +41,7 @@
 
 #include <crv.hpp>
 
+#include <slang/ast/Bitstream.h>
 #include <slang/ast/Constraints.h>
 
 #include <map>
@@ -1365,6 +1366,7 @@ private:
 
     // Refuse what a constraint may not or cannot yet hold. slang rejects assignments and `++`.
     void check(const Expression& e) {
+        refuse_objects(e);
         auto scan = slang::ast::makeVisitor(
           [&](auto&, const slang::ast::IntegerLiteral& n) {
               if (n.getValue().hasUnknown()) {
@@ -1508,6 +1510,55 @@ private:
               v.visitDefault(n);
           });
         e.visit(scan);
+    }
+
+    // The values that a solve gives the variables of an object are not in the object yet when the constraint reads its
+    // bits as state. By a stream or a count of bits they are those of its own class, which can have more random
+    // variables than that of the handle.
+    void refuse_objects(const Expression& e) {
+        const auto check = [&](const Expression& n) {
+            each_object_operand(n, [&](const Expression& operand) {
+                const auto*                       call = n.as_if<slang::ast::CallExpression>();
+                const bool                        size = call != nullptr && call->getSubroutineName() == "$bits";
+                std::set<const slang::ast::Type*> seen;
+                if ((n.kind != ExpressionKind::Conversion && !size) || holds_random(*operand.type, seen)) {
+                    refuse(E(409),
+                           operand,
+                           "the bits of an object that can have a random variable are not supported in a constraint");
+                }
+            });
+        };
+        auto scan = slang::ast::makeVisitor(
+          [&](auto& v, const slang::ast::StreamingConcatenationExpression& n) {
+              check(n);
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::ConversionExpression& n) {
+              check(n);
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::CallExpression& n) {
+              check(n);
+              v.visitDefault(n);
+          });
+        e.visit(scan);
+    }
+
+    // Whether an object that a value of the type refers to has a random variable, by the class of the handle.
+    static bool holds_random(const slang::ast::Type& type, std::set<const slang::ast::Type*>& seen) {
+        const slang::ast::Type& t = type.getCanonicalType();
+        if (t.isUnpackedArray()) {
+            return holds_random(*t.getArrayElementType(), seen);
+        }
+        if (t.isUnpackedStruct()) {
+            return std::ranges::any_of(t.as<slang::ast::UnpackedStructType>().fields,
+                                       [&](const auto* f) { return holds_random(f->getType(), seen); });
+        }
+        return t.isClass() && seen.insert(&t).second &&
+               std::ranges::any_of(
+                 slang::ast::Bitstream::objectProperties(t.as<slang::ast::ClassType>()), [&](const auto* p) {
+                     return p->randMode != slang::ast::RandMode::None || holds_random(p->getType(), seen);
+                 });
     }
 
     // Whether `e` is a connective of a constraint, a node of the model (LRM 18.5.12). An `inside` is one: its

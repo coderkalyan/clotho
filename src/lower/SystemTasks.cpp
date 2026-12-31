@@ -1103,18 +1103,35 @@ ir::Index Lowerer::lower_bit_query(std::string_view      name,
     //
     // An operand that is not packed is counted as `{>>{operand}}` would hold it (LRM 20.9), value
     // by value. Every count below reads the operand once, here.
-    const Expression&   arg      = *args[0];
-    const bool          streamed = !arg.type->isIntegral();
+    const Expression&           arg      = *args[0];
+    const bool                  streamed = !arg.type->isIntegral();
+    const Restore<const Scope*> written_in(stream_written_in_,
+                                           std::get<CallExpression::SystemCallInfo>(call.subroutine).scope);
     const StreamOperand operand =
       streamed ? stream_operand(arg, b) : StreamOperand{ .bits = lower_expr(arg, b), .type = arg.type };
     const ir::Index val = streamed ? ir::kNoIndex : std::get<ir::Index>(operand.bits);
+    // The stream of an operand with objects is built once.
+    std::optional<std::array<ir::Place, 2>> held;
+    if (streamed && stream_shape(*operand.type).objects) {
+        b.stream_begin(l);
+        put_stream_operand(operand, {}, b, l);
+        held = hold_stream(/*four_state=*/true, b, l);
+    }
     const auto count = [&](uint32_t mask) -> ir::Index {
         if (!streamed) {
             return b.count_bits(val, mask, l);
         }
         const TempCell acc = make_temp_cell(i32, "count_bits");
         b.assign(acc.lv(b, l), int_const(0, 32, b, l), l);
-        add_bit_count(operand, is_string_expr(arg), mask, acc, b, l);
+        if (held) {
+            for (const auto& [part, width] : { std::pair{ (*held)[0], 64u }, std::pair{ (*held)[1], 1u } }) {
+                emit_elem_loop(part, dyn_array_type(make_int_type(width, true), false), b, l, [&](ir::Place word) {
+                    add_value_bit_count(b.load(word, l), /*string=*/false, mask, acc, b, l);
+                });
+            }
+        } else {
+            add_bit_count(operand, is_string_expr(arg), mask, acc, b, l);
+        }
         return b.load(acc.lv(b, l), l);
     };
 
@@ -1190,30 +1207,6 @@ ir::Index Lowerer::lower_bit_query(std::string_view      name,
     return b.convert(*total, lower_type(*call.type), call.type->isSigned(), l);
 }
 
-// Whether streaming a value of this type reaches a class handle (LRM 11.4.14.1): it is
-// one, or an unpacked struct, union or array of any kind with one among its members or
-// elements, at any depth.
-static bool holds_class_handle(const slang::ast::Type& t) {
-    const slang::ast::Type& ct = t.getCanonicalType();
-    if (ct.isClass()) {
-        return true;
-    }
-    if (ct.isUnpackedArray()) {
-        return holds_class_handle(*ct.getArrayElementType());
-    }
-    const auto any_field = [](std::span<const slang::ast::FieldSymbol* const> fields) {
-        return std::ranges::any_of(fields,
-                                   [](const slang::ast::FieldSymbol* f) { return holds_class_handle(f->getType()); });
-    };
-    if (ct.isUnpackedStruct()) {
-        return any_field(ct.as<slang::ast::UnpackedStructType>().fields);
-    }
-    if (ct.isUnpackedUnion()) {
-        return any_field(ct.as<slang::ast::UnpackedUnionType>().fields);
-    }
-    return false;
-}
-
 // `$bits(expression)` of an operand slang could not fold (LRM 20.6.2): the number
 // of bits the expression holds as a bit stream (6.24.3), as an unsigned 64-bit
 // value. A fixed-size type has the width of the type, and that is all it takes: the
@@ -1226,23 +1219,30 @@ static bool holds_class_handle(const slang::ast::Type& t) {
 // a temporary the expression is built into by the ordinary whole-value store (a
 // concatenation, a conditional, a slice).
 //
-// An operand that is, or holds, a class handle is refused before its type's size is
-// taken: the bits are those of the objects the handles refer to (11.4.14.1), which no type
-// fixes. slang does not fold such an operand either (patches/slang-bits-class-handle.patch),
-// so every one arrives here.
+// The bits of an operand that is, or holds, a class handle are those that a bit-stream cast
+// of it takes, which are put in a stream and counted (docs/LRM_NOTES.md, 59). slang does not
+// fold such an operand (patches/slang-bits-class-handle.patch), so every one arrives here.
 //
 // The data-type form `$bits(B)` is no operand: it folds in slang to the size of the class's
 // properties and stays, although `$bits` of a class name is illegal (docs/lrm/27.md;
 // accepted until #814 is fixed).
+//
+// TODO: an operand of another dynamically sized type that has a call or an assignment runs it (#640).
 ir::Index Lowerer::bits_of_expr(const Expression& e, hir::Builder& b, ir::SourceLoc l) {
     const slang::ast::Type& t = *e.type;
-    if (holds_class_handle(t)) {
-        // TODO: measuring the objects handles refer to (11.4.14.1: the members of the
-        // object, base classes first, a null handle streaming nothing) needs the walk of
-        // an object, which streaming a class handle needs too.
-        unsupported(E(301),
-                    "$bits of a class handle, or of a value holding one, is not supported: it counts the bits of the "
-                    "objects the handles refer to (LRM 11.4.14.1), which Clotho does not measure");
+    if (stream_shape(t).objects) {
+        if (may_have_effect(e)) {
+            unsupported(E(301),
+                        "$bits of a class handle, or of a value holding one, is not supported if the expression has a "
+                        "call or an assignment: which object it gives depends on that, and $bits may not run it (LRM "
+                        "20.6.2)");
+        }
+        const StreamOperand operand = stream_operand(e, b);
+        b.stream_begin(l);
+        put_stream_operand(operand, { .by_handle = true }, b, l);
+        const ir::Index bits = b.stream_length(l);
+        b.stream_end(l);
+        return bits;
     }
     if (t.isFixedSize()) {
         return b.constant(module_.pool.put_int(make_int_type(64, false), t.getBitstreamWidth()), l);
@@ -1294,7 +1294,7 @@ ir::Index Lowerer::bits_of_expr(const Expression& e, hir::Builder& b, ir::Source
 //   unpacked struct           the sum over the members, in declaration order
 //   fixed-size array          the same over its elements, when they are dynamic
 //
-// A class handle is not measured: bits_of_expr refuses it before it gets here.
+// A value that holds a class handle does not get here (bits_of_expr).
 ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l) {
     using T             = hir::Inst::Tag;
     using Step          = hir::Builder::AssocStep;
@@ -1972,8 +1972,7 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
     // its value), so the common constant-arg usage costs nothing at
     // runtime. Only a non-constant (runtime signal / dynamic string)
     // argument reaches the IR lowering.
-    if (name == "$bits" || name == "$countones" || name == "$countbits" || name == "$onehot" ||
-        name == "$onehot0" || name == "$isunknown") {
+    if (takes_bits(name)) {
         // $bits is "determined without actual evaluation of the expression it
         // encloses" (LRM 20.6.2), so a call inside it never runs and still folds.
         // The others read the operand's value, and a call in it has to run.
@@ -1982,7 +1981,7 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
         // properties, base class first (32 for `class B; int a;`, 96 for `class D extends B;
         // int b, c;`). `$bits` of a class name is illegal (docs/lrm/27.md); until #814 is
         // fixed, slang's value is kept. An operand that is, or holds, a class handle never folds
-        // (patches/slang-bits-class-handle.patch) and is refused in bits_of_expr.
+        // (patches/slang-bits-class-handle.patch): the run measures its objects (bits_of_expr).
         const slang::ConstantValue cv = fold_const(call, name == "$bits" ? Fold::Required : Fold::Runtime);
         if (cv.isInteger()) {
             return b.constant(svint_to_ref(cv.integer(), lower_type(*call.type)), l);

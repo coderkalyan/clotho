@@ -1,0 +1,1531 @@
+diff --git a/include/slang/analysis/DataFlowAnalysis.h b/include/slang/analysis/DataFlowAnalysis.h
+index b0fb842..3f54ffe 100644
+--- a/include/slang/analysis/DataFlowAnalysis.h
++++ b/include/slang/analysis/DataFlowAnalysis.h
+@@ -7,6 +7,7 @@
+ //------------------------------------------------------------------------------
+ #pragma once
+ 
++#include "slang/ast/Bitstream.h"
+ #include "slang/analysis/AbstractFlowAnalysis.h"
+ #include "slang/analysis/AnalysisManager.h"
+ #include "slang/analysis/DFAResults.h"
+@@ -279,16 +280,28 @@ protected:
+     }
+ 
+     void handle(const StreamingConcatenationExpression& expr) {
++        auto visitStreams = [&] {
++            for (auto& stream : expr.streams()) {
++                // What an unpack does not assign, such as a class handle that it writes an
++                // object through, is only read.
++                auto& target = stream.withExpr ? *stream.withExpr : *stream.operand;
++                auto guard = ScopeGuard([&, savedLVal = isLValue] { isLValue = savedLVal; });
++                if (!Bitstream::isUnpackTarget(*target.type))
++                    isLValue = false;
++                this->visit(target);
++            }
++        };
++
+         // The `with` range of a target is evaluated before its array is written, and reads
+         // what the operands to its left have unpacked ([11.4.14.4]). The writes are
+         // therefore sequenced after the reads, which an intra-assignment timing control
+         // does not do by itself.
+         if (isLValue && !sequenceChecker.currFrame) {
+             LValueFrame lvalFrame(sequenceChecker, /* isAlsoRVal */ false);
+-            this->visitExpr(expr);
++            visitStreams();
+         }
+         else {
+-            this->visitExpr(expr);
++            visitStreams();
+         }
+     }
+ 
+diff --git a/include/slang/ast/Bitstream.h b/include/slang/ast/Bitstream.h
+index 831f6c7..0f9b3b6 100644
+--- a/include/slang/ast/Bitstream.h
++++ b/include/slang/ast/Bitstream.h
+@@ -8,6 +8,7 @@
+ #pragma once
+ 
+ #include <optional>
++#include <vector>
+ 
+ #include "slang/numeric/ConstantValue.h"
+ #include "slang/text/SourceLocation.h"
+@@ -15,10 +16,16 @@
+ 
+ namespace slang::ast {
+ 
++class Compilation;
+ class ASTContext;
+ class EvalContext;
+ class Expression;
+ class StreamingConcatenationExpression;
++class ClassPropertySymbol;
++class ClassType;
++class SubroutineSymbol;
++class VariableSymbol;
++class Scope;
+ class Type;
+ 
+ /// Provides utility methods for working with bitstream operations.
+@@ -34,14 +41,74 @@ public:
+         uint64_t count;
+     };
+ 
+-    /// Checks that a value of @a type can be a streaming concatenation operand (11.4.14.1):
+-    /// a bit-stream type, in which an untagged union stands for its first member. A target
+-    /// (@a destination) can hold associative arrays, whose existing entries it writes, but
+-    /// no class handles.
+-    static bool isStreamType(const Type& type, bool destination);
++    /// The position in which a value is taken as bits.
++    enum class OperandUse {
++        /// An operand of a streaming concatenation, read or written (11.4.14.1).
++        Stream,
++
++        /// A value read as a bit-stream type (6.24.3): the source of a cast or of an
++        /// unpack, and the argument of `$bits` and of the bit vector functions.
++        Source,
++
++        /// The type that a cast or a stream is converted to.
++        Destination
++    };
++
++    /// Checks that a value of @a type can be taken as bits in the position @a use. A
++    /// stream takes any class handle, and an untagged union for its first member; the
++    /// other positions take a class only if its members are bit-stream types, recursively.
++    static bool isOperandType(const Type& type, OperandUse use);
++
++    /// Checks whether an unpack into a value of @a type assigns any part of the variable
++    /// itself. A class handle is only read, what cannot be streamed is left out, and an
++    /// array or struct made of those alone is therefore not written.
++    static bool isUnpackTarget(const Type& type);
++
++    /// Checks whether @a property is part of an object's bits: an instance property that
++    /// the class declares. A static one belongs to no object, and the variable that an
++    /// embedded covergroup defines is not declared (19.4).
++    static bool isDeclaredProperty(const ClassPropertySymbol& property);
++
++    /// The properties that are part of the bits of an object of @a type, those of its base
++    /// classes first. Unlike ClassType::properties, this has the ones that a derived class
++    /// hides with a member of the same name.
++    static std::vector<const ClassPropertySymbol*> objectProperties(const ClassType& type);
++
++    /// The constructor that code in @a scope belongs to, or null.
++    static const SubroutineSymbol* findConstructor(const Scope& scope);
++
++    /// Checks whether code in @a scope can give the constant variable @a var its value, as only
++    /// the constructor of the class that declares it can, if it has no initializer (8.19).
++    static bool canAssignConst(const VariableSymbol& var, const Scope& scope);
++
++    /// Checks whether a value of @a type holds a class handle as a member or element, as an
++    /// object or a struct can. Such a handle can be null and give no bits, so the size of
++    /// the value is not known from its type.
++    static bool hasMemberHandle(const Type& type);
++
++    /// Records that taking a value of @a type as bits reads, or as a target writes, the
++    /// properties of the objects that its handles refer to, so that they are not reported
++    /// as unused. Properties that only a derived class declares are not known here.
++    static void noteObjectUse(const Type& type, Compilation& compilation, bool isLValue);
++
++    /// Records the read of what a value of @a type takes from objects, and checks that
++    /// @a context can refer to it: the bits of an object are those of its properties, which
++    /// only procedural code can refer to (6.21) and no concurrent assertion can (16.6).
++    static bool checkObjectRead(const Type& type, const ASTContext& context,
++                                SourceRange sourceRange);
++
++    /// As checkObjectRead, for an expression that takes only the number of bits. That
++    /// depends on a property if one is itself a handle or dynamically sized.
++    static bool checkObjectSizeRead(const Type& type, const ASTContext& context,
++                                    SourceRange sourceRange);
++
++    /// Returns the first non-static property of the class @a type, inherited ones included,
++    /// that is local or protected and not visible from @a scope; without a scope, the first
++    /// that is not public. Returns null if there is none or @a type is not a class.
++    static const ClassPropertySymbol* findHiddenProperty(const Type& type, const Scope* scope);
+ 
+     /// The number of bits that every value of @a type contributes to a stream. Dynamically
+-    /// sized parts count as zero.
++    /// sized parts and class handles, which can be null, count as zero.
+     static uint64_t streamWidth(const Type& type);
+ 
+     /// Checks that every value of @a type contributes exactly streamWidth(type) bits.
+@@ -92,13 +159,18 @@ public:
+     /// Compile-time check that bit-streaming cast on a streaming operator is valid.
+     static bool isBitstreamCast(const Type& type, const StreamingConcatenationExpression& arg);
+ 
+-    /// Checks that the given type is accessible for bit-stream casting from the provided
+-    /// scope. This is always true unless the type is a class type with private or protected
+-    /// members that are not visible from the given scope. If false, a diagnostic will be
+-    /// issued using the provided context.
++    /// Checks that the given type is accessible for streaming it, or for counting its bits,
++    /// from the provided scope. This is always true unless the type is a class type with
++    /// private or protected members that are not visible from the given scope. If false, a
++    /// diagnostic will be issued using the provided context.
+     static bool checkClassAccess(const Type& type, const ASTContext& context,
+                                  SourceRange sourceRange);
+ 
++    /// Checks that @a operand can be the operand of a bit-stream cast as far as class
++    /// access goes (6.24.3): only `this` can have local or protected members, and no
++    /// object inside it can.
++    static bool checkClassCast(const Expression& operand, const ASTContext& context);
++
+     /// Re-ordering of the generic stream. For source/packed concatenation, unpackWidth = 0. For
+     /// target/unpacked concatenation, unpackWidth is the total width of target.
+     static ConstantValue reOrder(ConstantValue&& value, uint64_t sliceSize,
+diff --git a/include/slang/ast/expressions/OperatorExpressions.h b/include/slang/ast/expressions/OperatorExpressions.h
+index cfd1b82..e14952e 100644
+--- a/include/slang/ast/expressions/OperatorExpressions.h
++++ b/include/slang/ast/expressions/OperatorExpressions.h
+@@ -349,10 +349,14 @@ public:
+         }
+     };
+ 
++    /// The scope in which the concatenation is written. It decides which members of an object
++    /// can be streamed (11.4.14.1), also where the expression is evaluated elsewhere.
++    not_null<const Scope*> scope;
++
+     StreamingConcatenationExpression(const Type& type, uint64_t sliceSize, uint64_t bitstreamWidth,
+-                                     std::span<const StreamExpression> streams,
++                                     std::span<const StreamExpression> streams, const Scope& scope,
+                                      SourceRange sourceRange) :
+-        Expression(ExpressionKind::Streaming, type, sourceRange), streams_(streams),
++        Expression(ExpressionKind::Streaming, type, sourceRange), scope(&scope), streams_(streams),
+         sliceSize(sliceSize), bitstreamWidth(bitstreamWidth) {}
+ 
+     /// @returns true if the expression has a fixed size, and false if it
+diff --git a/source/ast/Bitstream.cpp b/source/ast/Bitstream.cpp
+index 2efb688..8939376 100644
+--- a/source/ast/Bitstream.cpp
++++ b/source/ast/Bitstream.cpp
+@@ -13,12 +13,14 @@
+ #include "slang/ast/ASTVisitor.h"
+ #include "slang/ast/Compilation.h"
+ #include "slang/ast/EvalContext.h"
++#include "slang/ast/ValuePath.h"
+ #include "slang/ast/expressions/AssignmentExpressions.h"
+ #include "slang/ast/expressions/MiscExpressions.h"
+ #include "slang/ast/expressions/LiteralExpressions.h"
+ #include "slang/ast/expressions/OperatorExpressions.h"
+ #include "slang/ast/expressions/SelectExpressions.h"
+ #include "slang/ast/symbols/ClassSymbols.h"
++#include "slang/ast/symbols/SubroutineSymbols.h"
+ #include "slang/ast/symbols/VariableSymbols.h"
+ #include "slang/ast/types/AllTypes.h"
+ #include "slang/diagnostics/ConstEvalDiags.h"
+@@ -56,75 +58,252 @@ static const Type* unionStreamMember(const Type& type) {
+     return fields.empty() ? nullptr : &fields[0]->getType();
+ }
+ 
+-/// Streams and bit-stream casts size a type the same way unless it holds an unpacked union.
+-static bool holdsUnion(const Type& type) {
++static bool holdsClass(const Type& type) {
+     auto& ct = type.getCanonicalType();
+-    if (ct.isUnpackedUnion())
++    if (ct.isClass())
+         return true;
+ 
+     if (ct.isUnpackedArray())
+-        return holdsUnion(*ct.getArrayElementType());
++        return holdsClass(*ct.getArrayElementType());
+ 
+     if (ct.isUnpackedStruct()) {
+         for (auto field : ct.as<UnpackedStructType>().fields) {
+-            if (holdsUnion(field->getType()))
++            if (holdsClass(field->getType()))
+                 return true;
+         }
+     }
+-    else if (ct.isClass()) {
+-        auto& classType = ct.as<ClassType>();
+-        if (!classType.hasCycles()) {
+-            for (auto& prop : classType.properties()) {
+-                if (holdsUnion(prop.getType()))
+-                    return true;
+-            }
++    else if (auto member = unionStreamMember(ct)) {
++        return holdsClass(*member);
++    }
++
++    return false;
++}
++
++/// Streams and bit-stream casts size a type the same way unless it holds an unpacked union
++/// or a class handle. The classes themselves are not examined, as they can be cyclic.
++static bool isSizedDifferently(const Type& type) {
++    auto& ct = type.getCanonicalType();
++    if (ct.isUnpackedUnion() || ct.isClass())
++        return true;
++
++    if (ct.isUnpackedArray())
++        return isSizedDifferently(*ct.getArrayElementType());
++
++    if (ct.isUnpackedStruct()) {
++        for (auto field : ct.as<UnpackedStructType>().fields) {
++            if (isSizedDifferently(field->getType()))
++                return true;
+         }
+     }
+ 
+     return false;
+ }
+ 
+-bool Bitstream::isStreamType(const Type& type, bool destination) {
++static bool isOperandTypeImpl(const Type& type, Bitstream::OperandUse use,
++                              flat_hash_set<const Type*>& visited) {
+     auto& ct = type.getCanonicalType();
+     if (ct.isIntegral() || ct.isString())
+         return true;
+ 
+-    if (ct.isUnpackedArray())
+-        return isStreamType(*ct.getArrayElementType(), destination);
++    const bool inStream = use == Bitstream::OperandUse::Stream;
++    if (ct.isUnpackedArray()) {
++        if (use == Bitstream::OperandUse::Destination && ct.isAssociativeArray())
++            return false;
++        return isOperandTypeImpl(*ct.getArrayElementType(), use, visited);
++    }
+ 
+     if (ct.isUnpackedStruct()) {
+         for (auto field : ct.as<UnpackedStructType>().fields) {
+-            if (!isStreamType(field->getType(), destination))
++            if (!isOperandTypeImpl(field->getType(), use, visited))
+                 return false;
+         }
+         return true;
+     }
+ 
+     if (ct.isUnpackedUnion()) {
+-        auto member = unionStreamMember(ct);
+-        return member && isStreamType(*member, destination);
++        auto member = inStream ? unionStreamMember(ct) : nullptr;
++        return member && isOperandTypeImpl(*member, use, visited);
+     }
+ 
+-    if (ct.isClass()) {
+-        if (destination)
+-            return false;
++    if (!ct.isClass() || use == Bitstream::OperandUse::Destination)
++        return false;
++
++    // A stream takes the members of the object that a handle refers to and skips what it
++    // cannot take (11.4.14.1), whatever the declared class holds.
++    if (inStream)
++        return true;
++
++    // Elsewhere a class is a bit-stream type if its members are (6.24.3). The definition
++    // is recursive, so a class met again adds no condition. An interface class describes
++    // no data.
++    auto& classType = ct.as<ClassType>();
++    if (classType.isInterface)
++        return false;
++    if (!visited.insert(&ct).second)
++        return true;
+ 
+-        auto& classType = ct.as<ClassType>();
+-        if (classType.isInterface || classType.hasCycles())
++    for (auto prop : Bitstream::objectProperties(classType)) {
++        if (!isOperandTypeImpl(prop->getType(), use, visited))
+             return false;
++    }
++    return true;
++}
+ 
+-        for (auto& prop : classType.properties()) {
+-            if (!isStreamType(prop.getType(), destination))
+-                return false;
+-        }
++bool Bitstream::isDeclaredProperty(const ClassPropertySymbol& property) {
++    if (property.lifetime == VariableLifetime::Static)
++        return false;
++
++    auto& type = property.getType().getCanonicalType();
++    if (!type.isCovergroup())
+         return true;
++
++    // The covergroup that a class declares has no name as a type, so only its implicit
++    // variable has it.
++    auto scope = type.getParentScope();
++    return !scope || scope->asSymbol().kind != SymbolKind::ClassType;
++}
++
++std::vector<const ClassPropertySymbol*> Bitstream::objectProperties(const ClassType& type) {
++    std::vector<const ClassPropertySymbol*> result;
++    if (auto base = type.getBaseClass(); base && base->isClass())
++        result = objectProperties(base->getCanonicalType().as<ClassType>());
++
++    for (auto& prop : type.membersOfType<ClassPropertySymbol>()) {
++        if (isDeclaredProperty(prop))
++            result.push_back(&prop);
++    }
++    return result;
++}
++
++const SubroutineSymbol* Bitstream::findConstructor(const Scope& scope) {
++    auto parent = &scope.asSymbol();
++    while (parent->kind == SymbolKind::StatementBlock)
++        parent = &parent->getParentScope()->asSymbol();
++
++    auto sub = parent->as_if<SubroutineSymbol>();
++    return sub && sub->flags.has(MethodFlags::Constructor) ? sub : nullptr;
++}
++
++bool Bitstream::canAssignConst(const VariableSymbol& var, const Scope& scope) {
++    auto constructor = findConstructor(scope);
++    return constructor && !var.getInitializer() &&
++           (var.kind != SymbolKind::ClassProperty ||
++            constructor->getParentScope() == var.getParentScope());
++}
++
++bool Bitstream::isUnpackTarget(const Type& type) {
++    auto& ct = type.getCanonicalType();
++    if (ct.isIntegral() || ct.isString())
++        return true;
++
++    if (ct.isUnpackedArray())
++        return isUnpackTarget(*ct.getArrayElementType());
++
++    if (ct.isUnpackedStruct()) {
++        for (auto field : ct.as<UnpackedStructType>().fields) {
++            if (isUnpackTarget(field->getType()))
++                return true;
++        }
++        return false;
++    }
++
++    auto member = unionStreamMember(ct);
++    return member && isUnpackTarget(*member);
++}
++
++bool Bitstream::hasMemberHandle(const Type& type) {
++    auto& ct = type.getCanonicalType();
++    if (!ct.isClass())
++        return holdsClass(ct);
++
++    for (auto prop : objectProperties(ct.as<ClassType>())) {
++        if (holdsClass(prop->getType()))
++            return true;
++    }
++    return false;
++}
++
++static void noteProperties(const Type& type, Compilation& compilation, bool isLValue,
++                           flat_hash_set<const Type*>& visited) {
++    auto& ct = type.getCanonicalType();
++    if (ct.isUnpackedArray()) {
++        noteProperties(*ct.getArrayElementType(), compilation, isLValue, visited);
++    }
++    else if (ct.isUnpackedStruct()) {
++        for (auto field : ct.as<UnpackedStructType>().fields)
++            noteProperties(field->getType(), compilation, isLValue, visited);
++    }
++    else if (auto member = unionStreamMember(ct)) {
++        noteProperties(*member, compilation, isLValue, visited);
++    }
++    else if (ct.isClass() && visited.insert(&ct).second) {
++        for (auto prop : Bitstream::objectProperties(ct.as<ClassType>())) {
++            compilation.noteReference(*prop, isLValue);
++            noteProperties(prop->getType(), compilation, isLValue, visited);
++        }
++    }
++}
++
++void Bitstream::noteObjectUse(const Type& type, Compilation& compilation, bool isLValue) {
++    flat_hash_set<const Type*> visited;
++    noteProperties(type, compilation, isLValue, visited);
++}
++
++/// Checks that @a context can refer to the properties of an object.
++static bool checkPropertyRead(const ASTContext& context, SourceRange sourceRange) {
++    if (context.flags.has(ASTFlags::AssertionExpr)) {
++        context.addDiag(diag::ClassMemberInAssertion, sourceRange);
++        return false;
++    }
++    if (context.flags.has(ASTFlags::NonProcedural))
++        context.addDiag(diag::DynamicNotProcedural, sourceRange);
++    return true;
++}
++
++bool Bitstream::checkObjectRead(const Type& type, const ASTContext& context,
++                                SourceRange sourceRange) {
++    noteObjectUse(type, context.getCompilation(), /* isLValue */ false);
++    return !holdsClass(type) || checkPropertyRead(context, sourceRange);
++}
++
++/// Returns true if the number of bits of an object that a value of @a type refers to depends
++/// on a property.
++static bool isSizedByProperty(const Type& type) {
++    auto& ct = type.getCanonicalType();
++    if (ct.isUnpackedArray())
++        return isSizedByProperty(*ct.getArrayElementType());
++
++    if (ct.isUnpackedStruct()) {
++        for (auto field : ct.as<UnpackedStructType>().fields) {
++            if (isSizedByProperty(field->getType()))
++                return true;
++        }
++        return false;
+     }
+ 
++    if (!ct.isClass())
++        return false;
++
++    for (auto prop : Bitstream::objectProperties(ct.as<ClassType>())) {
++        if (holdsClass(prop->getType()) || !prop->getType().isFixedSize())
++            return true;
++    }
+     return false;
+ }
+ 
++bool Bitstream::checkObjectSizeRead(const Type& type, const ASTContext& context,
++                                    SourceRange sourceRange) {
++    noteObjectUse(type, context.getCompilation(), /* isLValue */ false);
++    return !isSizedByProperty(type) || checkPropertyRead(context, sourceRange);
++}
++
++bool Bitstream::isOperandType(const Type& type, OperandUse use) {
++    flat_hash_set<const Type*> visited;
++    return isOperandTypeImpl(type, use, visited);
++}
++
+ bool Bitstream::isStreamFixedSize(const Type& type) {
+-    if (!holdsUnion(type))
++    if (!isSizedDifferently(type))
+         return type.isFixedSize();
+ 
+     auto& ct = type.getCanonicalType();
+@@ -141,20 +320,13 @@ bool Bitstream::isStreamFixedSize(const Type& type) {
+         return true;
+     }
+ 
+-    if (ct.isClass()) {
+-        for (auto& prop : ct.as<ClassType>().properties()) {
+-            if (!isStreamFixedSize(prop.getType()))
+-                return false;
+-        }
+-        return true;
+-    }
+-
++    // How much a handle gives depends on the object it refers to, if any.
+     auto member = unionStreamMember(ct);
+     return member && isStreamFixedSize(*member);
+ }
+ 
+ uint64_t Bitstream::streamWidth(const Type& type) {
+-    if (!holdsUnion(type))
++    if (!isSizedDifferently(type))
+         return type.getBitstreamWidth();
+ 
+     auto& ct = type.getCanonicalType();
+@@ -171,14 +343,6 @@ uint64_t Bitstream::streamWidth(const Type& type) {
+         for (auto field : ct.as<UnpackedStructType>().fields)
+             width += streamWidth(field->getType());
+     }
+-    else if (ct.isClass()) {
+-        // As for a bit-stream cast, a class with a dynamically sized property has no size.
+-        if (!isStreamFixedSize(ct))
+-            return 0;
+-
+-        for (auto& prop : ct.as<ClassType>().properties())
+-            width += streamWidth(prop.getType());
+-    }
+     else if (auto member = unionStreamMember(ct)) {
+         width = streamWidth(*member);
+     }
+@@ -186,41 +350,6 @@ uint64_t Bitstream::streamWidth(const Type& type) {
+     return width;
+ }
+ 
+-static bool holdsClass(const Type& type) {
+-    auto& ct = type.getCanonicalType();
+-    if (ct.isClass())
+-        return true;
+-
+-    if (ct.isUnpackedArray())
+-        return holdsClass(*ct.getArrayElementType());
+-
+-    if (ct.isUnpackedStruct()) {
+-        for (auto field : ct.as<UnpackedStructType>().fields) {
+-            if (holdsClass(field->getType()))
+-                return true;
+-        }
+-    }
+-    else if (auto member = unionStreamMember(ct)) {
+-        return holdsClass(*member);
+-    }
+-
+-    return false;
+-}
+-
+-/// Checks whether a source stream takes the members of an object. How many bits that gives
+-/// depends on the object a handle refers to when the stream is built (11.4.14.1).
+-static bool streamsObject(const StreamingConcatenationExpression& concat) {
+-    for (auto& stream : concat.streams()) {
+-        auto& operand = *stream.operand;
+-        if (operand.kind == ExpressionKind::Streaming
+-                ? streamsObject(operand.as<StreamingConcatenationExpression>())
+-                : holdsClass(*operand.type)) {
+-            return true;
+-        }
+-    }
+-    return false;
+-}
+-
+ /// Checks whether unpacking a stream into @a type can resize it: it holds a string, queue
+ /// or dynamic array. An associative array keeps its entries.
+ static bool isGreedyType(const Type& type) {
+@@ -402,9 +531,12 @@ static DynamicSize dynamicBitstreamSize(const Type& type, BitstreamSizeMode mode
+     }
+     else if (type.isClass()) {
+         auto& ct = type.getCanonicalType().as<ClassType>();
+-        SLANG_ASSERT(!ct.hasCycles());
+-        for (auto& prop : ct.properties()) {
+-            if (!handleField(prop))
++        if (ct.hasCycles()) {
++            // Any number of bits, depending on the objects.
++            return {1, 0};
++        }
++        for (auto prop : Bitstream::objectProperties(ct)) {
++            if (!handleField(*prop))
+                 return {};
+         }
+     }
+@@ -422,7 +554,13 @@ static DynamicSize dynamicBitstreamSize(const StreamingConcatenationExpression&
+         DynamicSize opSize;
+         auto& operand = *stream.operand;
+ 
+-        if (stream.withExpr) {
++        if (operand.kind != ExpressionKind::Streaming && holdsClass(*operand.type)) {
++            // Any number of bits, depending on the objects.
++            opSize = {1, 0};
++            if (mode == BitstreamSizeMode::DestFill)
++                mode = BitstreamSizeMode::DestEmpty;
++        }
++        else if (stream.withExpr) {
+             opSize = dynamicBitstreamSize(*operand.type->getArrayElementType(), mode);
+             if (!opSize)
+                 return opSize;
+@@ -462,7 +600,6 @@ static DynamicSize dynamicBitstreamSize(const StreamingConcatenationExpression&
+ template bool Bitstream::dynamicSizesMatch(const Type&, const Type&);
+ template bool Bitstream::dynamicSizesMatch(const StreamingConcatenationExpression&,
+                                            const StreamingConcatenationExpression&);
+-template bool Bitstream::dynamicSizesMatch(const Type&, const StreamingConcatenationExpression&);
+ 
+ template<typename T1, typename T2>
+ bool Bitstream::dynamicSizesMatch(const T1& destination, const T2& source) {
+@@ -824,8 +961,12 @@ bool Bitstream::canBeTarget(const StreamingConcatenationExpression& lhs, const E
+             return false;
+         }
+ 
+-        if (!checkClassAccess(*rhs.type, context, rhs.sourceRange))
++        // Only the operands of a stream are streamed as 11.4.14.1 describes. A source that is
++        // no stream gives the bits that a cast of it does.
++        if (!checkClassCast(rhs, context) ||
++            !checkObjectRead(*rhs.type, context, rhs.sourceRange)) {
+             return false;
++        }
+     }
+ 
+     if (context.inUnevaluatedBranch())
+@@ -837,7 +978,8 @@ bool Bitstream::canBeTarget(const StreamingConcatenationExpression& lhs, const E
+     bool good = true;
+ 
+     if (rhs.kind != ExpressionKind::Streaming) {
+-        if (!rhs.type->isFixedSize())
++        // A handle can be null.
++        if (!rhs.type->isFixedSize() || holdsClass(*rhs.type))
+             return true; // Sizes checked at constant evaluation or runtime
+ 
+         sourceWidth = rhs.type->getBitstreamWidth();
+@@ -845,7 +987,7 @@ bool Bitstream::canBeTarget(const StreamingConcatenationExpression& lhs, const E
+     }
+     else {
+         auto& source = rhs.as<StreamingConcatenationExpression>();
+-        if (!source.isFixedSize() || streamsObject(source))
++        if (!source.isFixedSize())
+             return true; // Sizes checked at constant evaluation or runtime
+ 
+         // Bits that the target does not need are dropped from the right (11.4.14.3).
+@@ -866,7 +1008,7 @@ bool Bitstream::canBeTarget(const StreamingConcatenationExpression& lhs, const E
+             }
+             else {
+                 greedy |= isGreedyType(type);
+-                runTimeSize |= holdsAssocArray(type);
++                runTimeSize |= holdsAssocArray(type) || holdsClass(type);
+             }
+         }
+ 
+@@ -925,21 +1067,71 @@ bool Bitstream::isBitstreamCast(const Type& type, const StreamingConcatenationEx
+            (!type.isFixedSize() || type.getBitstreamWidth() >= arg.getBitstreamWidth());
+ }
+ 
++const ClassPropertySymbol* Bitstream::findHiddenProperty(const Type& type, const Scope* scope) {
++    if (!type.isClass())
++        return nullptr;
++
++    auto& ct = type.getCanonicalType().as<ClassType>();
++    for (auto prop : objectProperties(ct)) {
++        if (prop->visibility != Visibility::Public &&
++            (!scope || !Lookup::isVisibleFrom(*prop, *scope))) {
++            return prop;
++        }
++    }
++    return nullptr;
++}
++
+ bool Bitstream::checkClassAccess(const Type& type, const ASTContext& context,
+                                  SourceRange sourceRange) {
+-    if (!type.isClass())
++    if (!findHiddenProperty(type, context.scope))
+         return true;
+ 
+-    auto& ct = type.getCanonicalType().as<ClassType>();
+-    for (auto& prop : ct.properties()) {
+-        if (prop.visibility != Visibility::Public && prop.lifetime == VariableLifetime::Automatic) {
+-            if (!Lookup::isVisibleFrom(prop, *context.scope)) {
+-                context.addDiag(diag::ClassPrivateMembersBitstream, sourceRange) << type;
+-                return false;
+-            }
++    context.addDiag(diag::ClassPrivateMembersBitstream, sourceRange) << type;
++    return false;
++}
++
++/// Returns true if a value of @a type refers to an object with a local or protected property.
++static bool holdsHiddenProperty(const Type& type, flat_hash_set<const Type*>& visited) {
++    auto& ct = type.getCanonicalType();
++    if (ct.isUnpackedArray())
++        return holdsHiddenProperty(*ct.getArrayElementType(), visited);
++
++    if (ct.isUnpackedStruct()) {
++        for (auto field : ct.as<UnpackedStructType>().fields) {
++            if (holdsHiddenProperty(field->getType(), visited))
++                return true;
+         }
++        return false;
+     }
+-    return true;
++
++    if (!ct.isClass() || !visited.insert(&ct).second)
++        return false;
++
++    if (Bitstream::findHiddenProperty(ct, nullptr))
++        return true;
++
++    for (auto prop : Bitstream::objectProperties(ct.as<ClassType>())) {
++        if (holdsHiddenProperty(prop->getType(), visited))
++            return true;
++    }
++    return false;
++}
++
++bool Bitstream::checkClassCast(const Expression& operand, const ASTContext& context) {
++    bool hidden = false;
++    flat_hash_set<const Type*> visited;
++    if (ValuePath::isThisHandle(operand)) {
++        for (auto prop : objectProperties(operand.type->getCanonicalType().as<ClassType>()))
++            hidden |= holdsHiddenProperty(prop->getType(), visited);
++    }
++    else {
++        hidden = holdsHiddenProperty(*operand.type, visited);
++    }
++    if (!hidden)
++        return true;
++
++    context.addDiag(diag::ClassPrivateMembersBitstream, operand.sourceRange) << *operand.type;
++    return false;
+ }
+ 
+ ConstantValue Bitstream::reOrder(ConstantValue&& value, uint64_t sliceSize, uint64_t unpackWidth) {
+@@ -1035,10 +1227,10 @@ ConstantValue Bitstream::reOrder(ConstantValue&& value, uint64_t sliceSize, uint
+ 
+ ConstantValue Bitstream::streamValue(const Type& type, ConstantValue&& value,
+                                      SourceRange sourceRange, EvalContext& context) {
+-    if (!holdsUnion(type))
++    auto& ct = type.getCanonicalType();
++    if (!isSizedDifferently(type) || ct.isClass())
+         return std::move(value);
+ 
+-    auto& ct = type.getCanonicalType();
+     if (auto member = unionStreamMember(ct)) {
+         auto& unionVal = value.unionVal();
+         if (unionVal->activeMember != 0u) {
+@@ -1638,6 +1830,9 @@ ConstantValue Bitstream::evaluateTarget(const StreamingConcatenationExpression&
+     SmallVector<const Expression*> rangeExprs; // the `with` range or queue slice, if any
+     for (size_t i = 0; i < streams.size(); i++) {
+         auto& stream = streams[i];
++        if (holdsClass(*stream.operand->type))
++            return notConstant();
++
+         auto slice = stream.withExpr ? nullptr : queueSlice(*stream.operand);
+         rangeExprs.push_back(slice ? slice : stream.withExpr);
+ 
+diff --git a/source/ast/Expression.cpp b/source/ast/Expression.cpp
+index 5c34f71..6f88817 100644
+--- a/source/ast/Expression.cpp
++++ b/source/ast/Expression.cpp
+@@ -12,6 +12,7 @@
+ #include "slang/ast/Bitstream.h"
+ #include "slang/ast/Compilation.h"
+ #include "slang/ast/EvalContext.h"
++#include "slang/ast/ValuePath.h"
+ #include "slang/ast/symbols/PortSymbols.h"
+ #include "slang/ast/symbols/SubroutineSymbols.h"
+ #include "slang/ast/symbols/VariableSymbols.h"
+@@ -623,6 +624,49 @@ Expression::WriteKinds Expression::getWriteKinds() const {
+     return kinds;
+ }
+ 
++/// Checks whether @a target, in a stream target, is a variable or a part of one that the
++/// unpack only reads: a class handle, through which the object is written and which can be
++/// `this` or constant, or an array or struct that holds nothing the unpack assigns.
++static bool isReadOnlyTarget(const Expression& target) {
++    if (Bitstream::isUnpackTarget(*target.type))
++        return false;
++
++    switch (target.kind) {
++        case ExpressionKind::NamedValue:
++        case ExpressionKind::HierarchicalValue:
++        case ExpressionKind::ElementSelect:
++        case ExpressionKind::RangeSelect:
++        case ExpressionKind::MemberAccess:
++            return true;
++        default:
++            return false;
++    }
++}
++
++/// An unpack into `this` in a constructor is an assignment to each property. It can be the
++/// one assignment of an instance constant that the class declares (8.19), but not of a
++/// constant with an initializer or of an inherited one. A constant that the unpack does not
++/// assign, such as a handle, is no obstacle.
++static bool checkThisUnpack(const Expression& operand, const ASTContext& context) {
++    if (!ValuePath::isThisHandle(operand))
++        return true;
++
++    if (!Bitstream::findConstructor(*context.scope))
++        return true;
++
++    auto& classType = operand.type->getCanonicalType().as<ClassType>();
++    for (auto prop : Bitstream::objectProperties(classType)) {
++        if (prop->flags.has(VariableFlags::Const) && Bitstream::isUnpackTarget(prop->getType()) &&
++            !Bitstream::canAssignConst(*prop, *context.scope)) {
++            auto& diag = context.addDiag(diag::AssignmentToConstVar, operand.sourceRange);
++            diag.addNote(diag::NoteDeclarationHere, prop->location);
++            diag << prop->name;
++            return false;
++        }
++    }
++    return true;
++}
++
+ bool Expression::requireLValue(const ASTContext& context, SourceLocation location,
+                                bitmask<AssignFlags> flags) const {
+     switch (kind) {
+@@ -687,6 +731,22 @@ bool Expression::requireLValue(const ASTContext& context, SourceLocation locatio
+ 
+                 // A `with` range selects from the operand what is written ([11.4.14.4]).
+                 auto& target = op.withExpr ? *op.withExpr : *op.operand;
++                if (isReadOnlyTarget(target)) {
++                    // Class properties are not written outside procedures ([6.21]).
++                    if (context.flags.has(ASTFlags::NonProcedural)) {
++                        context.addDiag(diag::DynamicNotProcedural,
++                                        location ? location : op.operand->sourceRange.start())
++                            << op.operand->sourceRange;
++                        return false;
++                    }
++                    if (!checkThisUnpack(*op.operand, context))
++                        return false;
++                    // Binding saw a target, but what is written through is read.
++                    if (auto symbol = target.getSymbolReference())
++                        context.getCompilation().noteReference(*symbol);
++                    continue;
++                }
++
+                 if (!target.requireLValue(context, location, flags | AssignFlags::InConcat))
+                     return false;
+ 
+diff --git a/source/ast/builtins/MathFuncs.cpp b/source/ast/builtins/MathFuncs.cpp
+index cf35cd1..39b62da 100644
+--- a/source/ast/builtins/MathFuncs.cpp
++++ b/source/ast/builtins/MathFuncs.cpp
+@@ -59,8 +59,10 @@ public:
+         if (!args[0]->type->isBitstreamType())
+             return badArg(context, *args[0]);
+ 
+-        if (!Bitstream::checkClassAccess(*args[0]->type, context, args[0]->sourceRange))
++        if (!Bitstream::checkClassAccess(*args[0]->type, context, args[0]->sourceRange) ||
++            !Bitstream::checkObjectRead(*args[0]->type, context, args[0]->sourceRange)) {
+             return comp.getErrorType();
++        }
+ 
+         for (auto arg : args.subspan(1)) {
+             if (!arg->type->isIntegral())
+@@ -134,8 +136,10 @@ public:
+         if (!args[0]->type->isBitstreamType())
+             return badArg(context, *args[0]);
+ 
+-        if (!Bitstream::checkClassAccess(*args[0]->type, context, args[0]->sourceRange))
++        if (!Bitstream::checkClassAccess(*args[0]->type, context, args[0]->sourceRange) ||
++            !Bitstream::checkObjectRead(*args[0]->type, context, args[0]->sourceRange)) {
+             return comp.getErrorType();
++        }
+ 
+         return comp.getIntType();
+     }
+@@ -168,8 +172,10 @@ public:
+         if (!args[0]->type->isBitstreamType())
+             return badArg(context, *args[0]);
+ 
+-        if (!Bitstream::checkClassAccess(*args[0]->type, context, args[0]->sourceRange))
++        if (!Bitstream::checkClassAccess(*args[0]->type, context, args[0]->sourceRange) ||
++            !Bitstream::checkObjectRead(*args[0]->type, context, args[0]->sourceRange)) {
+             return comp.getErrorType();
++        }
+ 
+         return comp.getBitType();
+     }
+diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs.cpp
+index a13ed4f..a351046 100644
+--- a/source/ast/builtins/QueryFuncs.cpp
++++ b/source/ast/builtins/QueryFuncs.cpp
+@@ -7,6 +7,7 @@
+ //------------------------------------------------------------------------------
+ #include "Builtins.h"
+ 
++#include "slang/ast/Bitstream.h"
+ #include "slang/ast/Compilation.h"
+ #include "slang/ast/EvalContext.h"
+ #include "slang/ast/SystemSubroutine.h"
+@@ -109,13 +110,12 @@ static bool streamsClassHandle(const Type& type) {
+ }
+ 
+ // Whether a value of this type has a size that changes as it is assigned: a string, a
+-// dynamic array, a queue or an associative array, or an unpacked struct, union or array
+-// holding one. This is not the negation of Type::isFixedSize, which calls a class handle
+-// fixed or not by the bit-stream width of its class and every other non-bitstream type
+-// not fixed: neither is dynamically sized here.
++// dynamic array, a queue or an associative array, a class handle, whose class is not a
++// size (an object of a derived class can be assigned to it), or an unpacked struct, union
++// or array holding one of these.
+ static bool isDynamicallySized(const Type& type) {
+     auto& ct = type.getCanonicalType();
+-    if (ct.isString())
++    if (ct.isString() || ct.isClass())
+         return true;
+ 
+     if (ct.isUnpackedArray()) {
+@@ -176,6 +176,13 @@ public:
+             return comp.getErrorType();
+         }
+ 
++        // A bit-stream cast may not have `local` and `protected` members (6.24.3), but
++        // counting their bits shows no value.
++        if (args[0]->kind != ExpressionKind::DataType &&
++            !Bitstream::checkObjectSizeRead(type, context, args[0]->sourceRange)) {
++            return comp.getErrorType();
++        }
++
+         // const evalable integer
+         if (type.isPredefinedInteger() && context.tryEval(*args[0])) {
+             context.addDiag(diag::BitsOfIntegerConstant, range) << type << type.getBitWidth();
+diff --git a/source/ast/expressions/ConversionExpression.cpp b/source/ast/expressions/ConversionExpression.cpp
+index 65ef1af..7288bc7 100644
+--- a/source/ast/expressions/ConversionExpression.cpp
++++ b/source/ast/expressions/ConversionExpression.cpp
+@@ -364,7 +364,8 @@ Expression& ConversionExpression::fromSyntax(Compilation& comp, const CastExpres
+             diag << targetExpr.sourceRange << operand->sourceRange;
+             return badExpr(comp, result(*operand));
+         }
+-        else if (!Bitstream::checkClassAccess(*operand->type, context, operand->sourceRange)) {
++        else if (!Bitstream::checkClassCast(*operand, context) ||
++                 !Bitstream::checkObjectRead(*operand->type, context, operand->sourceRange)) {
+             return badExpr(comp, result(*operand));
+         }
+ 
+diff --git a/source/ast/expressions/MiscExpressions.cpp b/source/ast/expressions/MiscExpressions.cpp
+index 29afb35..710c752 100644
+--- a/source/ast/expressions/MiscExpressions.cpp
++++ b/source/ast/expressions/MiscExpressions.cpp
+@@ -9,6 +9,7 @@
+ 
+ #include "slang/ast/ASTSerializer.h"
+ #include "slang/ast/ASTVisitor.h"
++#include "slang/ast/Bitstream.h"
+ #include "slang/ast/Compilation.h"
+ #include "slang/ast/EvalContext.h"
+ #include "slang/diagnostics/AnalysisDiags.h"
+@@ -273,23 +274,9 @@ bool ValueExpressionBase::checkLValue(const ASTContext& context, const ValueSymb
+ 
+     if (VariableSymbol::isKind(symbol.kind)) {
+         auto& var = symbol.as<VariableSymbol>();
+-        if (var.flags.has(VariableFlags::Const)) {
+-            // If we are in a constructor of the class that declares an instance constant (LRM
+-            // 8.19: "in the corresponding class constructor") and this variable does not have an
+-            // initializer, it's ok to assign to it.
+-            auto parent = &context.scope->asSymbol();
+-            while (parent->kind == SymbolKind::StatementBlock) {
+-                auto parentScope = parent->getParentScope();
+-                SLANG_ASSERT(parentScope);
+-                parent = &parentScope->asSymbol();
+-            }
+-
+-            if (var.getInitializer() || parent->kind != SymbolKind::Subroutine ||
+-                (parent->as<SubroutineSymbol>().flags & MethodFlags::Constructor) == 0 ||
+-                (var.kind == SymbolKind::ClassProperty &&
+-                 parent->getParentScope() != var.getParentScope())) {
+-                return reportErr(diag::AssignmentToConstVar);
+-            }
++        if (var.flags.has(VariableFlags::Const) &&
++            !Bitstream::canAssignConst(var, *context.scope)) {
++            return reportErr(diag::AssignmentToConstVar);
+         }
+ 
+         if (var.flags.has(VariableFlags::CheckerFreeVariable) &&
+diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
+index 0b12d43..deffc97 100644
+--- a/source/ast/expressions/OperatorExpressions.cpp
++++ b/source/ast/expressions/OperatorExpressions.cpp
+@@ -2474,7 +2474,8 @@ Expression& StreamingConcatenationExpression::fromSyntax(
+     auto badResult = [&]() -> Expression& {
+         return badExpr(comp, comp.emplace<StreamingConcatenationExpression>(
+                                  comp.getErrorType(), sliceSize, 0u,
+-                                 std::span<const StreamExpression>(), syntax.sourceRange()));
++                                 std::span<const StreamExpression>(), *context.scope,
++                                 syntax.sourceRange()));
+     };
+ 
+     if (!context.flags.has(ASTFlags::StreamingAllowed) &&
+@@ -2561,7 +2562,7 @@ Expression& StreamingConcatenationExpression::fromSyntax(
+         }
+ 
+         if (argSyntax->expression->kind != SyntaxKind::StreamingConcatenationExpression) {
+-            if (!Bitstream::isStreamType(*argType, isDestination)) {
++            if (!Bitstream::isOperandType(*argType, Bitstream::OperandUse::Stream)) {
+                 context.addDiag(diag::BadStreamExprType, arg.sourceRange) << *arg.type;
+                 return badResult();
+             }
+@@ -2572,6 +2573,10 @@ Expression& StreamingConcatenationExpression::fromSyntax(
+ 
+             if (!Bitstream::checkClassAccess(*argType, context, arg.sourceRange))
+                 return badResult();
++            if (isDestination)
++                Bitstream::noteObjectUse(*argType, comp, /* isLValue */ true);
++            else if (!Bitstream::checkObjectRead(*argType, context, arg.sourceRange))
++                return badResult();
+         }
+ 
+         uint64_t argWidth = 0;
+@@ -2604,7 +2609,8 @@ Expression& StreamingConcatenationExpression::fromSyntax(
+     }
+ 
+     auto& result = *comp.emplace<StreamingConcatenationExpression>(
+-        comp.getVoidType(), sliceSize, bitstreamWidth, buffer.ccopy(comp), syntax.sourceRange());
++        comp.getVoidType(), sliceSize, bitstreamWidth, buffer.ccopy(comp), *context.scope,
++        syntax.sourceRange());
+ 
+     // In VCS compat mode the error about requiring an assignment context can be silenced,
+     // so we need a real target type. Use a packed bit vector of the bitstream width.
+diff --git a/source/ast/symbols/ClassSymbols.cpp b/source/ast/symbols/ClassSymbols.cpp
+index 94c74c8..bb8900f 100644
+--- a/source/ast/symbols/ClassSymbols.cpp
++++ b/source/ast/symbols/ClassSymbols.cpp
+@@ -11,6 +11,7 @@
+ 
+ #include "slang/ast/ASTSerializer.h"
+ #include "slang/ast/ASTVisitor.h"
++#include "slang/ast/Bitstream.h"
+ #include "slang/ast/Compilation.h"
+ #include "slang/ast/Constraints.h"
+ #include "slang/ast/expressions/AssignmentExpressions.h"
+@@ -897,8 +898,8 @@ void ClassType::computeSize() const {
+     // to zero up above, which will avoid re-entering this function.
+     uint64_t totalWidth = 0;
+     bool hasDynamic = false;
+-    for (auto& prop : properties()) {
+-        uint64_t width = prop.getType().getBitstreamWidth();
++    for (auto prop : Bitstream::objectProperties(*this)) {
++        uint64_t width = prop->getType().getBitstreamWidth();
+         if (width == 0)
+             hasDynamic = true;
+ 
+@@ -945,8 +946,8 @@ void ClassType::computeCycles() const {
+     ensureElaborated();
+     cachedHasCycles = true;
+ 
+-    for (auto& prop : properties()) {
+-        if (typeHasCycles(prop.getType()))
++    for (auto prop : Bitstream::objectProperties(*this)) {
++        if (typeHasCycles(prop->getType()))
+             return;
+     }
+ 
+diff --git a/source/ast/types/Type.cpp b/source/ast/types/Type.cpp
+index 6e1d001..8073ff9 100644
+--- a/source/ast/types/Type.cpp
++++ b/source/ast/types/Type.cpp
+@@ -280,41 +280,8 @@ bool Type::isStruct() const {
+ }
+ 
+ bool Type::isBitstreamType(bool destination) const {
+-    auto& ct = getCanonicalType();
+-    if (ct.isIntegral() || ct.isString())
+-        return true;
+-
+-    if (ct.isUnpackedArray()) {
+-        if (destination && ct.kind == SymbolKind::AssociativeArrayType)
+-            return false;
+-        return ct.getArrayElementType()->isBitstreamType(destination);
+-    }
+-
+-    if (ct.isUnpackedStruct()) {
+-        auto& us = ct.as<UnpackedStructType>();
+-        for (auto field : us.fields) {
+-            if (!field->getType().isBitstreamType(destination))
+-                return false;
+-        }
+-        return true;
+-    }
+-
+-    if (ct.isClass()) {
+-        if (destination)
+-            return false;
+-
+-        auto& classType = ct.as<ClassType>();
+-        if (classType.isInterface || classType.hasCycles())
+-            return false;
+-
+-        for (auto& prop : classType.properties()) {
+-            if (!prop.getType().isBitstreamType(destination))
+-                return false;
+-        }
+-        return true;
+-    }
+-
+-    return false;
++    return Bitstream::isOperandType(*this, destination ? Bitstream::OperandUse::Destination
++                                                       : Bitstream::OperandUse::Source);
+ }
+ 
+ bool Type::isFixedSize() const {
+@@ -756,6 +723,8 @@ bool Type::isBitstreamCastable(const Type& rhs) const {
+     const Type* l = &getCanonicalType();
+     const Type* r = &rhs.getCanonicalType();
+     if (l->isBitstreamType(true) && r->isBitstreamType()) {
++        if (Bitstream::hasMemberHandle(*r))
++            return true; // The size is that of the objects, checked at run time
+         if (l->isFixedSize() && r->isFixedSize())
+             return l->getBitstreamWidth() == r->getBitstreamWidth();
+         else
+diff --git a/tests/unittests/analysis/UnusedTests.cpp b/tests/unittests/analysis/UnusedTests.cpp
+index 0d27186..6dd2ed5 100644
+--- a/tests/unittests/analysis/UnusedTests.cpp
++++ b/tests/unittests/analysis/UnusedTests.cpp
+@@ -1016,6 +1016,62 @@ endmodule
+     CHECK_DIAGS_EMPTY;
+ }
+ 
++TEST_CASE("Properties of an object taken as bits are used") {
++    auto& text = R"(
++class Leaf;
++    byte b;
++endclass
++
++class Packed;
++    byte a;
++    Leaf h;
++endclass
++
++class Unpacked;
++    byte a;
++endclass
++
++class Counted;
++    byte a = 1;
++endclass
++
++class Cast;
++    byte a = 1;
++endclass
++
++module top;
++    typedef struct { Unpacked u[2]; byte x; } s_t;
++    Unpacked only;
++    initial begin
++        only = new;
++        {>>{only}} = 8'h1;
++    end
++
++    initial begin
++        automatic Packed p = new;
++        automatic s_t s;
++        automatic Counted n = new;
++        automatic Cast c = new;
++        automatic byte q[$];
++        p.h = new;
++        q = {>>{p}};
++        {>>{s}} = q;
++        $display(q, s.x, s.u[0], $countones(n), byte'(c));
++    end
++endmodule
++)";
++
++    Compilation compilation;
++    auto diags = analyze(text, compilation);
++
++    // What is only packed is never assigned, and what is only unpacked into is never read.
++    std::vector<DiagCode> codes;
++    for (auto& diag : diags)
++        codes.push_back(diag.code);
++    CHECK(codes == std::vector<DiagCode>{diag::UnassignedProperty, diag::UnassignedProperty,
++                                         diag::UnusedButSetProperty});
++}
++
+ // Helper that runs analysis with only the CheckShadow flag enabled.
+ static Diagnostics analyzeShadow(const std::string& text, Compilation& compilation) {
+     AnalysisOptions options;
+diff --git a/tests/unittests/ast/ClassTests.cpp b/tests/unittests/ast/ClassTests.cpp
+index c5785a4..50a6788 100644
+--- a/tests/unittests/ast/ClassTests.cpp
++++ b/tests/unittests/ast/ClassTests.cpp
+@@ -2853,8 +2853,9 @@ endmodule
+     compilation.addSyntaxTree(tree);
+ 
+     auto& diags = compilation.getAllDiagnostics();
+-    REQUIRE(diags.size() == 1);
+-    CHECK(diags[0].code == diag::BadConversion);
++    // The definition of bit-stream types is recursive (6.24.3), so the cast is legal and
++    // its size is that of the objects.
++    CHECK(diags.empty());
+ }
+ 
+ TEST_CASE("Class bistream restrictions") {
+@@ -2888,7 +2889,9 @@ endmodule
+     compilation.addSyntaxTree(tree);
+ 
+     auto& diags = compilation.getAllDiagnostics();
+-    REQUIRE(diags.size() == 7);
++    // Only `this` can be cast with hidden members (6.24.3), not another handle in the class.
++    REQUIRE(diags.size() == 8);
++    CHECK(diags[7].code == diag::ClassPrivateMembersBitstream);
+     CHECK(diags[0].code == diag::ClassPrivateMembersBitstream);
+     CHECK(diags[1].code == diag::ClassPrivateMembersBitstream);
+     CHECK(diags[2].code == diag::ClassPrivateMembersBitstream);
+@@ -4103,6 +4106,280 @@ endpackage
+     NO_COMPILATION_ERRORS;
+ }
+ 
++TEST_CASE("Class handles as operands of streams, casts, $bits and bit vector functions") {
++    auto tree = SyntaxTree::fromText(R"(
++class Node;
++    int v;
++    Node next;
++endclass
++
++class Floating;
++    real r;
++endclass
++
++interface class I;
++endclass
++
++class Impl implements I;
++    byte b;
++endclass
++
++class Holder;
++    I i;
++endclass
++
++module m;
++    typedef struct { Node n; union { byte i; shortint j; } u; } u_t;
++    Node x;
++    Floating f;
++    I i;
++    Holder h;
++    u_t u;
++    byte a[];
++    int n;
++    function Node get();
++        return x;
++    endfunction
++    initial begin
++        // Legal: a stream takes any handle; the rest take a cyclic class.
++        a = {>>{x, f, i, h, u}};
++        {>>{a}} = a;
++        {>>{n}} = x;
++        n = int'(x);
++        n = $countones(x);
++        n = $bits(x) + $bits(x.next) + $bits(get().v);
++        // Not bit-stream types.
++        {>>{n}} = f;
++        {>>{n}} = h;
++        n = int'(f);
++        n = $countones(i);
++        n = $bits(f);
++        n = $bits(h);
++        n = $bits(u);
++        // Not evaluated, and dynamically sized.
++        n = $bits(get());
++    end
++endmodule
++)");
++
++    Compilation compilation;
++    compilation.addSyntaxTree(tree);
++
++    auto& diags = compilation.getAllDiagnostics();
++    std::vector<DiagCode> codes;
++    for (auto& diag : diags)
++        codes.push_back(diag.code);
++
++    CHECK(codes == std::vector<DiagCode>{
++                       diag::BadStreamSourceType, diag::BadStreamSourceType, diag::BadConversion,
++                       diag::BadSystemSubroutineArg, diag::BadSystemSubroutineArg,
++                       diag::BadSystemSubroutineArg, diag::BadSystemSubroutineArg,
++                       diag::BitsOfDynamicCall});
++}
++
++TEST_CASE("Hidden members of a class handle are refused in a cast") {
++    auto tree = SyntaxTree::fromText(R"(
++class Hidden;
++    local int a;
++    function int own();
++        return int'(this);
++    endfunction
++endclass
++
++class Derived extends Hidden;
++    int b;
++endclass
++
++class Guarded;
++    protected int a;
++endclass
++
++class Shared;
++    static local int a;
++    int b;
++endclass
++
++module m;
++    Hidden h;
++    Derived d;
++    Guarded g;
++    Shared s;
++    int n;
++    initial begin
++        n = int'(s);
++        n = $bits(h) + int'(h);
++        n = $bits(d) + longint'(d);
++        n = $bits(g) + int'(g);
++    end
++endmodule
++)");
++
++    Compilation compilation;
++    compilation.addSyntaxTree(tree);
++
++    auto& diags = compilation.getAllDiagnostics();
++    REQUIRE(diags.size() == 3);
++    for (auto& diag : diags)
++        CHECK(diag.code == diag::ClassPrivateMembersBitstream);
++}
++
++TEST_CASE("Unpacking into `this` in a constructor assigns its constant properties") {
++    auto tree = SyntaxTree::fromText(R"(
++class Own;
++    const byte id;
++    byte a;
++    function new(shortint v);
++        {>>{this}} = v;
++    endfunction
++    function void later(shortint v);
++        {>>{this}} = v;
++    endfunction
++endclass
++
++class Initialized;
++    const byte id = 1;
++    function new(byte v);
++        {>>{this}} = v;
++    endfunction
++endclass
++
++class Inherits extends Own;
++    function new(shortint v);
++        super.new(v);
++        begin
++            {>>{this}} = v;
++        end
++    endfunction
++endclass
++
++module m;
++endmodule
++)");
++
++    Compilation compilation;
++    compilation.addSyntaxTree(tree);
++
++    auto& diags = compilation.getAllDiagnostics();
++    REQUIRE(diags.size() == 2);
++    CHECK(diags[0].code == diag::AssignmentToConstVar);
++    CHECK(diags[1].code == diag::AssignmentToConstVar);
++}
++
++TEST_CASE("An unpack assigns only the constants that it can write") {
++    auto tree = SyntaxTree::fromText(R"(
++class In;
++    byte b;
++endclass
++
++class C;
++    byte a;
++    const In h = new;
++    const In arr[2];
++    const real k = 1.0;
++    const event e;
++    covergroup cg;
++        coverpoint a;
++    endgroup
++    function new(shortint v);
++        cg = new;
++        {>>{this}} = v;
++    endfunction
++    function void fill(shortint v);
++        {>>{h}} = v;
++        {>>{arr}} = v;
++        {>>{arr with [0]}} = v;
++    endfunction
++endclass
++
++class Written;
++    const byte ids[2] = '{1, 2};
++    function new(shortint v);
++        {>>{this}} = v;
++    endfunction
++    function void fill(shortint v);
++        {>>{ids}} = v;
++    endfunction
++endclass
++
++module m;
++endmodule
++)");
++
++    Compilation compilation;
++    compilation.addSyntaxTree(tree);
++
++    auto& diags = compilation.getAllDiagnostics();
++    REQUIRE(diags.size() == 2);
++    CHECK(diags[0].code == diag::AssignmentToConstVar);
++    CHECK(diags[1].code == diag::AssignmentToConstVar);
++}
++
++TEST_CASE("Sizes of objects in casts and unpacks") {
++    auto tree = SyntaxTree::fromText(R"(
++class Sampled;
++    byte a;
++    covergroup cg;
++        coverpoint a;
++    endgroup
++    function new;
++        cg = new;
++    endfunction
++endclass
++
++class In;
++    byte b;
++endclass
++
++class Holder;
++    byte a;
++    In h;
++endclass
++
++covergroup outer;
++endgroup
++
++class Explicit;
++    byte a;
++    outer cg;
++endclass
++
++module m;
++    typedef struct { byte a; In h; } s_t;
++    Sampled c;
++    Holder o;
++    Explicit e;
++    In i;
++    s_t s;
++    byte x;
++    shortint y;
++    int z;
++    initial begin
++        // An embedded covergroup is no member.
++        x = byte'(c);
++        z = $bits(c) + $countones(c);
++        // A member handle can be null, so the size is not known.
++        x = byte'(o);
++        x = byte'(s);
++        // The object of a handle can be of a derived class.
++        {>>{y}} = i;
++        {>>{z}} = s;
++        // A declared property of a covergroup type is a member, and has no bits.
++        x = byte'(e);
++        // A class without handles is sized by its declaration in a cast.
++        y = shortint'(i);
++    end
++endmodule
++)");
++
++    Compilation compilation;
++    compilation.addSyntaxTree(tree);
++
++    auto& diags = compilation.getAllDiagnostics();
++    REQUIRE(diags.size() == 2);
++    CHECK(diags[0].code == diag::BadConversion);
++    CHECK(diags[1].code == diag::BadConversion);
++}
++
+ TEST_CASE("Package import inside class") {
+     auto tree = SyntaxTree::fromText(R"(
+ package p1;
+@@ -4127,3 +4404,36 @@ endpackage
+     REQUIRE(diags.size() == 1);
+     CHECK(diags[0].code == diag::PackageImportInClass);
+ }
++
++TEST_CASE("Static properties are no part of an object's bits") {
++    auto tree = SyntaxTree::fromText(R"(
++class C;
++    static real r;
++    static C last;
++    static byte s;
++    byte b;
++endclass
++
++module m;
++    C c;
++    byte x;
++    shortint y;
++    initial begin
++        x = byte'(c);
++        x = 8'($bits(c)) + 8'($countones(c));
++        y = shortint'(c);
++    end
++    localparam int w = $bits(C);
++    if (w != 8) begin : counted_static
++        $error("static properties were counted");
++    end
++endmodule
++)");
++
++    Compilation compilation;
++    compilation.addSyntaxTree(tree);
++
++    auto& diags = compilation.getAllDiagnostics();
++    REQUIRE(diags.size() == 1);
++    CHECK(diags[0].code == diag::BadConversion);
++}

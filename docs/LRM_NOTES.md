@@ -464,7 +464,9 @@ for any contributions from argument expressions", so `always_comb` over `obj.x` 
 on neither the member nor `obj`. A method call of a class object is the same: the
 handle it is called on adds nothing, and neither does anything the method's body reads
 (a module variable included), while its argument expressions do, and so does what only
-selects the object (`objs[i].get()` waits on `i`). `@*`, `wait` and `@(expr)` read the
+selects the object (`objs[i].get()` waits on `i`). A stream, a cast or a bit count of an
+array of handles adds nothing either, since it uses the handles only to reach the
+objects (11.4.14.1). `@*`, `wait` and `@(expr)` read the
 handle of such a call as they read any variable (9.4.2.2, 9.4.3). A virtual interface is
 not a class object, so `always_comb` over `vif.a` waits on the member and on `vif`, and
 a method called through one is a hierarchical call, analyzed as a normal function. A
@@ -529,13 +531,13 @@ cast:
   object.
 - A base handle to a derived object gives the size of the base class: 6.24.3 judges the "source
   type". Against it, 11.4.14.1 streams "each data member of the referenced object".
-- A static property does not count. `local` or `protected` members make the call an error except
-  through `this`, as in a cast.
-- A member handle adds the size of its object, and a cycle of handles is a run-time error.
+- A static property does not count, and a constant one does. Hidden members: docs/lrm/1002.md.
+- A member handle adds the size of its object, and a cycle of handles is a run-time error. A member of
+  an interface class makes the call an error, since 20.6.2 bans `$bits` of an object of one.
 
 Ruled by the LRM judges (Inferred).
 
-Code: `src/lower/SystemTasks.cpp` (the `$bits` fold in `lower_sysfunc`, `bits_of_expr`). Tests: `tests/sysfunc_test.cpp` ("$bits of a class data type is the bits of its properties, base class first", "$bits of an operand that holds a class handle is refused"). iverilog 13 rejects the class data type ("Invalid data type for $bits()").
+Code: `src/lower/SystemTasks.cpp` (the `$bits` fold in `lower_sysfunc`, `bits_of_expr`). Tests: `tests/sysfunc_test.cpp` ("$bits of a class data type is the bits of its properties, base class first", "$bits of an operand that holds a class handle counts the members of the objects"). iverilog 13 rejects the class data type ("Invalid data type for $bits()").
 
 ## 60. A runtime width on an indexed queue slice (7.4.5, 7.10.1)
 
@@ -1241,7 +1243,7 @@ Ruled by the LRM judges (Inferred).
 - A stream may be used wherever a value is assigned to an object of known type: ports, by-value
   arguments, `return`, assignment-pattern members and typed parameters. It is an error as an arm of
   `?:`, as a `ref` argument, as the connection of a `ref` or `inout` port and where no type is
-  stated, as in `$display`. 11.4.14
+  stated, as in `$display`. One of an object is an error at a port (docs/lrm/1001.md). 11.4.14
   makes it "an error to use a streaming_concatenation as an operand in an expression without first
   casting it". Against it, 11.4.14 speaks of an "assignment", not of the wider assignment-like
   context.
@@ -2217,6 +2219,8 @@ Ruled by the LRM judges (Inferred).
   assignment in each branch of an `if` is legal, and a second execution is an error. 8.19 says "the
   assignment can only be done once". A method called from `new` may not assign it. Against it, the
   comment in the example, "one assignment in new -> OK", can be read as counting statements.
+- An unpack into `this` in the constructor assigns the instance constants of its class (note 270). It
+  is an error if the class has a constant with an initializer, or inherits one.
 - Default values that `function new(default);` brings in keep the meaning they have in the
   superclass, even if the subclass declares the same name. 8.17 gives "the same" default values, and
   13.5.3 evaluates a default "in the scope containing the subroutine declaration". Against it, 8.17
@@ -2984,7 +2988,9 @@ Ruled by the LRM judges (Inferred).
 - A bit-stream cast of a class handle converts the members of the object, base class members first,
 and a null handle gives no bits: `shortint'(c)` of an object with two `byte` members 1 and 2 is
 `0102`. 6.24.3 lists classes among the bit-stream types. Against it, 6.22.5 has no exception for
-a handle's own value. Deviation: Clotho casts the handle's bits (#757), and streams them (#475).
+a handle's own value. The class of the handle decides which members count, as for `$bits` (note 59).
+A constant property counts. A class with a member of a type that is not a bit-stream type, such as
+`real` or an interface class, cannot be cast, because 6.24.3 defines the types recursively.
 - An unpacked union, or a type that contains one, cannot be bit-stream cast: the list of bit-stream
 types in 6.24.3 has no union, and 7.3 says of its storage that there is "no required
 representation". Against it, the example of 6.24.1 casts such a structure.
@@ -4329,7 +4335,8 @@ Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tes
 - **When a size comes from the stream.** The number of elements depends on an operand if the range
   expression reads it. Where it cannot be told whether two names are one variable (two handles, a
   `ref` argument, two computed indices), they count as one for how many bits are set aside or
-  reversed. The range still reads the variable it names.
+  reversed. The range still reads the variable it names. An object can hold any property, so after one is
+  unpacked, a range that reads a property counts as one that depends on it.
 - **A range that selects nothing is legal**: `[0 +: n]` and `[0 : n-1]` with `n` 0, and `[3:1]`, which
   7.10.1 has as an empty queue. A negative count, an unknown bound and an index below 0 of a queue or
   dynamic array are errors of the run, also with constant bounds, because the range is evaluated just
@@ -4357,6 +4364,34 @@ Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tes
 - **An associative array as an operand** has its present entries written in index order, is never
   greedy, and gets no new entry. A string or queue in an entry can be the greedy item. `aa = {>>{v}}` is an error. Against it, 6.24.3 lists it among the
   dynamically sized arrays, but its keys cannot come from the bits.
+- **An array of class handles as an operand** keeps its size, and the objects its elements refer to
+  are written, because an unpack "shall not create class objects" (11.4.14.3). Against it, a queue is
+  a dynamically sized item.
+- **A member that cannot be streamed**, such as a `real` or an `event`, is left out of the stream of
+  its object, with a run-time error, and so is a handle whose class has members that are not
+  accessible where the stream is. 11.4.14.1 skips the one with "an error" and makes the other
+  illegal. Against it, both could be judged by type at compile time, but only the run gives the
+  class of an object.
+- **An unpack that reaches an object with a constant property** is a run-time error, and writes
+  nothing. 8.19 allows no assignment, and 11.4.14.3 makes the property a target. A null handle is
+  skipped whatever its class holds, so the error is not one of compile time. In the constructor of its
+  class, `{>>{this}} = v` gives an instance constant its one value. Against it, 11.4.14.3 does not
+  mention constants, and no such object can be unpacked as a whole.
+  A constant handle is only read. The constructor gives its value to the object that it makes, and to
+  no other.
+- **A handle of an interface class** is followed to its object, as an operand and in an object. 11.4.5
+  uses "class handle" for both kinds. Against it, 11.4.14.1 names no interface class handle, which
+  other clauses list apart. A cast and `$bits` of a class with such a member are errors, because the
+  interface class says nothing about the data (6.24.3, 20.6.2).
+- **A queue whose elements hold a handle or a `real` beside other data** is resized to what is left
+  all the same: `struct { C h; byte b; } q[$]`. The elements that stay keep what the stream skips, and
+  a new one has the default. If the elements take no bits themselves, as in `C q[$]` or `real r[$]`,
+  the queue keeps its size, and a later one takes what is left. Against it, the greedy rule comes from
+  the cast, which never meets an element with a skipped part.
+- **The variable of an embedded covergroup** is not in the stream, a cast or `$bits`, since 19.4
+  declares it implicitly. Against it, 8.12 seems to count it among the class properties.
+- **A cycle of handles** ends the run. 11.4.14.1 leaves its stream undefined. More than 4096 objects
+  one inside the other count as one.
 - **A bounded queue** is filled as if it had no bound and then cut, with a warning. The dropped
   elements do not move to later operands (7.10.5).
 - **The target does not widen the source**: `{>>{c, s}} = a + b` with 8-bit `a` and `b` is one bit

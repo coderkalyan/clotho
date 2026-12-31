@@ -461,6 +461,7 @@ LowerResult lower_design(slang::ast::Compilation&                            com
     // One id per class for the whole design, shared by every Lowerer below (see
     // ClassIds).
     ClassIds class_ids;
+    ObjectStreams object_streams;
     // The declarations whose refusal is already recorded, for every Lowerer of the design
     // (Lowerer::recover). A refusal reached from each class that inherits a constraint, or
     // from each top that uses a package class, is one error.
@@ -878,6 +879,7 @@ LowerResult lower_design(slang::ast::Compilation&                            com
         globals.set_events_merge(events_merge);
         globals.set_design_dumps_vcd(dumpvars_scan.found, dumpvars_scan.packages);
         globals.set_class_ids(&class_ids);
+        globals.set_object_streams(&object_streams);
         globals.set_reported_decls(&reported_decls);
         globals.set_iface_ids(&iface_ids);
         globals.set_vif_defs(&vif_defs);
@@ -901,6 +903,7 @@ LowerResult lower_design(slang::ast::Compilation&                            com
             lw.seed_signals(globals.sigmap());
             lw.set_globals(&globals);
             lw.set_class_ids(&class_ids);
+            lw.set_object_streams(&object_streams);
             lw.set_reported_decls(&reported_decls);
             lw.set_iface_ids(&iface_ids);
             lw.set_vif_defs(&vif_defs);
@@ -952,6 +955,13 @@ LowerResult lower_design(slang::ast::Compilation&                            com
         // stub warnings it may recover with land before the diagnostics are
         // collected just below.
         globals.finalize_globals();
+        {
+            std::vector<Lowerer*> lowerers{ &globals };
+            for (const std::unique_ptr<Lowerer>& lw : tops) {
+                lowerers.push_back(lw.get());
+            }
+            Lowerer::build_object_streams(object_streams, lowerers);
+        }
         const std::span<const Diagnostic> global_diags = globals.recovered_diags();
         result.diagnostics.insert(result.diagnostics.end(), global_diags.begin(), global_diags.end());
         poisoned  = poisoned || globals.poisoned();

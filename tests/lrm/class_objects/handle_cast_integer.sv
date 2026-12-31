@@ -1,4 +1,4 @@
-// 8.28 b): a handle cannot be cast onto another data type.
+// 6.24.3: a cast of a handle converts the members of the object, 32 bits here, which do not fill a longint.
 class C;
   int x;
 endclass

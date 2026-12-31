@@ -6,5 +6,8 @@ module top;
   endclass
   C c;
   logic [15:0] r;
-  initial r = {>>{c}};
+  initial begin
+    c = new;
+    r = {>>{c}};
+  end
 endmodule

@@ -348,6 +348,17 @@ FetchContent_Declare(
   # type is allowed in a constraint. The fields and widths of the built-in coverage
   # option structures are set. Not upstream.
   #
+  # slang-streamed-objects: class handles in a stream (LRM 11.4.14.1, 11.4.14.3). A
+  # target can hold them, classes can be cyclic, and a member that cannot be streamed is
+  # left to run time, as are the sizes. A cast can take `this` with hidden members, and
+  # no other such handle (6.24.3). A stream takes any class handle; a cast, `$bits` and
+  # the bit vector functions take a class made of bit-stream types, cycles included.
+  # `$bits` of a call that returns a handle, and an unpack into `this` that assigns a
+  # constant its constructor cannot, are errors; a member that the unpack does not write,
+  # such as a handle, is no such constant. An embedded covergroup and a static property are
+  # no members. A value with a member handle has no size known from its type. Taking a
+  # handle as bits counts as use of its object's properties. Not upstream.
+  #
   # slang-const-eval-static-init: LRM 13.4.3 says a constant function call's
   # variables "are initialized as they would be for normal simulation". slang
   # skipped a static variable's initializer with a warning, so
@@ -1020,6 +1031,7 @@ add_library(clotho STATIC
   src/lower/Sort.cpp
   src/lower/Statements.cpp
   src/lower/Streams.cpp
+  src/lower/StreamObjects.cpp
   src/lower/StreamReads.cpp
   src/lower/StreamUnpack.cpp
   src/lower/Subroutines.cpp

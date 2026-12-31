@@ -594,6 +594,8 @@ struct CalleeReads {
     // The expression calls a method on an object, at its top or in a callee. Such an
     // expression cannot be evaluated outside the process that waits on it.
     bool method_call = false;
+    // It takes the members of an object as bits, which can be any property of any class.
+    bool objects = false;
     // The constraint_mode() calls at its top or in a callee. Its mode is not a change
     // event, so a process sensitive to one is refused (refuse_mode_read).
     std::vector<const CallExpression*> mode_calls;
@@ -612,6 +614,8 @@ struct CalleeReadScan : slang::ast::ASTVisitor<CalleeReadScan, VisitFlags::AllGo
     void take(const slang::ast::Symbol& sym);
 
     void handle(const CallExpression& call);
+    void handle(const StreamingConcatenationExpression& sc);
+    void handle(const ConversionExpression& c);
     void handle(const slang::ast::NamedValueExpression& e);
     void handle(const slang::ast::HierarchicalValueExpression& e);
     void handle(const MemberAccessExpression& ma);
@@ -623,6 +627,10 @@ struct CalleeReadScan : slang::ast::ASTVisitor<CalleeReadScan, VisitFlags::AllGo
 };
 
 CalleeReads callee_reads(const Expression& e, const MethodOverrides& overrides);
+
+// Calls `take` for each operand of `e` whose objects `e` takes as bits: of a stream (LRM 11.4.14.1), a bit-stream cast
+// (6.24.3), an unpack (11.4.14.3), `$bits` (20.6.2) or a function that counts bits (20.9).
+void each_object_operand(const Expression& e, const std::function<void(const Expression&)>& take);
 
 // The block a call queries the mode of (LRM 18.9): a query of a named block, which slang binds as a
 // built-in method or as a system call. The set form reads no mode, and rand_mode is not a block's
@@ -669,6 +677,8 @@ struct WaitedProps {
     // notifier, numbered in the order met, which is `shared_order`.
     std::vector<const slang::ast::Symbol*>                  shared_order;
     ankerl::unordered_dense::set<const slang::ast::Symbol*> shared;
+    // Some `@` or `wait` takes the members of an object as bits (CalleeReads::objects).
+    bool objects = false;
     // Filled before the scan, which follows virtual calls through it.
     MethodOverrides overrides;
 
@@ -719,6 +729,9 @@ struct SharedNotifiers {
         ir::Signal signal{};
     };
     ankerl::unordered_dense::map<const slang::ast::Symbol*, Entry> of;
+    // The one that every instance property fires, in place of its own, where some wait can depend
+    // on any of them (WaitedProps::objects).
+    std::optional<Entry> any_prop;
 };
 
 // The classes whose objects must own an RNG (LRM 18.14.2) though they declare no rand
@@ -942,6 +955,10 @@ struct SensitivityCollector : ASTVisitor<SensitivityCollector, VisitFlags::AllGo
 
     void handle(const HierarchicalValueExpression& hv);
 
+    void handle(const StreamingConcatenationExpression& sc);
+
+    void handle(const ConversionExpression& c);
+
     void handle(const AssignmentExpression& a);
 
     void handle(const TimedStatement& t);
@@ -1041,6 +1058,10 @@ struct UserCallScan : ASTVisitor<UserCallScan, VisitFlags::Expressions> {
 };
 
 bool has_user_call(const slang::ast::Expression& e);
+
+// Whether evaluating `e` can do more than give its value: it has an assignment or a call that is not known to only
+// read.
+bool may_have_effect(const slang::ast::Expression& e);
 
 // The module instance a scope depends on (its body, or the root for a scope outside
 // every instance and package), or null for a package or `$unit` scope. See Scans.cpp.
@@ -1435,6 +1456,8 @@ struct ReactiveSafetyChecker : ASTVisitor<ReactiveSafetyChecker, VisitFlags::All
 using InferredClockMap =
   ankerl::unordered_dense::map<const slang::syntax::SyntaxNode*, const slang::syntax::SyntaxNode*>;
 
+class Lowerer;
+
 // Design-wide class type ids (LRM 8.16). One id per slang ClassType, minted on
 // demand: a `$cast` compares ids, so the same class reached through two Lowerers
 // -- which intern it as two nominal Refs (see class_type_cache_) -- must still
@@ -1449,6 +1472,58 @@ struct ClassIds {
     // The ids of the declarations classes come from, by syntax or, for a built-in class, symbol.
     ankerl::unordered_dense::map<const void*, uint32_t> decls;
     uint32_t                                            next_decl = 0;
+};
+
+// The functions that streams call on objects (StreamObjects.cpp), shared by every Lowerer.
+struct ObjectStreams {
+    enum class Op : uint8_t {
+        Put,     // appends the members to the stream on top of the buffers
+        Measure, // adds their bits, and finds the first part that grows
+        Fill,    // takes them from the stream
+        Copy,    // makes a copy of the object and of those it refers to (Lowerer::ObjectCopies)
+        Store,   // assigns to the members what a stream has written to those of the copy
+        // Where a reference refers to a part of the object: gives `value` that part of the copy, or the reverse.
+        ReadRef,
+        WriteRef,
+    };
+    // What a function does. `type` is that of the reference of ReadRef and WriteRef.
+    struct Kind {
+        Op      op;
+        bool    by_handle                      = false; // Lowerer::ObjectWalk::by_handle
+        ir::Ref type                           = ir::Ref::Invalid;
+        auto    operator<=>(const Kind&) const = default;
+    };
+
+    struct Function {
+        Lowerer*                     lowerer;
+        const slang::ast::ClassType* cls;
+        ir::Ref                      ref;
+        Kind                         kind;
+        ir::FunctionId               id;
+    };
+    struct Target {
+        ir::Ref        ref;
+        ir::FunctionId function;
+        uint32_t       depth;
+    };
+    struct Dispatcher {
+        std::optional<ir::FunctionId>                              id;
+        ir::Ref                                                    any_class = ir::Ref::Invalid;
+        std::vector<Target>                                        classes;
+        ankerl::unordered_dense::set<const slang::ast::ClassType*> known;
+        // The classes of the handles that it is called on, by class_family (StreamObjects.cpp).
+        ankerl::unordered_dense::set<const void*> roots;
+    };
+
+    std::map<Kind, Dispatcher>                                              dispatchers;
+    std::map<std::pair<const slang::ast::ClassType*, Kind>, ir::FunctionId> functions;
+    std::vector<Function>                                                   pending;
+    // The classes and constructors that streams are in, and, for each class with hidden members that an object in a
+    // stream has a handle of, the function that tells from which of them it can be streamed.
+    std::vector<const slang::ast::Scope*>                  scopes;
+    std::map<const slang::ast::ClassType*, ir::FunctionId> access;
+    ir::Ref                                                copies = ir::Ref::Invalid; // the type of ObjectCopies::table
+    std::optional<ir::FunctionId>                          find;                      // Lowerer::find_object
 };
 
 // Design-wide interface-class registry (LRM 8.26). Two numbering spaces, both
@@ -1859,6 +1934,12 @@ public:
     void set_shared_notifiers(SharedNotifiers* sn) {
         shared_notifiers_ = sn;
     }
+
+    void set_object_streams(ObjectStreams* streams) {
+        object_streams_ = streams;
+    }
+
+    static void build_object_streams(ObjectStreams& streams, std::span<Lowerer* const> lowerers);
 
     void set_class_ids(ClassIds* ids) {
         class_ids_ = ids;
@@ -5323,7 +5404,6 @@ private:
 
     void lower_queue_slice_target(const RangeSelectExpression& rs, MemTarget& t, hir::Builder& b, Access access);
 
-
     std::vector<char> scan_conversion_chars(std::string_view fmt);
 
     ir::Index lower_scanf(const CallExpression& call, bool is_sscanf, hir::Builder& b, ir::SourceLoc l);
@@ -5937,7 +6017,10 @@ private:
         uint64_t bits    = 0;
         bool     grows    = false; // holds a string, queue or dynamic array
         bool     may_grow = false; // or can hold one, in an entry or a range
-        bool     entries  = false; // holds an associative array
+        bool     held         = false; // holds an associative array or a class handle, whose bits the run gives
+        bool     objects      = false; // holds a class handle
+        bool     written      = false; // an unpack writes some of it, not only what a handle refers to
+        bool     skipped      = false; // holds something that cannot be streamed, in an object
         bool     counted  = false; // has a `with` range whose size is computed
         bool     splits_bytes = false; // re-orders blocks that are not whole bytes
         // What building the bits as one value emits: a term per operand, element or member,
@@ -5945,7 +6028,7 @@ private:
         uint64_t terms = 0;
 
         bool fixed() const {
-            return !grows && !may_grow && !entries && !counted;
+            return !grows && !may_grow && !held && !counted;
         }
 
         StreamShape& operator+=(const StreamShape& part) {
@@ -5953,7 +6036,10 @@ private:
             terms += part.terms;
             grows |= part.grows;
             may_grow |= part.may_grow;
-            entries |= part.entries;
+            held |= part.held;
+            objects |= part.objects;
+            written |= part.written;
+            skipped |= part.skipped;
             counted |= part.counted;
             splits_bytes |= part.splits_bytes;
             return *this;
@@ -5978,17 +6064,21 @@ private:
         return slice == 1 || slice % 8 == 0 ? 1 : (bits + slice - 1) / slice;
     }
 
-    StreamShape stream_shape(const slang::ast::Type& t);
-    StreamShape stream_shape(const StreamingConcatenationExpression& sc);
+    static StreamShape stream_shape(const slang::ast::Type& t);
+    StreamShape        stream_shape(const StreamingConcatenationExpression& sc);
     // The shape of a range of `count` elements of the shape `element`, or of a computed number.
     static StreamShape stream_range_shape(StreamShape element, std::optional<uint64_t> count);
 
+    static bool is_four_state_operand(const slang::ast::Type& t);
     static bool is_four_state_stream(const StreamingConcatenationExpression& sc);
 
     // The first member of an unpacked union, the one a stream takes (LRM 11.4.14.1).
     static const slang::ast::Type& first_union_member(const slang::ast::Type& ct);
 
+    static bool is_streamed_union(const slang::ast::Type& ct);
+
     ir::Place union_stream_bits(ir::Place lv, const slang::ast::Type& ct, hir::Builder& b, ir::SourceLoc l);
+    ir::Index union_stream_value(ir::Place lv, const slang::ast::Type& ct, hir::Builder& b, ir::SourceLoc l);
 
     // The elements a `with` range names (LRM 11.4.14.4), evaluated. `first` is the index of the
     // first in stream order, a signed number that may lie outside the array, and `count` their
@@ -6092,7 +6182,32 @@ private:
         }
     }
 
-    void put_stream_operand(const StreamOperand& operand, hir::Builder& b, ir::SourceLoc l);
+    // The parts of ObjectCopies::table: each object followed by its copy, and the index in that list of each of them.
+    struct CopyTable {
+        ir::Place list;
+        ir::Ref   list_type;
+        ir::Place numbers;
+        ir::Ref   numbers_type;
+    };
+
+    // The copies that an unpack works on until its ranges are evaluated.
+    struct ObjectCopies {
+        ir::Place                    table;
+        const slang::ast::ClassType* cls; // one that a handle in the statement has
+    };
+
+    // How a stream takes the objects it meets.
+    struct ObjectWalk {
+        // The class of the handle says which members there are, as in a cast (LRM 6.24.3), and not
+        // that of the object. All of them count, accessible or not.
+        bool by_handle = false;
+        // slang has checked the access to the members.
+        bool checked = false;
+        // In a function of object_streams_, whose formals say where the stream is.
+        bool nested = false;
+    };
+
+    void put_stream_operand(const StreamOperand& operand, ObjectWalk objects, hir::Builder& b, ir::SourceLoc l);
 
     template<typename Leaf, typename Array>
     void walk_stream_place(ir::Place               lv,
@@ -6103,7 +6218,12 @@ private:
                            const Leaf&             leaf,
                            const Array&            array);
 
-    void put_stream_place(ir::Place lv, ir::Ref ty, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l);
+    void put_stream_place(ir::Place               lv,
+                          ir::Ref                 ty,
+                          const slang::ast::Type& t,
+                          ObjectWalk              objects,
+                          hir::Builder&           b,
+                          ir::SourceLoc           l);
 
     void add_value_bit_count(ir::Index       value,
                              bool            string,
@@ -6162,9 +6282,9 @@ private:
 
     // Loop over the elements of a fixed array, queue or dynamic array, one dimension of it, calling
     // `body(elem_lvalue, pos)`, or `body(elem_lvalue)`, inside the loop's body region, where `pos` is the
-    // element's position in the walk, counted from 0. The bound is snapshotted once, like every other runtime-length walk
-    // here (LRM 12.7.3 leaves a mid-loop resize undefined), and each region re-emits its own leaves
-    // (see TempCell).
+    // element's position in the walk, counted from 0. The bound is snapshotted once, like every other runtime-length
+    // walk here (LRM 12.7.3 leaves a mid-loop resize undefined), and each region re-emits its own leaves (see
+    // TempCell).
     template<typename Body>
     void emit_elem_loop(ir::Place     elems,
                         ir::Ref       ty,
@@ -6199,7 +6319,7 @@ private:
         } else if (fixed) {
             map = DeclIndexMap{ .first = std::min(t.left, t.right), .step = 1 };
         }
-        const ir::Index pos = b.load(idx.lv(b, l), l);
+        const ir::Index pos  = b.load(idx.lv(b, l), l);
         const ir::Place elem = b.elem_select(elems, decl_index_at(map, pos, i32, b, l), ty, l);
         if constexpr (std::is_invocable_v<Body&, ir::Place, ir::Index>) {
             body(elem, pos);
@@ -6349,6 +6469,7 @@ private:
         std::variant<StreamValue, StreamCursor> from;
         // An x or z bit can be in the stream: a source of it is 4-state.
         bool four = true;
+        ObjectWalk objects{};
 
         bool in_buffer() const {
             return std::holds_alternative<StreamCursor>(from);
@@ -6364,6 +6485,7 @@ private:
     struct StreamGrowth {
         uint64_t extra = 0;
         uint64_t unit  = 0;
+        bool     partly = false; // it is a partly_filled array, whose size only a walk of its elements tells
     };
 
     StreamGrowth stream_growth(const slang::ast::Type& t);
@@ -6399,6 +6521,64 @@ private:
                           hir::Builder&           b,
                           ir::SourceLoc           l,
                           WriteWhen               when = {});
+
+    // What the loops of measure_stream_item compute: an ItemSize.
+    struct SizeCells {
+        TempCell need{};
+        TempCell grown{};
+        TempCell extra{};
+        TempCell unit{};
+        // Used for a type that holds handles or what cannot be streamed:
+        TempCell constant{}; // an object has a constant that the unpack would write
+        TempCell partly{};   // the part that takes what is left is one of partly_filled
+        // In a second walk, what is left. `misfit` is set if that part cannot take it. 0 in the first.
+        TempCell   left{};
+        TempCell   misfit{};
+        ObjectWalk objects{};
+    };
+
+    // The variables of SizeCells, in the order in which ObjectStreams::Op::Measure takes them.
+    struct SizeCell {
+        TempCell SizeCells::* cell;
+        uint32_t              bits;
+        std::string_view      name;
+    };
+    static constexpr std::array<SizeCell, 8> kSizeCells{ {
+      { &SizeCells::need, 64, "stream_need" },
+      { &SizeCells::grown, 1, "stream_grown" },
+      { &SizeCells::extra, 64, "stream_extra" },
+      { &SizeCells::unit, 64, "stream_unit" },
+      { &SizeCells::constant, 1, "stream_constant" },
+      { &SizeCells::partly, 1, "stream_partly" },
+      { &SizeCells::left, 64, "stream_left" },
+      { &SizeCells::misfit, 1, "stream_misfit" },
+    } };
+
+    static bool partly_filled(const slang::ast::Type& t);
+
+    template<typename Use>
+    void walk_partly(ir::Place               lv,
+                     ir::Ref                 ty,
+                     const slang::ast::Type& t,
+                     const TempCell&         left,
+                     ObjectWalk              objects,
+                     hir::Builder&           b,
+                     ir::SourceLoc           l,
+                     const Use&              use);
+
+    void check_partly(ir::Place               lv,
+                      ir::Ref                 ty,
+                      const slang::ast::Type& t,
+                      const SizeCells&        size,
+                      hir::Builder&           b,
+                      ir::SourceLoc           l);
+
+    void fill_partly(ir::Place               lv,
+                     ir::Ref                 ty,
+                     const slang::ast::Type& t,
+                     StreamSource&           src,
+                     hir::Builder&           b,
+                     ir::SourceLoc           l);
 
     void fill_growing(ir::Place               lv,
                       ir::Ref                 ty,
@@ -6464,6 +6644,103 @@ private:
 
     Checked<ir::Place> regrouped_place(const ConversionExpression& cv, hir::Builder& b);
 
+    // -- Class handles in streams (StreamObjects.cpp) --
+
+    void emit_object_op(ObjectStreams::Op            op,
+                        ir::Place                    lv,
+                        const slang::ast::ClassType& cls,
+                        std::span<const ir::Place>   refs,
+                        ObjectWalk                   objects,
+                        hir::Builder&                b,
+                        ir::SourceLoc                l);
+
+    template<typename Use>
+    void for_each_handle(ir::Place               lv,
+                         ir::Ref                 ty,
+                         const slang::ast::Type& t,
+                         hir::Builder&           b,
+                         ir::SourceLoc           l,
+                         const Use&              use);
+
+    ir::Index find_object(ir::Index     handle,
+                          ir::Place     copies,
+                          ir::Index     from,
+                          bool          back,
+                          hir::Builder& b,
+                          ir::SourceLoc l);
+    ir::Index find_copy(ir::Index handle, const ObjectCopies& copies, ir::SourceLoc l, hir::Builder& b);
+    void      build_object_find();
+    CopyTable copy_table(ir::Place table, hir::Builder& b, ir::SourceLoc l);
+    void      add_copy(ir::Place table, ir::Index object, ir::Index made, hir::Builder& b, ir::SourceLoc l);
+
+    void link_objects(ir::Place               lv,
+                      ir::Ref                 ty,
+                      const slang::ast::Type& t,
+                      ir::Place               copies,
+                      ObjectWalk              objects,
+                      hir::Builder&           b,
+                      ir::SourceLoc           l);
+    void unlink_objects(ir::Place               lv,
+                        ir::Ref                 ty,
+                        const slang::ast::Type& t,
+                        ir::Place               copies,
+                        hir::Builder&           b,
+                        ir::SourceLoc           l);
+    void relink(ir::Place handle, ir::Place copies, bool back, hir::Builder& b, ir::SourceLoc l);
+
+    void      emit_on_copies(ObjectStreams::Kind        kind,
+                             const ObjectCopies&        copies,
+                             std::span<const ir::Place> refs,
+                             ir::Index                  from,
+                             hir::Builder&              b,
+                             ir::SourceLoc              l);
+    ir::Index count_copies(const ObjectCopies& copies, hir::Builder& b, ir::SourceLoc l);
+
+    void store_written(ir::Place               to,
+                       ir::Place               from,
+                       ir::Ref                 ty,
+                       const slang::ast::Type& t,
+                       hir::Builder&           b,
+                       ir::SourceLoc           l,
+                       WriteWhen               when = {});
+
+    void copy_referenced(ir::Place     ref,
+                         ir::Place     live,
+                         ir::Place     mirror,
+                         ir::Ref       type,
+                         ir::Place     value,
+                         bool          write,
+                         hir::Builder& b,
+                         ir::SourceLoc l);
+
+    void report_object(ObjectStreams::Op op,
+                       ir::Severity      severity,
+                       std::string_view  what,
+                       hir::Builder&     b,
+                       ir::SourceLoc     l);
+
+    void report_unstreamed(ObjectStreams::Op op, const slang::ast::Type& type, hir::Builder& b, ir::SourceLoc l);
+
+    static const slang::ast::ClassType& class_in(const slang::ast::Type& t);
+
+    uint32_t             stream_scope();
+    std::vector<ir::Ref> object_op_types(ObjectStreams::Kind kind);
+    ir::Ref              object_copies_type(ir::Ref any_class);
+    ir::FunctionId       object_dispatcher(ObjectStreams::Kind kind, const slang::ast::ClassType& cls);
+    ir::FunctionId       object_function(const slang::ast::ClassType& cls, ObjectStreams::Kind kind);
+    ir::FunctionId       object_access(const slang::ast::ClassType& cls);
+    void                 build_object_access(const slang::ast::ClassType& cls, ir::FunctionId id);
+    void                 build_object_function(const ObjectStreams::Function& f);
+    void note_constant(const ClassPropertySymbol& prop, ir::Index self, const TempCell& found, hir::Builder& b);
+    const SubroutineSymbol* constructor_here() const;
+
+    // The scope in which the stream or bit count being lowered is written. A default argument or an initializer is
+    // lowered where it is evaluated, but the members it can take are those accessible where it is written
+    // (LRM 11.4.14.1).
+    const Scope* stream_written_in_ = nullptr;
+    void         build_object_dispatcher(ObjectStreams::Kind kind);
+    bool         add_object_classes();
+
     // -- Streaming concatenation as an assignment target: unpack (LRM 11.4.14.3) --
     //
     // slang leaves the RHS self-determined here (AssignmentExpression::fromComponents
@@ -6479,6 +6756,7 @@ private:
         std::optional<ir::Index> grows{};
         std::optional<ir::Index> extra{};
         std::optional<ir::Index> unit{};
+        std::optional<SizeCells> cells{}; // where a second walk may be needed (SizeCells::partly)
     };
 
     // The places that the expression of a range reads or writes and that may overlap operands before it,
@@ -6487,6 +6765,9 @@ private:
         ankerl::unordered_dense::map<const Expression*, std::vector<size_t>> places;
         std::vector<size_t>                                                  written;
         bool changes = false; // it calls a subroutine or writes something, perhaps no operand
+        // An operand in it whose objects it takes as bits, by a cast, a stream or a function that counts them.
+        const Expression* objects       = nullptr;
+        bool              writes_object = false; // it writes something that can be a part of an object
     };
 
     // One operand of the target. `range` names the elements it takes of the array `operand`, by a
@@ -6504,19 +6785,22 @@ private:
         std::optional<size_t> size_from{};
         // Its value is needed before the operands are assigned.
         bool unpack_early = false;
+        bool filled       = false; // `value` has its bits, in the code emitted so far
 
         // What the statement computes, in this order (bind_stream_items, unpack_buffer).
         std::optional<AssignTarget> target{};
         std::optional<StreamBounds> bounds{};
         std::optional<StreamCount>  counted{};
         // For each of `uses.written`, whether the range has written it (range_place).
-        std::vector<TempCell>       changed{};
-        std::optional<ir::Index>    first{}; // as in StreamRange
-        std::optional<ir::Index>    count{};
-        std::optional<ItemSize>     size{};
-        std::optional<ir::Index>    at{};    // its first bit in the stream
-        std::optional<ir::Index>    rest{};  // the bits it takes beside `size.bits`
-        std::optional<ir::Place>    value{}; // for a range a dynamic array of the elements it names
+        std::vector<TempCell> changed{};
+        // Whether the range has written to an object, which then has what its copy has (Lowerer::store_copies).
+        std::optional<TempCell>  objects_changed{};
+        std::optional<ir::Index> first{}; // as in StreamRange
+        std::optional<ir::Index> count{};
+        std::optional<ItemSize>  size{};
+        std::optional<ir::Index> at{};    // its first bit in the stream
+        std::optional<ir::Index> rest{};  // the bits it takes beside `size.bits`
+        std::optional<ir::Place> value{}; // for a range a dynamic array of the elements it names
 
         // What is written.
         const Expression& written() const {
@@ -6537,20 +6821,18 @@ private:
 
     void bind_stream_items(std::span<StreamItem> items, hir::Builder& b);
 
-    // What the loops of measure_stream_item compute: an ItemSize.
-    struct SizeCells {
-        TempCell need;
-        TempCell grown;
-        TempCell extra;
-        TempCell unit;
-    };
-
     void measure_stream_place(ir::Place               lv,
                               ir::Ref                 ty,
                               const slang::ast::Type& t,
                               const SizeCells&        size,
                               hir::Builder&           b,
                               ir::SourceLoc           l);
+
+    SizeCells make_size_cells(ObjectWalk objects);
+
+    void clear_size(const SizeCells& size, uint64_t bits, hir::Builder& b, ir::SourceLoc l);
+
+    StreamGrowth stream_growth_of(const StreamItem& item);
 
     void measure_stream_item(const StreamItem& item, const SizeCells& size, hir::Builder& b, ir::SourceLoc l);
 
@@ -6564,9 +6846,52 @@ private:
 
     static bool stream_keeps_part(const slang::ast::Type& t);
 
-    void make_unpack_value(StreamItem& item, hir::Builder& b, ir::SourceLoc l);
+    void make_unpack_value(std::span<StreamItem> items, size_t k, hir::Builder& b, ir::SourceLoc l);
 
-    void unpack_early(StreamItem& item, StreamSource& src, hir::Builder& b, ir::SourceLoc l);
+    void unpack_early(std::span<StreamItem> items, size_t k, StreamSource& src, hir::Builder& b, ir::SourceLoc l);
+
+    void fill_value(const StreamItem& item, StreamSource& src, hir::Builder& b, ir::SourceLoc l);
+
+    static bool works_on_copies(std::span<const StreamItem> items);
+
+    void store_copies(const ObjectCopies& copies, hir::Builder& b, ir::SourceLoc l);
+
+    std::optional<ObjectCopies> copy_for_ranges(std::span<const StreamItem> items, hir::Builder& b, ir::SourceLoc l);
+
+    // Calls `use` with the value of `item`, or each element of that of a range.
+    template<typename Use>
+    void for_each_value(const StreamItem& item, hir::Builder& b, ir::SourceLoc l, const Use& use) {
+        const slang::ast::Type& t = *item.operand->type;
+        if (item.range == nullptr) {
+            use(*item.value, lower_type(t), t);
+            return;
+        }
+        const slang::ast::Type& et = *t.getCanonicalType().getArrayElementType();
+        emit_count_loop(
+          *item.count, b, l, [&](ir::Index k) { use(range_value_element(item, k, b, l), lower_type(et), et); });
+    }
+
+    void unlink_value(const StreamItem& item, hir::Builder& b, ir::SourceLoc l);
+
+    void mirror_item(const StreamItem&   item,
+                     const ObjectCopies& copies,
+                     ir::Index           from,
+                     hir::Builder&       b,
+                     ir::SourceLoc       l);
+
+    static bool may_be_in_object(const Expression& place);
+
+    static bool may_write_object(const StreamItem& item);
+
+    Fits unchanged_objects(hir::Builder& b, ir::SourceLoc l);
+
+    StreamOperand with_copies(StreamOperand operand, hir::Builder& b, ir::SourceLoc l);
+
+    ir::Place range_view(ir::Place live, std::span<const size_t> which, hir::Builder& b, ir::SourceLoc l);
+
+    static std::optional<ir::Index> object_of(ir::Place root, const hir::Builder& b);
+
+    static ir::Place in_object(ir::Place root, ir::Index handle, hir::Builder& b, ir::SourceLoc l);
 
     // Calls `use` with each part of `target` that is not a concatenation, and where its lowest bit is in
     // the value of the whole, whose lowest is at `offset` (LRM 11.4.12).
@@ -6618,6 +6943,7 @@ private:
         const StreamItem*           item = nullptr; // whose range it is
         std::span<const StreamItem> items{};
         const Expression*           current = nullptr; // the place that range_place is asked for
+        std::optional<ObjectCopies> copies{};
     };
 
     struct SelectPath;
@@ -7239,6 +7565,8 @@ private:
         EarlierArgs               earlier_args;
         // The argument is evaluated in the range of a `with` that the call is in.
         RangeScope range;
+        // Those of the unpack being lowered.
+        std::optional<ObjectCopies> copies{};
     };
 
     // The queue handle / type `$` resolves against while lowering the bounds of
@@ -7530,6 +7858,26 @@ private:
     // dispatches on the current scope (docs/design/dpi-c.md, "Scopes").
 public:
     void collect_dpi_exports(const slang::ast::Compilation& comp, bool collect_globals);
+
+    // The system functions whose first argument is taken as bits, those of an object included (LRM 20.6.2, 20.9).
+    static bool takes_bits(std::string_view name) {
+        return name == "$bits" || is_pure_bitvec_sysfn(name);
+    }
+
+    // Whether evaluating `e`, a stream or a conversion, always gives its bits. Taking those of an object or of a
+    // `with` range can report an error or end the run, and so can a cast between sizes that only the run knows.
+    static bool bits_always_there(const Expression& e);
+
+    // Whether a stream of a value of the type takes the members of an object.
+    static bool streams_objects(const slang::ast::Type& t) {
+        return stream_shape(t).objects;
+    }
+
+    // Whether it takes nothing else, as of a handle or an array of handles.
+    static bool streams_only_objects(const slang::ast::Type& t) {
+        const StreamShape shape = stream_shape(t);
+        return shape.objects && !shape.written;
+    }
 
 private:
     void apply_time_scale(const Scope& scope);
@@ -8766,6 +9114,8 @@ private:
     // works; lower_compilation points every Lowerer at one shared table instead.
     ClassIds  own_class_ids_;
     ClassIds* class_ids_ = &own_class_ids_;
+    ObjectStreams  own_object_streams_;
+    ObjectStreams* object_streams_ = &own_object_streams_;
     // Interface classes (LRM 8.26). Owned so a standalone Lowerer works;
     // lower_compilation shares one registry across every top, like ClassIds.
     IfaceIds  own_iface_ids_;

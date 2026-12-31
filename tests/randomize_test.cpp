@@ -1072,6 +1072,27 @@ TEST_CASE("a remainder by a random zero is not a solution and does not fail the 
 
 // -- 7. The refusal surface --------------------------------------------------
 
+TEST_CASE("a cast in a constraint of an object without random variables is state (docs/lrm/1004.md)") {
+    CHECK(run_capture(R"(
+        module t;
+            class S; static rand bit [7:0] r; byte a = 7; endclass
+            class C; S s = new; rand int n; constraint k { n == byte'(s); } endclass
+            C c = new;
+            initial begin automatic int ok = c.randomize(); $display("%0d %0d", ok, c.n); end
+        endmodule
+    )") == "1 7\n");
+}
+
+TEST_CASE("a constraint over the bits of its own object is refused (docs/lrm/1004.md)") {
+    const LowerResult r = lower_text(R"(
+        module m;
+            class C; rand bit [7:0] a; constraint k { $countones(this) == 3; } endclass
+            initial begin automatic C c = new(); void'(c.randomize()); end
+        endmodule
+    )");
+    CHECK(clotho::test::check_error(r, ErrorReason::Unsupported, "the bits of an object").code == "E0409");
+}
+
 // Each construct that the solver does not support is a compile error at its own line,
 // whether or not the class is randomized, so that no constraint is dropped silently.
 // An index with such a call is not shown to be the receiver's, so the name is state, which a
@@ -1187,6 +1208,11 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("r < 3;", "a randc variable in a constraint is not supported", "E0410");
     refused("s < 3;", "a static rand variable in a constraint is not supported", "E0411");
     refused("h.v == x;", "a constraint that reads a rand variable through a handle is not supported", "E0409");
+    for (const std::string_view bits :
+         { "$countones(h) == 3;", "$bits(h) == 3;", "int'(h) == 3;", "int'({>>{h}}) == 3;" }) {
+        refused(
+          bits, "the bits of an object that can have a random variable are not supported in a constraint", "E0409");
+    }
     refused("a == a;", "a whole random array in a constraint is not supported", "E0412");
     refused("x == a[y];", "a random index in a constraint is not supported", "E0412");
     refused("a[y] == 1;", "a random index in a constraint is not supported", "E0412");
