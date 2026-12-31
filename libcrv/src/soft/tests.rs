@@ -232,6 +232,15 @@ fn a_missing_value_discards_a_soft_constraint() {
         };
         assert_eq!(constraint.index(), 0);
     }
+    // So is a division by zero, also of what does not exist.
+    let divided = self::model(4, |m, [x, a, b], block| {
+        let quotient = m.divide_unsigned(a, b);
+        let same = m.equal(x, quotient);
+        m.soft(block, &[], same, &[0]);
+    });
+    let zero = Value::Known(0);
+    let error = solve(&divided, &[Value::Random, missing, zero], 1);
+    assert!(error.is_err(), "{error:?}");
     // An x or z bit beside it is still an error.
     let summed = self::model(4, |m, [x, a, b], block| {
         let sum = m.add(a, b);
