@@ -302,6 +302,9 @@ Index BasicBuilder<I>::stream_put(Index value, SourceLoc loc) {
 
 template<class I>
 Index BasicBuilder<I>::stream_put_place(Place array, SourceLoc loc) {
+    // The backend appends the whole variable, whatever the place selects of a packed one.
+    [[maybe_unused]] const Tag tag = tags_[static_cast<uint32_t>(array.i_)];
+    assert(tag != Tag::PartSelect && tag != Tag::BitSelect && tag != Tag::DynPartSelect);
     const ExtraIndex extra = add_extra(StreamInfo{ StreamInfo::Kind::Whole, kNoIndex, kNoIndex, kNoIndex, 0 });
     return emit({ Tag::StreamPut, InstPayload{ .op_extra = { array.i_, extra } } }, loc);
 }

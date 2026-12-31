@@ -288,7 +288,7 @@ bool Lowerer::event_expr_on_heap(const Expression& e) {
     if (waited_props_ != nullptr && e.kind != ExpressionKind::NamedValue &&
         e.kind != ExpressionKind::HierarchicalValue) {
         const CalleeReads called = callee_reads(e, waited_props_->overrides);
-        if (called.method_call || !called.props.empty() || !called.builtins.empty()) {
+        if (called.method_call || called.objects || !called.props.empty() || !called.builtins.empty()) {
             return true;
         }
     }
@@ -1971,6 +1971,9 @@ void Lowerer::add_callee_wait_events(const Expression&           e,
     for (const ClassType* cls : called.builtins) {
         shared(*cls);
     }
+    if (called.objects) {
+        add(shared_notifiers_->any_prop->signal);
+    }
     const auto           declare_static = [this](const ValueSymbol& v) { return signal_of(v); };
     SensitivityCollector signals(sigmap_, SensitivityMode::ImplicitEvent, declare_static);
     for (const ValueSymbol* vs : called.values) {
@@ -2153,6 +2156,11 @@ const SharedNotifiers::Entry* Lowerer::shared_notifier(const slang::ast::Symbol&
     if (shared_notifiers_ == nullptr) {
         return nullptr;
     }
+    if (const auto* prop = sym.as_if<slang::ast::ClassPropertySymbol>();
+        prop != nullptr && shared_notifiers_->any_prop) {
+        const bool notifies = prop->getType().getCanonicalType().isEvent() || prop_can_notify(prop->getType());
+        return notifies ? &*shared_notifiers_->any_prop : nullptr;
+    }
     const auto it = shared_notifiers_->of.find(&sym);
     return it != shared_notifiers_->of.end() ? &it->second : nullptr;
 }
@@ -2175,7 +2183,8 @@ void Lowerer::register_shared_notifier(const slang::ast::Symbol& sym,
 // laid out. The events are state of the first compilation unit's static unit: they
 // belong to the design, and a design is at least one compilation unit.
 void Lowerer::declare_shared_notifiers(const RootSymbol& root) {
-    if (waited_props_ == nullptr || shared_notifiers_ == nullptr || waited_props_->shared_order.empty()) {
+    if (waited_props_ == nullptr || shared_notifiers_ == nullptr ||
+        (waited_props_->shared_order.empty() && !waited_props_->objects)) {
         return;
     }
     if (root.compilationUnits.empty()) {
@@ -2183,15 +2192,24 @@ void Lowerer::declare_shared_notifiers(const RootSymbol& root) {
     }
     const Restore<const Scope*> scope(scope_, root.compilationUnits.front());
     uint32_t                    next = 0;
-    for (const slang::ast::Symbol* sym : waited_props_->shared_order) {
+    const auto                  declare = [&](std::string_view name) {
         ir::SignalInfo info;
-        info.name            = "$chg." + std::to_string(next) + "." + std::string(sym->name);
-        info.type            = module_.pool.event_type;
-        info.is_event        = true;
-        info.dir             = ir::SignalInfo::Direction::Internal;
-        info.shared_notify   = next;
-        const ir::Signal sig = register_signal(std::move(info));
-        shared_notifiers_->of.emplace(sym, SharedNotifiers::Entry{ .index = next, .signal = sig });
+        info.name          = "$chg." + std::to_string(next) + "." + std::string(name);
+        info.type          = module_.pool.event_type;
+        info.is_event      = true;
+        info.dir           = ir::SignalInfo::Direction::Internal;
+        info.shared_notify = next;
+        return SharedNotifiers::Entry{ .index = next, .signal = register_signal(std::move(info)) };
+    };
+    if (waited_props_->objects) {
+        shared_notifiers_->any_prop = declare("property");
+        ++next;
+    }
+    for (const slang::ast::Symbol* sym : waited_props_->shared_order) {
+        if (waited_props_->objects && sym->kind == SymbolKind::ClassProperty) {
+            continue;
+        }
+        shared_notifiers_->of.emplace(sym, declare(sym->name));
         if (sym->kind == SymbolKind::Root) {
             // The notifier every event trigger fires (WaitPropScan::note_callees),
             // hung on the event type for the backend to find: no store has a field

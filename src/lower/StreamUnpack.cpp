@@ -3,12 +3,16 @@
 
 #include "lower/Lowerer.h"
 
+#include <slang/ast/Bitstream.h>
+
 namespace clotho::lower {
 
 static constexpr std::string_view kStreamTooShort =
   "streaming assignment source is narrower than its target (LRM 11.4.14.3)";
 static constexpr std::string_view kStreamUneven =
   "the bits left for a dynamically sized streaming target do not fill whole elements (LRM 11.4.14.4)";
+static constexpr std::string_view kStreamConstant =
+  "an unpack reaches an object with a constant property, which it cannot assign (LRM 8.19, 11.4.14.3)";
 static constexpr std::string_view kStreamLeftover =
   "the source of a `<<` streaming assignment has more bits than its target takes, and a `with` range in the target "
   "reads its size from the same stream; assign exactly the bits to unpack (LRM 11.4.14.4)";
@@ -38,11 +42,14 @@ Lowerer::StreamGrowth Lowerer::stream_growth(const slang::ast::Type& t) {
     if (ct.hasFixedRange() || ct.isAssociativeArray()) {
         return stream_growth(elem);
     }
+    if (partly_filled(ct)) {
+        return { .unit = 1, .partly = true };
+    }
     if (!shape.grows) {
         return { .unit = shape.bits };
     }
     const StreamGrowth inner = stream_growth(elem);
-    return { .extra = shape.bits + inner.extra, .unit = inner.unit };
+    return { .extra = shape.bits + inner.extra, .unit = inner.unit, .partly = inner.partly };
 }
 
 // The next `width` bits, as a value of type `ty`.
@@ -110,9 +117,27 @@ void Lowerer::fill_from_stream(ir::Place               lv,
                                hir::Builder&           b,
                                ir::SourceLoc           l,
                                WriteWhen               when) {
-    const slang::ast::Type& ct  = t.getCanonicalType();
-    const ir::Type          it  = std::get<ir::Type>(module_.pool.get(ty));
-    const StorageClass      cls = storage_class(ty);
+    const slang::ast::Type& ct    = t.getCanonicalType();
+    const ir::Type          it    = std::get<ir::Type>(module_.pool.get(ty));
+    const StreamShape       shape = stream_shape(t);
+    assert((when.at == hir::When::Now || !shape.objects) && "refused by unpack_buffer");
+    if (ct.isClass()) {
+        const std::array<ir::Place, 2> refs{ src.cursor().at.lv(b, l), src.cursor().rest.lv(b, l) };
+        emit_object_op(ObjectStreams::Op::Fill, lv, ct.as<slang::ast::ClassType>(), refs, src.objects, b, l);
+        return;
+    }
+    if (!shape.written && !shape.objects) {
+        report_unstreamed(ObjectStreams::Op::Fill, t, b, l);
+        return;
+    }
+    if (ct.isUnpackedArray() && !ct.hasFixedRange() && !shape.grows && !ct.isAssociativeArray()) {
+        // The elements there are (stream_shape).
+        emit_elem_loop(lv, ty, b, l, [&](ir::Place elem) {
+            fill_from_stream(elem, it.element, *ct.getArrayElementType(), src, b, l, when);
+        });
+        return;
+    }
+    const StorageClass cls = storage_class(ty);
     if (when.at != hir::When::Now && (cls == StorageClass::String || cls == StorageClass::Container)) {
         // A string or a container is one update (LRM 10.4.2): the stream fills a temporary now,
         // and the copy of that is what is deferred.
@@ -128,7 +153,7 @@ void Lowerer::fill_from_stream(ir::Place               lv,
         }
         return;
     }
-    if (ct.isUnpackedUnion()) {
+    if (is_streamed_union(ct)) {
         const ir::Ref member = lower_type(first_union_member(ct));
         assign_place(union_stream_bits(lv, ct, b, l),
                      next_stream_bits(src, module_.pool.layout(member).width, member, b, l),
@@ -177,6 +202,10 @@ void Lowerer::fill_growing(ir::Place               lv,
     const bool        text = t.isString();
     const StreamShape elem =
       text ? StreamShape{ .bits = 8 } : stream_shape(*t.getCanonicalType().getArrayElementType());
+    if (partly_filled(t)) {
+        fill_partly(lv, ty, t, src, b, l);
+        return;
+    }
     const ir::Index rest  = b.load(src.cursor().rest.lv(b, l), l);
     const ir::Index zero  = int_const(0, 64, b, l);
     const ir::Index width = int_const(elem.bits, 64, b, l);
@@ -233,6 +262,146 @@ void Lowerer::fill_growing(ir::Place               lv,
         fill_from_stream(next, it.element, et, src, b, l);
         push_stream_element(lv, ty, next, it.element, b, l);
     });
+}
+
+// Whether `t` is an array that a stream resizes, whose elements hold something that the stream does not give them: a
+// handle, or what cannot be streamed. The elements there are keep it, and new ones have the default. The members of
+// an object take bits too, so the elements can differ in size.
+bool Lowerer::partly_filled(const slang::ast::Type& t) {
+    const slang::ast::Type& ct = t.getCanonicalType();
+    if (!ct.isUnpackedArray() || ct.hasFixedRange() || ct.isAssociativeArray()) {
+        return false;
+    }
+    const StreamShape elem = stream_shape(*ct.getArrayElementType());
+    return elem.written && (elem.objects || elem.skipped);
+}
+
+// Goes over the elements that `lv`, a partly_filled array, has after it takes `left` bits. Calls `use` with a temporary
+// that holds each element as it is before, how many bits are left for the elements after it, whether this one cannot
+// take its bits, and whether an object in it has a constant. `use` sets `left` for the next one, and the walk ends at
+// 0.
+template<typename Use>
+void Lowerer::walk_partly(ir::Place               lv,
+                          ir::Ref                 ty,
+                          const slang::ast::Type& t,
+                          const TempCell&         left,
+                          ObjectWalk              objects,
+                          hir::Builder&           b,
+                          ir::SourceLoc           l,
+                          const Use&              use) {
+    using T                         = hir::Inst::Tag;
+    const slang::ast::Type& et      = *t.getCanonicalType().getArrayElementType();
+    const StreamShape       elem    = stream_shape(et);
+    const ir::Ref           element = std::get<ir::Type>(module_.pool.get(ty)).element;
+    const ir::Ref           u64     = make_int_type(64, false);
+    const ir::Index         zero    = int_const(0, 64, b, l);
+    const TempCell          at      = make_temp_cell(u64, "stream_elem");
+    at.set(zero, b, l);
+
+    b.open_region();
+    const ir::Index      more = b.binary(T::Ne, left.get(b, l), int_const(0, 64, b, l), l);
+    const ir::ExtraSlice cond = b.close_region();
+
+    b.open_region();
+    const ir::Place next = make_arg_temp(element, b, l);
+    emit_default_init(next, element, b, l);
+    const ir::Index old = b.convert(b.container_size(lv, l), u64, false, l);
+    emit_when(b.binary(T::ULt, at.get(b, l), old, l), b, l, [&] {
+        const ir::Index index = b.convert(at.get(b, l), make_int_type(32, false), false, l);
+        emit_place_copy(next, b.elem_select(lv, index, ty, l), element, b, l);
+    });
+    const SizeCells one = make_size_cells(objects);
+    clear_size(one, elem.bits, b, l);
+    measure_stream_place(next, element, et, one, b, l);
+    const ir::Index bits = one.need.get(b, l);
+    const ir::Index rest = b.binary(T::Sub, left.get(b, l), bits, l);
+    ir::Index       bad  = b.binary(T::ULt, left.get(b, l), bits, l);
+    if (elem.grows) {
+        const StreamGrowth inner = stream_growth(et);
+        const ir::Index    other =
+          stream_misfit(rest, int_const(inner.extra, 64, b, l), int_const(inner.unit, 64, b, l), b, l);
+        bad = b.binary(T::Bor, bad, other, l);
+    } else {
+        // Every new element takes the same, so one that takes nothing means that none can.
+        const ir::Index fresh = b.binary(T::UGe, at.get(b, l), old, l);
+        const ir::Index none  = b.binary(T::Eq, bits, int_const(0, 64, b, l), l);
+        bad                   = b.binary(T::Bor, bad, b.binary(T::Band, fresh, none, l), l);
+    }
+    use(next, rest, bad, one.constant.get(b, l));
+    const ir::ExtraSlice body = b.close_region();
+
+    b.open_region();
+    at.set(b.binary(T::Add, at.get(b, l), int_const(1, 64, b, l), l), b, l);
+    const ir::ExtraSlice step = b.close_region();
+    b.loop(cond, more, body, step, /*bottom_test=*/false, l);
+}
+
+// Sets `size.misfit` if `lv`, a partly_filled array, cannot take the `size.left` bits, and `size.constant` if it would
+// write a constant to do so.
+void Lowerer::check_partly(ir::Place               lv,
+                           ir::Ref                 ty,
+                           const slang::ast::Type& t,
+                           const SizeCells&        size,
+                           hir::Builder&           b,
+                           ir::SourceLoc           l) {
+    using T                         = hir::Inst::Tag;
+    const slang::ast::Type& et      = *t.getCanonicalType().getArrayElementType();
+    const bool              grows   = stream_shape(et).grows;
+    const ir::Ref           element = std::get<ir::Type>(module_.pool.get(ty)).element;
+    const TempCell          left    = make_temp_cell(make_int_type(64, false), "stream_left");
+    left.set(size.left.get(b, l), b, l);
+    walk_partly(
+      lv, ty, t, left, size.objects, b, l, [&](ir::Place next, ir::Index rest, ir::Index bad, ir::Index constant) {
+          const ir::Index zero = int_const(0, 64, b, l);
+          emit_when(constant, b, l, [&] { size.constant.set(int_const(1, 1, b, l), b, l); });
+          left.set(grows ? zero : b.select(bad, zero, rest, l), b, l); // an element that grows takes everything
+          emit_when(bad, b, l, [&] { size.misfit.set(int_const(1, 1, b, l), b, l); });
+          if (grows && stream_growth(et).partly) {
+              const ir::Index fits = b.binary(T::Eq, bad, int_const(0, 1, b, l), l);
+              emit_when(b.binary(T::Band, fits, b.binary(T::Ne, rest, zero, l), l), b, l, [&] {
+                  SizeCells inside = make_size_cells(size.objects);
+                  clear_size(inside, 0, b, l);
+                  inside.left.set(rest, b, l);
+                  inside.misfit   = size.misfit;
+                  inside.constant = size.constant;
+                  measure_stream_place(next, element, et, inside, b, l);
+              });
+          }
+      });
+}
+
+// fill_growing for a partly_filled array.
+void Lowerer::fill_partly(ir::Place               lv,
+                          ir::Ref                 ty,
+                          const slang::ast::Type& t,
+                          StreamSource&           src,
+                          hir::Builder&           b,
+                          ir::SourceLoc           l) {
+    const slang::ast::Type& et    = *t.getCanonicalType().getArrayElementType();
+    const bool              grows = stream_shape(et).grows;
+    ir::Type                it    = std::get<ir::Type>(module_.pool.get(ty));
+    if (it.kind == ir::Type::Kind::DynArray) {
+        it.kind = ir::Type::Kind::Queue;
+    }
+    const ir::Ref   queue = without_bound(module_.pool.put(ir::Item{ it }));
+    const ir::Place whole = make_arg_temp(queue, b, l);
+    const TempCell  left  = make_temp_cell(make_int_type(64, false), "stream_left");
+    b.container_reset(whole, l);
+    left.set(src.cursor().rest.get(b, l), b, l);
+    src.cursor().rest.set(int_const(0, 64, b, l), b, l);
+    walk_partly(lv, ty, t, left, src.objects, b, l, [&](ir::Place next, ir::Index rest, ir::Index bad, ir::Index) {
+        // An unpack has checked this (check_partly), and an assignment of a stream to a variable has not.
+        fail_stream_if(bad, kStreamUneven, cur_range_, b, l);
+        if (grows) {
+            src.cursor().rest.set(rest, b, l); // one element takes everything
+            left.set(int_const(0, 64, b, l), b, l);
+        } else {
+            left.set(rest, b, l);
+        }
+        fill_from_stream(next, it.element, et, src, b, l);
+        push_stream_element(whole, queue, next, it.element, b, l);
+    });
+    b.container_move(lv, whole, l);
 }
 
 // `lv = {>>{...}}` for a variable of any type but a packed one (LRM 11.4.14): what grows in it is
@@ -323,7 +492,7 @@ void Lowerer::put_cast_operand(const ConversionExpression& cv,
     const StreamShape from = stream_shape(*cv.operand().type);
     const StreamShape to   = stream_shape(*cv.type);
     b.stream_begin(l);
-    put_stream_operand(source, b, l);
+    put_stream_operand(source, { .by_handle = true }, b, l);
     if (from.fixed() && to.fixed()) {
         return;
     }
@@ -416,7 +585,7 @@ Lowerer::Fits Lowerer::store_regrouped(ir::Place                   lv,
                       ty,
                       *cv.type,
                       b.binary(hir::Inst::Tag::Sub, b.stream_length(l), fixed, l),
-                      cv.operand().type->isFourState(),
+                      is_four_state_operand(*cv.operand().type),
                       b,
                       l,
                       when);
@@ -479,16 +648,22 @@ std::vector<Lowerer::StreamItem> Lowerer::stream_items(const StreamingConcatenat
             item.down        = is_descending(ct);
         } else {
             item.shape = stream_shape(*whole.type);
+            assert(item.shape.written == slang::ast::Bitstream::isUnpackTarget(*whole.type));
         }
         if (item.checked) {
             find_range_uses(items, item);
         }
         items.push_back(std::move(item));
     }
-    // A range can add or remove entries, and with them bits that are already counted.
-    if (std::ranges::any_of(items, [](const StreamItem& i) { return i.uses.changes; })) {
+    // A range can add or remove entries or objects, and with them bits that are already counted.
+    const bool changes = std::ranges::any_of(items, [](const StreamItem& i) { return i.uses.changes; });
+    for (StreamItem& item : items) {
+        item.unpack_early |= changes && item.shape.held;
+    }
+    if (works_on_copies(items)) {
+        // The copies are stored after the operands, so they have to get what every operand writes to an object.
         for (StreamItem& item : items) {
-            item.unpack_early |= item.shape.entries;
+            item.unpack_early |= may_write_object(item);
         }
     }
     warn_range_calls(items);
@@ -512,6 +687,13 @@ void Lowerer::bind_stream_items(std::span<StreamItem> items, hir::Builder& b) {
         if (item.target) {
             continue;
         }
+        if (item.operand->type->isClass()) {
+            // The object is written, and the handle is read, once.
+            const ir::Place handle = make_arg_temp(lower_type(*item.operand->type), b, loc(*item.operand));
+            b.assign(handle, lower_expr(*item.operand, b), loc(*item.operand));
+            item.target = AssignTarget{ .expr = item.operand, .storage = handle };
+            continue;
+        }
         const bool place = item.range != nullptr || is_unpacked_array(*item.operand);
         item.target      = place ? bind_place(*item.operand, b) : bind_target(*item.operand, b);
         if (item.range != nullptr && !item.checked) {
@@ -520,25 +702,45 @@ void Lowerer::bind_stream_items(std::span<StreamItem> items, hir::Builder& b) {
     }
 }
 
-// Adds to `size.need` the bits of the associative arrays in what the place holds, and notes the
-// first part that grows. The elements of a queue or dynamic array are replaced, so what is in them
-// does not count.
+// Adds to `size.need` the bits of the associative arrays and objects in what the place holds, and notes the first part
+// that grows. What is in the elements of a queue or dynamic array that grows is part of what is left. With `size.left`
+// this only checks that part (SizeCells::partly).
 void Lowerer::measure_stream_place(ir::Place               lv,
                                    ir::Ref                 ty,
                                    const slang::ast::Type& t,
                                    const SizeCells&        size,
                                    hir::Builder&           b,
                                    ir::SourceLoc           l) {
-    using T                 = hir::Inst::Tag;
-    const StreamShape shape = stream_shape(t);
-    if (!shape.entries) {
+    using T                       = hir::Inst::Tag;
+    const StreamShape       shape = stream_shape(t);
+    const slang::ast::Type& ct    = t.getCanonicalType();
+    if (shape.grows && !ct.hasFixedRange() && !ct.isUnpackedStruct()) {
+        const StreamGrowth growth = stream_growth(t);
+        if (growth.partly && partly_filled(t)) {
+            const ir::Index check = b.binary(T::Band,
+                                             b.binary(T::Ne, size.left.get(b, l), int_const(0, 64, b, l), l),
+                                             b.binary(T::Eq, size.grown.get(b, l), int_const(0, 1, b, l), l),
+                                             l);
+            emit_when(check, b, l, [&] { check_partly(lv, ty, t, size, b, l); });
+        }
+        note_stream_growth(growth, size, b, l);
+        return;
+    }
+    if (!shape.held && !(shape.grows && stream_growth(t).partly)) {
         if (shape.grows) {
             note_stream_growth(stream_growth(t), size, b, l);
         }
         return;
     }
-    const slang::ast::Type& ct = t.getCanonicalType();
-    const ir::Type          it = std::get<ir::Type>(module_.pool.get(ty));
+    if (ct.isClass()) {
+        std::vector<ir::Place> refs;
+        for (const SizeCell& c : kSizeCells) {
+            refs.push_back((size.*c.cell).lv(b, l));
+        }
+        emit_object_op(ObjectStreams::Op::Measure, lv, ct.as<slang::ast::ClassType>(), refs, size.objects, b, l);
+        return;
+    }
+    const ir::Type it = std::get<ir::Type>(module_.pool.get(ty));
     if (ct.isUnpackedStruct()) {
         const auto fields = module_.pool.struct_fields(it.fields_id);
         for (const FieldSymbol* f : ct.as<slang::ast::UnpackedStructType>().fields) {
@@ -550,14 +752,16 @@ void Lowerer::measure_stream_place(ir::Place               lv,
     const slang::ast::Type& et      = *ct.getArrayElementType();
     const StreamShape       elem    = stream_shape(et);
     const auto              measure = [&](ir::Place e) { measure_stream_place(e, it.element, et, size, b, l); };
-    if (it.kind != ir::Type::Kind::Assoc) {
+    if (ct.hasFixedRange()) {
         emit_elem_loop(lv, ty, b, l, measure);
         return;
     }
     const ir::Index entries = b.convert(b.container_size(lv, l), make_int_type(64, false), false, l);
     const ir::Index bits    = b.binary(T::Mul, entries, int_const(elem.bits, 64, b, l), l);
     size.need.set(b.binary(T::Add, size.need.get(b, l), bits, l), b, l);
-    if (elem.entries) {
+    if (elem.held && it.kind != ir::Type::Kind::Assoc) {
+        emit_elem_loop(lv, ty, b, l, measure);
+    } else if (elem.held) {
         emit_entry_loop(lv, ty, b, l, measure);
     } else if (elem.grows) {
         emit_when(b.binary(T::Ne, entries, int_const(0, 64, b, l), l), b, l, [&] {
@@ -573,7 +777,34 @@ void Lowerer::note_stream_growth(const StreamGrowth& growth, const SizeCells& si
         size.extra.set(int_const(growth.extra, 64, b, l), b, l);
         size.unit.set(int_const(growth.unit, 64, b, l), b, l);
         size.grown.set(int_const(1, 1, b, l), b, l);
+        if (growth.partly) {
+            size.partly.set(int_const(1, 1, b, l), b, l);
+        }
     });
+}
+
+Lowerer::SizeCells Lowerer::make_size_cells(ObjectWalk objects) {
+    SizeCells size{ .objects = objects };
+    for (const SizeCell& c : kSizeCells) {
+        size.*c.cell = make_temp_cell(make_int_type(c.bits, false), c.name);
+    }
+    return size;
+}
+
+// Starts a walk with measure_stream_place, for something with `bits` bits of a fixed size.
+void Lowerer::clear_size(const SizeCells& size, uint64_t bits, hir::Builder& b, ir::SourceLoc l) {
+    for (const SizeCell& c : kSizeCells) {
+        (size.*c.cell).set(int_const(c.cell == &SizeCells::need ? bits : 0, c.bits, b, l), b, l);
+    }
+}
+
+// The growth of what `item` has without a walk of it.
+Lowerer::StreamGrowth Lowerer::stream_growth_of(const StreamItem& item) {
+    const slang::ast::Type& t = *item.operand->type;
+    if (!item.shape.grows) {
+        return {};
+    }
+    return stream_growth(item.range != nullptr ? *t.getCanonicalType().getArrayElementType() : t);
 }
 
 // measure_stream_place for one operand.
@@ -581,7 +812,7 @@ void Lowerer::measure_stream_item(const StreamItem& item, const SizeCells& size,
     const ir::Ref           ty = lower_type(*item.operand->type);
     const slang::ast::Type& t  = *item.operand->type;
     if (item.range == nullptr) {
-        if (!item.shape.entries) {
+        if (!item.shape.held && !stream_growth_of(item).partly) {
             note_stream_growth(stream_growth(t), size, b, l);
             return;
         }
@@ -590,7 +821,7 @@ void Lowerer::measure_stream_item(const StreamItem& item, const SizeCells& size,
     }
     const slang::ast::Type& et    = *t.getCanonicalType().getArrayElementType();
     const ir::Index         count = item.first ? *item.count : item.counted->count;
-    if (!item.shape.entries) {
+    if (!item.shape.held && !stream_growth_of(item).partly) {
         emit_when(b.binary(hir::Inst::Tag::Ne, count, int_const(0, 64, b, l), l), b, l, [&] {
             note_stream_growth(stream_growth(et), size, b, l);
         });
@@ -617,7 +848,7 @@ void Lowerer::lower_item_count(std::span<StreamItem> items, size_t k, hir::Build
     if (!item.bounds) {
         begin_range(item, b, loc(*item.range));
     }
-    const Restore<RangeScope> scope(default_scope_.range, { &item, items });
+    const Restore<RangeScope> scope(default_scope_.range, { &item, items, nullptr, default_scope_.copies });
     item.counted = lower_stream_count(*item.bounds, b);
 }
 
@@ -626,7 +857,7 @@ void Lowerer::lower_item_count(std::span<StreamItem> items, size_t k, hir::Build
 void Lowerer::lower_item_range(std::span<StreamItem> items, size_t k, hir::Builder& b, ir::SourceLoc l) {
     using T                        = hir::Inst::Tag;
     StreamItem&               item = items[k];
-    const Restore<RangeScope> scope(default_scope_.range, { &item, items });
+    const Restore<RangeScope> scope(default_scope_.range, { &item, items, nullptr, default_scope_.copies });
     if (!item.bounds) {
         begin_range(item, b, loc(*item.range));
         stream_left_bound(*item.bounds, b);
@@ -669,7 +900,7 @@ void Lowerer::size_stream_item(std::span<StreamItem> items, size_t k, hir::Build
     }
     ir::Index bits = int_const(item.shape.bits, 64, b, l);
     if (item.range != nullptr) {
-        if (!item.first && item.shape.entries) {
+        if (!item.first && item.shape.held) {
             lower_item_range(items, k, b, l);
         } else if (!item.first) {
             lower_item_count(items, k, b);
@@ -677,33 +908,35 @@ void Lowerer::size_stream_item(std::span<StreamItem> items, size_t k, hir::Build
         }
         bits = b.binary(hir::Inst::Tag::Mul, item.first ? *item.count : item.counted->count, bits, l);
     }
-    if (!item.shape.entries && !item.can_grow()) {
+    if (!item.shape.held && !item.can_grow()) {
         item.size = { .bits = bits };
         return;
     }
-    const ir::Ref   u64  = make_int_type(64, false);
-    const ir::Index zero = int_const(0, 64, b, l);
-    const SizeCells size{ .need  = make_temp_cell(u64, "stream_need"),
-                          .grown = make_temp_cell(make_int_type(1, false), "stream_grown"),
-                          .extra = make_temp_cell(u64, "stream_extra"),
-                          .unit  = make_temp_cell(u64, "stream_unit") };
+    const SizeCells size = make_size_cells({ .checked = item.operand->type->isClass() });
+    clear_size(size, 0, b, l);
     size.need.set(bits, b, l);
-    size.grown.set(int_const(0, 1, b, l), b, l);
-    size.extra.set(zero, b, l);
-    size.unit.set(zero, b, l);
-    if (item.unpack_early && item.shape.entries) {
-        make_unpack_value(item, b, l); // it is filled later, with the entries that are counted here
+    if (item.unpack_early && item.shape.held) {
+        make_unpack_value(items, k, b, l); // it is filled later, with the entries that are counted here
     }
     measure_stream_item(item, size, b, l);
+    if (item.shape.objects) {
+        fail_stream_if(size.constant.get(b, l), kStreamConstant, item.operand->sourceRange, b, l);
+    }
     item.size = { .bits  = size.need.get(b, l),
                   .grows = size.grown.get(b, l),
                   .extra = size.extra.get(b, l),
                   .unit  = size.unit.get(b, l) };
+    if (item.shape.objects || item.shape.skipped) {
+        item.size->cells = size;
+    }
 }
 
 // Whether filling a variable of type `t` from a stream leaves a part of it as it was: which entries an
-// associative array has, and the bits of a union outside its first member.
+// associative array has, the bits of a union outside its first member, a handle, and what cannot be streamed.
 bool Lowerer::stream_keeps_part(const slang::ast::Type& t) {
+    if (const StreamShape shape = stream_shape(t); shape.objects || shape.skipped) {
+        return true;
+    }
     const slang::ast::Type& ct = t.getCanonicalType();
     if (ct.isAssociativeArray() || ct.isUnpackedUnion()) {
         return true;
@@ -716,14 +949,25 @@ bool Lowerer::stream_keeps_part(const slang::ast::Type& t) {
 }
 
 // Gives `item` the value it will be assigned, in a temporary.
-void Lowerer::unpack_early(StreamItem& item, StreamSource& src, hir::Builder& b, ir::SourceLoc l) {
-    const slang::ast::Type& t  = *item.operand->type;
-    const ir::Ref           ty = lower_type(t);
+void Lowerer::unpack_early(std::span<StreamItem> items, size_t k, StreamSource& src, hir::Builder& b, ir::SourceLoc l) {
+    StreamItem&             item = items[k];
+    const slang::ast::Type& t    = *item.operand->type;
+    const ir::Ref           ty   = lower_type(t);
     src.cursor().at.set(*item.at, b, l);
     src.cursor().rest.set(*item.rest, b, l);
     if (!item.value) {
-        make_unpack_value(item, b, l);
+        make_unpack_value(items, k, b, l);
     }
+    fill_value(item, src, b, l);
+    item.filled = true;
+    if (default_scope_.copies) {
+        mirror_item(item, *default_scope_.copies, int_const(0, 64, b, l), b, l);
+    }
+}
+
+void Lowerer::fill_value(const StreamItem& item, StreamSource& src, hir::Builder& b, ir::SourceLoc l) {
+    const slang::ast::Type& t  = *item.operand->type;
+    const ir::Ref           ty = lower_type(t);
     if (item.range == nullptr) {
         if (std::holds_alternative<ir::Place>(item.target->storage)) {
             fill_from_stream(*item.value, ty, t, src, b, l);
@@ -745,31 +989,53 @@ void Lowerer::unpack_early(StreamItem& item, StreamSource& src, hir::Builder& b,
 
 // Makes the temporary for the value of `item`, which has what filling it keeps of the variable
 // (stream_keeps_part). That of a range has its elements, in stream order.
-void Lowerer::make_unpack_value(StreamItem& item, hir::Builder& b, ir::SourceLoc l) {
-    const slang::ast::Type& t  = *item.operand->type;
-    const ir::Ref           ty = lower_type(t);
+void Lowerer::make_unpack_value(std::span<StreamItem> items, size_t k, hir::Builder& b, ir::SourceLoc l) {
+    StreamItem&             item = items[k];
+    const slang::ast::Type& t    = *item.operand->type;
+    const ir::Ref           ty   = lower_type(t);
     if (item.range == nullptr) {
         item.value = make_arg_temp(ty, b, l);
         if (stream_keeps_part(t)) {
             emit_place_copy(*item.value, std::get<ir::Place>(item.target->storage), ty, b, l);
         }
-        return;
+    } else {
+        const slang::ast::Type& et     = *t.getCanonicalType().getArrayElementType();
+        const ir::Type          it     = std::get<ir::Type>(module_.pool.get(ty));
+        const ir::Ref           values = dyn_array_type(it.element, it.elem_signed);
+        item.value                     = make_arg_temp(values, b, l);
+        b.dyn_array_new(
+          *item.value, b.convert(*item.count, make_int_type(32, false), false, l), std::nullopt, values, l);
+        if (stream_keeps_part(et)) {
+            const ir::Place array = std::get<ir::Place>(item.target->storage);
+            emit_count_loop(*item.count, b, l, [&](ir::Index at) {
+                emit_place_copy(range_value_element(item, at, b, l),
+                                stream_range_elem(array, ty, *item.first, at, item.down, b, l),
+                                it.element,
+                                b,
+                                l);
+            });
+        }
     }
-    const slang::ast::Type& et     = *t.getCanonicalType().getArrayElementType();
-    const ir::Type          it     = std::get<ir::Type>(module_.pool.get(ty));
-    const ir::Ref           values = dyn_array_type(it.element, it.elem_signed);
-    item.value                     = make_arg_temp(values, b, l);
-    b.dyn_array_new(*item.value, b.convert(*item.count, make_int_type(32, false), false, l), std::nullopt, values, l);
-    if (!stream_keeps_part(et)) {
-        return;
+    if (item.shape.objects) {
+        assert(default_scope_.copies && "an operand with objects is unpacked early only into copies");
+        const ObjectCopies& copies = *default_scope_.copies;
+        const TempCell      before = make_temp_cell(make_int_type(64, false), "stream_copies");
+        before.set(count_copies(copies, b, l), b, l);
+        for_each_value(item, b, l, [&](ir::Place value, ir::Ref type, const slang::ast::Type& of) {
+            link_objects(value, type, of, copies.table, { .checked = t.isClass() }, b, l);
+        });
+        // An object copied only now has what the operands before this one write to it.
+        for (const StreamItem& other : items) {
+            if (other.filled) {
+                mirror_item(other, copies, before.get(b, l), b, l);
+            }
+        }
     }
-    const ir::Place array = std::get<ir::Place>(item.target->storage);
-    emit_count_loop(*item.count, b, l, [&](ir::Index k) {
-        emit_place_copy(range_value_element(item, k, b, l),
-                        stream_range_elem(array, ty, *item.first, k, item.down, b, l),
-                        it.element,
-                        b,
-                        l);
+}
+
+void Lowerer::unlink_value(const StreamItem& item, hir::Builder& b, ir::SourceLoc l) {
+    for_each_value(item, b, l, [&](ir::Place value, ir::Ref type, const slang::ast::Type& t) {
+        unlink_objects(value, type, t, default_scope_.copies->table, b, l);
     });
 }
 
@@ -797,6 +1063,10 @@ void Lowerer::store_part(const StreamItem&   item,
     const ir::Ref ty = lower_type(*part.expr->type);
     if (item.range != nullptr) {
         store_stream_range(item, at, ty, nullptr, b, l, when);
+        return;
+    }
+    if (item.shape.objects || item.shape.skipped) {
+        store_written(at, *item.value, ty, *part.expr->type, b, l, when);
         return;
     }
     if (&part == &*item.target && std::holds_alternative<ir::Place>(part.storage)) {
@@ -834,6 +1104,9 @@ void Lowerer::store_stream_item(const StreamItem& item,
         report_outside(range, t, *item.range, "only the elements inside it are assigned", b, l);
     }
     if (item.value) {
+        if (item.shape.objects) {
+            unlink_value(item, b, l);
+        }
         for_each_part(*item.target, 0, [&](const AssignTarget& part, uint32_t offset) {
             store_part(item, part, offset, part_storage(part), b, l, when, /*last_use=*/true);
         });
@@ -932,7 +1205,7 @@ void Lowerer::write_stream_range(const StreamItem& item,
     const auto elem = [&](ir::Index k) { return stream_range_elem(lv, ty, first, k, item.down, b, l); };
     if (src == nullptr) {
         emit_count_loop(count, b, l, [&](ir::Index k) {
-            emit_agg_copy(elem(k), range_value_element(item, k, b, l), it.element, b, l, when);
+            store_written(elem(k), range_value_element(item, k, b, l), it.element, et, b, l, when);
         });
         return;
     }
@@ -1031,9 +1304,9 @@ void Lowerer::unpack_expression(const Expression&                       rhs_expr
     } else {
         const StreamOperand source = stream_operand(rhs_expr, b);
         b.stream_begin(l);
-        put_stream_operand(source, b, l);
+        put_stream_operand(source, { .by_handle = true }, b, l); // as a cast of it gives (docs/lrm/1003.md)
     }
-    const bool four = nested != nullptr ? is_four_state_stream(*nested) : rhs_expr.type->isFourState();
+    const bool four = nested != nullptr ? is_four_state_stream(*nested) : is_four_state_operand(*rhs_expr.type);
     if (wait != nullptr) {
         const std::array<ir::Place, 2> held = hold_stream(four, b, l);
         lower_intra_timing(*wait, b, l);
@@ -1059,7 +1332,7 @@ bool Lowerer::check_stream_target(const StreamingConcatenationExpression& sc,
     if (given.bits < taken.bits) {
         illegal(E(111), std::string(kStreamTooShort));
     }
-    if (taken.grows && !taken.may_grow && !taken.entries && !taken.counted) {
+    if (taken.grows && !taken.may_grow && !taken.held && !taken.counted) {
         const auto         grower = std::ranges::find_if(items, [](const StreamItem& i) { return i.shape.grows; });
         const StreamGrowth growth = stream_growth(*grower->operand->type);
         const uint64_t     rest   = given.bits - taken.bits;
@@ -1112,10 +1385,10 @@ void Lowerer::unpack_stream(const AssignTarget::Stream& target,
         return;
     }
     b.stream_begin(l);
-    put_stream_operand(source, b, l);
+    put_stream_operand(source, { .by_handle = true }, b, l); // as a cast of it gives (docs/lrm/1003.md)
     // A value has no type of the source where the caller has assembled it.
     const auto* value = std::get_if<ir::Index>(&source.bits);
-    const bool  four  = value != nullptr ? b.type_of(*value).four_state : source.type->isFourState();
+    const bool  four  = value != nullptr ? b.type_of(*value).four_state : is_four_state_operand(*source.type);
     unpack_buffer(items, *target.stream, given, four, b, l, when);
 }
 
@@ -1150,6 +1423,13 @@ void Lowerer::unpack_buffer(std::span<StreamItem>                   items,
         const ir::Ref bit1 = make_int_type(1, false);
         return b.binary(T::Band, b.convert(x, bit1, false, l), b.convert(y, bit1, false, l), l);
     };
+    if (when.at != hir::When::Now && taken.objects) {
+        // TODO: a class property as the target of a nonblocking assignment.
+        unsupported(E(64), "nonblocking assignment to a class property is not supported");
+    }
+    const Restore<const Scope*>                written_in(stream_written_in_, sc.scope);
+    const Restore<std::optional<ObjectCopies>> copies(default_scope_.copies, copy_for_ranges(items, b, l));
+
     const auto either = [&](std::optional<ir::Index> x, ir::Index y) { return x ? b.binary(T::Bor, *x, y, l) : y; };
 
     const bool exact =
@@ -1203,6 +1483,17 @@ void Lowerer::unpack_buffer(std::span<StreamItem>                   items,
             fail(both(takes, b.binary(T::ULt, len, need, l)), kStreamTooShort);
             rest = b.select(takes, b.binary(T::Sub, len, need, l), zero, l);
             fail(stream_misfit(rest, *item.size->extra, *item.size->unit, b, l), kStreamUneven);
+            if (item.size->cells) {
+                const SizeCells& size  = *item.size->cells;
+                const ir::Index  check = both(size.partly.get(b, l), b.binary(T::Ne, rest, zero, l));
+                emit_when(check, b, l, [&] {
+                    clear_size(size, 0, b, l);
+                    size.left.set(rest, b, l);
+                    measure_stream_item(item, size, b, l);
+                    fail(size.misfit.get(b, l), kStreamUneven);
+                    fail(size.constant.get(b, l), kStreamConstant);
+                });
+            }
             grown = either(grown, grows);
             end   = add(end, rest);
         }
@@ -1219,7 +1510,7 @@ void Lowerer::unpack_buffer(std::span<StreamItem>                   items,
         item.at   = at;
         item.rest = rest;
         if (item.unpack_early) {
-            unpack_early(item, src, b, l);
+            unpack_early(items, k, src, b, l);
         }
         at = end;
     }
@@ -1228,6 +1519,9 @@ void Lowerer::unpack_buffer(std::span<StreamItem>                   items,
     }
     for (const StreamItem& item : items) {
         store_stream_item(item, src, b, l, when);
+    }
+    if (default_scope_.copies) {
+        store_copies(*default_scope_.copies, b, l);
     }
     b.stream_end(l);
 }

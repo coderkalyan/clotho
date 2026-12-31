@@ -705,6 +705,7 @@ TEST_CASE("a function in a `with` range that uses an operand itself gets a warni
                 function automatic int writes(); m = 1; return 0; endfunction
                 function automatic int pushes(); q.push_back(1); return 0; endfunction
                 function automatic int by_value(byte n); return n; endfunction
+                function automatic int ones(C x); return $countones(x); endfunction
                 function automatic int by_ref(ref byte x); return x; endfunction
                 initial begin )" + std::string(target) +
                                          R"(; end
@@ -714,14 +715,15 @@ TEST_CASE("a function in a `with` range that uses an operand itself gets a warni
         std::string found;
         for (const Diagnostic& d : r.diagnostics) {
             if (d.code == "W0011") {
-                found += d.message.find("reads the old value of") != std::string::npos ? "reads"
-                         : d.message.find("by reference") != std::string::npos         ? "refers"
-                                                                                       : "writes";
+                found += d.message.find("reads the old value of") != std::string::npos  ? "reads"
+                         : d.message.find("by reference") != std::string::npos          ? "refers"
+                         : d.message.find("takes the bits of 'h'") != std::string::npos ? "takes"
+                                                                                        : "writes";
             }
         }
         return found;
     };
-    const std::string_view none, reads = "reads", refers = "refers", writes = "writes";
+    const std::string_view none, reads = "reads", refers = "refers", writes = "writes", takes = "takes";
     CHECK(warnings("{>>{n, a with [0 +: reads()]}} = 8'h00") == reads);
     CHECK(warnings("{>>{{m, n}, a with [0 +: nested()]}} = 16'h00") == reads);
     CHECK(warnings("{>>{n, a with [0 +: by_ref(n)]}} = 8'h00") == refers);
@@ -741,6 +743,14 @@ TEST_CASE("a function in a `with` range that uses an operand itself gets a warni
     CHECK(warnings("{>>{v.n, a with [0 +: w.count()]}} = 8'h00") == none);
     CHECK(warnings("h.own()") == reads);
     CHECK(warnings("h.of(g)") == none);
+    // An object as an operand: its properties are unpacked.
+    CHECK(warnings("{>>{h, a with [0 +: h.count()]}} = 24'h00") == reads);
+    CHECK(warnings("{>>{h, a with [0 +: g.count()]}} = 24'h00") == none);
+    CHECK(warnings("{>>{h, a with [0 +: ones(h)]}} = 24'h00") == takes);
+    CHECK(warnings("{>>{h, a with [0 +: ones(g)]}} = 24'h00") == none);
+    CHECK(warnings("{>>{a with [0 +: ones(h)], h}} = 24'h00") == none);
+    CHECK(warnings("{>>{h, a with [0 +: $countones(h)]}} = 24'h00") == none);
+    CHECK(warnings("{>>{h, a with [0 +: reads()]}} = 24'h00") == none);
     // A virtual method can run an override (LRM 8.20), and a `randsequence` is part of the body.
     CHECK(warnings("{>>{h.n, a with [0 +: h.count_virtual()]}} = 8'h00") == reads);
     CHECK(warnings("{>>{n, a with [0 +: in_sequence()]}} = 8'h00") == reads);
@@ -879,6 +889,410 @@ TEST_CASE("a `with` range reads a member that the statement writes through anoth
         endmodule
     )");
     CHECK(c.out == "same 2: 2\nother 2 1: 11\n");
+}
+
+// What an object holds is known when it is streamed, so an error in it is one of the run.
+TEST_CASE("a member that cannot be streamed is left out with an error (LRM 11.4.14.1)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            class B; byte a = 1; endclass
+            class D extends B;
+                real r = 1.5;
+                event e;
+                union tagged { int i; byte b; } u;
+                byte z = 9;
+            endclass
+            D d = new;
+            B b = d;
+            byte q [$];
+            initial begin
+                q = {>>{b}};
+                $display("%0d: %h %h", q.size(), q[0], q[1]);
+                {>>{b}} = 16'h3344;
+                $display("%h %h %0.1f", d.a, d.z, d.r);
+            end
+        endmodule
+    )");
+    CHECK(c.out == "2: 01 09\n33 44 1.5\n");
+    for (const std::string_view type : { "'real'", "'event'", "'union tagged" }) {
+        CAPTURE(type);
+        const size_t first = c.err.find("a member of type " + std::string(type));
+        REQUIRE(first != std::string::npos);
+        // Once for each stream, whatever it takes to find the sizes.
+        const size_t second = c.err.find("a member of type " + std::string(type), first + 1);
+        REQUIRE(second != std::string::npos);
+        CHECK(c.err.find("a member of type " + std::string(type), second + 1) == std::string::npos);
+    }
+}
+
+// The object is found when it runs, so its constant is an error of the run, and nothing is written
+// (LRM_NOTES 270).
+TEST_CASE("an unpack does not write a constant property (LRM 8.19, 11.4.14.3)") {
+    for (const std::string_view target : { "c", "b", "holder" }) {
+        CAPTURE(target);
+        const Captured c = run_capture_err(R"(
+            module t;
+                class B; byte a = 1; endclass
+                class C extends B; const byte id = 7; endclass
+                class I; const byte id; function new(); id = 9; endfunction endclass
+                class H; byte x = 3; I i = new; endclass
+                C c = new;
+                B b = c;
+                H holder = new;
+                byte first = 5;
+                initial begin
+                    {>>{first, )" + std::string(target) +
+                                           R"(}} = 24'hAABBCC;
+                    $display("unreachable");
+                end
+                final $display("%0d %0d %0d %0d %0d", first, c.a, c.id, holder.x, holder.i.id);
+            endmodule
+        )");
+        CHECK(c.err.find("reaches an object with a constant property") != std::string::npos);
+        CHECK(c.out == "5 1 7 3 9\n");
+    }
+}
+
+TEST_CASE("a constructor gives constants only to the object that it makes (LRM 8.19)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            class C;
+                const byte id;
+                byte a;
+                function new(C other, shortint v);
+                    if (other == null) {>>{this}} = v;
+                    else {>>{other}} = v;
+                endfunction
+            endclass
+            C first = new(null, 16'h0102), second;
+            initial begin
+                second = new(first, 16'h0304);
+                $display("unreachable");
+            end
+            final $display("%0d %0d", first.id, first.a);
+        endmodule
+    )");
+    CHECK(c.out == "1 2\n");
+    CHECK(c.err.find("reaches an object with a constant property") != std::string::npos);
+}
+
+// The handle is only read, and the values of a trial are gone before the error is reported.
+TEST_CASE("an unpack follows a constant handle, and a refused one leaves no trial value (LRM 11.4.14.3)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            class In; byte b; endclass
+            class C; byte a; const In h; function new(In i); h = i; endfunction endclass
+            class K; const byte k = 7; endclass
+            In i = new;
+            C c = new(i);
+            K k = new;
+            byte n, d [];
+            initial begin
+                {>>{c}} = 16'h0102;
+                $display("%0d %0d", c.a, i.b);
+                {>>{n, d with [0 +: n], k}} = 32'h01020304;
+                $display("unreachable");
+            end
+            final $display("%0d %0d", n, d.size());
+        endmodule
+    )");
+    CHECK(c.out == "1 2\n0 0\n");
+}
+
+TEST_CASE("a `with` range reads through a cast an object that the statement writes (LRM 11.4.14.4, 6.24.3)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            class C; byte x = 1; endclass
+            C o = new, p = o;
+            byte arr [] = new [4], tail [];
+            initial begin
+                {>>{o, arr with [0 +: byte'(p)], tail}} = 40'h02_0A_0B_0C_0D;
+                $display("%p %p", arr, tail);
+            end
+        endmodule
+    )");
+    CHECK(c.out == "'{10, 11, 0, 0} '{12, 13}\n");
+}
+
+TEST_CASE("an unpack in a `fork` block of a constructor assigns a constant as an assignment there does (LRM 8.19)") {
+    CHECK(run_capture_err(R"(
+        module t;
+            class C;
+                const byte id;
+                byte b;
+                function new(shortint v); fork {>>{this}} = v; join_none endfunction
+            endclass
+            C c;
+            initial begin c = new(16'h0102); #1 $display("%0d %0d", c.id, c.b); end
+        endmodule
+    )")
+            .out == "1 2\n");
+}
+
+// A new element would have a null handle and no entries, so none is added. What is left is for a later operand, and
+// surplus bits are dropped (11.4.14.3).
+TEST_CASE("a queue whose new elements take no bits keeps its size (LRM 11.4.14.4)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            class C; byte a; endclass
+            typedef struct { C h; byte aa [int]; } e_t;
+            typedef struct { C h; shortint p [$]; } p_t;
+            e_t e, q [$];
+            p_t r [$];
+            C handles [$];
+            byte p [$];
+            initial begin
+                q = '{e, e};
+                q[1].h = new;
+                {>>{q}} = 8'h11;
+                $display("%0d %0d", q.size(), q[1].h.a);
+                {>>{r}} = 16'h0203;
+                $display("%0d %p", r.size(), r[0].p);
+                {>>{q}} = 16'h3344;
+                $display("%0d %0d", q.size(), q[1].h.a);
+                {>>{q, p}} = 24'h556677;
+                $display("%0d %0d %p", q.size(), q[1].h.a, p);
+                handles = '{q[1].h, null};
+                {>>{handles, p}} = 24'h010203;
+                $display("%0d %0d %p", handles.size(), handles[0].a, p);
+            end
+        endmodule
+    )");
+    CHECK(c.out == "2 17\n1 '{515}\n2 51\n2 85 '{102, 119}\n2 1 '{2, 3}\n");
+}
+
+TEST_CASE("a `with` range reads an element beside a handle in it (LRM 11.4.14.4)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            class C; byte a; endclass
+            typedef struct { C h; byte b; } e_t;
+            e_t  q [$];
+            byte p [$];
+            initial begin
+                q = '{'{null, 8'h00}};
+                q[0].h = new;
+                {>>{q with [0:0], p with [0 +: q[0].b]}} = 32'h50020708;
+                $display("%0d %h %0d %p", q.size(), q[0].h.a, q[0].b, p);
+            end
+        endmodule
+    )");
+    CHECK(c.out == "1 50 2 '{7, 8}\n");
+}
+
+TEST_CASE("an unpack leaves a queue of `real` alone and reports it once (LRM 11.4.14.1)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            class C; byte a; real r [$]; byte n [$]; endclass
+            C c = new;
+            initial begin
+                c.r = '{1.5, 2.5};
+                {>>{c}} = 24'h010203;
+                $display("%0d %p %p", c.a, c.r, c.n);
+            end
+        endmodule
+    )");
+    CHECK(c.out == "1 '{1.5, 2.5} '{2, 3}\n");
+    const size_t first = c.err.find("cannot be streamed");
+    CHECK(first != std::string::npos);
+    CHECK(c.err.find("cannot be streamed", first + 1) == std::string::npos);
+}
+
+// The function `show` is built when a cast first calls it, and streams by its own rule.
+TEST_CASE("a stream in a function that a cast calls takes the whole object (LRM 6.24.3, 11.4.14.1)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            class B; byte a = 1; endclass
+            class D extends B; byte b = 2; endclass
+            D d = new;
+            int size;
+            function automatic B pass(B h);
+                byte q [$];
+                q = {>>{h}};
+                size = q.size();
+                return h;
+            endfunction
+            initial begin
+                byte v;
+                v = byte'(pass(d));
+                $display("%0d %0d", v, size);
+            end
+        endmodule
+    )");
+    CHECK(c.out == "1 2\n");
+}
+
+TEST_CASE("the size of a cast object is checked when it runs (LRM 6.24.3)") {
+    const auto run = [](std::string_view setup) {
+        return run_capture_err("module t; class C; byte a = 1; byte q [$]; endclass C c; int i; initial begin " +
+                               std::string(setup) + " i = int'(c); $display(\"%h\", i); end endmodule");
+    };
+    CHECK(run("c = new; c.q = '{2, 3, 4};").out == "01020304\n");
+    for (const std::string_view wrong : { "", "c = new;", "c = new; c.q = '{2, 3, 4, 5};" }) {
+        CAPTURE(wrong);
+        const Captured c = run(wrong);
+        CHECK(c.out.empty());
+        CHECK(c.err.find("(LRM 6.24.3)") != std::string::npos);
+    }
+}
+
+// The class of the handle decides about hidden members, so a base class can pack all of an object.
+TEST_CASE("a base class streams the hidden members of a derived object (LRM 11.4.14.1)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            class B;
+                byte a = 1;
+                function int size(); byte q [$]; q = {>>{this}}; return q.size(); endfunction
+            endclass
+            class D extends B; local byte s = 2; byte p = 3; endclass
+            D d = new;
+            initial $display("%0d", d.size());
+        endmodule
+    )");
+    CHECK(c.out == "3\n");
+}
+
+// The class of a handle in an object says whether it is accessible, and the place of the stream
+// from where.
+TEST_CASE("a handle in an object is streamed only where its hidden members are accessible (LRM 11.4.14.1)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            typedef class Outer;
+            class Inner;
+                local byte x = 7;
+                static function void show(Outer o);
+                    byte q [$];
+                    q = {>>{o}};
+                    $display("inside %0d", q.size());
+                endfunction
+            endclass
+            class Outer; byte a = 1; Inner h; byte b = 2; endclass
+            class P; protected byte p = 5; endclass
+            class Q extends P;
+                P other;
+                function void show();
+                    byte q [$];
+                    other = new;
+                    q = {>>{this}};
+                    $display("protected %0d", q.size());
+                endfunction
+            endclass
+            Outer o = new;
+            Q     p = new;
+            byte  q [$];
+            initial begin
+                q = {>>{o}};
+                $display("null %0d", q.size());
+                o.h = new;
+                Inner::show(o);
+                p.show();
+                $display("errors follow");
+                q = {>>{o}};
+                $display("outside %0d", q.size());
+            end
+        endmodule
+    )");
+    CHECK(c.out == "null 2\ninside 3\nprotected 2\nerrors follow\noutside 2\n");
+    const std::string_view report = "a handle of class 'Inner' is not streamed";
+    CHECK(c.err.find(report) != std::string::npos);
+    CHECK(c.err.find(report) == c.err.rfind(report));
+}
+
+TEST_CASE("a cycle of handles whose bits are taken ends the run (LRM 11.4.14.1)") {
+    for (const std::string_view use : { "q = {>>{a}}",
+                                        "q = bytes_t'(a)",
+                                        "n = $bits(a)",
+                                        "n = $countones(a)",
+                                        "{>>{a}} = 96'h1",
+                                        "{>>{a, q with [0 +: a.v]}} = 96'h1" }) {
+        CAPTURE(use);
+        const Captured c = run_capture_err(R"(
+            module t;
+                typedef byte bytes_t [$];
+                class N; int v; N next; endclass
+                N a = new, b = new;
+                byte q [$];
+                int n;
+                initial begin
+                    a.next = b;
+                    )" + std::string(use) + R"(;
+                    $display("two objects");
+                    b.next = a;
+                    )" + std::string(use) + R"(;
+                    $display("unreachable");
+                end
+            endmodule
+        )");
+        CHECK(c.out == "two objects\n");
+        CHECK(c.err.find("a cycle of handles") != std::string::npos);
+    }
+}
+
+// The count is in an object that the statement writes. Nothing is written if the source is too short, and once if not.
+// What a function in the range reads is the object, which still has its old value.
+TEST_CASE("a `with` range reads an object that is an operand before it (LRM 11.4.14.4)") {
+    const auto run = [](std::string_view source, std::string_view count) {
+        return run_capture_err(R"(
+            module t;
+                class Tail; byte t = 7; byte aa [int]; endclass
+                class Header; byte len = 1; Tail tail = new; endclass
+                Header h = new, alias_of_h = h;
+                byte data [], src [];
+                int  wakes = 0;
+                function automatic int count(); return h.len; endfunction
+                always @(h.len) wakes++;
+                initial begin
+                    h.tail.aa[5] = 9;
+                    #1 src = )" +
+                               std::string(source) +
+                               R"(;
+                    {>>{h, data with [0 +: )" +
+                               std::string(count) + R"(]}} = src;
+                end
+                final $display("%0d %h %h %0d %0d", h.len, h.tail.t, h.tail.aa[5], data.size(), wakes);
+            endmodule
+        )");
+    };
+    CHECK(run("'{8'h02, 8'h61, 8'h11, 8'h22, 8'h33}", "alias_of_h.len").out == "2 61 11 2 1\n");
+    CHECK(run("'{8'h02, 8'h61, 8'h11, 8'h22, 8'h33}", "count()").out == "2 61 11 1 1\n");
+    const Captured bad = run("'{8'h7F, 8'h61, 8'h62}", "alias_of_h.len");
+    CHECK(bad.out == "1 07 09 0 0\n");
+    CHECK(bad.err.find("FATAL") != std::string::npos);
+}
+
+// Each instance has its own class, and so does each top.
+TEST_CASE("objects of classes declared in instances are streamed (LRM 11.4.14.1)") {
+    const Captured c = run_capture_err(R"(
+        module m #(int W = 8);
+            class C; logic [W-1:0] a; endclass
+            class X extends C; shortint s; endclass
+            X x = new;
+            C c = x;
+            byte q [$];
+            initial begin
+                x.a = 'h5A;
+                x.s = 16'h1234;
+                q = {>>{c}};
+                $display("%m %0d %h", q.size(), q[0]);
+                {<<8{c}} = {x.s, x.a};
+                $display("%m %h %h", x.a, x.s);
+            end
+        endmodule
+        module one; m #(8) a (); m #(16) b (); endmodule
+        module two; m #(8) c (); endmodule
+    )");
+    for (const std::string_view line :
+         { "one.a 3 5a", "one.b 4 00", "two.c 3 5a", "one.a 5a 3412", "one.b 5a00 3412" }) {
+        CAPTURE(line);
+        CAPTURE(c.out);
+        CHECK(c.out.find(line) != std::string::npos);
+    }
+}
+
+TEST_CASE("a nonblocking unpack into an object is refused, as an assignment to its members is") {
+    clotho::test::check_error(
+      lower_text("module t; class C; byte a; endclass C c = new; initial {>>{c}} <= 8'h1; endmodule"),
+      ErrorReason::Unsupported,
+      "nonblocking assignment to a class property is not supported");
 }
 
 // Each member of a cast is assigned as a variable of its type is, so a 2-state one drops x and z even

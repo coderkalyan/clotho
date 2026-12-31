@@ -316,7 +316,8 @@ bool event_expr_reads_heap(const Expression& e, const MethodOverrides& overrides
         return false;
     }
     const CalleeReads called = callee_reads(e, overrides);
-    return called.method_call || !called.props.empty() || !called.builtins.empty() || !called.vif.empty();
+    return called.method_call || called.objects || !called.props.empty() || !called.builtins.empty() ||
+           !called.vif.empty();
 }
 
 void event_terms(const TimingControl& tc, std::vector<const SignalEventControl*>& out) {
@@ -425,7 +426,43 @@ static bool is_increment(slang::ast::UnaryOperator op) {
            op == UnaryOperator::Predecrement || op == UnaryOperator::Postdecrement;
 }
 
+void each_object_operand(const Expression& e, const std::function<void(const Expression&)>& take) {
+    const auto offer = [&](const Expression& operand) {
+        if (Lowerer::streams_objects(*operand.type)) {
+            take(operand);
+        }
+    };
+    if (const auto* stream = e.as_if<StreamingConcatenationExpression>()) {
+        for (const auto& part : stream->streams()) {
+            offer(*part.operand);
+        }
+    } else if (const auto* cast = e.as_if<ConversionExpression>()) {
+        if (cast->conversionKind == ConversionKind::BitstreamCast) {
+            offer(cast->operand());
+        }
+    } else if (const auto* assignment = e.as_if<AssignmentExpression>()) {
+        if (assignment->left().kind == ExpressionKind::Streaming) {
+            offer(assignment->right());
+        }
+    } else if (const auto* call = e.as_if<CallExpression>()) {
+        if (call->isSystemCall() && Lowerer::takes_bits(call->getSubroutineName()) && !call->arguments().empty()) {
+            offer(*call->arguments()[0]);
+        }
+    }
+}
+
+void CalleeReadScan::handle(const StreamingConcatenationExpression& sc) {
+    each_object_operand(sc, [&](const Expression&) { out->objects = true; });
+    visitDefault(sc);
+}
+
+void CalleeReadScan::handle(const ConversionExpression& c) {
+    each_object_operand(c, [&](const Expression&) { out->objects = true; });
+    visitDefault(c);
+}
+
 void CalleeReadScan::handle(const AssignmentExpression& a) {
+    each_object_operand(a, [&](const Expression&) { out->objects = true; });
     note_vif_writes(a.left(), scope, written);
     visitDefault(a);
 }
@@ -771,6 +808,7 @@ void CalleeReadScan::enter(const SubroutineSymbol& sub, const CalleeScope& calle
 }
 
 void CalleeReadScan::handle(const CallExpression& call) {
+    each_object_operand(call, [&](const Expression&) { out->objects = true; });
     // The receiver and the arguments belong to the expression the call sits in.
     visitDefault(call);
     if (queried_block(call) != nullptr) {
@@ -876,6 +914,7 @@ const ConstraintBlockSymbol* queried_block(const CallExpression& call) {
 // one notifier every trigger fires, keyed here on the design root.
 void WaitPropScan::note_callees(const Expression& e) {
     const CalleeReads reads = callee_reads(e, out->overrides);
+    out->objects |= reads.objects;
     for (const slang::ast::ClassPropertySymbol* prop : reads.props) {
         // A property of a type that has no notifier (a covergroup handle) has no
         // design-wide one either.
@@ -1642,7 +1681,11 @@ void SensitivityCollector::record_write(const Expression& lhs) {
             }
         }
     };
-    for_each_target(lhs, write, [&](const Expression& read) { read.visit(*this); });
+    for_each_target(
+      lhs,
+      write,
+      [&](const Expression& read) { read.visit(*this); },
+      [&](const Expression& handle) { read_object(handle); });
 }
 
 // A variable named by itself. In a function of an interface called through a handle it
@@ -1676,9 +1719,40 @@ void SensitivityCollector::handle(const HierarchicalValueExpression& hv) {
     read_value(hv, hv.symbol);
 }
 
+// The members of an object that is an operand are read, as `c.a` reads one.
+void SensitivityCollector::handle(const StreamingConcatenationExpression& sc) {
+    for (const auto& stream : sc.streams()) {
+        if (Lowerer::streams_only_objects(*stream.operand->type)) {
+            read_object(*stream.operand);
+        } else {
+            stream.operand->visit(*this);
+        }
+        if (stream.withExpr != nullptr) {
+            stream.withExpr->visit(*this);
+        }
+    }
+}
+
+void SensitivityCollector::handle(const ConversionExpression& c) {
+    const Expression* object = nullptr;
+    each_object_operand(c, [&](const Expression& operand) { object = &operand; });
+    if (object != nullptr && Lowerer::streams_only_objects(*object->type)) {
+        read_object(*object);
+        return;
+    }
+    visitDefault(c);
+}
+
 void SensitivityCollector::handle(const AssignmentExpression& a) {
     note_vif_writes(a.left(), scope, written_vif);
-    a.right().visit(*this); // RHS: pure reads
+    // RHS: pure reads. The object that is the source of an unpack is read as one that is cast.
+    bool object = false;
+    each_object_operand(a, [&](const Expression& source) { object = Lowerer::streams_only_objects(*source.type); });
+    if (object) {
+        read_object(a.right());
+    } else {
+        a.right().visit(*this);
+    }
     if (a.isCompound()) {
         // `a += b` reads its target too. In Comb mode the write below
         // subtracts it back out; in ImplicitEvent mode it stays sensitive.
@@ -1840,8 +1914,14 @@ void SensitivityCollector::handle(const CallExpression& c) {
     if (!scope.in_callee) {
         refuse_unwatched_default(c);
     }
+    const Expression* object = nullptr;
+    each_object_operand(c, [&](const Expression& arg) { object = &arg; });
     for (const Expression* arg : c.arguments()) {
-        arg->visit(*this);
+        if (arg == object && Lowerer::streams_only_objects(*arg->type)) {
+            read_object(*arg);
+        } else {
+            arg->visit(*this);
+        }
     }
     if (c.isSystemCall()) {
         // An array method's `with` clause (LRM 7.12) is read by the call. Its iterator is
@@ -1900,6 +1980,9 @@ void SensitivityCollector::read_object(const Expression& obj) {
         }
         case ExpressionKind::MemberAccess:
             read_object(obj.as<MemberAccessExpression>().value());
+            return;
+        case ExpressionKind::Conversion: // to a base class
+            read_object(obj.as<ConversionExpression>().operand());
             return;
         default:
             obj.visit(*this);
@@ -2365,8 +2448,6 @@ bool SpeculationScan::node_safe(const slang::ast::Expression& e) {
         case ExpressionKind::Inside:
         case ExpressionKind::ValueRange:
         case ExpressionKind::Concatenation:
-        case ExpressionKind::Streaming:
-        case ExpressionKind::Conversion:
         case ExpressionKind::TaggedUnion:
         case ExpressionKind::SimpleAssignmentPattern:
         case ExpressionKind::StructuredAssignmentPattern:
@@ -2378,6 +2459,9 @@ bool SpeculationScan::node_safe(const slang::ast::Expression& e) {
         // (LRM 25.9); unlike a virtual-interface handle it cannot be null.
         case ExpressionKind::ArbitrarySymbol:
             return true;
+        case ExpressionKind::Streaming:
+        case ExpressionKind::Conversion:
+            return Lowerer::bits_always_there(e);
         case ExpressionKind::Replication:
             // A packed replication's multiplier is an elaboration-time
             // constant: pure value construction, no trap. A STRING
@@ -2433,6 +2517,26 @@ bool is_speculation_safe(const slang::ast::Expression& e) {
     SpeculationScan s;
     e.visit(s);
     return !s.unsafe;
+}
+
+bool may_have_effect(const slang::ast::Expression& e) {
+    bool found = false;
+    auto scan  = slang::ast::makeVisitor(
+      [&](auto& v, const CallExpression& call) {
+          // The built-in methods that only read. An array query does not evaluate its operand.
+          constexpr std::array<std::string_view, 6> reads{ "size", "num", "exists", "len", "$signed", "$unsigned" };
+          const std::string_view                    name = call.getSubroutineName();
+          found |= !call.isSystemCall() || !(Lowerer::takes_bits(name) || std::ranges::contains(reads, name));
+          v.visitDefault(call);
+      },
+      [&](auto& v, const UnaryExpression& u) {
+          found |= is_increment(u.op);
+          v.visitDefault(u);
+      },
+      [&](auto&, const AssignmentExpression&) { found = true; },
+      [&](auto&, const slang::ast::NewClassExpression&) { found = true; });
+    e.visit(scan);
+    return found;
 }
 
 bool has_user_call(const slang::ast::Expression& e) {

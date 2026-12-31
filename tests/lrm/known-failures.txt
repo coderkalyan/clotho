@@ -54,9 +54,6 @@ bug "set_membership_and_streaming/inside_range_mixed_sign" #473 one sign and wid
 bug "set_membership_and_streaming/inside_sign_per_member" #473 one sign and width for the whole set
 bug "set_membership_and_streaming/stream_with_range_appended_element" #164 a write to the element after the last is dropped
 bug "set_membership_and_streaming/stream_with_beyond_end_struct" #225 member initializers ignored in array elements
-refused "set_membership_and_streaming/stream_class_operand" #475 a class object in a stream
-refused "set_membership_and_streaming/stream_local_members_inside" #475 a class object in a stream
-bug "set_membership_and_streaming/stream_unpack_class" #383 legal code rejected
 bug "assignment_operators/illegal_enum_increment" #504 illegal code accepted
 bug "assignment_operators/illegal_module_initializer" #504 illegal code accepted
 bug "assignment_operators/target_assoc" #225 member initializers ignored in array elements
@@ -468,9 +465,6 @@ bug "assignment_patterns/illegal_lhs_typed_width" #504 illegal code accepted
 bug "assignment_patterns/queue_replication_zero" #383 legal code rejected, and #749 assigning a replication pattern to a queue ignores the count
 bug "assignment_patterns/queue_replication" #749 assigning a replication pattern to a queue ignores the count
 bug "assignment_patterns/queue_self_reference" #749 assigning a replication pattern to a queue ignores the count
-refused "type_compatibility_and_casting/bitstream_from_class" #757 a bit-stream cast of a class handle does not read the object
-refused "type_compatibility_and_casting/bitstream_from_this" #757 a bit-stream cast of a class handle does not read the object
-refused "type_compatibility_and_casting/bitstream_from_null" #757 a bit-stream cast of a class handle does not read the object
 bug "type_compatibility_and_casting/chandle_event" #504 illegal code accepted
 bug "type_compatibility_and_casting/chandle_not" #504 illegal code accepted
 bug "type_compatibility_and_casting/match_packed_shape" #759 `type(logic)` and `type(logic [0:0])` compare equal
@@ -592,7 +586,6 @@ bug "vcd_files/event_merge" #832 VCD: a dumped event keeps the object it named a
 bug "vcd_files/undone_change" #839 VCD: a variable that changes and returns in a step is not written
 bug "time_and_simulation_control/finish_out_of_range" #826 `$finish(3)` is accepted with a warning, not refused
 bug "time_and_simulation_control/timeformat_out_of_range" #576 `$timeformat` accepts units and precision numbers outside the legal range
-bug "query_functions/bits_class_nested" #383 legal code rejected, and TODO: Class object in a stream
 bug "query_functions/bits_class_name_illegal" #814 `$bits` of a class name is accepted
 bug "query_functions/bits_constant_string_illegal" #504 illegal code accepted
 bug "query_functions/bits_containers" #164 `$+1` as an index
@@ -608,7 +601,6 @@ bug "query_functions/size_inner_dynamic_type_illegal" #504 illegal code accepted
 bug "query_functions/typename_constant_element_illegal" #504 illegal code accepted
 bug "query_functions/typename_enum_base" #818 `$typename` omits the base type of an enum
 bug "query_functions/typename_operator" #820 an operator on two operands of one type keeps that type, not `[n-1:0]`
-refused "math_and_bit_functions/bit_vector_class" TODO: Class object in a stream
 bug "math_and_bit_functions/discarded_without_cast" #843 no warning for a discarded system function result
 bug "math_and_bit_functions/rtoi_out_of_range" #754 infinity and NaN convert to numbers, not x
 bug "compiler_directives/argument_expanded_late" #786 macro arguments are expanded before substitution
@@ -665,7 +657,6 @@ refused "logic_operators/equality_size_and_keys" #109 `==` on associative arrays
 refused "selects_and_concatenation/function_select" #424 select of a call
 refused "selects_and_concatenation/legal_concat_inout_port" TODO: Net merging and aliasing below a whole net: `inout` / `ref` port that is a select, or connection that is a select or concatenation
 refused "set_membership_and_streaming/inside_dollar_parameter" #474 a `$` parameter as a bound
-refused "set_membership_and_streaming/stream_packet_little_endian" #475 a class object in a stream
 refused "assignment_operators/target_dynamic_elements" #164 `$+1` as an index
 refused "assignment_operators/value_queue" #343 the inner assignment is dropped
 refused "set_membership_and_streaming/inside_queue_of_arrays" TODO: By-value aggregate and container values: `inside` set member that is a container with non-singular elements
@@ -1782,12 +1773,6 @@ refused "vcd_files/net_trireg" #62 `$dumpvars` dumps only the whole design, and 
 refused "vcd_files/no_unmapped" TODO: Waveform dump of signals that are not packed vectors
 refused "vcd_files/several_calls" #62 `$dumpvars` dumps only the whole design
 refused "time_and_simulation_control/delay_step" #454 `#1step` as a delay
-refused "query_functions/bits_class_declared" TODO: Class object in a stream
-refused "query_functions/bits_class" TODO: Class object in a stream
-refused "query_functions/bits_implementing_class" TODO: Class object in a stream
-refused "query_functions/bits_local_property_illegal" TODO: Class object in a stream
-refused "query_functions/bits_null_handle" TODO: Class object in a stream
-refused "query_functions/bits_this" TODO: Class object in a stream
 refused "compiler_directives/default_nettype_trireg" TODO: trireg nets
 refused "compiler_directives/keywords_current" TODO: Constraint blocks
 refused "compiler_directives/unconnected_drive_port_types" #75 an undriven input of another kind
@@ -1860,3 +1845,4 @@ refused "constraint_forms/unique_x_outside_slice" #1377 unique over an array or 
 refused "inline_constraints/vif_class_block" #1419
 refused "inline_constraints/vif_class_block_constrained" #1419
 refused "inline_constraints/vif_class_block_member" #1419
+bug "set_membership_and_streaming/object_bits_force" #1414 a legal force and procedural assign are rejected

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "lower/Lowerer.h"
+
 #include <ranges>
 
 #include <slang/ast/Expression.h>
@@ -19,8 +21,12 @@ namespace clotho::lower {
 // After each place, `on_read` gets the expressions that the target only reads to find it: the
 // indices and part-select bounds of the place, from the one nearest the variable, those of a
 // `with` range included.
-template<class OnPlace, class OnRead>
-void for_each_target(const slang::ast::Expression& lhs, OnPlace&& on_place, OnRead&& on_read) {
+//
+// A class handle in a stream is no place, since the stream writes the members of its object (LRM
+// 11.4.14.3). `on_object` gets each operand of a stream that holds a handle, before the places of
+// that stream, and `on_place` gets the operand too if something else in it is written.
+template<class OnPlace, class OnRead, class OnObject>
+void for_each_target(const slang::ast::Expression& lhs, OnPlace&& on_place, OnRead&& on_read, OnObject&& on_object) {
     using slang::ast::Expression;
     using slang::ast::ExpressionKind;
 
@@ -42,9 +48,22 @@ void for_each_target(const slang::ast::Expression& lhs, OnPlace&& on_place, OnRe
                 continue;
             case ExpressionKind::Streaming: {
                 const auto streams = e.as<slang::ast::StreamingConcatenationExpression>().streams();
+                // A `with` range is a select of the operand it follows.
+                const auto target = [](const auto& stream) -> const Expression& {
+                    return stream.withExpr != nullptr ? *stream.withExpr : *stream.operand;
+                };
+                const auto nested = [](const auto& stream) {
+                    return stream.operand->kind == ExpressionKind::Streaming;
+                };
+                for (const auto& stream : streams) {
+                    if (!nested(stream) && Lowerer::streams_objects(*stream.operand->type)) {
+                        on_object(target(stream));
+                    }
+                }
                 for (const auto& stream : std::views::reverse(streams)) {
-                    // A `with` range is a select of the operand it follows.
-                    work.push_back(stream.withExpr != nullptr ? &*stream.withExpr : &*stream.operand);
+                    if (nested(stream) || !Lowerer::streams_only_objects(*stream.operand->type)) {
+                        work.push_back(&target(stream));
+                    }
                 }
                 continue;
             }
@@ -90,6 +109,12 @@ void for_each_target(const slang::ast::Expression& lhs, OnPlace&& on_place, OnRe
             }
         }
     }
+}
+
+// As above, where the handle of an object in a stream is one more expression that is read.
+template<class OnPlace, class OnRead>
+void for_each_target(const slang::ast::Expression& lhs, OnPlace&& on_place, OnRead&& on_read) {
+    for_each_target(lhs, on_place, on_read, on_read);
 }
 
 } // namespace clotho::lower

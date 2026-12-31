@@ -51,6 +51,7 @@ struct PlaceUses : BodyVisitor<PlaceUses> {
     bool                                        size  = false; // only the size of what is read matters
     std::function<void(const Expression&, Use)> use;
     std::function<void(const CallExpression&)>  called; // for a user subroutine
+    std::function<void(const Expression&)>      taken;  // for an operand whose objects are taken as bits
     bool                                        in_select = false;
 
     using BodyVisitor<PlaceUses>::handle;
@@ -83,7 +84,21 @@ struct PlaceUses : BodyVisitor<PlaceUses> {
             init->visit(*this); // a static one is initialized before the run
         }
     }
+    void handle(const slang::ast::ConversionExpression& e) {
+        take_objects(e);
+        this->visitDefault(e);
+    }
+    void handle(const slang::ast::StreamingConcatenationExpression& e) {
+        take_objects(e);
+        this->visitDefault(e);
+    }
+    void take_objects(const Expression& e) {
+        if (taken) {
+            each_object_operand(e, taken);
+        }
+    }
     void handle(const AssignmentExpression& e) {
+        take_objects(e);
         targets(e.left(), e.isCompound() ? Use::Change : Use::Write);
         e.right().visit(*this);
     }
@@ -97,6 +112,7 @@ struct PlaceUses : BodyVisitor<PlaceUses> {
         }
     }
     void handle(const CallExpression& e) {
+        take_objects(e);
         for (size_t i = 0; i < e.arguments().size(); ++i) {
             const Expression& actual = unwrap_lvalue_elem(*e.arguments()[i]);
             const ArgumentUse how    = argument_use(e, i);
@@ -205,22 +221,28 @@ void Lowerer::find_range_uses(std::span<StreamItem> before, StreamItem& item) {
     const auto resizes = [&](const Expression& operand, const Expression& array) {
         return type_holds(lower_type(*operand.type), lower_type(*array.type));
     };
-    const auto scan = [&](const Expression& bound, bool sizes) {
+    std::vector<const Expression*> object_writes;
+    const auto                     scan = [&](const Expression& bound, bool sizes) {
         PlaceUses uses;
         uses.array = item.operand;
         uses.use   = [&](const Expression& place, Use how) {
             item.uses.changes |= how != Use::Read;
+            if (how != Use::Read && how != Use::Pass && may_be_in_object(place)) {
+                object_writes.push_back(&place);
+            }
             if (how == Use::Pass) {
                 return; // a `ref` argument is the variable
             }
             for (size_t i = 0; i < before.size(); ++i) {
-                if (!overlaps(overlaps, place, before[i].written())) {
-                    continue;
+                const bool object = before[i].shape.objects && may_be_in_object(place);
+                if (!object && (!before[i].shape.written || place.type->isClass() ||
+                                !overlaps(overlaps, place, before[i].written()))) {
+                    continue; // a handle is never written
                 }
                 if (sizes && how != Use::Write) {
                     item.size_from = std::max(item.size_from.value_or(0), i);
                 }
-                if (uses.size && !resizes(*before[i].operand, place)) {
+                if (uses.size && !object && !resizes(*before[i].operand, place)) {
                     continue;
                 }
                 note(item.uses.places[&place], i);
@@ -230,10 +252,21 @@ void Lowerer::find_range_uses(std::span<StreamItem> before, StreamItem& item) {
                 before[i].unpack_early = true;
             }
         };
+        uses.taken = [&](const Expression& operand) {
+            item.uses.objects = &operand;
+            for (size_t i = 0; i < before.size(); ++i) {
+                if (may_write_object(before[i])) {
+                    before[i].unpack_early = true;
+                    if (sizes) {
+                        item.size_from = std::max(item.size_from.value_or(0), i);
+                    }
+                }
+            }
+        };
         bound.visit(uses);
     };
     // Which entries the associative arrays in an element have depends on which element it is.
-    const bool placed = item.shape.entries;
+    const bool placed = item.shape.held;
     if (const auto* element = item.range->as_if<ElementSelectExpression>()) {
         scan(element->selector(), placed);
     } else {
@@ -243,6 +276,69 @@ void Lowerer::find_range_uses(std::span<StreamItem> before, StreamItem& item) {
         scan(rs.right(), placed || !item.const_count);
     }
     item.uses.changes |= has_user_call(*item.range);
+    item.uses.writes_object = !object_writes.empty();
+    if (item.uses.objects == nullptr &&
+        std::ranges::none_of(before, [](const StreamItem& i) { return i.shape.objects; })) {
+        return;
+    }
+    // After such a write the range reads the objects and not the copies, so they get what every operand before the
+    // range writes to them.
+    for (const Expression* place : object_writes) {
+        for (size_t i = 0; i < before.size(); ++i) {
+            if (may_write_object(before[i])) {
+                note(item.uses.places[place], i);
+                note(item.uses.written, i);
+            }
+        }
+    }
+}
+
+// Whether `place` can be a part of an object that a stream writes, by its declaration: a property, or a `ref` formal,
+// which can refer to one (LRM 13.5.2).
+bool Lowerer::may_be_in_object(const Expression& place) {
+    const PlacePath path = place_path(place);
+    return !place.type->isClass() &&
+           (path.symbol == nullptr || path.property() || SpeculationScan::is_ref_formal(*path.symbol));
+}
+
+// Whether `item` can write to an object: it holds a handle, or a part of it is a part of one.
+bool Lowerer::may_write_object(const StreamItem& item) {
+    bool found = item.shape.objects;
+    for_each_target(
+      item.written(), [&](const Expression& e) { found |= may_be_in_object(e); }, [](const Expression&) {});
+    return found;
+}
+
+// Whether a range reads what a stream writes to an object, so that the statement works on copies of the objects.
+bool Lowerer::works_on_copies(std::span<const StreamItem> items) {
+    const bool early = std::ranges::any_of(items, &StreamItem::unpack_early);
+    return early && std::ranges::any_of(items, [](const StreamItem& i) {
+               return (i.unpack_early && i.shape.objects) || i.uses.objects != nullptr;
+           });
+}
+
+std::optional<Lowerer::ObjectCopies> Lowerer::copy_for_ranges(std::span<const StreamItem> items,
+                                                              hir::Builder&               b,
+                                                              ir::SourceLoc               l) {
+    if (!works_on_copies(items)) {
+        return std::nullopt;
+    }
+    const slang::ast::ClassType* cls = nullptr;
+    for (const StreamItem& item : items) {
+        cls = item.shape.objects                               ? &class_in(*item.operand->type)
+              : item.uses.objects != nullptr && cls == nullptr ? &class_in(*item.uses.objects->type)
+                                                               : cls;
+    }
+    const ObjectCopies copies{ .table = make_arg_temp(object_copies_type(lower_class_type(*cls)), b, l), .cls = cls };
+    const CopyTable    table = copy_table(copies.table, b, l);
+    b.container_reset(table.list, l);
+    b.container_reset(table.numbers, l);
+    return copies;
+}
+
+void Lowerer::store_copies(const ObjectCopies& copies, hir::Builder& b, ir::SourceLoc l) {
+    emit_on_copies(
+      { .op = ObjectStreams::Op::Store }, copies, std::span(&copies.table, 1), int_const(0, 64, b, l), b, l);
 }
 
 // The object or the interface instance that `path`, used by code in `scope`, belongs to, if it is one of several.
@@ -265,9 +361,14 @@ void Lowerer::warn_range_calls(std::span<const StreamItem> items) {
         size_t                   item;
         PlacePath                path;
         std::optional<HandleRef> owner;
+        bool                     object = false; // the operand is an object, that `owner` refers to
     };
     std::vector<Operand> operands;
     for (size_t i = 0; i < items.size(); ++i) {
+        if (items[i].operand->type->isClass()) {
+            operands.push_back({ i, {}, CalleeScope{}.resolve(*items[i].operand), true });
+            continue;
+        }
         for_each_target(
           items[i].written(),
           [&](const Expression& e) {
@@ -299,7 +400,8 @@ void Lowerer::warn_range_calls(std::span<const StreamItem> items) {
             std::optional<std::optional<HandleRef>> owner; // resolved for the first operand it can be
             for (const Operand& operand : operands) {
                 const bool one = path.symbol == operand.path.symbol;
-                if (!one && path.symbol->getSyntax() != operand.path.symbol->getSyntax()) {
+                if (operand.object ? !path.property() || !stream_shape(*place.type).written
+                                   : !one && path.symbol->getSyntax() != operand.path.symbol->getSyntax()) {
                     continue;
                 }
                 if (!owner) {
@@ -307,11 +409,11 @@ void Lowerer::warn_range_calls(std::span<const StreamItem> items) {
                 }
                 const bool same = owner->has_value() && operand.owner ? same_handle(**owner, *operand.owner)
                                                                       : one && !owner->has_value() && !operand.owner;
-                if (!same || common_part(path, operand.path) != Common::Part) {
+                if (!same || (!operand.object && common_part(path, operand.path) != Common::Part)) {
                     continue;
                 }
                 const std::string function = "'" + std::string(called_subroutine(*outermost).name) + "'";
-                const std::string name     = "'" + std::string(operand.path.symbol->name) + "'";
+                const std::string name     = "'" + std::string(path.symbol->name) + "'";
                 std::string       text;
                 if (operand.item < k && how == Use::Pass) {
                     text = function + " uses " + name +
@@ -337,6 +439,22 @@ void Lowerer::warn_range_calls(std::span<const StreamItem> items) {
         uses.use = [&](const Expression& place, Use how) {
             if (scope.in_callee) {
                 check(place, how);
+            }
+        };
+        uses.taken = [&](const Expression& taken) {
+            const std::optional<HandleRef> owner = scope.in_callee ? std::optional(scope.resolve(taken)) : std::nullopt;
+            for (const Operand& operand : operands) {
+                if (operand.item < k && operand.object && owner && operand.owner &&
+                    same_handle(*owner, *operand.owner)) {
+                    const slang::ast::Symbol* object = items[operand.item].operand->getSymbolReference();
+                    const std::string name = object != nullptr ? "'" + std::string(object->name) + "'" : "an object";
+                    report_once(Severity::Warning,
+                                W(11),
+                                "'" + std::string(called_subroutine(*outermost).name) + "' takes the bits of " + name +
+                                  ", which still has its old values: the range of this `with` sees what is unpacked "
+                                  "into it, but a function called in it does not (LRM 11.4.14.4)",
+                                to_source_span(outermost->sourceRange));
+                }
             }
         };
         uses.called = [&](const CallExpression& call) {
@@ -365,6 +483,10 @@ void Lowerer::begin_range(StreamItem& item, hir::Builder& b, ir::SourceLoc l) {
     for (size_t k = 0; k < item.uses.written.size(); ++k) {
         item.changed.push_back(make_temp_cell(make_int_type(1, false), "range_changed"));
         item.changed.back().set(int_const(0, 1, b, l), b, l);
+    }
+    if (default_scope_.copies && item.uses.writes_object) {
+        item.objects_changed = make_temp_cell(make_int_type(1, false), "range_changed_objects");
+        item.objects_changed->set(int_const(0, 1, b, l), b, l);
     }
 }
 
@@ -395,20 +517,47 @@ std::optional<ir::Place> Lowerer::range_place(const Expression& e, Access access
     const ir::SourceLoc              l = loc(e);
     const Restore<const Expression*> self(default_scope_.range.current, &e);
     if (access == Access::Read) {
-        return unpacked_place(lower_lvalue(e, b, access), it->second, range.items, b, l);
+        const ir::Place seen = range_view(lower_lvalue(e, b, access), it->second, b, l);
+        if (!range.copies || !streams_objects(*e.type)) {
+            return seen;
+        }
+        // The handles in it refer to copies.
+        const ir::Ref   ty    = lower_type(*e.type);
+        const ir::Place value = make_arg_temp(ty, b, l);
+        emit_place_copy(value, seen, ty, b, l);
+        unlink_objects(value, ty, *e.type, range.copies->table, b, l);
+        return value;
     }
-    for (const size_t i : it->second) {
+    std::vector<size_t> operands = it->second;
+    std::ranges::sort(operands);
+    for (const size_t i : operands) {
         const std::optional<TempCell> changed = changed_in_range(i);
         assert(changed && "find_range_uses takes this place for one that is only read");
         if (!range.items[i].value) {
             continue; // a range sized before its turn reads nothing of this operand (`size_from`)
         }
         emit_when(b.binary(hir::Inst::Tag::Eq, changed->get(b, l), int_const(0, 1, b, l), l), b, l, [&] {
-            const StreamItem& item = range.items[i];
-            for_each_part(*item.target, 0, [&](const AssignTarget& part, uint32_t offset) {
-                store_part(item, part, offset, part_storage(part), b, l, {});
-            });
+            StreamItem item = range.items[i];
+            if (item.shape.objects) {
+                const ir::Ref ty = type_of_place(*item.value, b);
+                item.value       = make_arg_temp(ty, b, l);
+                emit_place_copy(*item.value, *range.items[i].value, ty, b, l);
+                const Restore<std::optional<ObjectCopies>> copies(default_scope_.copies, range.copies);
+                unlink_value(item, b, l);
+            }
+            if (item.shape.written) {
+                for_each_part(*item.target, 0, [&](const AssignTarget& part, uint32_t offset) {
+                    store_part(item, part, offset, part_storage(part), b, l, {});
+                });
+            }
             changed->set(int_const(1, 1, b, l), b, l);
+        });
+    }
+    if (range.item->objects_changed && may_be_in_object(e)) {
+        const ir::Index first = *unchanged_objects(b, l);
+        emit_when(first, b, l, [&] {
+            store_copies(*range.copies, b, l);
+            range.item->objects_changed->set(int_const(1, 1, b, l), b, l);
         });
     }
     return lower_lvalue(e, b, access);
@@ -423,7 +572,7 @@ ir::Index Lowerer::container_size_of(const Expression& e, ir::Place live, hir::B
             if (const std::optional<ir::Index> size = resized(live, it->second, range.items, b, l)) {
                 return *size;
             }
-            live = unpacked_place(live, it->second, range.items, b, l);
+            live = range_view(live, it->second, b, l);
         }
     }
     return b.container_size(live, l);
@@ -448,7 +597,8 @@ std::optional<ir::Index> Lowerer::resized(ir::Place                   live,
     const ir::Ref type     = type_of_place(live, b);
     const auto    is_range = [&](size_t i) {
         const StreamItem& item = items[i];
-        return item.range != nullptr && item.first && same_shape(lower_type(*item.operand->type), type) &&
+        return item.range != nullptr && item.first && !item.shape.objects &&
+               same_shape(lower_type(*item.operand->type), type) &&
                !type_holds(std::get<ir::Type>(module_.pool.get(type)).element, type);
     };
     if (!std::ranges::all_of(which, is_range)) {
@@ -485,6 +635,39 @@ std::optional<ir::Index> Lowerer::resized(ir::Place                   live,
         size = b.convert(b.select(b.binary(T::ULt, most, now, l), most, now, l), make_int_type(32, false), false, l);
     }
     return size;
+}
+
+// `operand`, whose objects the range being evaluated takes as bits, with the handles in it made to refer to the
+// copies: the range reads the members of its objects itself.
+Lowerer::StreamOperand Lowerer::with_copies(StreamOperand operand, hir::Builder& b, ir::SourceLoc l) {
+    const RangeScope& range = default_scope_.range;
+    if (range.item == nullptr || !range.copies || !streams_objects(*operand.type)) {
+        return operand;
+    }
+    const ir::Ref   ty    = lower_type(*operand.type);
+    const ir::Place value = make_arg_temp(ty, b, l);
+    const auto      copy  = [&] {
+        emit_place_copy(value, operand.place(), ty, b, l);
+        const TempCell before = make_temp_cell(make_int_type(64, false), "stream_copies");
+        before.set(count_copies(*range.copies, b, l), b, l);
+        emit_where_fits(unchanged_objects(b, l), b, l, [&] {
+            link_objects(value, ty, *operand.type, range.copies->table, { .checked = operand.type->isClass() }, b, l);
+            for (const StreamItem& item : range.items) {
+                if (item.filled) {
+                    mirror_item(item, *range.copies, before.get(b, l), b, l);
+                }
+            }
+        });
+    };
+    emit_where_fits(operand.fits, b, l, copy);
+    operand.bits = value;
+    return operand;
+}
+
+// The condition that the range being evaluated has written no object, or nothing if it cannot.
+Lowerer::Fits Lowerer::unchanged_objects(hir::Builder& b, ir::SourceLoc l) {
+    const std::optional<TempCell>& changed = default_scope_.range.item->objects_changed;
+    return changed ? Fits(b.binary(hir::Inst::Tag::Eq, changed->get(b, l), int_const(0, 1, b, l), l)) : std::nullopt;
 }
 
 namespace {
@@ -961,6 +1144,117 @@ ir::Place Lowerer::unpacked_place(ir::Place                   live,
         });
     }
     return select_along(read, level + 1, read.at.size(), copy, b, l);
+}
+
+// What the range being evaluated sees at `live`, which the operands `which` can have written. An object that has a
+// copy is read there: a copy has what all operands before the range write to its object.
+ir::Place Lowerer::range_view(ir::Place live, std::span<const size_t> which, hir::Builder& b, ir::SourceLoc l) {
+    const RangeScope&   range = default_scope_.range;
+    std::vector<size_t> plain;
+    std::ranges::copy_if(which, std::back_inserter(plain), [&](size_t i) { return range.items[i].shape.written; });
+    const auto without_copies = [&](ir::Place at) {
+        return plain.empty() ? at : unpacked_place(at, plain, range.items, b, l);
+    };
+    if (!range.copies || std::ranges::none_of(which, [&](size_t i) { return range.items[i].shape.objects; })) {
+        return without_copies(live);
+    }
+    const Fits       unchanged = unchanged_objects(b, l);
+    const SelectPath read      = select_path(live, b);
+    const ir::Place  root      = read.at.front();
+    const ir::Index  zero      = int_const(0, 64, b, l);
+    if (is_ref_local(root, b)) {
+        const ir::Ref   type  = type_of_place(root, b);
+        const ir::Place value = make_arg_temp(type, b, l);
+        emit_place_copy(value, without_copies(root), type, b, l);
+        emit_where_fits(unchanged, b, l, [&] {
+            const std::array<ir::Place, 2> refs{ root, value };
+            emit_on_copies({ .op = ObjectStreams::Op::ReadRef, .type = type }, *range.copies, refs, zero, b, l);
+        });
+        return select_along(read, 1, read.at.size(), value, b, l);
+    }
+    const std::optional<ir::Index> handle = object_of(root, b);
+    if (!handle) {
+        return without_copies(live);
+    }
+    ir::Index copy = find_copy(*handle, *range.copies, l, b);
+    if (unchanged) {
+        copy = b.select(*unchanged, copy, zero, l);
+    }
+    const ir::Index found = b.binary(Tag::Ne, copy, zero, l);
+    if (plain.empty()) {
+        const ir::Index own = b.convert(*handle, make_int_type(64, false), false, l);
+        return select_along(read, 1, read.at.size(), in_object(root, b.select(found, copy, own, l), b, l), b, l);
+    }
+    const ir::Ref   type  = type_of_place(read.at[read.whole - 1], b);
+    const ir::Place value = make_arg_temp(type, b, l);
+    emit_place_copy(value, without_copies(read.at[read.whole - 1]), type, b, l);
+    emit_when(found, b, l, [&] {
+        emit_place_copy(value, select_along(read, 1, read.whole, in_object(root, copy, b, l), b, l), type, b, l);
+    });
+    return select_along(read, read.whole, read.at.size(), value, b, l);
+}
+
+// The handle that `root`, the first place of a SelectPath, is a property of the object of.
+std::optional<ir::Index> Lowerer::object_of(ir::Place root, const hir::Builder& b) {
+    const std::optional<ir::Place> object = b.selected_from(root);
+    if (!object || tag_of(*object, b) != Tag::HandleDeref) {
+        return std::nullopt;
+    }
+    return b.payload(ir::place_as_value(*object)).op_type.op;
+}
+
+// The property `root` of another object of the class.
+ir::Place Lowerer::in_object(ir::Place root, ir::Index handle, hir::Builder& b, ir::SourceLoc l) {
+    const ir::Place object = *b.selected_from(root);
+    const ir::Ref   cls    = b.payload(ir::place_as_value(object)).op_type.type;
+    return b.select_again(root, b.handle_deref(b.convert(handle, cls, false, l), cls, l), l);
+}
+
+// Gives the copies with number `from` or higher what `item`, which has its value, writes to their objects by another
+// name: a property, or a `ref` formal that refers to a part of one.
+void Lowerer::mirror_item(const StreamItem&   item,
+                          const ObjectCopies& copies,
+                          ir::Index           from,
+                          hir::Builder&       b,
+                          ir::SourceLoc       l) {
+    if (!item.shape.written) {
+        return;
+    }
+    for_each_part(*item.target, 0, [&](const AssignTarget& part, uint32_t offset) {
+        const SelectPath path  = select_path(part_storage(part), b);
+        const ir::Place  root  = path.at.front();
+        const auto       store = [&](ir::Place object) {
+            store_part(item, part, offset, select_along(path, 1, path.at.size(), object, b, l), b, l, {});
+        };
+        if (is_ref_local(root, b)) {
+            const ir::Ref                  type  = type_of_place(root, b);
+            const ir::Place                value = make_arg_temp(type, b, l);
+            const std::array<ir::Place, 2> refs{ root, value };
+            emit_place_copy(value, root, type, b, l);
+            emit_on_copies({ .op = ObjectStreams::Op::ReadRef, .type = type }, copies, refs, from, b, l);
+            store(value);
+            emit_on_copies({ .op = ObjectStreams::Op::WriteRef, .type = type }, copies, refs, from, b, l);
+        } else if (const std::optional<ir::Index> handle = object_of(root, b)) {
+            const ir::Index copy = find_object(*handle, copies.table, from, /*back=*/false, b, l);
+            emit_when(
+              b.binary(Tag::Ne, copy, int_const(0, 64, b, l), l), b, l, [&] { store(in_object(root, copy, b, l)); });
+        }
+    });
+}
+
+// Where `ref` refers to a part of `live`, a variable of the type `type`, gives `value` what that part of `mirror` has,
+// or with `write` the reverse.
+void Lowerer::copy_referenced(ir::Place     ref,
+                              ir::Place     live,
+                              ir::Place     mirror,
+                              ir::Ref       type,
+                              ir::Place     value,
+                              bool          write,
+                              hir::Builder& b,
+                              ir::SourceLoc l) {
+    find_ref_inside(ref, live, mirror, type, b, l, [&](ir::Place part) {
+        emit_place_copy(write ? part : value, write ? value : part, type_of_place(value, b), b, l);
+    });
 }
 
 } // namespace clotho::lower
