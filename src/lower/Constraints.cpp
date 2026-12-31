@@ -584,7 +584,7 @@ public:
         // An input is a largest state expression without a connective: the connectives
         // are nodes of the model wherever they stand, since they decide which
         // evaluation errors a constraint hides (LRM 18.5.12).
-        if (!reads_random(e) && !holds_connective(e)) {
+        if (one_input(e)) {
             const uint32_t width = e.type->getBitWidth();
             if (const slang::ConstantValue value = constant_of(e); value.isInteger()) {
                 if (value.integer().hasUnknown()) {
@@ -748,8 +748,36 @@ private:
     template<typename Code>
     void give(ir::SourceLoc l, std::initializer_list<uint32_t> variables, Code&& code) {
         counted_.clear();
-        when_on(l, [&] { attempt(l, code); });
+        when_on(l, [&] { mark_missing(attempt(l, code), variables, l); });
         depends_on_counted(variables);
+    }
+
+    // Where `fault`, that of the attempt that gives `variables` their values, is of an element or
+    // object that does not exist, those that got none are marked so: a soft constraint that reads
+    // one is discarded (docs/lrm/989.md). Without soft constraints nothing tells them from
+    // other variables without a value.
+    void mark_missing(ir::Index fault, std::initializer_list<uint32_t> variables, ir::SourceLoc l) {
+        if (softs_ == nullptr || !softs_->any) {
+            return;
+        }
+        const auto is = [&](ir::FaultKind kind) {
+            const ir::Ref i32 = l_.make_int_type(32, false);
+            return out_.binary(hir::Inst::Tag::Eq,
+                               fault,
+                               out_.constant(l_.module_.pool.put_int(i32, static_cast<uint32_t>(kind)), l),
+                               l);
+        };
+        const ir::Index missing =
+          out_.binary(hir::Inst::Tag::Bor, is(ir::FaultKind::Index), is(ir::FaultKind::NullHandle), l);
+        out_.open_region();
+        for (const uint32_t variable : variables) {
+            const std::array<ir::Operand, 1> args{ word(variable, l) };
+            out_.rand_ctl(ir::RandOp::CrvMissing, args, l);
+        }
+        const ir::ExtraSlice then = out_.close_region();
+        out_.open_region();
+        const ir::ExtraSlice other = out_.close_region();
+        out_.cond(missing, then, other, l);
     }
 
     Term new_input(const Expression& e, uint32_t width) {
@@ -1153,7 +1181,10 @@ private:
 
     // Where `bad` holds, makes the report of a ConstraintInput fault. In an input's attempt the report
     // ends the attempt, so the input is given no value. The text is not printed from there.
-    void require(hir::Builder& b, ir::Index bad, const Expression& at) {
+    void require(hir::Builder&     b,
+                 ir::Index         bad,
+                 const Expression& at,
+                 ir::FaultKind     fault = ir::FaultKind::ConstraintInput) {
         const ir::SourceLoc l = l_.loc(at);
         b.open_region();
         l_.emit_report(b,
@@ -1163,7 +1194,7 @@ private:
                        {},
                        l,
                        /*defer=*/0,
-                       ir::FaultKind::ConstraintInput);
+                       fault);
         const ir::ExtraSlice failed = b.close_region();
         b.open_region();
         const ir::ExtraSlice passed = b.close_region();
@@ -1948,10 +1979,48 @@ private:
             const Term b      = term(c->right());
             return { model_.select(select.expr, a.expr, b.expr), width };
         }
-        if (!reads_random(e) && !holds_connective(e)) {
+        if (one_input(e)) {
             return new_input(e, width);
         }
         return translate(l_.lower_expr(e, *scratch), e);
+    }
+
+    // Whether the integral `e` is one input of the model: a state expression without a
+    // connective. In a soft constraint, one that does more than read an element or object that
+    // may not exist is translated operator by operator: a missing value discards the constraint,
+    // an x value or a division by zero beside it fails the call (docs/lrm/989.md), and an input
+    // has one of the two. One with a call is computed whole.
+    bool one_input(const Expression& e) {
+        if (reads_random(e) || holds_connective(e)) {
+            return false;
+        }
+        if (!in_soft_) {
+            return true;
+        }
+        const Expression& read = e.unwrapImplicitConversions();
+        using Kind             = slang::ast::ExpressionKind;
+        if (read.kind == Kind::NamedValue || read.kind == Kind::HierarchicalValue || read.kind == Kind::MemberAccess ||
+            read.kind == Kind::ElementSelect || read.kind == Kind::RangeSelect) {
+            return true;
+        }
+        bool missable = false;
+        bool calls    = false;
+        auto scan     = slang::ast::makeVisitor(
+          [&](auto& v, const slang::ast::ElementSelectExpression& n) {
+              missable |= n.value().type->isUnpackedArray();
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::MemberAccessExpression& n) {
+              const slang::ast::Type& through = n.value().type->getCanonicalType();
+              missable |= through.isClass() || through.isVirtualInterface();
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::CallExpression& n) {
+              calls = true;
+              v.visitDefault(n);
+          });
+        e.visit(scan);
+        return !missable || calls;
     }
 
     // The operands of the chain of additions of `width` that `i` is. An addition of that width is
@@ -2307,7 +2376,7 @@ private:
             naming_.dep(variable, own, ir::CrvDepKind::Read);
         }
         counted_.clear();
-        attempt(l, [&] {
+        const ir::Index fault = attempt(l, [&] {
             const Lowerer::RandShape shape = Lowerer::rand_shape(*vars_[own].type);
             const ir::Place          place = naming_.place(own);
             // In the index of a queue, `$` is its last element (LRM 7.10.4), of the size it has
@@ -2330,10 +2399,14 @@ private:
             const Lowerer::RandElement element =
               l_.rand_element_at(place, shape, indexes, count, /*hold=*/names_.call == nullptr, out_, l);
             if (!ref.selects.empty()) {
-                require(out_, out_.unary(hir::Inst::Tag::Lnot, element.valid, l), ref.selects.front()->selector());
+                require(out_,
+                        out_.unary(hir::Inst::Tag::Lnot, element.valid, l),
+                        ref.selects.front()->selector(),
+                        ir::FaultKind::Index);
             }
             naming_.name(own, variable, element.number, false, element.held);
         });
+        mark_missing(fault, { variable }, l);
         if (sizes_ != nullptr) {
             depends_on_counted({ variable });
         }
@@ -2776,7 +2849,8 @@ private:
     // Adds `soft` constraint `item`, at `at`, under the guards around it (LRM 18.5.13).
     void soft(const slang::ast::ExpressionConstraint& item, slang::SourceRange at) {
         check_soft(at);
-        const auto priority = priority_of(item);
+        const auto                   priority = priority_of(item);
+        const Lowerer::Restore<bool> softly(in_soft_, true);
         if (const auto* d = item.expr.as_if<slang::ast::DistExpression>()) {
             const auto [value, items] = dist_items(*d);
             add_soft(at, [&](crv::BlockId block) { return model_.soft_dist(block, path_, value, items, priority); });
@@ -3062,6 +3136,8 @@ private:
     hir::Builder                                                      scratch_builder_;
     crv::Builder                                                      model_;
     ankerl::unordered_dense::map<const slang::ast::Symbol*, uint32_t> prop_index_;
+    // Whether what is translated is what stands after `soft` (one_input).
+    bool in_soft_ = false;
     // Whether new_input is lowering an input: its reads and divisors are tested (see read).
     bool                                                              in_input_ = false;
     std::vector<StandIn>                                              standins_;
