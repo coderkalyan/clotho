@@ -293,8 +293,7 @@ public:
     void only(const Condition& condition) {
         enter(*condition.from);
         kind_         = condition.kind;
-        (void)model_.constraint(blocks_[unit()], node(condition.guard));
-        constraints_.push_back({ to_source_span(condition.guard.predicate->sourceRange), symbol_->name });
+        add(condition.guard.predicate->sourceRange, node(condition.guard));
     }
 
     // The constraints translated next are those of source block `k`. `on` is its flag when the
@@ -739,9 +738,7 @@ private:
             const uint32_t      number = variables_ - 1;
             const ir::SourceLoc l      = to_source_loc(vars_[prop].location);
             l_.give_value(out_, word(number, l), *told, l);
-            (void)model_.constraint(blocks_[unit()], model_.less_equal(var.expr, most.expr));
-            const slang::SourceRange at{ vars_[prop].location, vars_[prop].location };
-            constraints_.push_back({ to_source_span(at), symbol_->name });
+            add({ vars_[prop].location, vars_[prop].location }, model_.less_equal(var.expr, most.expr));
         }
         return size_vars_.emplace_back(prop, Term{ var.expr, 32 }).second;
     }
@@ -2622,6 +2619,26 @@ private:
         return parts && !ours;
     }
 
+    // Adds the constraint `condition` to the model, and its entry, at `at`, in the table by
+    // which reports name the constraints of the model.
+    void add(slang::SourceRange at, crv::Expr condition) {
+        add_made(at, [&](crv::BlockId block) { return model_.constraint(block, condition); });
+    }
+
+    // `add` for a constraint of another kind, which `make` makes in the block of the model that
+    // it is given. `make` translates nothing: that could add a constraint in between.
+    template<typename Make>
+    void add_made(slang::SourceRange at, Make&& make) {
+        const uint32_t          block = unit();
+        const crv::ConstraintId made  = make(blocks_[block]);
+        // Reports find the entry by the number of the constraint, and in a class that chooses
+        // sizes also by that of its block.
+        if (made.index != constraints_.size() || (sizes_ != nullptr && block != made.index)) {
+            l_.internal_error("internal: a constraint of a model is not numbered as its entry is");
+        }
+        constraints_.push_back({ to_source_span(at), symbol_->name });
+    }
+
     // `c`, or the parts of it of the kind being translated, as a constraint of the model, and
     // one for each `dist` in them.
     void constrain(const slang::ast::Constraint& c) {
@@ -2635,8 +2652,7 @@ private:
         for (const crv::Expr when : std::views::reverse(path_)) {
             whole = model_.implies(when, whole);
         }
-        (void)model_.constraint(blocks_[unit()], whole);
-        constraints_.push_back({ to_source_span(range_of(c)), symbol_->name });
+        add(range_of(c), whole);
     }
 
     // Adds `value dist { items }` (LRM 18.5.3), at `at`, to the model as a constraint of its
@@ -2684,8 +2700,7 @@ private:
             const crv::Expr own    = ranged ? member(d.members().back()) : model_.constant(1, 1);
             items.push_back(crv::default_item(own, term(*rest->expr).expr));
         }
-        (void)model_.dist(blocks_[unit()], path_, value.expr, items);
-        constraints_.push_back({ to_source_span(at), symbol_->name });
+        add_made(at, [&](crv::BlockId block) { return model_.dist(block, path_, value.expr, items); });
     }
 
     // Enters `guard`: it reads a random variable (returned) or is a condition.
