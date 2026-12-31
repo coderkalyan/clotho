@@ -22,16 +22,16 @@ FeedbackPlan::FeedbackPlan(const Module&                                 mod,
                            const DesignQueries&                          queries,
                            const Groups&                                 groups,
                            const std::function<std::string(SourceSpan)>& where) {
-    // Code is one unit's: the instances of a unit share it, an instance of no unit has its own, and
-    // so has root.
+    // Whose code is (InstanceTree::code_owner): a unit's, which its instances share, an instance's of
+    // no unit, or root's.
     ankerl::unordered_dense::map<std::string, uint32_t> units;
-    const auto                                          unit_of = [&](uint32_t instance) {
-        return units.try_emplace(tree.code_symbol(instance), static_cast<uint32_t>(units.size())).first->second;
+    const auto                                          unit_of = [&](const InstanceTree::CodeOwner& owner) {
+        return units.try_emplace(tree.code_symbol(owner), static_cast<uint32_t>(units.size())).first->second;
     };
     const auto            procs = mod.processes();
     std::vector<uint32_t> unit(procs.size());
     for (size_t k = 0; k < procs.size(); ++k) {
-        unit[k] = unit_of(tree.of_scope(procs[k].scope));
+        unit[k] = unit_of(tree.code_owner(tree.of_scope(procs[k].scope)));
     }
 
     // The groups of the instances of a unit have one counter where they have the same members, so
@@ -78,7 +78,7 @@ FeedbackPlan::FeedbackPlan(const Module&                                 mod,
     // A process or function of a unit, with its Ir in each instance.
     struct Code {
         SourceSpan             span;
-        uint32_t               instance = none; // the first
+        InstanceTree::CodeOwner owner; // with the first instance
         uint32_t               unit     = 0;
         feedback::BodyKey      key;
         uint32_t               list = none; // of the group that counts its executions
@@ -99,25 +99,25 @@ FeedbackPlan::FeedbackPlan(const Module&                                 mod,
     for (size_t k = 0; k < procs.size(); ++k) {
         const auto [list, same] = agreed.at(std::pair(unit[k], groups.ordinals[k]));
         add(procs[k].ir,
-            { .span     = procs[k].span,
-              .instance = tree.of_scope(procs[k].scope),
-              .unit     = unit[k],
-              .key      = { feedback::BodyKey::Kind::Process, groups.ordinals[k] },
-              .list     = same ? list : none });
+            { .span  = procs[k].span,
+              .owner = tree.code_owner(tree.of_scope(procs[k].scope)),
+              .unit  = unit[k],
+              .key   = { feedback::BodyKey::Kind::Process, groups.ordinals[k] },
+              .list  = same ? list : none });
     }
+    ankerl::unordered_dense::map<uint32_t, uint32_t> functions; // of a unit without instances, so far
     for (uint32_t f = 0; f < mod.function_count(); ++f) {
         const Function& fn = mod.function(static_cast<FunctionId>(f));
         if (fn.is_dpi) {
             continue;
         }
-        // Root's functions are never shared, so each goes by its id.
-        const uint32_t instance = tree.of_scope(fn.scope);
-        const uint32_t ordinal  = instance != none ? tree.function_home(static_cast<FunctionId>(f)).ordinal : f;
+        const InstanceTree::CodeOwner owner = tree.code_owner(fn);
+        const uint32_t                home  = unit_of(owner);
+        // Without instances, one body has each function, which goes by its place among those.
+        const uint32_t ordinal =
+          owner.instance != none ? tree.function_home(static_cast<FunctionId>(f)).ordinal : functions[home]++;
         add(fn.ir,
-            { .span     = fn.span,
-              .instance = instance,
-              .unit     = unit_of(instance),
-              .key      = { feedback::BodyKey::Kind::Function, ordinal } });
+            { .span = fn.span, .owner = owner, .unit = home, .key = { feedback::BodyKey::Kind::Function, ordinal } });
     }
 
     std::vector<uint32_t>                             owner_of(units.size(), none); // by unit
@@ -141,8 +141,8 @@ FeedbackPlan::FeedbackPlan(const Module&                                 mod,
         uint32_t& o = owner_of[code.unit];
         if (o == none) {
             o = static_cast<uint32_t>(map_.owners.size());
-            map_.owners.push_back({ .symbol = tree.code_symbol(code.instance) + ".fb" });
-            instances_.push_back(code.instance);
+            map_.owners.push_back({ .symbol = tree.code_symbol(code.owner) + ".fb" });
+            code_owners_.push_back(code.owner);
         }
         feedback::Owner& owner = map_.owners[o];
         const Place      place{ .owner = o, .body = static_cast<uint32_t>(owner.bodies.size()) };

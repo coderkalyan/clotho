@@ -62,9 +62,9 @@ public:
     const feedback::Body& body(const Place& place) const {
         return map_.owners[place.owner].bodies[place.body];
     }
-    // An instance whose code the owner's is, or InstanceTree::none.
-    uint32_t instance(uint32_t owner) const {
-        return instances_[owner];
+    // Whose code the owner's is.
+    const InstanceTree::CodeOwner& code_owner(uint32_t owner) const {
+        return code_owners_[owner];
     }
     // The counter of a group's activations.
     std::optional<Counter> group(uint32_t g) const {
@@ -77,7 +77,7 @@ public:
 
 private:
     feedback::Map                                                          map_;
-    std::vector<uint32_t>                                                  instances_; // by owner
+    std::vector<InstanceTree::CodeOwner>                                   code_owners_; // by owner
     ankerl::unordered_dense::map<const Ir*, Place>                         places_;
     std::vector<std::optional<Counter>>                                    groups_;
     std::map<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t>, uint32_t> gen_; // to the slot

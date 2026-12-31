@@ -415,6 +415,45 @@ TEST_CASE("feedback: $finish inside a loop stops the counts where it ran") {
     CHECK(site(report, line_of(src, "// [fin]"), "cond") == Counts{ { "then", 1 }, { "else", 4 } });
 }
 
+TEST_CASE("feedback: the counts of a package's class are the class's and do not depend on other classes") {
+    const auto design = [](std::string_view more, std::string_view use) {
+        return std::string(R"(
+        package pk;
+          class Gate;
+            int open;
+            function void skip(); endfunction
+            function void step(int v); if (v > 2) open++; endfunction // [if]
+          endclass
+          )") + std::string(more) +
+               R"(
+        endpackage
+        module t;
+          pk::Gate g = new;
+          initial begin
+            )" +
+               std::string(use) + R"(
+            g.skip();
+            for (int i = 0; i < 5; i++) g.step(i);
+            $display("%0d", g.open);
+          end
+        endmodule
+        )";
+    };
+    // The lines of the class's owner.
+    const auto of_gate = [](const std::string& report) {
+        const size_t at = report.find("owner pk::Gate.fb ");
+        REQUIRE_MESSAGE(at != std::string::npos, report);
+        return report.substr(at, report.find("\nowner ", at) - at + 1); // with the last newline
+    };
+    const std::string base = design("", "");
+    const std::string gate = of_gate(report_of(base));
+    CHECK(site(gate, line_of(base, "// [if]"), "cond") == Counts{ { "then", 2 }, { "else", 3 } });
+    const std::string other = design("class Other; int n; function void f(int v); if (v > 0) n++; endfunction endclass "
+                                     "function automatic int g(int v); return v > 1 ? 1 : 0; endfunction",
+                                     "begin pk::Other o = new; o.f(pk::g(2)); $display(\"%0d\", o.n); end");
+    CHECK(of_gate(report_of(other)) == gate);
+}
+
 TEST_CASE("feedback: instances of a module that call functions of which only one can finish the run") {
     // The function a leaf calls is found through its interface port and an upward name, so it
     // differs between the instances: `quiet`'s returns, and `last`'s ends the run at v == 3.
