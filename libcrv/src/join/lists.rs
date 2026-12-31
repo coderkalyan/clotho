@@ -59,7 +59,7 @@ impl ModelBuilder {
         if let Node::Constant(1) = self.model.node(present) {
             return value;
         }
-        self.defined_where(&[present], value)
+        self.present_where(&[present], value)
     }
 
     /// The member at `position` as [`ModelBuilder::list`] says for `Element`.
@@ -80,19 +80,20 @@ impl ModelBuilder {
         let values: Vec<Expr> = (members.iter().zip(&ok))
             .map(|(outputs, &ok)| self.select(ok, outputs[0], none))
             .collect();
-        let mut conditions = vec![within];
+        let mut selectable = Vec::new();
         if let Some(chosen) = self.at(position, ok) {
             // A position past the members has none: the limit alone decides it.
             // `chosen` is then another member's, which may be random, and the strict
             // `and` of the conditions would be random with it: a position that state
             // puts past the end would only be excluded, not be an error. The
             // implication is a known 1 there.
-            conditions.push(self.implies(within, chosen));
+            selectable.push(self.implies(within, chosen));
         }
         // One choice between the values and one undefined value for all, so that a
         // member that cannot be selected is only an error where its position is.
         let value = self.at(position, values).unwrap_or(none);
-        self.defined_where(&conditions, value)
+        let value = self.defined_where(&selectable, value);
+        self.present_where(&[within], value)
     }
 
     /// The item at `position`, which the caller bounds, by the bits of the position from
