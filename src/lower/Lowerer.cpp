@@ -39,6 +39,32 @@ void Lowerer::unresolved_reference() {
     unsupported(E(190), "a reference into a module that was not found is not supported");
 }
 
+[[noreturn]] static void broken_instances(const char* what) {
+    std::fprintf(stderr, "internal: the design's interface instances are %s\n", what);
+    std::abort();
+}
+
+void VifInstances::add(VifInstance inst) {
+    if (sealed_) {
+        broken_instances("added to after they are sealed");
+    }
+    list_.push_back(std::move(inst));
+}
+
+void VifInstances::seal() {
+    if (sealed_) {
+        broken_instances("sealed twice");
+    }
+    sealed_ = true;
+}
+
+std::span<const VifInstance> VifInstances::all() const {
+    if (!sealed_) {
+        broken_instances("read before every top is collected");
+    }
+    return list_;
+}
+
 void Lowerer::internal_error(std::string msg) {
     diags_.push_back({ .origin  = DiagnosticOrigin::Lowering,
                        .reason  = ErrorReason::Internal,

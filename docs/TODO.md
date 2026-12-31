@@ -231,8 +231,6 @@ milestones its shapes fall in:
   - [ ] **Cross-top hierarchical reference** — `top2.sig` from `top1`. Calls into another top
     work; `$unit` code or a method calling `top.f()` is refused, and so is a later top's
     function returning a class handle.
-  - [ ] **Virtual-interface wait in a `$unit` class body bound by a later top** — a multi-top
-    design binds such a body at the first top, so the wait stays never-bound.
 - [~] **Virtual-interface context beyond one instance's signals** (25.9; M4) — the context
   record a handle names carries its own signals only.
   - [ ] **Member or clocking block of an interface instantiated inside the interface a handle

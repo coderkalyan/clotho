@@ -2144,7 +2144,7 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
 }
 
 void Lowerer::ensure_static_init(const ValueSymbol& sym, ir::Signal sig) {
-    if (!owners_->initialized_statics.insert(static_cast<uint32_t>(sig)).second) {
+    if (!owners_->initialized_statics || !owners_->initialized_statics->insert(static_cast<uint32_t>(sig)).second) {
         return;
     }
     const Scope* scope = sym.getParentScope();

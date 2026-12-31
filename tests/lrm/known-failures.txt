@@ -1842,20 +1842,3 @@ refused "constraint_soft/soft_randc_condition" TODO: Random variables in constra
 refused "constraint_soft/soft_set_array_elements" #1501
 refused "constraint_soft/soft_solve_before" TODO: Constraint blocks
 refused "constraint_soft/soft_solve_before_priority" TODO: Constraint blocks
-
-bug "virtual_interfaces/initializer_calls" #1083 an instance is not known when the code that uses it is lowered
-refused "virtual_interfaces/initializer_instance" #1083 an instance is not known when the code that uses it is lowered
-bug "virtual_interfaces/initializer_shared_static" #1083 an instance is not known when the code that uses it is lowered
-refused "virtual_interfaces/initializer_uses_instance" #1083 an instance is not known when the code that uses it is lowered
-bug "virtual_interfaces/other_top_clocking" #1083 an instance is not known when the code that uses it is lowered
-bug "virtual_interfaces/other_top_force" #1083 an instance is not known when the code that uses it is lowered
-bug "virtual_interfaces/other_top_handle_variable" #1083 an instance is not known when the code that uses it is lowered
-refused "virtual_interfaces/other_top_instance_name" #1083 an instance is not known when the code that uses it is lowered
-bug "virtual_interfaces/other_top_local_handle" #1083 an instance is not known when the code that uses it is lowered
-bug "virtual_interfaces/other_top_members" #1083 an instance is not known when the code that uses it is lowered
-bug "virtual_interfaces/other_top_name_readers" #1083 an instance is not known when the code that uses it is lowered
-bug "virtual_interfaces/other_top_nested_instance" #1083 an instance is not known when the code that uses it is lowered
-bug "virtual_interfaces/other_top_package_code" #1083 an instance is not known when the code that uses it is lowered
-bug "virtual_interfaces/other_top_package_object" #1083 an instance is not known when the code that uses it is lowered
-bug "virtual_interfaces/other_top_subroutines" #1083 an instance is not known when the code that uses it is lowered
-bug "virtual_interfaces/other_top_waits" #1083 an instance is not known when the code that uses it is lowered

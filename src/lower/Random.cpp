@@ -107,9 +107,8 @@ Lowerer::RandDomain Lowerer::rand_domain(const slang::ast::Type& ty) {
 // and, with `history`, the cycle history of a `static randc` (LRM 18.4.2). Both
 // are 2-state storage, so the property starts active with an unused history.
 ir::Signal Lowerer::static_rand_state(const slang::ast::ClassPropertySymbol& prop, bool history) {
-    return companion_signal(signal_of(prop),
-                            history ? "$rand.randc" : "$rand.off",
-                            history ? rng_state_type() : make_int_type(1, false));
+    return companion_signal(
+      signal_of(prop), history ? "$rand.randc" : "$rand.off", history ? rng_state_type() : make_int_type(1, false));
 }
 
 // The bit of `ordinal` in the mode words of an object body, 64 ordinals to a word (rand_mode, LRM 18.8;
@@ -1692,11 +1691,10 @@ ir::FunctionId Lowerer::rand_body_id(const slang::ast::ClassType& clt,
 }
 
 // Build the randomization and copy bodies that a call of randomize() may reach, once the
-// code that makes the call is lowered outside class layout (defer_bodies_ is false). An
-// ordinary method body is built when a call reaches it in the same way, so a body that
-// reads a virtual interface finds the design's instances (LRM 25.9). The body is built
-// here, not at the phase boundary, because the statics it reads are declared, with their
-// initializers, when the body is built.
+// code that makes the call is lowered outside class layout (defer_bodies_ is false), as an
+// ordinary method body is built when a call reaches it. The body is built here, not at the
+// phase boundary, because the statics it reads are declared, with their initializers, when
+// the body is built.
 void Lowerer::ensure_class_bodies() {
     if (!defer_bodies_) {
         drain_class_bodies();
@@ -1705,8 +1703,8 @@ void Lowerer::ensure_class_bodies() {
 
 // Build the copy thunks and randomization bodies that compute_vtable deferred. Runs from
 // drain_pending_bodies, at the phase boundary, where every class has its fields and vtable
-// numbering and the design's instances are recorded; a body built here can reach a further
-// class, whose own bodies join the lists and are drained by the same loop. ensure_class_bodies
+// numbering; a body built here can reach a further class, whose own bodies join the lists and
+// are drained by the same loop. ensure_class_bodies
 // also runs it, from inside another body's lowering. That body's guard (build_function,
 // build_task) would turn a refusal here into a run-time stub of the other body and leave
 // this body without code. So a refusal is recorded at its construct and the design is

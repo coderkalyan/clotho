@@ -1236,12 +1236,12 @@ bool Lowerer::build_vif_target(uint32_t method, const VifInstance& inst) {
 
 void Lowerer::build_vif_targets(VifDefs& defs) {
     // A body still queued may call through a handle too.
-    for (const VifInstance& inst : defs.insts) {
+    for (const VifInstance& inst : defs.instances.all()) {
         inst.lowerer->drain_pending_bodies();
     }
     const auto build = [&](uint32_t m) {
         defs.methods[m].built = true;
-        for (const VifInstance& inst : defs.insts) {
+        for (const VifInstance& inst : defs.instances.all()) {
             // One instance's diagnostic is every instance's.
             if (inst.body->hasSameType(*defs.methods[m].body) && !inst.lowerer->build_vif_target(m, inst)) {
                 break;
@@ -1283,8 +1283,8 @@ ir::Ref Lowerer::subroutine_return_type(const SubroutineSymbol& sub) {
 ir::FunctionId Lowerer::function_id(const SubroutineSymbol& sub) {
     if (globals_ != nullptr && this != globals_ && is_global_subroutine(sub)) {
         const Restore<const Scope*> scope(globals_->scope_, sub.getParentScope());
-        // A body this Lowerer may not build yet, the globals Lowerer may not either: the
-        // instances a virtual interface handle can name are not all registered.
+        // A body this Lowerer may not build yet, because it is laying out a type, the
+        // globals Lowerer may not either.
         const Restore<bool> defer(globals_->defer_bodies_, globals_->defer_bodies_ || defer_bodies_);
         return globals_->function_id(sub);
     }
