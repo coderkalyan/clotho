@@ -4466,7 +4466,7 @@ not name it. Code: `src/lower/Random.cpp`. Tests: `tests/lrm/constraint_mode`.
 
 - The sizes are chosen by the constraints that do not depend on the elements of an array without a
   size. A constraint depends on the elements when it iterates the array, names one of them,
-  reduces it or uses it whole in `inside`, and an `if` or `->` over a braced set is
+  reduces it or uses it whole in `unique` or `inside`, and an `if` or `->` over a braced set is
   one constraint for each member (18.5.6). Inferred.
 - Only the sizes are kept. The other variables of that solve are chosen again with the elements,
   under all constraints (18.3; 18.5.7.1 makes only the size state). Inferred.

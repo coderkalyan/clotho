@@ -177,7 +177,8 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   before the loop, and the loop runs only if it holds. So the guards before it in an `if` /
   `else if` chain are not evaluated again in the loop.
 - A constraint that takes an array as a whole has as many terms as the array has elements in
-  the call: a reduction (18.5.7.2) and `inside` over an array (11.4.13). The model has a *list* for each, and after the model's part the generated code
+  the call: a reduction (18.5.7.2), `unique` over arrays (18.5.4) and `inside` over an array
+  (11.4.13). The model has a *list* for each, and after the model's part the generated code
   runs a loop that gives one *member part* per element, a small model whose output is what the
   element gives, such as the value of a `with` expression. Joining the parts replaces each list
   with operators on the members' outputs, so random and state arrays take one path and the
@@ -359,9 +360,9 @@ every way out.
 
 A constraint form that the solver does not support is refused at its construct by
 `unsupported`: `dist`, `soft`, `disable soft`,
-`solve … before`, `unique` over an array or a slice, a tolerance
+`solve … before`, a tolerance
 range with a random operand that takes real arithmetic, a string in the set of `inside`, a real value in a constraint such as
-`if (r)` with a real `r`, random indexes, an index that holds a reduction or such an `inside`, a reduction or `inside` over an associative
+`if (r)` with a real `r`, random indexes, an index that holds a reduction or such an `inside`, a reduction, `inside` or `unique` over an associative
 array, over a slice other than a constant one of a fixed array, or over an array that is an argument
 of `std::randomize` or one that is computed from a random variable, a reduction or `inside`, a `rand` array or sub-array compared or otherwise read as a whole, the size of a `rand` dynamic array or queue of class handles (E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
 through a handle that is not the object's own. A function call is refused too, except a cast (LRM 6.24.1)

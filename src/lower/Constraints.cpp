@@ -633,7 +633,7 @@ private:
 
     // ---- Lists: a constraint over all elements of an array ----------------------------
     //
-    // A reduction or `inside` over an array has as many terms as the array has
+    // A reduction, `unique` or `inside` over an array has as many terms as the array has
     // elements in the call. The model holds a list for each, and after its part a loop gives
     // one member part per element, each of a small model of its own whose output is what the
     // element gives (crv's lists). One path serves random and state arrays.
@@ -1045,6 +1045,149 @@ private:
         return { list.expr, 1 };
     }
 
+    // `unique` over its group (LRM 18.5.4): the variables listed and the leaf elements of the
+    // arrays and slices.
+    crv::Expr unique_group(const slang::ast::UniquenessConstraint& c) {
+        std::vector<crv::Expr>         scalars;
+        std::vector<Source>            arrays;
+        std::vector<Present>           there;
+        std::vector<const Expression*> states;
+        for (const Expression* item : c.items) {
+            if (!reads_random(*item)) {
+                // A state operand written the same way twice counts once (docs/lrm/990.md).
+                if (std::ranges::any_of(states, [&](const Expression* s) { return s->isEquivalentTo(*item); })) {
+                    continue;
+                }
+                states.push_back(item);
+            }
+            if (item->type->isUnpackedArray()) {
+                check_array(*item);
+                arrays.push_back(source(*item));
+                there.push_back(present(arrays.back(), nullptr));
+            } else {
+                check(*item);
+                scalars.push_back(term(*item).expr);
+            }
+        }
+        // Other state operands that are one variable are compared, so an array listed with a
+        // part of it could never be satisfied (docs/lrm/990.md, #1507).
+        for (size_t k = 0; k < states.size(); ++k) {
+            for (size_t i = 0; i < k; ++i) {
+                if ((states[i]->type->isUnpackedArray() || states[k]->type->isUnpackedArray()) &&
+                    shown_to_overlap(*states[i], *states[k])) {
+                    refuse(E(412),
+                           *states[k],
+                           "a unique constraint that lists a non-random array or slice with a part of it is not "
+                           "supported");
+                }
+            }
+        }
+        // Which of the members are one variable is the solver's to say, and a group of fewer
+        // than two has no effect (docs/lrm/990.md, 991.md).
+        crv::Expr all{};
+        if (arrays.empty()) {
+            all = model_.unique(scalars);
+        } else {
+            all = there.front().expr;
+            for (size_t k = 1; k < there.size(); ++k) {
+                all = model_.and_(all, there[k].expr);
+            }
+        }
+        const std::optional<crv::List> list =
+          arrays.empty() ? std::nullopt : std::optional(model_.list(CRV_LIST_OPERATION_UNIQUE, 1, all, scalars));
+        if (list) {
+            const bool own =
+              std::ranges::none_of(arrays, [](const Source& a) { return reads_outer_iterator(*a.array); });
+            const slang::SourceRange items{ c.items.front()->sourceRange.start(), c.items.back()->sourceRange.end() };
+            lists.emplace_back(
+              own ? std::optional(items) : std::nullopt,
+              list->index,
+              [this, from = context(), arrays, there, number = list->index](ir::Index owner, const Member& member) {
+                  for (size_t k = 0; k < arrays.size(); ++k) {
+                      const Source&       of = arrays[k];
+                      const ir::SourceLoc l  = l_.loc(*of.array);
+                      emit_members(of, there[k], [&](const Element& walked) {
+                          walk_leaves(walked, of.map, l, [&](const Element& leaf) {
+                              one_member(from, owner, member, number, [&](ConstraintBuilder& sheet) {
+                                  sheet.model_.output(sheet.element_term(leaf, *of.array).expr);
+                              });
+                          });
+                      });
+                  }
+              });
+        }
+        return list ? list->expr : all;
+    }
+
+    // Whether the source shows that `a` and `b`, selects from one array, have an element in
+    // common: a constant index or slice meets another, or the same index is written twice.
+    bool shown_to_overlap(const Expression& a, const Expression& b) {
+        // The array and the selects from it, outermost array first. A slice that is selected
+        // from again adds nothing to that select.
+        const auto path = [](const Expression& operand) {
+            std::vector<const Expression*> selects;
+            const Expression*              at = &operand;
+            while (true) {
+                if (const auto* element = at->as_if<slang::ast::ElementSelectExpression>()) {
+                    selects.push_back(at);
+                    at = &element->value();
+                } else if (const auto* range = at->as_if<slang::ast::RangeSelectExpression>()) {
+                    selects.push_back(at);
+                    at = &range->value();
+                } else {
+                    break;
+                }
+                while (const auto* inner = at->as_if<slang::ast::RangeSelectExpression>()) {
+                    at = &inner->value();
+                }
+            }
+            std::ranges::reverse(selects);
+            return std::pair{ at, selects };
+        };
+        const auto number = [&](const Expression& e) -> std::optional<int64_t> {
+            const slang::ConstantValue value = constant_of(e);
+            if (!value.isInteger() || value.integer().hasUnknown()) {
+                return std::nullopt;
+            }
+            return value.integer().as<int64_t>();
+        };
+        // The lowest and highest index that a select takes, where the source has them.
+        const auto bounds = [&](const Expression& select) -> std::optional<std::pair<int64_t, int64_t>> {
+            if (const auto* element = select.as_if<slang::ast::ElementSelectExpression>()) {
+                const std::optional<int64_t> at = number(element->selector());
+                return at ? std::optional(std::pair{ *at, *at }) : std::nullopt;
+            }
+            const auto&                  range = select.as<slang::ast::RangeSelectExpression>();
+            const std::optional<int64_t> left  = number(range.left());
+            const std::optional<int64_t> right = number(range.right());
+            if (!left || !right) {
+                return std::nullopt;
+            }
+            return Lowerer::selected_bounds(range.getSelectionKind(), *left, *right);
+        };
+        const auto [array_a, selects_a] = path(a);
+        const auto [array_b, selects_b] = path(b);
+        if (!array_a->isEquivalentTo(*array_b)) {
+            return false;
+        }
+        for (size_t k = 0; k < std::min(selects_a.size(), selects_b.size()); ++k) {
+            const auto x = bounds(*selects_a[k]);
+            const auto y = bounds(*selects_b[k]);
+            if (x && y) {
+                if (x->second < y->first || y->second < x->first) {
+                    return false;
+                }
+                continue;
+            }
+            const auto* i = selects_a[k]->as_if<slang::ast::ElementSelectExpression>();
+            const auto* j = selects_b[k]->as_if<slang::ast::ElementSelectExpression>();
+            if (i == nullptr || j == nullptr || !i->selector().isEquivalentTo(j->selector())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     // Refuses the index of a select that the code of a call cannot compute.
     void check_index(const Expression& index, const Expression& at) {
         if (index_reads_random(index)) {
@@ -1064,7 +1207,7 @@ private:
         }
     }
 
-    // The array or slice `e` of a reduction or `inside`.
+    // The array or slice `e` of a reduction, `inside` or `unique`.
     void check_array(const Expression& e) {
         // At every depth: a list walks its array by position.
         for (const slang::ast::Type* type = &e.type->getCanonicalType(); type->isUnpackedArray();
@@ -3132,29 +3275,6 @@ private:
         }
     }
 
-    // The members of a `unique` constraint (LRM 18.5.4). Each is a singular operand: arrays and
-    // slices are refused. A random variable listed or reached twice is one member, which the
-    // model's builder sees to. A state operand is only a value: one that is written the same way
-    // twice counts once, and every other pair is compared (docs/lrm/990.md).
-    std::vector<crv::Expr> unique_members(const slang::ast::UniquenessConstraint& c) {
-        std::vector<crv::Expr>         members;
-        std::vector<const Expression*> states;
-        for (const Expression* item : c.items) {
-            if (item->type->isUnpackedArray()) {
-                refuse(E(412), *item, "a unique constraint over an array or a slice is not supported");
-            }
-            if (!reads_random(*item)) {
-                if (std::ranges::any_of(states, [&](const Expression* s) { return s->isEquivalentTo(*item); })) {
-                    continue;
-                }
-                states.push_back(item);
-            }
-            check(*item);
-            members.push_back(term(*item).expr);
-        }
-        return members;
-    }
-
     // Whether `c` has parts, and none of them is of the kind being translated: nothing of it
     // is translated then, its guards neither.
     bool other_kind(const slang::ast::Constraint& c) const {
@@ -3269,8 +3389,7 @@ private:
                                                 : model_.implies(when, then);
             }
             case ConstraintKind::Uniqueness:
-                // Fewer than two members constrain nothing (LRM 18.5.4).
-                return model_.unique(unique_members(c.as<slang::ast::UniquenessConstraint>()));
+                return unique_group(c.as<slang::ast::UniquenessConstraint>());
             case ConstraintKind::Foreach: {
                 const auto& item = c.as<slang::ast::ForeachConstraint>();
                 // The loop reads no element of a whole random array: its body does. Nor of
