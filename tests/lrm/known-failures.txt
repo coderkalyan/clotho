@@ -1820,3 +1820,146 @@ refused "inline_constraints/vif_class_block" #1419
 refused "inline_constraints/vif_class_block_constrained" #1419
 refused "inline_constraints/vif_class_block_member" #1419
 bug "set_membership_and_streaming/object_bits_force" #1414 a legal force and procedural assign are rejected
+bug "constraint_soft/disable_argument" #1506 legal code rejected
+refused "constraint_soft/disable_array_operand" TODO: Constraint blocks: inside over an array
+refused "constraint_soft/disable_array_order" TODO: Constraint blocks
+refused "constraint_soft/disable_condition_error" TODO: Constraint blocks
+refused "constraint_soft/disable_condition_only" TODO: Constraint blocks
+refused "constraint_soft/disable_dist" TODO: Constraint blocks
+refused "constraint_soft/disable_element_of_loop" TODO: Constraint blocks
+refused "constraint_soft/disable_extern" TODO: Constraint blocks
+refused "constraint_soft/disable_index_value" TODO: Constraint blocks
+refused "constraint_soft/disable_inline_loop" TODO: Constraint blocks
+refused "constraint_soft/disable_inline_order" TODO: Constraint blocks
+refused "constraint_soft/disable_keeps_condition" TODO: Constraint blocks
+refused "constraint_soft/disable_loop_order" TODO: Constraint blocks
+refused "constraint_soft/disable_loop_two_dimensions" TODO: Constraint blocks
+refused "constraint_soft/disable_neighbors" TODO: Constraint blocks
+refused "constraint_soft/disable_packed_struct" TODO: Constraint blocks
+refused "constraint_soft/disable_qualified" TODO: Constraint blocks
+refused "constraint_soft/disable_random_before" TODO: Constraint blocks
+refused "constraint_soft/disable_random_condition" TODO: Constraint blocks
+refused "constraint_soft/disable_random_condition_hard" TODO: Constraint blocks
+refused "constraint_soft/disable_random_dist" TODO: Constraint blocks
+refused "constraint_soft/disable_random_divisor" TODO: Constraint blocks
+refused "constraint_soft/disable_random_else" TODO: Constraint blocks
+refused "constraint_soft/disable_random_loop" TODO: Constraint blocks
+refused "constraint_soft/disable_random_set" TODO: Constraint blocks
+refused "constraint_soft/disable_removes_error" TODO: Constraint blocks
+refused "constraint_soft/disable_replaced_block" TODO: Constraint blocks
+refused "constraint_soft/disable_replacing_block" TODO: Constraint blocks
+refused "constraint_soft/disable_restores" TODO: Constraint blocks
+refused "constraint_soft/disable_row" TODO: Constraint blocks
+refused "constraint_soft/disable_scope" TODO: Constraint blocks
+refused "constraint_soft/disable_set_operand" TODO: Constraint blocks
+refused "constraint_soft/disable_soft" TODO: Constraint blocks
+refused "constraint_soft/disable_soft_condition_state" TODO: Constraint blocks
+refused "constraint_soft/disable_soft_derived" TODO: Constraint blocks
+refused "constraint_soft/disable_soft_dist" TODO: Constraint blocks
+refused "constraint_soft/disable_soft_element" TODO: Constraint blocks
+refused "constraint_soft/disable_soft_implication" TODO: Constraint blocks
+refused "constraint_soft/disable_soft_inline" TODO: Constraint blocks
+refused "constraint_soft/disable_soft_mode" TODO: Constraint blocks
+refused "constraint_soft/disable_soft_reference" TODO: Constraint blocks
+refused "constraint_soft/disable_soft_under_condition" TODO: Constraint blocks
+refused "constraint_soft/disable_state_index" TODO: Constraint blocks
+refused "constraint_soft/disable_struct_array_member" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
+refused "constraint_soft/disable_struct_member" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
+refused "constraint_soft/disable_whole_array" TODO: Constraint blocks
+refused "constraint_soft/foreach_body_order" TODO: Constraint blocks
+refused "constraint_soft/foreach_dist" TODO: Constraint blocks
+refused "constraint_soft/foreach_dist_dropped" TODO: Constraint blocks
+refused "constraint_soft/foreach_dist_priority" TODO: Constraint blocks
+refused "constraint_soft/foreach_elements" TODO: Constraint blocks
+refused "constraint_soft/foreach_neighbors" TODO: Constraint blocks
+refused "constraint_soft/foreach_nested" TODO: Constraint blocks
+refused "constraint_soft/foreach_place" TODO: Constraint blocks
+refused "constraint_soft/foreach_random_condition" TODO: Constraint blocks
+refused "constraint_soft/foreach_state_condition" TODO: Constraint blocks
+refused "constraint_soft/foreach_two_dimensions" TODO: Constraint blocks
+refused "constraint_soft/foreach_two_loops" TODO: Constraint blocks
+refused "constraint_soft/foreach_under_condition" TODO: Constraint blocks
+refused "constraint_soft/function_soft_argument" TODO: Constraint blocks: a function call
+refused "constraint_soft/function_soft_later" TODO: Constraint blocks: a function call
+refused "constraint_soft/inline_arguments" TODO: Constraint blocks
+refused "constraint_soft/inline_base_handle" TODO: Constraint blocks
+refused "constraint_soft/inline_dist" TODO: Constraint blocks
+refused "constraint_soft/inline_foreach_elements" TODO: Constraint blocks
+refused "constraint_soft/inline_foreach_order" TODO: Constraint blocks
+refused "constraint_soft/inline_order" TODO: Constraint blocks
+refused "constraint_soft/missing_element" TODO: Constraint blocks
+refused "constraint_soft/missing_element_dist" TODO: Constraint blocks
+refused "constraint_soft/missing_element_guarded" TODO: Constraint blocks
+refused "constraint_soft/missing_element_inline" TODO: Constraint blocks
+refused "constraint_soft/missing_element_loop" TODO: Constraint blocks
+refused "constraint_soft/missing_element_scope" TODO: Constraint blocks
+refused "constraint_soft/missing_random_element" TODO: Constraint blocks
+refused "constraint_soft/null_handle" TODO: Constraint blocks
+refused "constraint_soft/null_handle_condition" TODO: Constraint blocks
+refused "constraint_soft/null_handle_implication" TODO: Constraint blocks
+refused "constraint_soft/null_handle_loop" TODO: Constraint blocks
+refused "constraint_soft/object_soft_array" TODO: Random variables in constraints, through a handle
+refused "constraint_soft/object_soft_container" TODO: Random variables in constraints, through a handle
+refused "constraint_soft/object_soft_container_base" TODO: Random variables in constraints, through a handle
+refused "constraint_soft/object_soft_depth" TODO: Random variables in constraints, through a handle
+refused "constraint_soft/object_soft_derived_item" TODO: Random variables in constraints, through a handle
+refused "constraint_soft/object_soft_handle_order" TODO: Random variables in constraints, through a handle
+refused "constraint_soft/object_soft_hard_inside" TODO: Random variables in constraints, through a handle
+refused "constraint_soft/object_soft_inactive_handle" TODO: Random variables in constraints, through a handle
+refused "constraint_soft/object_soft_inherited_handle" TODO: Random variables in constraints, through a handle
+refused "constraint_soft/object_soft_many" TODO: Random variables in constraints, through a handle
+refused "constraint_soft/object_soft_mode" TODO: Random variables in constraints, through a handle
+refused "constraint_soft/object_soft_nested" TODO: Random variables in constraints, through a handle
+refused "constraint_soft/object_soft_ring" TODO: Constraint blocks
+refused "constraint_soft/object_soft_shared" TODO: Random variables in constraints, through a handle
+refused "constraint_soft/object_soft_shared_nested" TODO: Random variables in constraints, through a handle
+refused "constraint_soft/scope_foreach_dist" TODO: Constraint blocks
+refused "constraint_soft/scope_foreach_elements" TODO: Constraint blocks
+refused "constraint_soft/scope_foreach_order" TODO: Constraint blocks
+refused "constraint_soft/scope_state_variable" TODO: Constraint blocks
+refused "constraint_soft/soft_against_dist" TODO: Constraint blocks
+refused "constraint_soft/soft_basic" TODO: Constraint blocks
+refused "constraint_soft/soft_condition_decided" TODO: Constraint blocks
+refused "constraint_soft/soft_condition_dropped" TODO: Constraint blocks
+refused "constraint_soft/soft_condition_first" TODO: Constraint blocks
+refused "constraint_soft/soft_condition_random" TODO: Constraint blocks
+refused "constraint_soft/soft_condition_random_first" TODO: Constraint blocks
+refused "constraint_soft/soft_condition_state" TODO: Constraint blocks
+refused "constraint_soft/soft_conjunction" TODO: Constraint blocks
+refused "constraint_soft/soft_derived" TODO: Constraint blocks
+refused "constraint_soft/soft_discard_per_call" TODO: Constraint blocks
+refused "constraint_soft/soft_dist_all_zero" TODO: Constraint blocks
+refused "constraint_soft/soft_dist_condition_random" TODO: Constraint blocks
+refused "constraint_soft/soft_dist_condition_state" TODO: Constraint blocks
+refused "constraint_soft/soft_dist_dropped" TODO: Constraint blocks
+refused "constraint_soft/soft_dist_excluded_value" TODO: Constraint blocks
+refused "constraint_soft/soft_dist_inactive" TODO: Constraint blocks
+refused "constraint_soft/soft_dist_lower_soft" TODO: Constraint blocks
+refused "constraint_soft/soft_dist_priority" TODO: Constraint blocks
+refused "constraint_soft/soft_dropped_middle" TODO: Constraint blocks
+refused "constraint_soft/soft_extern_mixed" TODO: Constraint blocks
+refused "constraint_soft/soft_extern_order" TODO: Constraint blocks
+refused "constraint_soft/soft_fallback" TODO: Constraint blocks
+refused "constraint_soft/soft_guard_error" TODO: Constraint blocks
+refused "constraint_soft/soft_if_else_random" TODO: Constraint blocks
+refused "constraint_soft/soft_implication_class" TODO: Constraint blocks
+refused "constraint_soft/soft_impossible" TODO: Constraint blocks
+refused "constraint_soft/soft_inactive" TODO: Constraint blocks
+refused "constraint_soft/soft_joint" TODO: Constraint blocks
+refused "constraint_soft/soft_majority" TODO: Constraint blocks
+refused "constraint_soft/soft_many" TODO: Constraint blocks
+refused "constraint_soft/soft_mode" TODO: Constraint blocks
+refused "constraint_soft/soft_mode_order" TODO: Constraint blocks
+refused "constraint_soft/soft_null" TODO: Constraint blocks
+refused "constraint_soft/soft_order_block" TODO: Constraint blocks
+refused "constraint_soft/soft_order_class" TODO: Constraint blocks
+refused "constraint_soft/soft_randc_condition" TODO: Random variables in constraints, randc
+refused "constraint_soft/soft_random_divisor" TODO: Constraint blocks
+refused "constraint_soft/soft_replaced_block" TODO: Constraint blocks
+refused "constraint_soft/soft_replaced_gone" TODO: Constraint blocks
+refused "constraint_soft/soft_set_array_elements" TODO: Constraint blocks
+refused "constraint_soft/soft_set_hard_member" TODO: Constraint blocks
+refused "constraint_soft/soft_set_members" TODO: Constraint blocks
+refused "constraint_soft/soft_solve_before" TODO: Constraint blocks
+refused "constraint_soft/soft_solve_before_priority" TODO: Constraint blocks
+refused "constraint_soft/soft_uniform" TODO: Constraint blocks

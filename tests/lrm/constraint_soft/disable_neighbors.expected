@@ -1,0 +1,4 @@
+calls: ok
+a[1] on the left: ok
+a[1] on the right: ok
+without a[1]: ok
