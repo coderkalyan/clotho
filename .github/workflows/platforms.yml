@@ -1,13 +1,14 @@
 name: Platforms
 
-# Pull requests build only linux-x64 (ci.yml). This gives each one a `platforms` status that
-# says whether every platform passed in the last full run on main. `main` requires it, so
-# nothing is merged while a platform is broken, except by an administrator who merges the
-# fix. A finished full run updates every open pull request, so a status is never out of date.
+# Pull requests and the merge queue build only linux-x64 (ci.yml). This gives each commit
+# they test a `platforms` status that says whether every platform passed in the last full run
+# on main. `main` requires it, so while a platform is broken nothing enters the merge queue,
+# and only an administrator can merge, to get the fix in. A finished full run updates every
+# open pull request, but not a commit already in the queue.
 on:
-  # When the CI run of a pull request starts, and when a run on main ends. This has a token
-  # that can write statuses, which the CI run of a pull request from a fork does not, so it
-  # must never check out or run a pull request's code.
+  # When the CI run of a pull request or of the merge queue starts, and when one on main ends.
+  # This has a token that can write statuses, which the CI run of a pull request from a fork
+  # does not, so it must never check out or run a pull request's code.
   workflow_run:
     workflows: [CI]
     types: [requested, completed]
@@ -23,7 +24,8 @@ concurrency:
 jobs:
   report:
     if: >-
-      github.event.action == 'requested' && github.event.workflow_run.event == 'pull_request' ||
+      github.event.action == 'requested' &&
+      contains(fromJSON('["pull_request", "merge_group"]'), github.event.workflow_run.event) ||
       github.event.action == 'completed' && github.event.workflow_run.head_branch == 'main' &&
       contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event.workflow_run.event)
     runs-on: ubuntu-24.04
@@ -31,7 +33,7 @@ jobs:
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
-          # The pull request's commit, or empty for all open pull requests.
+          # The commit that CI started on, or empty for all open pull requests.
           HEAD: ${{ github.event.action == 'requested' && github.event.workflow_run.head_sha || '' }}
         run: |
           set -euo pipefail

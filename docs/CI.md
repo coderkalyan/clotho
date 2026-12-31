@@ -6,20 +6,25 @@ its workflow, under `.github/workflows/`.
 ## What has to pass
 
 A pull request runs every job of `ci.yml`, but builds only linux-x64, and skips the
-`libcrv` job if it goes into `main` and does not change libcrv. A ruleset on `main`
-requires those jobs by name. When you rename, add or remove one, change the ruleset too:
-GitHub waits forever for a required job that no longer exists, and does not require a
-new one. It counts a skipped job as passed.
+`libcrv` job if it goes into `main` and does not change libcrv. Once those pass, it can
+be added to the merge queue, which auto-merge does by itself. The queue runs the jobs
+again, `libcrv` included, on the pull request merged with `main` and with the pull
+requests ahead of it, and merges it if they pass. A ruleset on `main` requires the queue,
+and those jobs by name. When you rename, add or
+remove one, change the ruleset too: GitHub waits forever for a required job that no longer
+exists, and does not require a new one. It counts a skipped job as passed.
 
 Every platform is built on `main` every night. The ruleset also requires a status
-named `platforms`, which `platforms.yml` sets on every open pull request from the last of
-those runs. While a platform is broken, nothing can be merged.
+named `platforms`, which `platforms.yml` sets, from the last of those runs, on every open
+pull request and on what the merge queue tests. While a platform is broken, nothing can be
+added to the queue. A commit already in the queue keeps the status it got when its CI
+started.
 
 To fix a broken platform:
 
 1. Push the fix to a branch named `ci/*`, which builds every platform.
-2. Merge its pull request with an administrator's bypass, since its `platforms` status
-   also fails.
+2. Merge its pull request with an administrator's bypass, which also skips the merge
+   queue (`gh pr merge --admin`), since its `platforms` status also fails.
 3. Start `ci.yml` by hand on `main`. When it passes, every pull request is unblocked.
 
 The config matrix (`tests/ConfigMatrix.h`) is not run in CI, because it starts a
