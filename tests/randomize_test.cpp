@@ -148,6 +148,51 @@ TEST_CASE("std::randomize selects an element argument at the call") {
     CHECK(run_capture(src) == "1 0\n1 0\n1 1 1\n1 1 1\n");
 }
 
+// A name that may be an argument is random, save in a top-level constraint where a random
+// variable is refused, as in an index: it is state there (docs/lrm/995.md). Each refused
+// constraint takes another translation, and the others are unchanged by it.
+TEST_CASE("std::randomize reads a possible argument as state where a random one is refused") {
+    CHECK(run_capture(R"(
+        module t;
+          int a[3] = '{0, 1, 2}, b[3] = '{7, 8, 9}, ok;
+          initial begin
+            ok = std::randomize(a[0]) with {
+              foreach (a[i]) if (i == 1) b[a[i]] == 8;
+              foreach (a[i]) if (i == 2) b[a[i]] == 9;
+              foreach (a[i]) if (i == 2) b[a[i]] > 0;
+              foreach (a[i]) if (i == 2) b[a[i]] < 100;
+              foreach (a[i]) if (i == 0) a[i] == 4;
+            };
+            $display("%0d %0d", ok, a[0]);
+            a = '{0, 1, 2};
+            ok = std::randomize(a[0]) with {
+              foreach (a[i]) if (i == 1) b[a[i]] == a[0] - 2;
+              a[0] < 100;
+            };
+            $display("%0d %0d", ok, a[0]);
+          end
+        endmodule
+    )") == "1 4\n1 10\n");
+}
+
+// An argument that only names which may be it mention, and turn out not to be it, is drawn
+// as one that no constraint mentions.
+TEST_CASE("std::randomize draws an argument that no name turns out to be") {
+    CHECK(run_capture(R"(
+        module t;
+          int a[2], k, ok, drawn;
+          initial begin
+            repeat (8) begin
+              a = '{7, 7};
+              ok = std::randomize(a[0], a[1]) with { a[k] == 3; };
+              drawn += ok == 1 && a[0] == 3 && a[1] != 7;
+            end
+            $display("%0d", drawn);
+          end
+        endmodule
+    )") == "8\n");
+}
+
 // 18.12, 18.4: an argument is a variable, or a whole element or member of one. None of these forms
 // is reported. Two members of a union are arguments of one call unless the same variable, members and
 // constant indices lead to it: an index that is not a constant is not compared, however it is written.

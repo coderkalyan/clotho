@@ -192,6 +192,7 @@ public:
         std::optional<size_t>                    outer;  // the condition around it
         size_t                                   source; // the block of the model it is in
         const Sizes::Kind*                       kind;   // that of the parts it guards, or null
+        const slang::ast::Constraint*            item = nullptr; // ScopeItems::at
     };
 
     // A `foreach` of this model, whose body is another (LRM 18.5.7.1).
@@ -200,6 +201,7 @@ public:
         const ConstraintSource*                  from;
         std::vector<Guard>                       guards;    // around the body, that read a random variable
         std::optional<size_t>                    condition; // the innermost around it
+        const slang::ast::Constraint*            item = nullptr; // ScopeItems::at
         // The fault of the attempt that reaches the array: the loop runs only without one.
         ir::Index fault{};
         // The block of the model the loop is in.
@@ -275,6 +277,8 @@ public:
     // The constraints of the body of `loop`, for a model of its own.
     void body(const Loop& loop) {
         enter(*loop.from);
+        nested_ = true;
+        set_item(loop.item);
         guards_ = loop.guards;
         source_ = loop.source;
         kind_   = loop.kind;
@@ -293,6 +297,7 @@ public:
     // a size in it is that of the solve.
     void only(const Condition& condition) {
         enter(*condition.from);
+        set_item(condition.item);
         kind_         = condition.kind;
         (void)model_.constraint(blocks_[unit()], node(condition.guard));
         constraints_.push_back({ to_source_span(condition.guard.predicate->sourceRange), symbol_->name });
@@ -324,6 +329,7 @@ public:
         std::optional<Sizes> sizes(std::in_place);
         sizes->set.resize(variables.size());
         ConstraintBuilder found(l, variables, out, naming, nullptr, call);
+        found.analyzing_ = true;
         for (const ConstraintSource& from : sources) {
             found.analyze(from, *sizes);
         }
@@ -588,6 +594,11 @@ private:
         const slang::ast::ClassPropertySymbol* prop;
         uint32_t                               own = 0; // among vars_
         Selects                                selects{};
+        // A name that may be an argument of std::randomize: the expression, and the
+        // arguments it is where their indexes are equal. `own` is then the first of them,
+        // and `selects` is empty.
+        const Expression*         name = nullptr;
+        std::vector<ArgumentName> either{};
     };
     // What a local of the scratch builder stands for.
     using StandIn = std::variant<Term, RandRef>;
@@ -983,6 +994,16 @@ private:
         condition_.reset();
     }
 
+    const slang::ast::Constraint* current_item() const {
+        return names_.items != nullptr ? names_.items->at : nullptr;
+    }
+
+    void set_item(const slang::ast::Constraint* c) {
+        if (names_.items != nullptr) {
+            names_.items->at = c;
+        }
+    }
+
     // Whether `guard` holds: its predicate, or the negation of it.
     crv::Expr node(const Guard& guard) {
         const crv::Expr when = predicate(*guard.predicate);
@@ -1121,10 +1142,34 @@ private:
     // resolve in the block of std::randomize.
     std::optional<RandRef> resolve_argument(const Expression& e) const {
         const std::optional<ArgumentName> name = argument_named(e, names_);
-        if (!name || (!name->selects.empty() && e.type->isUnpackedArray())) {
+        if (!name) {
+            return resolve_possible_argument(e);
+        }
+        if (!name->selects.empty() && e.type->isUnpackedArray()) {
             return std::nullopt;
         }
         return RandRef{ .prop = nullptr, .own = static_cast<uint32_t>(name->argument), .selects = name->selects };
+    }
+
+    // resolve_argument for a name that may be an argument, as the run tells. An array as a
+    // whole is state, and so is one an index of which has an `inside` (see holds_inside), and
+    // an array argument whose size a solve may choose.
+    std::optional<RandRef> resolve_possible_argument(const Expression& e) const {
+        ScopeItems* const items = names_.items;
+        if (items == nullptr || items->is_state() || e.type->isUnpackedArray()) {
+            return std::nullopt;
+        }
+        std::vector<ArgumentName> either = arguments_possibly_named(e, names_);
+        std::erase_if(either, [&](const ArgumentName& k) {
+            const auto own = static_cast<uint32_t>(k.argument);
+            return (analyzing_ || sizes_ != nullptr) && resizable(own);
+        });
+        if (either.empty() || holds_inside(e)) {
+            return std::nullopt;
+        }
+        items->possible.insert(items->at);
+        const auto own = static_cast<uint32_t>(either.front().argument);
+        return RandRef{ .prop = nullptr, .own = own, .name = &e, .either = std::move(either) };
     }
 
     // Refuses the arrays and structs that hold an argument where `e` reads one whole, by a
@@ -1186,14 +1231,14 @@ private:
     // The random variable of the object that `e` names as a whole.
     std::optional<uint32_t> property_of(const Expression& e) {
         const std::optional<RandRef> ref = resolve(e);
-        return ref && ref->selects.empty() ? std::optional(ref->own) : std::nullopt;
+        return ref && ref->selects.empty() && ref->either.empty() ? std::optional(ref->own) : std::nullopt;
     }
 
     // The random array of the object that `e` selects an element of, through every unpacked
     // dimension, by a name of its own. `selects` is given the selects.
     std::optional<uint32_t> element_of(const Expression& e, Selects& selects) {
         std::optional<RandRef> ref = resolve(e);
-        if (!ref || ref->selects.empty()) {
+        if (!ref || ref->selects.empty()) { // one that may be an argument has none
             return std::nullopt;
         }
         selects = std::move(ref->selects);
@@ -1656,7 +1701,7 @@ private:
           [&](auto& v, const std::derived_from<Expression> auto& n) {
               if (names_.call == nullptr) {
                   check_property_name(n);
-              } else if (resolve(n)) {
+              } else if (const std::optional<RandRef> ref = resolve(n); ref && ref->name == nullptr) {
                   check_argument(n);
                   return;
               }
@@ -2153,6 +2198,9 @@ private:
     // Whether `a` and `b` are one random variable in every call: indexes that are equivalent
     // expressions select one element.
     static bool same(const RandRef& a, const RandRef& b) {
+        if (a.name != nullptr || b.name != nullptr) {
+            return a.name != nullptr && b.name != nullptr && a.name->isEquivalentTo(*b.name);
+        }
         return a.own == b.own && std::ranges::equal(a.selects, b.selects, [](const auto* x, const auto* y) {
                    return x->selector().isEquivalentTo(y->selector());
                });
@@ -2165,8 +2213,10 @@ private:
         if (!ref.selects.empty() && resizable(own)) {
             listed(own);
         }
-        const slang::ast::Type& ty =
-          (ref.selects.empty() ? *vars_[own].type : *ref.selects.back()->type).getCanonicalType();
+        const slang::ast::Type& ty = (ref.name != nullptr ? *ref.name->type
+                                      : ref.selects.empty() ? *vars_[own].type
+                                                            : *ref.selects.back()->type)
+                                       .getCanonicalType();
         for (const auto& [other, var] : random_) {
             if (same(other, ref)) {
                 return { var.expr, static_cast<uint32_t>(ty.getBitWidth()) };
@@ -2186,11 +2236,84 @@ private:
     // Says which random variable `variable` stands for, with the indexes of this call. An
     // index that is unknown or out of range ends the attempt (LRM 18.5.12).
     void name(const RandRef& ref, uint32_t variable, ir::SourceLoc l) {
-        name_element(ref.own, ref.selects, variable, /*certain=*/true, l);
+        if (ref.name == nullptr) {
+            name_element(ref.own, ref.selects, variable, /*certain=*/true, l);
+        } else {
+            name_possible(ref, variable, l);
+        }
     }
 
-    // Says that `variable` stands for the element `selects` of the variable `own`, and
-    // whether it certainly does.
+    // `name` for a name that may be an argument: the element of the first argument whose
+    // indexes have the values of the name's, or else the value the name has as state.
+    void name_possible(const RandRef& ref, uint32_t variable, ir::SourceLoc l) {
+        const std::function<void(size_t)> from = [&](size_t k) {
+            if (k == ref.either.size()) {
+                give(l, { variable }, [&] {
+                    l_.give_value(out_, word(variable, l), l_.lower_expr(*ref.name, out_), l);
+                });
+                return;
+            }
+            const ArgumentName& arg  = ref.either[k];
+            const auto          own  = static_cast<uint32_t>(arg.argument);
+            // In a cell, since nothing outside an attempt uses a value of its body.
+            const ir::Ref               i1   = l_.make_int_type(1, false);
+            const Lowerer::TempCell     same = l_.make_temp_cell(i1, "rand_same");
+            out_.assign(same.lv(out_, l), out_.constant(l_.module_.pool.put_int(i1, 0), l), l);
+            attempt(l, [&] { out_.assign(same.lv(out_, l), same_indexes(arg, l), l); });
+            const ir::Index cond = out_.load(same.lv(out_, l), l);
+            out_.open_region();
+            name_element(own, arg.selects, variable, /*certain=*/false, l);
+            const ir::ExtraSlice then = out_.close_region();
+            out_.open_region();
+            from(k + 1);
+            const ir::ExtraSlice other = out_.close_region();
+            out_.cond(cond, then, other, l);
+        };
+        from(0);
+    }
+
+    // Whether the indexes of a name that may be `arg` (arguments_possibly_named) have the
+    // values of the argument's: 1 bit.
+    ir::Index same_indexes(const ArgumentName& arg, ir::SourceLoc l) {
+        const ir::Ref i1    = l_.make_int_type(1, false);
+        ir::Index     equal = out_.constant(l_.module_.pool.put_int(i1, 1), l);
+        // The places are alike up to a handle, with an index for each of `arg.indexes`: they
+        // are compared from the element inwards. Those of the argument are the values its
+        // place was made with.
+        ir::Place a    = l_.lower_lvalue(*arg.as, out_, Access::Read);
+        ir::Place b    = naming_.place(static_cast<uint32_t>(arg.argument));
+        size_t    left = arg.indexes.size();
+        while (left != 0) {
+            const std::optional<hir::Builder::Selected> x = out_.selected(a);
+            const std::optional<hir::Builder::Selected> y = out_.selected(b);
+            assert(x && y && x->index.has_value() == y->index.has_value() && "one path");
+            a = x->base;
+            b = y->base;
+            if (x->index) {
+                const auto& [mine, theirs] = arg.indexes[--left];
+                equal =
+                  out_.binary(hir::Inst::Tag::Band, equal, same_value(*x->index, *mine, *y->index, *theirs, l), l);
+            }
+        }
+        return equal;
+    }
+
+    ir::Index same_value(ir::Index x, const Expression& of_x, ir::Index y, const Expression& of_y, ir::SourceLoc l) {
+        using T = hir::Inst::Tag;
+        const ir::ValueType s = out_.type_of(x);
+        const ir::ValueType t = out_.type_of(y);
+        if (of_x.type->isString() && !of_x.type->isIntegral()) {
+            const ir::Index none = out_.constant(l_.module_.pool.put_int(l_.make_int_type(32, false), 0), l);
+            return out_.binary(T::Eq, out_.binary(T::StrCmp, x, y, l), none, l);
+        }
+        const ir::Ref wide = l_.make_int_type(std::max(s.width, t.width) + 1, s.four_state || t.four_state);
+        return out_.binary(T::CaseEq,
+                           out_.convert(x, wide, of_x.type->isSigned(), l),
+                           out_.convert(y, wide, of_y.type->isSigned(), l),
+                           l);
+    }
+
+    // Says that `variable` stands for the element `selects` of the variable `own`.
     void name_element(uint32_t own, const Selects& selects, uint32_t variable, bool certain, ir::SourceLoc l) {
         // Said whether or not the element can be named: a size the array has yet to get can
         // put the index out of range.
@@ -2504,6 +2627,9 @@ private:
             }
             return;
         }
+        if (!nested_) {
+            set_item(&c);
+        }
         if (sizes_ == nullptr) {
             constrain(c);
             return;
@@ -2585,7 +2711,7 @@ private:
         if (random) {
             guards_.push_back(guard);
         } else {
-            conditions.push_back({ symbol_, guard, condition_, source_, kind_ });
+            conditions.push_back({ symbol_, guard, condition_, source_, kind_, current_item() });
             condition_ = conditions.size() - 1;
         }
         return random;
@@ -2667,6 +2793,7 @@ private:
                 loop.source = source_;
                 loop.kind   = kind_;
                 loop.over   = over_;
+                loop.item   = current_item();
                 if (sizes_ != nullptr && prop && resizable(*prop)) {
                     loop.resized = prop;
                     if (sizes_->set[*prop]) {
@@ -2720,6 +2847,9 @@ private:
     ankerl::unordered_dense::map<const slang::ast::Symbol*, uint32_t> prop_index_;
     // Whether new_input is lowering an input: its reads and divisors are tested (see read).
     bool                                                              in_input_ = false;
+    // Whether this builder looks for sizes (find_sizes), or translates a foreach body.
+    bool                                                              analyzing_ = false;
+    bool                                                              nested_    = false;
     std::vector<StandIn>                                              standins_;
     // The variables of the model that stand for random variables.
     std::vector<std::pair<RandRef, crv::Variable>> random_;
@@ -2909,23 +3039,34 @@ Lowerer::ConstraintSolve Lowerer::emit_scope_solve(const slang::ast::Constraint&
             b.assign(most[k]->lv(b, l), b.convert(size, u32, false, l), l);
         }
     }
-    const RandScope                     names{ .call = &scope_->asSymbol(), .arguments = arguments };
+    ScopeItems                          items;
+    const RandScope                     names{ .call = &scope_->asSymbol(), .arguments = arguments, .items = &items };
     const std::vector<ConstraintSource> sources{ { "with", &block, names, nullptr } };
     // An argument is no object's: the runtime keeps its value under object 0.
-    return solve_variables(
-      { .name      = "", // a call has no class
+    const SolveInput input{ .name      = "", // a call has no class
         .loc       = l,
         .variables = variables,
         .sources   = sources,
         .object    = word(0),
         .place     = [&](uint32_t k) { return places[k]; },
         .current   = [&](uint32_t k) { return b.load(sizes[k]->lv(b, l), l); },
-        .most      = [&](uint32_t k) { return most[k] ? std::optional(b.load(most[k]->lv(b, l), l)) : std::nullopt; } },
-      [&] {
-          const std::array<ir::Operand, 2> args{ session, rng };
-          return b.rand_query(ir::RandOp::CrvSolve, args, u64, l);
-      },
-      b);
+        .most      = [&](uint32_t k) { return most[k] ? std::optional(b.load(most[k]->lv(b, l), l)) : std::nullopt; } };
+    const auto step = [&] {
+        const std::array<ir::Operand, 2> args{ session, rng };
+        return b.rand_query(ir::RandOp::CrvSolve, args, u64, l);
+    };
+    // A refusal can be of a name that may be an argument, taken as random (ScopeItems).
+    while (true) {
+        const hir::Builder::Mark at = b.mark();
+        try {
+            return solve_variables(input, step, b);
+        } catch (const LowerError&) {
+            if (!items.retry()) {
+                throw;
+            }
+            b.rollback(at);
+        }
+    }
 }
 
 bool Lowerer::is_rand_value(const slang::ast::ClassPropertySymbol& prop) {

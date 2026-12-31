@@ -128,6 +128,26 @@ public:
             }
         }
     }
+    // What `p` selects from, and the index or key it selects with, none for a member: nothing
+    // where `p` is no element, entry or member of an unpacked value.
+    struct Selected {
+        Place                base;
+        std::optional<Index> index;
+    };
+    [[nodiscard]] std::optional<Selected> selected(Place p) const {
+        const Index i = place_as_value(p);
+        if (tag(i) != Tag::ElemSelect && tag(i) != Tag::AssocSelect && tag(i) != Tag::MemberSelect) {
+            return std::nullopt;
+        }
+        const auto [base, extra] = payload(i).op_extra;
+        std::optional<Index> index;
+        if (tag(i) == Tag::ElemSelect) {
+            index = extra_data<ElemSelect>(extra).index;
+        } else if (tag(i) == Tag::AssocSelect) {
+            index = extra_data<AssocArg>(extra).arg;
+        }
+        return Selected{ Place(base), index };
+    }
     // The tag, the payload and a record of the extra table of what has been emitted.
     [[nodiscard]] Tag tag(Index i) const {
         return tags_[static_cast<uint32_t>(i)];

@@ -1830,3 +1830,7 @@ refused "inline_constraints/vif_class_block" #1419
 refused "inline_constraints/vif_class_block_constrained" #1419
 refused "inline_constraints/vif_class_block_member" #1419
 bug "set_membership_and_streaming/object_bits_force" #1414 a legal force and procedural assign are rejected
+refused "random_generation_and_stability/scope_alias_array_in_set" #1460 a whole array that holds an argument
+refused "random_generation_and_stability/scope_alias_array_sum" #1460 a whole array that holds an argument
+refused "random_generation_and_stability/scope_alias_array_unique" #1460 a whole array that holds an argument
+refused "random_generation_and_stability/scope_alias_function_argument" TODO: Constraint blocks: a function call

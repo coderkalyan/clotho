@@ -1,12 +1,16 @@
 #pragma once
 
+#include <ankerl/unordered_dense.h>
+
 #include <cstddef>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace slang::ast {
 class CallExpression;
+class Constraint;
 class ClassPropertySymbol;
 class ClassType;
 class ElementSelectExpression;
@@ -17,6 +21,28 @@ class Symbol;
 // Whose variable a name in a constraint block is (LRM 18.3, 18.7.1), decided by the code
 // alone: no address is compared when the design runs. This is the one place that decides it.
 namespace clotho::lower {
+
+// The top-level constraints of a std::randomize block, for names that may be arguments
+// (arguments_possibly_named). Such a name is random, except in a constraint where Clotho
+// refuses a random variable: the block is then translated again with it as state there.
+struct ScopeItems {
+    const slang::ast::Constraint* at = nullptr; // the one being translated
+    // Those that have such a name, in this translation, and those where it is state.
+    ankerl::unordered_dense::set<const slang::ast::Constraint*> possible, state;
+
+    bool is_state() const {
+        return state.contains(at);
+    }
+
+    // After a refusal: whether another translation can differ.
+    bool retry() {
+        if (!possible.contains(at) || !state.insert(at).second) {
+            return false;
+        }
+        possible.clear();
+        return true;
+    }
+};
 
 // The block whose names are asked about.
 struct RandScope {
@@ -32,6 +58,7 @@ struct RandScope {
     // and a symbol of the scope of the call, to evaluate constant indexes in.
     const slang::ast::Symbol*                      call = nullptr;
     std::span<const slang::ast::Expression* const> arguments{};
+    ScopeItems*                                    items = nullptr;
 };
 
 enum class NameReach {
@@ -76,13 +103,22 @@ bool is_block_object(const slang::ast::Expression& e, const RandScope& scope);
 // The argument of std::randomize that `e` is, or selects an element of: the outermost such,
 // so that two arguments of which one is in the other are one variable. A name is one of an
 // argument only where the code shows it, also where the two turn out to be one variable
-// when the call runs.
+// when the call runs (see arguments_possibly_named).
 struct ArgumentName {
     size_t argument;
+    // The part of `e` that the argument is, or may be.
+    const slang::ast::Expression* as;
     // The selects of `e` below the argument, the outermost dimension's first.
     std::vector<const slang::ast::ElementSelectExpression*> selects;
+    // Each index on the way to `as`, with that of the argument at the same place, the
+    // outermost first.
+    std::vector<std::pair<const slang::ast::Expression*, const slang::ast::Expression*>> indexes;
 };
 std::optional<ArgumentName> argument_named(const slang::ast::Expression& e, const RandScope& scope);
+
+// The arguments that `e` is, or is in, only where the values of some indexes are equal when
+// the call runs, the outermost first. None of them goes through a handle.
+std::vector<ArgumentName> arguments_possibly_named(const slang::ast::Expression& e, const RandScope& scope);
 
 // Whether `e` as a whole is a name of a variable or of a part of one, by itself or with
 // selects, and no other expression.

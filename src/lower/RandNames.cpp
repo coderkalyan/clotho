@@ -213,20 +213,62 @@ bool same_index(const Expression& a, const Expression& b, const Symbol& scope, b
     return a.isEquivalentTo(b);
 }
 
-bool starts_with(const Path& path, const Path& prefix, const Symbol& scope) {
+// Whether a path begins with `prefix`: certainly, or only where the values of some of its
+// indexes are equal when the call runs.
+enum class Match { No, IfIndexes, Yes };
+
+// Two indexes that the code does not show to be equal, nor to be different constants, and
+// whose values the run can compare.
+bool may_be_equal(const Expression& a, const Expression& b, const Symbol& scope) {
+    const auto comparable = [](const Expression& e) { return e.type->isIntegral() || e.type->isString() || e.type->isUnbounded(); };
+    slang::ast::EvalContext context(scope);
+    return comparable(a) && comparable(b) && !(a.eval(context) && b.eval(context));
+}
+
+Match match(const Path& path, const Path& prefix, const Symbol& scope) {
     if (path.root != prefix.root || path.steps.size() < prefix.steps.size()) {
-        return false;
+        return Match::No;
     }
-    return std::ranges::equal(
-      std::span(path.steps).first(prefix.steps.size()), prefix.steps, [&](const Step& a, const Step& b) {
-          if (a.index() != b.index()) {
-              return false;
-          }
-          if (const auto* member = std::get_if<const Symbol*>(&a)) {
-              return *member == std::get<const Symbol*>(b);
-          }
-          return same_index(*std::get<const Expression*>(a), *std::get<const Expression*>(b), scope, true);
-      });
+    Match found = Match::Yes;
+    for (size_t k = 0; k < prefix.steps.size(); ++k) {
+        const Step& a = path.steps[k];
+        const Step& b = prefix.steps[k];
+        if (a.index() != b.index()) {
+            return Match::No;
+        }
+        if (const auto* member = std::get_if<const Symbol*>(&a)) {
+            if (*member != std::get<const Symbol*>(b)) {
+                return Match::No;
+            }
+            continue;
+        }
+        const Expression& x = *std::get<const Expression*>(a);
+        const Expression& y = *std::get<const Expression*>(b);
+        if (!same_index(x, y, scope, true)) {
+            if (!may_be_equal(x, y, scope)) {
+                return Match::No;
+            }
+            found = Match::IfIndexes;
+        }
+    }
+    return found;
+}
+
+bool starts_with(const Path& path, const Path& prefix, const Symbol& scope) {
+    return match(path, prefix, scope) == Match::Yes;
+}
+
+// Whether the path goes through a handle, which can be another name of what some other
+// path reaches.
+bool through_handle(const Path& path) {
+    // A property as the first step of the caller's own object is reached through no handle.
+    for (size_t k = path.root == nullptr ? 1 : 0; k < path.steps.size(); ++k) {
+        const auto* member = std::get_if<const Symbol*>(&path.steps[k]);
+        if (member != nullptr && (*member)->kind == SymbolKind::ClassProperty) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // The path of the object of an inline block in the caller, if its receiver has one.
@@ -366,29 +408,34 @@ bool indexed_by_argument(const Path& path, const RandScope& scope) {
 
 namespace {
 
-// The argument that `e` is written as.
-std::optional<size_t> argument_at(const Expression& e, const RandScope& scope) {
+// The arguments that `e`, as a whole, is or may be, of the kind `wanted`.
+void arguments_at(const Expression& e, const RandScope& scope, Match wanted, auto&& found) {
     // A converted argument is a value of its own, though an index spelled with one selects
     // what the argument does.
     if (e.kind == ExpressionKind::Conversion) {
-        return std::nullopt;
+        return;
     }
     const std::optional<Path> path = path_of(e);
-    if (!path) {
-        return std::nullopt;
+    if (!path || (wanted == Match::IfIndexes && through_handle(*path))) {
+        return;
     }
     for (size_t k = 0; k < scope.arguments.size(); ++k) {
         const std::optional<Path> argument = path_of(*scope.arguments[k]);
-        if (argument && path->steps.size() == argument->steps.size() && starts_with(*path, *argument, *scope.call)) {
-            return indexed_by_argument(*path, scope) ? std::nullopt : std::optional(k);
+        if (argument && path->steps.size() == argument->steps.size() &&
+            match(*path, *argument, *scope.call) == wanted && !indexed_by_argument(*path, scope)) {
+            found(k, *path, *argument);
         }
     }
-    return std::nullopt;
 }
 
-} // namespace
+std::optional<size_t> argument_at(const Expression& e, const RandScope& scope) {
+    std::optional<size_t> first;
+    arguments_at(e, scope, Match::Yes, [&](size_t k, const auto&...) { first = first.value_or(k); });
+    return first;
+}
 
-std::optional<ArgumentName> argument_named(const Expression& e, const RandScope& scope) {
+// The arguments that `e` is in or is, of the kind `wanted`, the outermost first.
+std::vector<ArgumentName> arguments_around(const Expression& e, const RandScope& scope, Match wanted) {
     std::vector<const Expression*>                          chain{ &e };
     std::vector<const slang::ast::ElementSelectExpression*> selects;
     while (const auto* select = chain.back()->as_if<slang::ast::ElementSelectExpression>()) {
@@ -400,12 +447,30 @@ std::optional<ArgumentName> argument_named(const Expression& e, const RandScope&
     }
     std::ranges::reverse(selects);
     std::ranges::reverse(chain);
+    std::vector<ArgumentName> found;
     for (size_t k = 0; k < chain.size(); ++k) {
-        if (const std::optional<size_t> argument = argument_at(*chain[k], scope)) {
-            return ArgumentName{ *argument, { selects.begin() + static_cast<std::ptrdiff_t>(k), selects.end() } };
-        }
+        arguments_at(*chain[k], scope, wanted, [&](size_t argument, const Path& path, const Path& of) {
+            ArgumentName& name = found.emplace_back(ArgumentName{
+              argument, chain[k], { selects.begin() + static_cast<std::ptrdiff_t>(k), selects.end() }, {} });
+            for (size_t s = 0; s < path.steps.size(); ++s) {
+                if (const auto* index = std::get_if<const Expression*>(&path.steps[s])) {
+                    name.indexes.push_back({ *index, std::get<const Expression*>(of.steps[s]) });
+                }
+            }
+        });
     }
-    return std::nullopt;
+    return found;
+}
+
+} // namespace
+
+std::optional<ArgumentName> argument_named(const Expression& e, const RandScope& scope) {
+    std::vector<ArgumentName> found = arguments_around(e, scope, Match::Yes);
+    return found.empty() ? std::nullopt : std::optional(std::move(found.front()));
+}
+
+std::vector<ArgumentName> arguments_possibly_named(const Expression& e, const RandScope& scope) {
+    return arguments_around(e, scope, Match::IfIndexes);
 }
 
 bool names_variable(const Expression& e) {
