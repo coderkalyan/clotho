@@ -1,0 +1,4 @@
+calls: ok
+a[0] uniform: ok
+a[1] values: ok
+a[1] weights: ok
