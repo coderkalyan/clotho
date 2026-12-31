@@ -1815,6 +1815,7 @@ refused "random_generation_and_stability/scope_alias_array_unique" #1460 a whole
 refused "random_generation_and_stability/scope_alias_function_argument" TODO: Constraint blocks: a function call
 bug "constraint_soft/disable_argument" #1506 legal code rejected
 bug "constraint_soft/missing_beside_error" #1515 a soft constraint that has to fail the call is discarded
+bug "constraint_soft/disable_x_value" #1526 disable soft of a variable that holds x fails the call
 refused "constraint_soft/disable_array_order" TODO: Constraint blocks
 refused "constraint_soft/disable_condition_only" TODO: Constraint blocks
 refused "constraint_soft/disable_row" TODO: Constraint blocks
