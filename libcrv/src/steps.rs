@@ -1052,7 +1052,7 @@ impl<C: Choose> Drawing<'_, C> {
             let states = &self.scratch.states;
             let random = |expr: Expr| dist::random(self.model, states, expr);
             let known = |expr: Expr| self.value(expr).expect("a solution defines it");
-            let guard = dist.guard.filter(|&guard| random(guard)).map(known);
+            let guard = dist.condition().filter(|&guard| random(guard)).map(known);
             if dist.applies(|guard| self.value(guard)) == Some(false) {
                 if guard.is_some() {
                     self.choices.chosen.dists.push((id, Carried::Off));
@@ -1157,7 +1157,16 @@ impl<C: Choose> Drawing<'_, C> {
             buffer[expr.index()] = evaluate(node, width, self.solution, operand);
         }
         let dists = dists.iter().filter_map(|&id| model.dist(id));
-        let inputs = dists.flat_map(|dist| dist.inputs());
+        // The weights and bounds of a distribution that does not apply are not read, so
+        // what they are computed from is left to be drawn.
+        let inputs = dists.flat_map(|dist| {
+            let applies = dist.applies(|guard| match states[guard.index()] {
+                Value::Known(value) => Some(value),
+                _ => buffer[guard.index()],
+            });
+            let numbers = dist.numbers().filter(move |_| applies == Some(true));
+            dist.condition().into_iter().chain(numbers)
+        });
         let required: Vec<(Expr, Domain)> = inputs
             .filter(|&input| dist::random(model, states, input))
             .map(|input| {
@@ -1221,7 +1230,12 @@ impl<C: Choose> Drawing<'_, C> {
         }
         // The weights are only roughly met where two choices can depend on each
         // other.
-        let product = dists.iter().filter(|(_, items)| items.len() > 1).count() > 1;
+        let several: Vec<ConstraintId> = (dists.iter())
+            .filter(|(_, items)| items.len() > 1)
+            .map(|&(id, _)| id)
+            .collect();
+        let product = several.len() > 1
+            && dist::depend(self.model, component, &self.scratch.states, &several);
         let mut picked = Picks::new();
         let mut tries = 0;
         let mut first = true;
