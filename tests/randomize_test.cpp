@@ -1200,7 +1200,7 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
             "    rand bit [3:0] a[2]; static rand bit [3:0] s; rand bit [64:0] w; int st[2]; bit kk; string str; rand "
             "bit signed [3:0] sg; int sv; int unsigned us; logic [3:0] la[2]; logic [3:0] lq[$]; real rv;\n"
             "    static rand bit [3:0] sa[2]; rand N hs[2]; rand bit [64:0] wa[2]; rand bit [3:0] m[2][2]; static rand "
-            "int sd[];\n"
+            "int sd[]; int aa[int]; int am[2][int];\n"
             "    constraint k { ") +
           std::string(item) +
           " }\n    function bit f(); return 1; endfunction\n  endclass\n"
@@ -1225,17 +1225,13 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
       "(kk ? 5 : 9) inside {st};", "inside over an array, queue or string is not supported in a constraint", "E0405");
     refused("x == 1 -> soft y == 2;", "soft constraints are not supported", "E0405");
     refused("x inside {[(kk ? 5 : 9) +/- 1.5]};",
-            "a tolerance range with `?:` or a logical operator in A or B needs an integral tolerance, and a relative "
-            "one operands of at most 53 bits",
+            "a tolerance range with `?:`, a logical operator or a reduction in A or B needs an integral tolerance, "
+            "and a relative one operands of at most 53 bits",
             "E0405");
-    refused("unique {dyn};", "a unique constraint over an array or a slice is not supported", "E0412");
-    refused("if (x == 1) { unique {st[0], dq[0:1]}; }",
-            "a unique constraint over an array or a slice is not supported",
-            "E0412");
+    refused("if (rv) y == 2;", "a constraint over a value that is not integral is not supported", "E0413");
     refused("if (x == 1) y == 2; else x inside {st};",
             "inside over an array, queue or string is not supported in a constraint",
             "E0405");
-    refused("if (rv) y == 2;", "a constraint over a value that is not integral is not supported", "E0413");
     refused(
       "(x inside {st}) || y == 1;", "inside over an array, queue or string is not supported in a constraint", "E0405");
     refused(
@@ -1282,11 +1278,37 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("foreach (a[i]) a[a[i]] == i;", "a random index in a constraint is not supported", "E0412");
     refused("m[0] == m[1];", "a whole random array in a constraint is not supported", "E0412");
     refused("wa[0] == 1;", "a constraint over a vector wider than 64 bits is not supported", "E0416");
-    refused("x inside {a};", "inside over an array, queue or string is not supported in a constraint", "E0405");
-    refused("a.sum() == 4'd1;", "a function call in a constraint is not supported", "E0407");
+    refused("unique {dyn};", "a unique constraint over an array or a slice is not supported", "E0412");
+    refused("if (x == 1) { unique {st[0], dq[0:1]}; }",
+            "a unique constraint over an array or a slice is not supported",
+            "E0412");
     refused("unique {x, sa[0]};", "a static rand variable in a constraint is not supported", "E0411");
     refused("unique {x, a[y]};", "a random index in a constraint is not supported", "E0412");
+    const std::string_view associative = "a constraint over an associative array is not supported";
+    refused("aa.sum() == 1;", associative, "E0412");
+    refused("am.sum() with (1) == 1;", associative, "E0412");
+    // An array that the call computes before the solve may read nothing that the solve chooses.
+    const std::string_view computed = "an array in a constraint that is computed from a random variable, a "
+                                      "reduction or `inside` is not supported";
+    refused("x == (y == 1 ? st : st).sum();", computed, "E0412");
+    refused("a.sum() with ((item > 0 ? st : st).sum()) == 1;", computed, "E0412");
+    refused("x == (st.sum() > 0 ? st : st).sum();", computed, "E0412");
+    refused("x == (sv inside {1} ? st : st).product();", computed, "E0412");
+    refused("sa.sum() == 4'd1;", "a static rand variable in a constraint is not supported", "E0411");
+    refused("m[sv inside {1}].sum() == 1;", "this expression is not supported in a constraint", "E0415");
     refused("unique {a[x +: 1], y};", "a unique constraint over an array or a slice is not supported", "E0412");
+    const std::string_view slice = "a constraint over a slice is supported only for a fixed array, with constant "
+                                   "bounds inside it";
+    refused("lq.sum() with (1) == lq[0:1].sum();", slice, "E0412");
+    refused("st[sv +: 1].sum() == 1;", slice, "E0412");
+    refused("x inside {a};", "inside over an array, queue or string is not supported in a constraint", "E0405");
+    // The iterator of a reduction over a random array is a random variable (18.5.7.2).
+    refused("a.sum() with (st[item]) == 1;", "a random index in a constraint is not supported", "E0412");
+    refused("x == st[st.sum()];",
+            "an index with a reduction is not supported in a constraint",
+            "E0412");
+    const std::string_view wide = "a constraint over a vector wider than 64 bits is not supported";
+    refused("wa.sum() == 1;", wide, "E0416");
     refused("sa[0] == x;", "a static rand variable in a constraint is not supported", "E0411");
     refused("foreach (sa[i]) x != i;", "a static rand variable in a constraint is not supported", "E0411");
     refused("foreach (hs[i]) hs[i].v < 4;",
@@ -1541,15 +1563,14 @@ TEST_CASE("the size method of a rand array reached through a handle is refused i
     CHECK(clotho::test::check_error(r, ErrorReason::Unsupported, "through a handle").code == "E0409");
 }
 
-// What a constraint may not do with a rand dynamic array or queue: reduce it, take it as a set, read
-// one of another object, or use the size of one of class handles.
+// What a constraint may not do with a rand dynamic array or queue: read one of another object, or
+// use the size of one of class handles.
 TEST_CASE("a use of a rand dynamic array or queue that nothing solves is refused in a constraint") {
     const std::pair<std::string_view, std::string_view> cases[] = {
-        { "d.sum() == 3;", "E0407" },
-        { "y inside {d};", "E0405" },
         { "h.d.size() == 3;", "E0409" },
         { "h.d[0] == 3;", "E0409" },
         { "foreach (h.d[i]) y != i;", "E0409" },
+        { "rh.d.sum() == 3;", "E0409" },
         // The size of an array of handles is random too.
         { "hd.size() == 1;", "E0412" },
         // Through a rand handle the array is a random variable of another object, whose size

@@ -176,6 +176,18 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   body's model. One that reads none is a model of its own, which the runtime solves once
   before the loop, and the loop runs only if it holds. So the guards before it in an `if` /
   `else if` chain are not evaluated again in the loop.
+- A constraint that takes an array as a whole has as many terms as the array has elements in
+  the call: a reduction (18.5.7.2). The model has a *list* for each, and after the model's part the generated code
+  runs a loop that gives one *member part* per element, a small model whose output is what the
+  element gives, such as the value of a `with` expression. Joining the parts replaces each list
+  with operators on the members' outputs, so random and state arrays take one path and the
+  solver has no case of its own for them. A list says whether its array can be reached, and
+  where it cannot, as through a null handle, no member is described.
+- A list whose members are the same in every iteration of the loops around it, since it reads
+  no loop variable and no outer iterator, gives its members once. The first part that
+  describes it emits them, and the later ones take them from that part (`rt_crv_share`), so the
+  generated code reads `s` once in `foreach (a[i]) a[i] < s.sum();`. libcrv still combines all
+  members for each iteration, so the time of a solve grows with the product of the two lengths.
 - A call identifies a random variable by its object, its property and its element, a scalar
   being element 0 and an array element its position in draw order. Each variable of a part
   says which one it stands for, and those that say the same one are one variable. The index
@@ -214,7 +226,8 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   for each. The generated code says what each variable has to do with the arrays (`rt_crv_dep`):
   it is a size, an element, a value that reads a count, or the marker of a loop. A solve walks
   each constraint in force from its root through what the values of the call leave random
-  (`Solver::reach`, 18.5.12), twice. What a constraint reads is what a solve would evaluate,
+  (`Solver::reach`, 18.5.12), and into the members of
+  its lists, twice. What a constraint reads is what a solve would evaluate,
   errors and all. The sizes it uses are those that can change it, so the second walk also takes
   what is the same whatever the random values are as decided: a size behind a false guard, a
   false term, an arm that is not taken or in a constraint that is true keeps its value. The walk
@@ -227,7 +240,8 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   their chosen sizes (`rt_crv_size`), until a solve takes every block. The runtime keeps the sizes
   from one solve to the next. libcrv keeps what else a later solve needs, in a `crv::Call`, one
   for each object in a call: each part has a key that stands for the same part in every solve,
-  made of the part whose `foreach` it is an iteration of, its model and the iteration. The arrays
+  made of the part whose `foreach` it is an iteration of, its model and the iteration, or, for a
+  member of a list, of the part with the list, the list and the member's position in it. The arrays
   are resized in the assign step, so a call that fails changes nothing. Sizes that wait for each
   other are not supported (E0419).
 - A variable that is not active in a call (rand_mode, or `randomize(x)` leaves it
@@ -351,8 +365,9 @@ A constraint form that the solver does not support is refused at its construct b
 `unsupported`: `dist`, `soft`, `disable soft`,
 `solve … before`, `unique` over an array or a slice, a tolerance
 range with a random operand that takes real arithmetic, `inside` over an array, a queue or a string, a real value in a constraint such as
-`if (r)` with a real `r`, array reductions, random indexes, a `rand` array or sub-array read
-as a whole, the size of a `rand` dynamic array or queue of class handles (E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
+`if (r)` with a real `r`, random indexes, an index that holds a reduction, a reduction over an associative
+array, over a slice other than a constant one of a fixed array, over an array that is an argument
+of `std::randomize` or one that is computed from a random variable, a reduction or `inside`, a `rand` array or sub-array compared or otherwise read as a whole, the size of a `rand` dynamic array or queue of class handles (E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
 through a handle that is not the object's own. A function call is refused too, except a cast (LRM 6.24.1)
 and `$countones`, `$onehot` and `$onehot0` (LRM 20.9), which are translated also
 over random variables; a bit-vector or size system function, and the size method of
