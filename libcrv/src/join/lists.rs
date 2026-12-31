@@ -3,25 +3,24 @@
 //! What joining the parts of a call puts for a list: the operators of a model on the
 //! outputs of the list's members.
 
-use crate::model::{Expr, ListOperation, ModelBuilder, Node};
+use crate::model::{Expr, ListOperation, ModelBuilder};
 use crate::request::Value;
 use crate::width::Width;
 
 impl ModelBuilder {
-    /// What a list of `operation` with these operands is, `members` having the outputs
-    /// of each of its members. `states` has the value of each expression here that
-    /// `Contains` takes as known, and may be shorter or empty.
+    /// What a list of `operation` with these operands is where it is there, `members`
+    /// having the outputs of each of its members. `states` has the value of each
+    /// expression here that `Contains` takes as known, and may be shorter or empty.
     pub(super) fn expand(
         &mut self,
         operation: ListOperation,
         width: Width,
-        present: Expr,
         operands: &[Expr],
         members: &[Vec<Expr>],
         states: &[Value],
     ) -> Expr {
         let values: Vec<Expr> = members.iter().map(|outputs| outputs[0]).collect();
-        let value = match operation {
+        match operation {
             ListOperation::Sum => self.sum(width, &values),
             ListOperation::Product => self.fold(values, Self::multiply, width, 1),
             ListOperation::And => self.fold(values, Self::and, width, width.max_value()),
@@ -55,11 +54,7 @@ impl ModelBuilder {
                 self.balanced(equal, either).expect("at least one")
             }
             ListOperation::Element => self.element(width, operands[0], members),
-        };
-        if let Node::Constant(1) = self.model.node(present) {
-            return value;
         }
-        self.defined_where(&[present], value)
     }
 
     /// The member at `position` as [`ModelBuilder::list`] says for `Element`.
