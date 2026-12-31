@@ -9,7 +9,7 @@ use super::{Call, CallPart};
 use crate::budget::with_limits_divided;
 use crate::model::{BlockId, DistItem, Expr, Model, ModelBuilder};
 use crate::reference::SplitMix64;
-use crate::request::{ModelId, Part, Value};
+use crate::request::{Link, ModelId, Part, Value};
 use crate::solver::{SolveError, Solver};
 use crate::steps::Choices;
 use crate::width::Width;
@@ -1027,6 +1027,90 @@ fn a_solve_that_takes_the_solution_of_a_try_keeps_nothing() {
         }
         assert_eq!(kept_values(&mut solver, id, 3, &[2], 0).0, [0]);
     });
+}
+
+/// `x -> n == 1; solve x before n;` in a part whose `x` is that of another part, and
+/// elements that require `x <= n`: the value of `x` that the size solve draws is kept
+/// for the variable that the parts name.
+#[test]
+fn a_value_is_kept_for_a_variable_of_linked_parts() {
+    let mut solver = Solver::new();
+    // Two variables without constraints, in a model used twice.
+    let pair = solver.add({
+        let mut m = ModelBuilder::new();
+        let _ = [(); 2].map(|()| m.variable(width(8)));
+        m.finish()
+    });
+    let inner = solver.add({
+        let mut m = ModelBuilder::new();
+        let [x, n] = [(); 2].map(|()| m.variable(width(8)));
+        let [sizes, elements] = [(); 2].map(|()| m.block());
+        let bit = m.inside(x.expr(), std::slice::from_ref(&(0..=1)));
+        m.constraint(sizes, bit);
+        let range = m.inside(n.expr(), std::slice::from_ref(&(1..=3)));
+        m.constraint(sizes, range);
+        let set = is(&mut m, x.expr(), 1);
+        let one = is(&mut m, n.expr(), 1);
+        let implies = m.implies(set, one);
+        m.constraint(sizes, implies);
+        m.solve_before(sizes, &[x], &[n]);
+        let holds = m.less_equal(x.expr(), n.expr());
+        m.constraint(elements, holds);
+        m.finish()
+    });
+    // The second part shares a variable of the first, so that `x`, which it has too and
+    // the third part names, has another number in the model of all parts than its
+    // position among their values.
+    let link = |variable, part, other| Link {
+        variable,
+        part,
+        other,
+    };
+    let (second, third) = ([link(0, 0, 0)], [link(0, 1, 1)]);
+    let mut source = SplitMix64(1);
+    let mut random = move || source.next();
+    let mut set = 0;
+    for _ in 0..20_000 {
+        let mut call = Call::new();
+        let mut values = vec![Value::Random; 2];
+        let mut chosen = None;
+        for (enabled, sizes) in [(SIZES, &[1][..]), (&[true, true], &[])] {
+            let part = |model, values, enabled, links, key, sizes| CallPart {
+                part: Part {
+                    model,
+                    values,
+                    enabled,
+                    links,
+                    priority: &[],
+                    member: None,
+                },
+                key,
+                sizes,
+            };
+            let any = [Value::Random; 2];
+            let parts = [
+                part(pair, &any, &[], &[], 0, &[]),
+                part(pair, &any, &[], &second, 1, &[]),
+                part(inner, &values, enabled, &third, 2, sizes),
+            ];
+            let solved = call.solve(&mut solver, &parts, &mut random);
+            let solution = solved.expect("no error").expect("a solution");
+            assert_eq!(solution.approximate, None);
+            let x = solution.values[3];
+            assert_eq!(solution.values[4], x);
+            match chosen {
+                None => {
+                    chosen = Some(x);
+                    values[1] = Value::Known(solution.values[5]);
+                }
+                Some(chosen) => {
+                    assert_eq!(x, chosen);
+                    set += u32::from(x == 1);
+                }
+            }
+        }
+    }
+    assert_near(f64::from(set) / 20_000.0, 0.5);
 }
 
 /// A circle of orderings fails the first solve.

@@ -704,6 +704,10 @@ fn solve_model(
         if drawn.is_err() {
             return Ok(None);
         }
+        #[cfg(test)]
+        if let Some((variable, value)) = tests::WRONG.get() {
+            drawing.solution[variable] = value;
+        }
         let kept = &drawing.choices.outcomes[outcomes..];
         component.verify(model, request, kept, drawing.scratch, drawing.solution);
         keep(model, component, drawing.choices, chosen);
