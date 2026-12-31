@@ -829,6 +829,7 @@ fn a_soft_constraint_on_a_missing_element_is_discarded() {
             enabled: vec![true],
             links: Vec::new(),
             member: None,
+            borrowed: Vec::new(),
         };
         let mut one = element(Member { part: 0, list: 0 }, width, None);
         one.values = vec![member];
@@ -1256,7 +1257,7 @@ fn disable_soft_sees_a_member_with_a_known_value() {
     );
     let block = builder.block();
     builder.soft(block, &[], inside.expr(), &[0]);
-    builder.disable_soft(block, &[], &[s], &[1]);
+    builder.disable_soft(block, &[], &[s.expr()], &[1]);
     let owner = Spec {
         model: builder.finish(),
         values: vec![Value::Random, Value::Known(2)],
@@ -1299,7 +1300,7 @@ fn borrower(width: Width, soft: bool, disable: bool) -> Spec {
         builder.constraint(block, inside.expr());
     }
     if disable {
-        builder.disable_soft(block, &[], &[s], &[1]);
+        builder.disable_soft(block, &[], &[s.expr()], &[1]);
     }
     Spec {
         model: builder.finish(),
@@ -1602,8 +1603,9 @@ fn borrowing_beside_own_members_is_refused() {
 #[test]
 fn soft_constraints_and_distributions_see_the_members() {
     let width = Width::new(2).unwrap();
-    // `soft d.sum() == 3`, `disable soft x` if asked, with `x` also the one element.
-    let call = |disable: bool| {
+    // `soft d.sum() == 3`, with `x` also the one element, under `disable soft` of `x` or of
+    // the list.
+    let call = |disable: Option<bool>| {
         let mut builder = ModelBuilder::new();
         let x = builder.variable(width);
         let present = builder.constant(Width::BOOLEAN, 1);
@@ -1612,8 +1614,9 @@ fn soft_constraints_and_distributions_see_the_members() {
         let wanted = builder.equal(sum, three);
         let block = builder.block();
         builder.soft(block, &[], wanted, &[0]);
-        if disable {
-            builder.disable_soft(block, &[], &[x], &[1]);
+        if let Some(of_list) = disable {
+            let operand = if of_list { sum } else { x.expr() };
+            builder.disable_soft(block, &[], &[operand], &[1]);
         }
         let owner = Spec {
             model: builder.finish(),
@@ -1635,8 +1638,9 @@ fn soft_constraints_and_distributions_see_the_members() {
         }
         seen.into_iter().collect::<Vec<_>>()
     };
-    assert_eq!(call(false), [3]);
-    assert_eq!(call(true), [0, 1, 2, 3]);
+    assert_eq!(call(None), [3]);
+    assert_eq!(call(Some(false)), [0, 1, 2, 3]);
+    assert_eq!(call(Some(true)), [0, 1, 2, 3]);
 
     // `d.sum() dist {1 := 1, 2 := 3}` over two elements.
     let mut builder = ModelBuilder::new();

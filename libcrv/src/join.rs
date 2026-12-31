@@ -501,7 +501,9 @@ impl ModelBuilder {
         for (_, soft) in in_force() {
             if let SoftKind::Disable { guard, operands } = &soft.kind {
                 for &operand in operands {
-                    naming.entry(operand).or_default().push(disables.len());
+                    model.variables_read(operand, |variable| {
+                        naming.entry(variable).or_default().push(disables.len());
+                    });
                 }
                 disables.push((&soft.priority, guard.map(|guard| guard.live)));
             }

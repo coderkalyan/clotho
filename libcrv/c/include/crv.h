@@ -911,20 +911,20 @@ uint32_t crv_builder_soft_dist(struct crv_builder *builder,
 /**
  * `disable soft` (18.5.13.2): while `block` is enabled and each of the `guards`, as
  * for crv_builder_dist, is 1, discards every soft constraint weaker than the priority that reads one of the
- * variables, or a part of it, after its `soft`. Returns the number of the
- * constraint.
+ * variables that the `operands` read, after its `soft`. An operand is a variable's
+ * expression, or a list. Returns the number of the constraint.
  *
  * # Safety
  *
  * `builder` is null or from crv_builder_new, not yet freed and not in use. `guards`
- * points to `guard_count` expressions, `operands` to `count` variables and
+ * points to `guard_count` expressions, `operands` to `count` expressions and
  * `priority` to `priority_count` numbers.
  */
 uint32_t crv_builder_disable_soft(struct crv_builder *builder,
                                   uint32_t block,
                                   const struct crv_expr *guards,
                                   size_t guard_count,
-                                  const struct crv_variable *operands,
+                                  const struct crv_expr *operands,
                                   size_t count,
                                   const uint32_t *priority,
                                   size_t priority_count);

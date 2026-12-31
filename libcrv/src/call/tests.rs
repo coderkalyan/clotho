@@ -595,8 +595,7 @@ fn a_soft_size_that_a_disable_removes_sizes_nothing() {
     let id = solver.add(model(|m, [n, gone, state], sizes, elements| {
         let three = is(m, n, 3);
         m.soft(sizes, &[], three, &[0]);
-        let operand = m.variable_at(0).expect("the size");
-        m.disable_soft(sizes, &[], &[operand], &[1]);
+        m.disable_soft(sizes, &[], &[n], &[1]);
         let two = is(m, gone, 2);
         m.soft(sizes, &[], two, &[2]);
         let ten = number(m, 10);

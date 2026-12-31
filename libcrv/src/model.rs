@@ -1494,9 +1494,10 @@ impl ModelBuilder {
     }
 
     /// `disable soft` (18.5.13.2): while `block` is enabled and each of the
-    /// `guards`, which count as in [`dist`](Self::dist), is 1, discards every soft constraint weaker than `priority` that reads one
-    /// of the `operands`, or a part of it, after its `soft`, the items of a `dist`
-    /// included.
+    /// `guards`, which count as in [`dist`](Self::dist), is 1, discards every soft
+    /// constraint weaker than `priority` that reads, after its `soft`, a variable that one of
+    /// the `operands` reads, the items of a `dist` included. An operand is a variable, or a
+    /// list, which stands for all that its members read.
     ///
     /// Panics if the builder does not have the block or an operand.
     #[track_caller]
@@ -1504,23 +1505,17 @@ impl ModelBuilder {
         &mut self,
         block: BlockId,
         guards: &[Expr],
-        operands: &[Variable],
+        operands: &[Expr],
         priority: &[u32],
     ) -> ConstraintId {
         let guard = self.guard("disable_soft", guards);
-        let operands = operands.iter().enumerate().map(|(position, operand)| {
-            let own = self.model.variables.get(operand.index());
-            assert!(
-                own == Some(&operand.expr()),
-                "`disable_soft`, operand {position}: a variable of another builder"
-            );
-            operand.expr()
-        });
-        let operands: Vec<Expr> = operands.collect();
-        self.disable(block, guard, &operands, priority)
+        for &operand in operands {
+            self.width(operand);
+        }
+        self.disable(block, guard, operands, priority)
     }
 
-    /// [`disable_soft`](Self::disable_soft) with the variables as expressions.
+    /// [`disable_soft`](Self::disable_soft) with the guard as one.
     pub(crate) fn disable(
         &mut self,
         block: BlockId,

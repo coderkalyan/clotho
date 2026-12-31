@@ -248,8 +248,6 @@ impl Model {
             if kind == SOFT {
                 builder.soft_within(block, guard, operands[0], &priority);
             } else {
-                let variable = |&e: &Expr| matches!(builder.model().node(e), Node::Variable(_));
-                require(operands.iter().all(variable));
                 builder.disable(block, guard, &operands, &priority);
             }
             require(builder.model().nodes().len() == nodes);

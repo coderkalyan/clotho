@@ -2892,13 +2892,6 @@ private:
         return { var.expr, static_cast<uint32_t>(ty.getBitWidth()) };
     }
 
-    // The variable of `ref` itself, as `disable soft` names it.
-    crv::Variable model_variable(const RandomRef& ref, const Expression& at) {
-        (void)variable(ref, at);
-        const auto found = std::ranges::find_if(random_, [&](const auto& each) { return same(each.first, ref); });
-        return found->second;
-    }
-
     // Emits, in an attempt, the code that finds what `ref` selects. One that selects no element
     // ends the attempt.
     Lowerer::RandElement element_of(const RandomRef& ref, const Expression& at) {
@@ -3448,30 +3441,95 @@ private:
     void disable_soft(const slang::ast::DisableSoftConstraint& item, slang::SourceRange at) {
         check_soft(at);
         const Expression& target = item.target;
-        check(target);
+        const bool        array  = target.type->isUnpackedArray();
+        if (array) {
+            check_array(target);
+        } else {
+            check(target);
+        }
         // A size that no constraint chooses is state, which no soft constraint reads as random.
         const auto* call = target.as_if<slang::ast::CallExpression>();
         if (call != nullptr && Lowerer::element_count_of(*call)) {
             return;
         }
-        if (target.type->isUnpackedArray() || target.type->isUnpackedStruct()) {
-            refuse(E(405), target, "disable soft of a whole array or structure is not supported");
+        if (target.type->isUnpackedStruct()) {
+            refuse(E(405), target, "disable soft of a whole structure is not supported");
         }
-        if (selects_bits(target)) {
+        // A slice of an unpacked array is an array; one of a packed value is bits.
+        if (!array && selects_bits(target)) {
             illegal(E(418), target, "disable soft takes a variable, not some of its bits (LRM 18.5.13.2)");
         }
+        const crv::Expr operands[] = { array ? elements_of(target, at) : element_operand(target, at) };
+        const auto      priority   = priority_of(item);
+        add_soft(at, [&](crv::BlockId block) { return model_.disable_soft(block, path_, operands, priority); });
+    }
+
+    [[noreturn]] void refuse_disable_of_state(const Expression& target) {
+        refuse(
+          E(405), target, "disable soft of a variable that is not a random variable of the object is not supported");
+    }
+
+    // The variable that `target`, the operand of `disable soft` at `at`, refers to.
+    crv::Expr element_operand(const Expression& target, slang::SourceRange at) {
         const std::optional<RandomRef> ref = resolve(target);
         if (!ref) {
-            refuse(E(405),
-                   target,
-                   "disable soft of a variable that is not a random variable of the object is not supported");
+            refuse_disable_of_state(target);
         }
         if (!ref->selects.empty()) {
             require_operand(*ref, target, at);
         }
-        const crv::Variable operands[] = { model_variable(*ref, target) };
-        const auto          priority   = priority_of(item);
-        add_soft(at, [&](crv::BlockId block) { return model_.disable_soft(block, path_, operands, priority); });
+        return variable(*ref, target).expr;
+    }
+
+    // A list that reads every element of the array `target`, the operand of `disable soft`
+    // at `at`: as its operand, it stands for all of them.
+    crv::Expr elements_of(const Expression& target, slang::SourceRange at) {
+        const Source of = source(target);
+        if (!of.random) {
+            refuse_disable_of_state(target);
+        }
+        const slang::ast::Type* leaf = &target.type->getCanonicalType();
+        while (leaf->isUnpackedArray()) {
+            leaf = &leaf->getArrayElementType()->getCanonicalType();
+        }
+        if (!leaf->isIntegral()) {
+            refuse(E(413), target, "a constraint over a value that is not integral is not supported");
+        }
+        check_width(leaf->getBitWidth(), target);
+        // A row that an index picks may not be there.
+        if (!of.random->selects.empty()) {
+            require_operand(*of.random, target, at);
+        }
+        const Present   there = present(of, nullptr);
+        const crv::List list  = model_.list(CRV_LIST_OPERATION_OR, 1, there.expr, {});
+        lists.emplace_back(
+          reads_outer_iterator(target) ? std::nullopt : std::optional(target.sourceRange),
+          list.index,
+          [this, from = context(), of, there, &target, number = list.index](ir::Index owner, const Member& member) {
+              const ir::SourceLoc l = l_.loc(target);
+              emit_members(of, there, [&](const Element& whole) {
+                  walk_elements(whole, of.map, l, [&](const Element& element) {
+                      one_member(from, owner, member, number, [&](ConstraintBuilder& sheet) {
+                          sheet.model_.output(sheet.resize(sheet.element_term(element, target), 1, false).expr);
+                      });
+                  });
+              });
+          });
+        return list.expr;
+    }
+
+    // Emits loops over `of`, with `body` for each of its elements that is not an array.
+    void walk_elements(const Element&                                     of,
+                       const Lowerer::DeclIndexMap&                       map,
+                       ir::SourceLoc                                      l,
+                       const std::function<void(const Element& element)>& body) {
+        walk(of, map, l, [&](const Element& element, const Lowerer::TempCell&) {
+            if (!element.type->getCanonicalType().isUnpackedArray()) {
+                body(element);
+                return;
+            }
+            walk_elements(element, Lowerer::decl_index_map(*element.type), l, body);
+        });
     }
 
     // `c`, or the parts of it of the kind being translated, as a constraint of the model, and

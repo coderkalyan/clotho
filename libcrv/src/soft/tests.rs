@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use crate::budget::with_limits_divided;
-use crate::model::{BlockId, DistItem, Expr, Model, ModelBuilder, Variable};
+use crate::model::{BlockId, DistItem, Expr, Model, ModelBuilder};
 use crate::reference::{SplitMix64, preferences, weighted};
 use crate::request::{Cause, Link, Part, Request, Value};
 use crate::soft::SoftOutcome;
@@ -27,13 +27,6 @@ fn model<const N: usize>(
     let block = m.block();
     build(&mut m, variables, block);
     m.finish()
-}
-
-/// The variable that `expr` is.
-fn variable(m: &ModelBuilder, expr: Expr) -> Variable {
-    let found = (0..).map_while(|number| m.variable_at(number));
-    let mut found = found.filter(|variable| variable.expr() == expr);
-    found.next().expect("a variable")
 }
 
 /// `expr == value`.
@@ -150,7 +143,6 @@ fn disable_soft_discards_what_is_weaker() {
         model(4, |m, [x], block| {
             let five = is(m, x, 5);
             m.soft(block, &[], five, &[1]);
-            let x = variable(m, x);
             m.disable_soft(block, &[], &[x], &[priority]);
         })
     };
@@ -168,7 +160,6 @@ fn disable_soft_under_a_random_condition() {
         let five = is(m, x, 5);
         m.soft(block, &[], five, &[0]);
         let on = m.truncate(g, width(1));
-        let x = variable(m, x);
         m.disable_soft(block, &[on], &[x], &[1]);
         let narrow = is(m, g, 0);
         let one = is(m, g, 1);
@@ -201,7 +192,6 @@ fn disable_soft_of_a_variable_reaches_a_read_of_a_part() {
         m.soft(block, &[], high_is, &[1]);
         let one = is(m, y, 1);
         m.soft(block, &[], one, &[2]);
-        let x = variable(m, x);
         m.disable_soft(block, &[], &[x], &[3]);
     });
     let (values, soft) = call(&model, &[Value::Random; 2]);
@@ -265,7 +255,6 @@ fn a_division_by_zero_in_a_soft_constraint() {
         let same = m.equal(x, quotient);
         m.soft(block, &[], same, &[0]);
         let on = m.truncate(g, width(1));
-        let x = variable(m, x);
         m.disable_soft(block, &[on], &[x], &[1]);
         let set = is(m, zero, 1);
         let clear = is(m, n, 0);
@@ -329,7 +318,7 @@ fn bytes_keep_soft_constraints() {
         let weight = m.constant(width(8), 1);
         let items = [m.value_item(x, two, weight)];
         m.soft_dist(block, &[on], x, &items, &[1]);
-        let operands = [variable(m, x), variable(m, g)];
+        let operands = [x, g];
         m.disable_soft(block, &[], &operands, &[9]);
     });
     let bytes = model.to_bytes();
@@ -347,7 +336,6 @@ fn a_disable_soft_does_not_hide_an_error_in_the_guard() {
         let guard = model.not_equal(quotient, zero);
         let one = is(model, x, 1);
         model.soft(block, &[guard], one, &[0]);
-        let x = variable(model, x);
         model.disable_soft(block, &[], &[x], &[1]);
     };
     let model = model(4, under);
@@ -447,7 +435,7 @@ fn soft_cases_of_18_5_13() {
             |m, [x, y], block| {
                 let five = is(m, x, 5);
                 m.soft(block, &[], five, &[0]);
-                let operand = variable(m, x);
+                let operand = x;
                 m.disable_soft(block, &[], &[operand], &[1]);
                 five_or_eight(m, x, block, [1, 1], 2);
                 let zero = is(m, y, 0);
@@ -495,7 +483,7 @@ fn disable_soft_does_not_look_at_the_guard() {
     for (disabled, expected) in [(0, 3), (1, 4)] {
         let model = model(1, |m, [p, q], block| {
             m.soft(block, &[p], q, &[0]);
-            let operand = variable(m, [p, q][disabled]);
+            let operand = [p, q][disabled];
             m.disable_soft(block, &[], &[operand], &[1]);
         });
         let found: std::collections::BTreeSet<_> = (0..200)
@@ -618,7 +606,6 @@ fn random_problem(seed: u64) -> (Model, Vec<Value>, String) {
         let v = hard[below(hard.len() as u64) as usize];
         text += &format!("; disable {v:?} {priority:?}");
         let under = guard(&mut m, &mut below, &mut text);
-        let v = variable(&m, v);
         m.disable_soft(block, under.as_slice(), &[v], &priority);
     }
     (m.finish(), values, text)
@@ -709,7 +696,6 @@ fn soft_constraints_of_several_parts() {
     let second = model(4, |m, [z, w], block| {
         let two = is(m, z, 2);
         m.soft(block, &[], two, &[0]);
-        let w = variable(m, w);
         m.disable_soft(block, &[], &[w], &[1]);
     });
     let mut solver = Solver::new();
@@ -760,7 +746,6 @@ fn an_error_in_the_condition_of_a_disable_soft_is_its_own() {
         let one = m.constant(width(4), 1);
         let quotient = m.divide_unsigned(one, n);
         let on = m.truncate(quotient, width(1));
-        let x = variable(m, x);
         m.disable_soft(block, &[on], &[x], &[1]);
     });
     let failed = solve(&model, &[Value::Random, Value::Known(0)], 1);
@@ -779,7 +764,6 @@ fn a_false_guard_is_not_disabled() {
         let five = is(m, x, 5);
         let on = m.truncate(g, width(1));
         m.soft(block, &[on], five, &[0]);
-        let x = variable(m, x);
         m.disable_soft(block, &[], &[x], &[1]);
     });
     let outcomes = |g| call(&model, &[Value::Random, Value::Known(g)]).1;
@@ -813,7 +797,6 @@ fn accepts_agrees_with_a_call_without_random_variables() {
             let nonzero = m.not_equal(x, zero);
             m.constraint(block, nonzero);
             if disabled {
-                let x = variable(m, x);
                 m.disable_soft(block, &[], &[x], &[1]);
             }
         });
@@ -984,7 +967,6 @@ fn a_soft_distribution_under_two_conditions() {
             m.soft_dist(block, &[random, state], x, &[item], &[1]);
             if disabled {
                 let guard = is(m, on, 1);
-                let x = variable(m, x);
                 m.disable_soft(block, &[random, guard], &[x], &[2]);
             }
         })

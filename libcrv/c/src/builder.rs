@@ -604,13 +604,13 @@ pub unsafe extern "C" fn crv_builder_soft_dist(
 
 /// `disable soft` (18.5.13.2): while `block` is enabled and each of the `guards`, as
 /// for crv_builder_dist, is 1, discards every soft constraint weaker than the priority that reads one of the
-/// variables, or a part of it, after its `soft`. Returns the number of the
-/// constraint.
+/// variables that the `operands` read, after its `soft`. An operand is a variable's
+/// expression, or a list. Returns the number of the constraint.
 ///
 /// # Safety
 ///
 /// `builder` is null or from crv_builder_new, not yet freed and not in use. `guards`
-/// points to `guard_count` expressions, `operands` to `count` variables and
+/// points to `guard_count` expressions, `operands` to `count` expressions and
 /// `priority` to `priority_count` numbers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crv_builder_disable_soft(
@@ -618,7 +618,7 @@ pub unsafe extern "C" fn crv_builder_disable_soft(
     block: u32,
     guards: *const CrvExpr,
     guard_count: usize,
-    operands: *const CrvVariable,
+    operands: *const CrvExpr,
     count: usize,
     priority: *const u32,
     priority_count: usize,
@@ -627,7 +627,7 @@ pub unsafe extern "C" fn crv_builder_disable_soft(
     unsafe {
         build(builder, |m| {
             let guards = exprs(m, "disable_soft", array(guards, guard_count));
-            let operands = variables(m, "disable_soft", array(operands, count));
+            let operands = exprs(m, "disable_soft", array(operands, count));
             let block = block_of(m, "disable_soft", block);
             let priority = array(priority, priority_count);
             made_constraint(m.disable_soft(block, &guards, &operands, priority).index())

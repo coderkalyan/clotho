@@ -560,7 +560,7 @@ static void soft_constraints() {
     const crv::Variable      v = d.variable(4);
     const Expr               y = v.expr;
     const crv::BlockId       b = d.block();
-    const std::array<crv::Variable, 1> operands{ v };
+    const std::array<Expr, 1>          operands{ y };
     d.soft(b, {}, d.equal(y, d.constant(4, 1)), low);
     d.disable_soft(b, {}, operands, high);
     CHECK(d.error() == nullptr);

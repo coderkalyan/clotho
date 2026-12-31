@@ -270,7 +270,7 @@ public:
                                   priority.size())};
   }
   ConstraintId disable_soft(BlockId block, std::span<const Expr> guards,
-                            std::span<const Variable> operands,
+                            std::span<const Expr> operands,
                             std::span<const std::uint32_t> priority) {
     return {crv_builder_disable_soft(get(), block.index, guards.data(), guards.size(),
                                      operands.data(), operands.size(), priority.data(),
