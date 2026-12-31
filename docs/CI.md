@@ -29,8 +29,8 @@ To fix a broken platform:
 
 The config matrix (`tests/ConfigMatrix.h`) is not run in CI, because it starts a
 process per variant of every design in the suite. Run it locally, with
-`CLOTHO_CONFIG_MATRIX=1`, before changing a backend gate or the scheduler's wake
-paths.
+`CLOTHO_CONFIG_MATRIX=1`, before changing a condition in the backend that selects a code
+path, or how the scheduler wakes processes.
 
 ## When the nightly sv-tests run fails
 
