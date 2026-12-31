@@ -141,7 +141,7 @@ endmodule
     REQUIRE_MESSAGE(built.code == 0, built.err);
     const Output executed = run(std::format("\"{}\"", exe.string()), dir);
     CHECK(executed.code == 0);
-    CHECK(executed.out == "0 1 5\na\nb\n");
+    CHECK(clotho::test::detail::unix_lines(executed.out) == "0 1 5\na\nb\n");
     std::error_code ec;
     fs::remove_all(dir, ec);
 }

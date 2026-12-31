@@ -133,6 +133,18 @@ inline std::string read_file(const std::filesystem::path& p) {
     return ss.str();
 }
 
+// What a program wrote to a redirected stdout, to compare with text whose lines end in \n. On
+// Windows the stream is in text mode, which writes each \n as \r\n.
+inline std::string unix_lines(std::string text) {
+#if defined(_WIN32)
+    for (size_t at = text.find("\r\n"); at != std::string::npos; at = text.find("\r\n", at)) {
+        text.erase(at, 1);
+        ++at;
+    }
+#endif
+    return text;
+}
+
 // Run the test binary in mode `flag` on the file `src`, always redirecting stdout
 // to a temp file and stderr too when `capture_err`. `environment` holds
 // space-separated `NAME=value` assignments that apply to the child only.
