@@ -2,7 +2,7 @@
 
 //! The models of the parts of a call as one model.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use smallvec::SmallVec;
 
@@ -10,12 +10,13 @@ use crate::model::{
     BlockId, ConstraintId, DistItem, Distribution, Expr, ListOperation, Model, ModelBuilder, Node,
     SoftKind,
 };
-use crate::request::{Link, Part, Value};
+use crate::request::{Borrowed, Link, Part, Value};
 use crate::settle::evaluate_states;
 use crate::width::Width;
 
-/// What joining the parts of a call gives. It depends on the models and the links of
-/// the parts, and on the known values of the members of `Contains` lists.
+/// What joining the parts of a call gives. It depends on the models, the links and the
+/// borrowed lists of the parts, and on the known values of the members of `Contains`
+/// lists.
 pub(crate) struct Joined {
     /// The variables are those of the parts in order, the linked ones left out, the
     /// blocks and constraints those of the parts in order. It has no lists.
@@ -25,8 +26,8 @@ pub(crate) struct Joined {
     pub(crate) variables: Vec<usize>,
 }
 
-/// Joins the `models` of the `parts`. Panics if a link is not as [`Link`] requires or a
-/// member not as [`Part::member`] does.
+/// Joins the `models` of the `parts`. Panics if a link is not as [`Link`] requires, a
+/// member not as [`Part::member`] does or a borrowed list not as [`Borrowed`] does.
 ///
 /// The members of a `Contains` list that have known values in the call are one set in
 /// [`Joined::model`], which reads none of their variables. Not where a part has a
@@ -47,10 +48,36 @@ pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
             members.entry((owner, group)).or_default().push(number);
         }
     }
+    // For each borrowing list, by its part and the number of its set of members, the
+    // list that it borrows from, by the same.
+    // Ordered, so that the order of the parts does not depend on a hash.
+    let mut borrowed: BTreeMap<(usize, usize), (usize, usize)> = BTreeMap::new();
+    for (number, part) in parts.iter().enumerate() {
+        for &each in part.borrowed {
+            let from = check_borrowed(models, parts, number, each);
+            let model = &models[part.model.0];
+            let group = model.list_members(each.list);
+            assert!(
+                !borrowed.contains_key(&from),
+                "part {number} borrows from a list that borrows"
+            );
+            assert!(
+                borrowed.insert((number, group), from).is_none(),
+                "part {number} borrows twice for one set of members"
+            );
+            assert!(
+                !members.contains_key(&(number, group)),
+                "part {number} borrows for a list that has members of its own"
+            );
+            for &member in members.get(&from).into_iter().flatten() {
+                let taken = &models[parts[member].model.0];
+                check_fits(model, group, taken, member);
+            }
+        }
+    }
     // What each expression of each part is in the joined model.
     let mut exprs: Vec<Vec<Expr>> = vec![Vec::new(); parts.len()];
-    // A list is made from its members' outputs, so these come first: a member is a
-    // later part than its list's, so the parts are made from the last one. Their
+    // A list is made from its members' outputs, so these come first ([`order`]). The
     // variables are made before, to keep the numbers in the order of the parts.
     // A call without lists makes its variables in the loop below, between its
     // expressions. Making them first, as here, would reorder the nodes of its model,
@@ -77,12 +104,14 @@ pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
                 variables.push(number);
             }
         }
-        for (number, part) in parts.iter().enumerate().rev() {
+        for number in order(parts, &members, &borrowed) {
+            let part = &parts[number];
             let model = &models[part.model.0];
             let own = &variables[starts[number]..];
             let outputs = |list: usize| -> Vec<Vec<Expr>> {
                 let group = (number, model.list_members(list));
-                let members = members.get(&group).into_iter().flatten();
+                let group = borrowed.get(&group).unwrap_or(&group);
+                let members = members.get(group).into_iter().flatten();
                 members
                     .map(|&member| {
                         let outputs = models[parts[member].model.0].outputs().iter();
@@ -171,11 +200,43 @@ fn check_member(models: &[Model], earlier: &[Part], part: &Part) -> Option<(usiz
         member.part
     );
     let model = &models[part.model.0];
+    check_fits(owner, owner.list_members(member.list), model, number);
+    Some((member.part, member.list))
+}
+
+/// The part and set of members that `borrowed`, a list of part `number`, takes.
+/// Panics unless the two lists are there and the other part is an earlier one.
+fn check_borrowed(
+    models: &[Model],
+    parts: &[Part],
+    number: usize,
+    borrowed: Borrowed,
+) -> (usize, usize) {
+    let Borrowed { list, part, other } = borrowed;
+    let lists = models[parts[number].model.0].lists();
+    assert!(
+        list < lists,
+        "part {number} borrows for list {list}, which it does not have"
+    );
+    assert!(
+        part < number,
+        "part {number} borrows from part {part}, not from an earlier one"
+    );
+    let owner = &models[parts[part].model.0];
+    assert!(
+        other < owner.lists(),
+        "part {number} borrows from list {other}, which part {part} does not have"
+    );
+    (part, owner.list_members(other))
+}
+
+/// Panics unless each list of `owner` on the members `group` takes a part with
+/// `model`, which is part `number` of the call.
+fn check_fits(owner: &Model, group: usize, model: &Model, number: usize) {
     let outputs: Vec<Width> = (model.outputs().iter())
         .map(|&output| model.width(output))
         .collect();
     // Every list on those members has to take them.
-    let group = owner.list_members(member.list);
     for list in (0..owner.lists()).filter(|&list| owner.list_members(list) == group) {
         let (operation, width, operands) = owner.list(list);
         let value = match operation {
@@ -196,7 +257,71 @@ fn check_member(models: &[Model], earlier: &[Part], part: &Part) -> Option<(usiz
             "part {number} is a member of a list of Unique, and its output is no variable"
         );
     }
-    Some((member.part, member.list))
+}
+
+/// The numbers of the parts in the order in which to make their expressions: each after
+/// the members of its lists, those it borrows too, and otherwise from the last to the
+/// first, a member being a later part than its list's. `members` and `borrowed` are as
+/// [`join`] has them. Panics where a part would wait for itself: it is a member,
+/// directly or through other members, of a list that it borrows.
+fn order(
+    parts: &[Part],
+    members: &HashMap<(usize, usize), Vec<usize>>,
+    borrowed: &BTreeMap<(usize, usize), (usize, usize)>,
+) -> Vec<usize> {
+    // What each node comes after. The first nodes are the parts, and then there is one
+    // for each borrowed set of members, so that its borrowers wait for those members
+    // and not for all that the part with the list waits for.
+    let mut after: Vec<SmallVec<[usize; 2]>> = vec![SmallVec::new(); parts.len()];
+    for (number, part) in parts.iter().enumerate() {
+        if let Some(member) = part.member {
+            after[member.part].push(number);
+        }
+    }
+    let mut sets: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    for (&(borrower, _), &from) in borrowed {
+        let set = *sets.entry(from).or_insert_with(|| {
+            let members = members.get(&from).into_iter().flatten();
+            after.push(members.copied().collect());
+            after.len() - 1
+        });
+        after[borrower].push(set);
+    }
+    for of in &mut after {
+        of.sort_unstable();
+    }
+    let mut order = Vec::with_capacity(parts.len());
+    let mut made = vec![false; after.len()];
+    // Whether what a node comes after has been put on the stack.
+    let mut open = vec![false; after.len()];
+    let mut stack = Vec::new();
+    for last in (0..parts.len()).rev() {
+        stack.push(last);
+        while let Some(&number) = stack.last() {
+            let before = stack.len();
+            if !made[number] {
+                let waited = after[number].iter().copied();
+                stack.extend(waited.filter(|&other| !made[other]));
+            }
+            if stack.len() == before {
+                if !made[number] {
+                    made[number] = true;
+                    if number < parts.len() {
+                        order.push(number);
+                    }
+                }
+                stack.pop();
+            } else {
+                assert!(
+                    !open[number],
+                    "a borrow has a part wait for itself: it is a member, directly or through \
+                     other members, of a list that it borrows"
+                );
+                open[number] = true;
+            }
+        }
+    }
+    order
 }
 
 /// Panics unless the `links` of a part with `model` after the parts `earlier` are as

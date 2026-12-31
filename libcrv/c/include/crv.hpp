@@ -109,6 +109,17 @@ inline Part part(ModelId model, std::span<const Value> values,
   return made;
 }
 
+// Which list of an earlier part a list of this one takes the members of.
+using Borrowed = crv_borrowed;
+
+// `made` with these lists taking the members of lists of earlier parts (crv_borrowed).
+// The part refers to the array, which has to be there during the call.
+inline Part borrowing(Part made, std::span<const Borrowed> borrowed) {
+  made.borrowed = borrowed.data();
+  made.borrowed_count = borrowed.size();
+  return made;
+}
+
 // `made` as a member of list `list` of the earlier part `owner` of its solve: its outputs
 // are one element of what that list combines (crv_part::member).
 inline Part member(Part made, std::uint32_t owner, std::uint32_t list) {

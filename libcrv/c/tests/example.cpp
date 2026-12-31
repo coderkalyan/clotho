@@ -604,6 +604,48 @@ static void lists() {
   CHECK(solver.reach(parts, false, [&](std::uint32_t, std::uint32_t, std::uint32_t part,
                                        std::uint32_t) { ++reached[part]; }));
   CHECK(reached[0] == 0 && reached[1] == 1 && reached[2] == 1);
+
+  // Later parts read elements without giving them again: of list 1 of part 3, by list 0
+  // of part 5, and of list 0 of part 0, by list 1 of part 6.
+  Builder lender;
+  const Expr there = lender.constant(1, 1);
+  const crv::List none = lender.list(CRV_LIST_OPERATION_SUM, 4, there, {});
+  const crv::List odd = lender.list(CRV_LIST_OPERATION_SUM, 4, there, {});
+  const Expr zero = lender.constant(4, 0);
+  lender.constraint(lender.block(), lender.equal(none.expr, zero));
+  lender.constraint(lender.block(), lender.equal(odd.expr, lender.variable(4).expr));
+  Builder first;
+  const crv::List same = first.list(CRV_LIST_OPERATION_SUM, 4, first.constant(1, 1), {});
+  first.constraint(first.block(), first.equal(same.expr, first.variable(4).expr));
+  Builder second;
+  const Expr ready = second.constant(1, 1);
+  const crv::List unused = second.list(CRV_LIST_OPERATION_SUM, 4, ready, {});
+  const crv::List again = second.list(CRV_LIST_OPERATION_SUM, 4, ready, {});
+  second.constraint(second.block(), second.equal(unused.expr, second.constant(4, 0)));
+  second.constraint(second.block(), second.equal(again.expr, second.variable(4).expr));
+  const std::vector<std::uint8_t> lender_model = model_of(lender);
+  const std::vector<std::uint8_t> first_model = model_of(first);
+  const std::vector<std::uint8_t> second_model = model_of(second);
+  const crv::ModelId lender_id = solver.add(lender_model).value();
+  const crv::ModelId first_id = solver.add(first_model).value();
+  const crv::ModelId second_id = solver.add(second_model).value();
+  const std::array<std::uint8_t, 2> both_on{1, 1};
+  const std::array<crv::Value, 1> anything{crv::random_value};
+  const std::array<crv::Value, 1> five{crv::known(5)};
+  const std::array<crv::Borrowed, 1> from_lender{{{same.index, 3, odd.index}}};
+  const std::array<crv::Borrowed, 1> from_owner{{{again.index, 0, sum.index}}};
+  const std::array<crv::Part, 7> three{
+      owner_part,
+      of_element,
+      of_element,
+      crv::part(lender_id, anything, both_on, {}, {}),
+      crv::member(crv::part(element_id, five, {}, {}, {}), 3, odd.index),
+      crv::borrowing(crv::part(first_id, anything, enabled, {}, {}), from_lender),
+      crv::borrowing(crv::part(second_id, anything, both_on, {}, {}), from_owner)};
+  const crv::SolveResult shared = solver.solve(three, random);
+  CHECK(shared.status == Status::Solved);
+  CHECK(shared.values[5] == 5);
+  CHECK(shared.values[6] == 9);
 }
 
 int main() {

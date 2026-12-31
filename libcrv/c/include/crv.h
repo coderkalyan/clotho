@@ -548,6 +548,30 @@ struct crv_link {
 };
 
 /**
+ * Makes a list of a part, and those on the same members (crv_builder_list_over), have
+ * the members of a list of an earlier part, as the iterations of a loop read one array.
+ * It is as if the part had members of its own that are those parts over again, without
+ * giving them. The list it borrows from has members of its own, or none, and the
+ * borrowing list has only those. A borrow is refused where a part would wait for
+ * itself: a part does not borrow a list that it is a member of, directly or through
+ * other members.
+ */
+struct crv_borrowed {
+  /**
+   * The number of the list in the part that borrows.
+   */
+  uint32_t list;
+  /**
+   * The number of the part with the members in the call, from 0: an earlier one.
+   */
+  uint32_t part;
+  /**
+   * The number of the list in that part's model.
+   */
+  uint32_t other;
+};
+
+/**
  * One of the models that a call solves together, with the call's values for it.
  */
 struct crv_part {
@@ -621,6 +645,15 @@ struct crv_part {
    * The number of the list in that part's model, for a member.
    */
   uint32_t member_list;
+  /**
+   * The lists of this part that have the members of a list of an earlier part, at
+   * most one for each set of members.
+   */
+  const struct crv_borrowed *borrowed;
+  /**
+   * The number of elements of `borrowed`.
+   */
+  size_t borrowed_count;
 };
 
 /**

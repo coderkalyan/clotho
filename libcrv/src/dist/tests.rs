@@ -957,6 +957,7 @@ fn parts_and_bytes_keep_distributions() {
         links,
         priority: &[],
         member: None,
+        borrowed: &[],
     };
     let apart = [part(&[]), part(&[])];
     assert!(solver.solve(&apart, &mut random).unwrap().is_some());
@@ -1575,6 +1576,7 @@ fn reach_reports_what_only_a_distribution_reads() {
             links: &[],
             priority: &[],
             member: None,
+            borrowed: &[],
         }];
         solver.reach(&part, false, |at| reached.push(at.variable));
         assert!(reached.contains(&1), "on_mode {on_mode}: {reached:?}");
@@ -1616,6 +1618,7 @@ fn reach_reports_every_variable_whose_error_fails_a_call() {
                 links: &[],
                 priority: &[],
                 member: None,
+                borrowed: &[],
             }];
             solver.reach(&part, false, |found| reached |= found.variable == at);
             assert!(reached, "seed {seed}, variable {at}: {text}");
