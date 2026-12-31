@@ -13,7 +13,9 @@
 // A solve takes one or more parts, each one use of a model with its own values: the
 // root ones first, that of an inline block of the call and that of the class, then one for
 // each iteration of a `foreach`. The variables that
-// name one random variable, in one part or in several, are one.
+// name one random variable, in one part or in several, are one. A constraint over a whole
+// array has a list in its part's model: each element is a part that is a member of the list,
+// and follows the part with it, or the list takes the members of an earlier part's list.
 //
 // Where constraints use the size of a rand dynamic array or queue, an object takes several
 // solves (LRM 18.4, 18.5.7.1). A solve chooses the sizes of the arrays whose constraints read
@@ -42,6 +44,9 @@ struct Part {
     size_t              deps;
     bool                flagged; // whether its flags are in g_enabled, or it has one block in force
     uint64_t            parent;  // the part whose foreach it is an iteration of, unused for a root part
+    size_t              borrows; // the end of its entries in g_borrows
+    // The list that the part is a member of, if it is one (rt_crv_member).
+    std::optional<std::pair<uint32_t, uint32_t>> member; // {part, list}
 };
 
 // What the calls since rt_crv_begin gave: the parts, their values by variable, one part
@@ -54,9 +59,18 @@ std::vector<uint8_t>    g_enabled;    // the block flags of the parts, one after
 std::vector<uint64_t>   g_block_bits; // the flags rt_crv_block gave for the part being described
 std::vector<crv::Part>  g_solved; // the parts as the solver takes them
 
+// The lists of the parts that take the members of an earlier list, one part's after another,
+// and by the arguments of rt_crv_share the list whose members they are.
+std::vector<crv::Borrowed>                                                                 g_borrows;
+ankerl::unordered_dense::map<std::pair<uint64_t, uint64_t>, std::pair<uint32_t, uint32_t>> g_shared; // {part, list}
+// What rt_crv_member said of the part that is being described.
+std::optional<std::pair<uint32_t, uint32_t>> g_member;
+
 // Storage of a solve of a SizedCall: the key of each of g_parts, and the variables whose values
 // it keeps.
 std::vector<uint64_t> g_part_keys;
+// The members of each list, by the part with it and the list, that key_parts has met.
+ankerl::unordered_dense::map<uint64_t, uint32_t> g_member_counts;
 std::vector<uint32_t> g_size_variables;
 
 // A named random variable: an element of a rand property of the object, a scalar being element
@@ -196,7 +210,16 @@ bool              g_walked = false;
 // Storage of a walk, kept from one to the next.
 std::vector<crv::Value> g_walk_values; // of the variables of one part
 std::vector<uint8_t>    g_walk_flags;
-std::vector<Dep>        g_walk_found; // what a part's blocks reached, `variable` being the block
+std::vector<std::pair<size_t, size_t>> g_walk_ranges; // of each part walked: its values, and flags
+std::vector<crv::Part>                 g_walk_parts;
+struct Found {
+    uint32_t part;
+    uint32_t block;
+    uint32_t key;
+    uint32_t kind;
+    bool     operator==(const Found&) const = default;
+};
+std::vector<Found>      g_walk_found; // what the blocks of the parts reached
 std::vector<uint32_t>   g_open;       // the keys of the arrays taken to get a size
 
 // The value of the last rt_crv_result that had its random variable.
@@ -285,10 +308,11 @@ bool chose_any() {
     return g_sized && !g_sized->chosen.empty();
 }
 
-// The number of root parts, which come first.
-size_t root_parts() {
+// The number of parts that come first: the root parts and the members of their lists. The
+// members of the lists of an inline block are between its part and that of the class.
+size_t root_end() {
     size_t k = 0;
-    while (k < g_parts.size() && g_parts[k].iteration == RT_CRV_ROOT) {
+    while (k < g_parts.size() && (g_parts[k].iteration == RT_CRV_ROOT || g_parts[k].member)) {
         ++k;
     }
     return k;
@@ -296,7 +320,11 @@ size_t root_parts() {
 
 // The last root part: that of the class of the object, where the call has one.
 const rt_crv_model* class_model() {
-    return g_parts[root_parts() - 1].model;
+    size_t k = root_end() - 1;
+    while (g_parts[k].iteration != RT_CRV_ROOT) {
+        --k;
+    }
+    return g_parts[k].model;
 }
 
 bool chooses_sizes() {
@@ -305,7 +333,7 @@ bool chooses_sizes() {
 
 // The name of the property of `key`, in a solve that chooses sizes.
 const char* array_name(uint32_t key) {
-    for (size_t k = root_parts(); k-- > 0;) {
+    for (size_t k = root_end(); k-- > 0;) {
         const rt_crv_model* const model = g_parts[k].model;
         if (key < model->name_count && *model->names[key] != '\0') {
             return model->names[key];
@@ -417,16 +445,54 @@ void warn_approximate(uint64_t session, const crv::SolveResult& result) {
     });
 }
 
-// Gives each part its key, for a solve of `sized`.
+// Gives each part its key, for a solve of `sized`. A member of a list is told apart by the part
+// with the list, the list and its position among that list's members. A root part is told apart
+// by its position among the root parts, since the number of members before it can differ from one
+// solve to the next.
 void key_parts(SizedCall& sized) {
     g_part_keys.clear();
+    g_member_counts.clear();
+    uint64_t roots = 0;
     for (size_t k = 0; k < g_parts.size(); ++k) {
-        const Part& p    = g_parts[k];
-        const bool  root = p.iteration == RT_CRV_ROOT;
-        assert((root || p.parent < k) && "a part follows the one it is in");
-        const PartPath path{ root ? RT_CRV_ROOT : g_part_keys[p.parent], p.model, root ? k : p.iteration };
+        const Part& p      = g_parts[k];
+        uint64_t    around = RT_CRV_ROOT;
+        uint64_t    at     = 0;
+        if (p.member) {
+            const auto [owner, list] = *p.member;
+            around                   = g_part_keys[owner];
+            // Above any iteration of a loop, which a member is not.
+            at = (uint64_t{ list } + 1) << 32 | g_member_counts[uint64_t{ owner } << 32 | list]++;
+        } else if (p.iteration == RT_CRV_ROOT) {
+            at = roots++;
+        } else {
+            assert(p.parent < k && "a part follows the one it is in");
+            around = g_part_keys[p.parent];
+            at     = p.iteration;
+        }
+        const PartPath path{ around, p.model, at };
         g_part_keys.push_back(sized.keys.try_emplace(path, sized.keys.size()).first->second);
     }
+}
+
+// Part `k` as the solver takes it, among the parts from `first` on, with these values, flags
+// and links: a member of its list where that is among them, and taking the members that it
+// borrows.
+crv::Part solver_part(size_t                      k,
+                      size_t                      first,
+                      std::span<const crv::Value> values,
+                      std::span<const uint8_t>    enabled,
+                      std::span<const crv::Link>  links) {
+    const Part& p    = g_parts[k];
+    crv::Part   made = crv::part(p.id, values, enabled, links, {});
+    if (p.member && k != first) {
+        made = crv::member(made, static_cast<uint32_t>(p.member->first - first), p.member->second);
+    }
+    const size_t from = k == 0 ? 0 : g_parts[k - 1].borrows;
+    if (p.borrows != from) {
+        assert(first == 0 && "a borrowed list counts its parts from the first");
+        made = crv::borrowing(made, std::span(g_borrows).subspan(from, p.borrows - from));
+    }
+    return made;
 }
 
 // Solves the parts with the block flags `flags`, one for each block of each part in turn, or
@@ -460,6 +526,7 @@ crv::SolveResult solve_parts(uint64_t                                       sess
         }
         const auto values = std::span(g_values).subspan(before.values, p.values - before.values);
         const auto links  = std::span(g_links).subspan(before.links, p.links - before.links);
+        crv::Part  made   = solver_part(k, 0, values, enabled, links);
         if (sized != nullptr) {
             size_t end = taken;
             while (end < sizes.size() && sizes[end].first == k) {
@@ -467,10 +534,11 @@ crv::SolveResult solve_parts(uint64_t                                       sess
             }
             const auto of_part = std::span<const uint32_t>(g_size_variables).subspan(taken, end - taken);
             taken              = end;
-            g_solved.push_back(crv::call_part(p.id, values, enabled, g_part_keys[k], of_part, links, {}));
-        } else {
-            g_solved.push_back(crv::part(p.id, values, enabled, links, {}));
+            made.key           = g_part_keys[k];
+            made.sizes         = of_part.data();
+            made.size_count    = of_part.size();
         }
+        g_solved.push_back(made);
         before = p;
     }
     g_solving_call.store(rand_call(session).at, std::memory_order_relaxed);
@@ -513,38 +581,62 @@ bool has(const std::vector<uint32_t>& keys, uint32_t key) {
     return std::ranges::find(keys, key) != keys.end();
 }
 
-// Walks the constraints in force of part `part` through what the call leaves random (LRM
-// 18.5.12), and adds what they read and use of arrays to g_needs, g_sets and g_waits. The
-// sizes of the arrays of `open` are random to the walk, and what depends on them.
-void walk_part(size_t part, const std::vector<uint32_t>& open) {
-    std::vector<crv::Value>& values = g_walk_values;
-    std::vector<uint8_t>&    flags  = g_walk_flags;
-    std::vector<Dep>&        found  = g_walk_found;
-    const Part               before = part == 0 ? Part{} : g_parts[part - 1];
-    const Part&              p      = g_parts[part];
-    values.assign(g_values.begin() + before.values, g_values.begin() + p.values);
-    for (size_t k = before.links; k < p.links; ++k) {
-        const crv::Link& link  = g_links[k];
-        const size_t     start = link.part == 0 ? 0 : g_parts[link.part - 1].values;
-        values[link.variable]  = g_values[start + link.other];
-    }
-    const std::span<const Dep> deps = std::span(g_deps).subspan(before.deps, p.deps - before.deps);
-    for (const Dep& dep : deps) {
-        if (dep.variable == RT_CRV_PART) {
-            continue;
+// Walks the constraints in force of the parts from `first` to before `last` through what the
+// call leaves random (LRM 18.5.12), into the members of their lists, and adds what they read
+// and use of arrays to g_needs, g_sets and g_waits. The sizes of the arrays of `open` are
+// random to the walk, and what depends on them.
+void walk_parts(size_t first, size_t last, const std::vector<uint32_t>& open) {
+    std::vector<crv::Value>&                values  = g_walk_values;
+    std::vector<uint8_t>&                   flags   = g_walk_flags;
+    std::vector<std::pair<size_t, size_t>>& ranges  = g_walk_ranges;
+    std::vector<Found>&                     found   = g_walk_found;
+    const auto                              before  = [](size_t k) { return k == 0 ? Part{} : g_parts[k - 1]; };
+    const auto                              deps_of = [&](size_t k) {
+        const size_t from = before(k).deps;
+        return std::span<const Dep>(g_deps).subspan(from, g_parts[k].deps - from);
+    };
+    // The values of the parts, one after another: a linked variable has that of the one it
+    // is, since the walk keeps each part's variables apart.
+    values.clear();
+    flags.clear();
+    ranges.clear();
+    for (size_t k = first; k < last; ++k) {
+        const Part   p  = g_parts[k];
+        const Part   b  = before(k);
+        const size_t at = values.size();
+        values.insert(values.end(), g_values.begin() + b.values, g_values.begin() + p.values);
+        for (size_t l = b.links; l < p.links; ++l) {
+            const crv::Link& link      = g_links[l];
+            const size_t     start     = link.part == 0 ? 0 : g_parts[link.part - 1].values;
+            values[at + link.variable] = g_values[start + link.other];
         }
-        if (dep.kind == RT_CRV_LOOP || has(open, dep.key)) {
-            values[dep.variable] = crv::random_value;
-        } else if (dep.kind == RT_CRV_USE) {
-            // A size that no solve chooses is the one the array holds.
-            const uint32_t* const size = chosen(dep.key);
-            values[dep.variable]       = crv::known(size != nullptr ? *size : g_names.find_size(dep.key)->current);
+        for (const Dep& dep : deps_of(k)) {
+            if (dep.variable == RT_CRV_PART) {
+                continue;
+            }
+            if (dep.kind == RT_CRV_LOOP || has(open, dep.key)) {
+                values[at + dep.variable] = crv::random_value;
+            } else if (dep.kind == RT_CRV_USE) {
+                // A size that no solve chooses is the one the array holds.
+                const uint32_t* const size = chosen(dep.key);
+                values[at + dep.variable]  = crv::known(size != nullptr ? *size : g_names.find_size(dep.key)->current);
+            }
+        }
+        ranges.emplace_back(at, flags.size());
+        if (p.flagged) {
+            flags.insert(flags.end(), g_enabled.begin() + b.enabled, g_enabled.begin() + p.enabled);
+        } else {
+            flags.push_back(1);
         }
     }
-    if (p.flagged) {
-        flags.assign(g_enabled.begin() + before.enabled, g_enabled.begin() + p.enabled);
-    } else {
-        flags.assign(1, 1);
+    ranges.emplace_back(values.size(), flags.size());
+    std::vector<crv::Part>& parts = g_walk_parts;
+    parts.clear();
+    for (size_t k = first; k < last; ++k) {
+        const auto [at, flag]          = ranges[k - first];
+        const auto [to_value, to_flag] = ranges[k - first + 1];
+        parts.push_back(solver_part(
+          k, first, std::span(values).subspan(at, to_value - at), std::span(flags).subspan(flag, to_flag - flag), {}));
     }
     // What the blocks read is what a solve would evaluate, errors and all. The sizes they use
     // are those that can change what a constraint is, so a constraint that is true whatever
@@ -554,43 +646,55 @@ void walk_part(size_t part, const std::vector<uint32_t>& open) {
         const auto wanted = [&](const Dep& dep) {
             return dep.variable != RT_CRV_PART && dep.kind != RT_CRV_LOOP && (dep.kind == RT_CRV_READ) != absorb;
         };
-        if (std::ranges::none_of(deps, wanted)) {
+        bool any = false;
+        for (size_t k = first; k < last && !any; ++k) {
+            any = std::ranges::any_of(deps_of(k), wanted);
+        }
+        if (!any) {
             continue;
         }
-        const crv::Part walked_part = crv::part(p.id, values, flags, {}, {});
-        const auto      visit       = [&](uint32_t, uint32_t block, uint32_t, uint32_t variable) {
-            for (const Dep& dep : std::ranges::equal_range(deps, variable, {}, &Dep::variable)) {
+        // A list's constraint reaches the variables of its members, which are other parts.
+        const auto visit = [&](uint32_t part, uint32_t block, uint32_t of, uint32_t variable) {
+            for (const Dep& dep : std::ranges::equal_range(deps_of(first + of), variable, {}, &Dep::variable)) {
                 if (wanted(dep)) {
-                    found.push_back({ block, dep.key, dep.kind });
+                    // The members of a list give the same record one after another.
+                    const Found each{ static_cast<uint32_t>(first + part), block, dep.key, dep.kind };
+                    if (found.empty() || found.back() != each) {
+                        found.push_back(each);
+                    }
                 }
             }
         };
-        const bool walked = g_solver->reach({ &walked_part, 1 }, absorb, visit);
-        if (!walked) {
+        if (!g_solver->reach(parts, absorb, visit)) {
             fatal_report({ .kind     = ReportKind::Internal,
                            .headline = fmt::format("the constraint solver failed on {}: {}",
-                                                   owner_of(p.model->class_name),
+                                                   owner_of(g_parts[first].model->class_name),
                                                    g_solver->error() != nullptr ? g_solver->error() : "") });
         }
     }
-    for (const Dep& dep : std::ranges::equal_range(deps, RT_CRV_PART, {}, &Dep::variable)) {
-        for (uint32_t block = 0; block < flags.size(); ++block) {
-            if (flags[block] != 0) {
-                found.push_back({ block, dep.key, dep.kind });
+    for (size_t k = first; k < last; ++k) {
+        const auto [at, flag] = ranges[k - first];
+        for (const Dep& dep : std::ranges::equal_range(deps_of(k), RT_CRV_PART, {}, &Dep::variable)) {
+            for (size_t block = flag; block < ranges[k - first + 1].second; ++block) {
+                if (flags[block] != 0) {
+                    found.push_back(
+                      { static_cast<uint32_t>(k), static_cast<uint32_t>(block - flag), dep.key, dep.kind });
+                }
             }
         }
     }
-    // By block, and in one the reads first.
-    const auto order = [](const Dep& d) { return std::tuple(d.variable, d.kind, d.key); };
+    // By part and block, and in one the reads first.
+    const auto order = [](const Found& d) { return std::tuple(d.part, d.block, d.kind, d.key); };
     std::ranges::sort(found, {}, order);
     found.erase(std::ranges::unique(found, {}, order).begin(), found.end());
     for (size_t from = 0, to = 0; from < found.size(); from = to) {
-        const uint32_t block = found[from].variable;
+        const uint32_t part  = found[from].part;
+        const uint32_t block = found[from].block;
         const size_t   needs = g_needs.size();
-        for (; to < found.size() && found[to].variable == block; ++to) {
-            const Dep& dep  = found[to];
-            const Use  at   = { static_cast<uint32_t>(part), block, dep.key };
-            const auto read = [&](uint32_t key) {
+        for (; to < found.size() && found[to].part == part && found[to].block == block; ++to) {
+            const Found& dep  = found[to];
+            const Use    at   = { part, block, dep.key };
+            const auto   read = [&](uint32_t key) {
                 return std::ranges::find(g_needs.begin() + needs, g_needs.end(), key, &Use::key) != g_needs.end();
             };
             if (dep.kind == RT_CRV_READ) {
@@ -623,12 +727,19 @@ void walk(size_t parts) {
             open.push_back(home.key);
         }
     }
+    // Parts with lists are walked together, which a list's members and its borrowers need.
+    const bool lists = std::ranges::any_of(std::span(g_parts).first(parts), [](const Part& p) { return !!p.member; }) ||
+                       !g_borrows.empty();
     do {
         g_needs.clear();
         g_sets.clear();
         g_waits.clear();
-        for (size_t part = 0; part < parts; ++part) {
-            walk_part(part, open);
+        if (lists) {
+            walk_parts(0, parts, open);
+        } else {
+            for (size_t part = 0; part < parts; ++part) {
+                walk_parts(part, part + 1, open);
+            }
         }
     } while (
       std::erase_if(open, [](uint32_t key) { return std::ranges::find(g_sets, key, &Use::key) == g_sets.end(); }) != 0);
@@ -820,6 +931,9 @@ extern "C" void rt_crv_begin(uint32_t first) {
         g_sized.reset();
     }
     g_parts.clear();
+    g_member.reset();
+    g_borrows.clear();
+    g_shared.clear();
     g_needs.clear();
     g_sets.clear();
     g_waits.clear();
@@ -887,25 +1001,68 @@ extern "C" uint64_t rt_crv_part(const rt_crv_model* model, uint64_t iteration, u
     }
     g_block_bits.clear();
     std::ranges::sort(g_deps.begin() + before.deps, g_deps.end(), {}, &Dep::variable);
-    g_parts.push_back(
-      { model, id, iteration, g_values.size(), g_links.size(), g_enabled.size(), g_deps.size(), flagged, parent });
+    g_parts.push_back({ model,
+                        id,
+                        iteration,
+                        g_values.size(),
+                        g_links.size(),
+                        g_enabled.size(),
+                        g_deps.size(),
+                        flagged,
+                        parent,
+                        g_borrows.size(),
+                        g_member });
+    g_member.reset();
     return g_parts.size() - 1;
+}
+
+extern "C" void rt_crv_member(uint64_t part, uint32_t list) {
+    g_member = std::pair{ static_cast<uint32_t>(part), list };
+}
+
+extern "C" uint64_t rt_crv_share(uint64_t start, uint64_t end, uint32_t list) {
+    const auto next        = static_cast<uint32_t>(g_parts.size());
+    const auto [at, first] = g_shared.try_emplace({ start, end }, next, list);
+    // A part does not borrow from itself.
+    if (first || at->second.first == next) {
+        return 0;
+    }
+    g_borrows.push_back({ .list = list, .part = at->second.first, .other = at->second.second });
+    return 1;
 }
 
 extern "C" void rt_crv_dep(uint32_t variable, uint32_t key, uint32_t kind) {
     g_deps.push_back({ variable, key, kind });
 }
 
-extern "C" uint64_t rt_crv_holds(const rt_crv_model* model) {
-    const crv::ModelId id    = model_of(model);
-    const size_t       start = g_parts.empty() ? 0 : g_parts.back().values;
-    g_values.resize(start + model->variable_count, crv::error_value);
-    assert(model->block_count == 1 && "a condition has one block, in force");
-    static constexpr uint8_t enabled[] = { 1 };
-    const crv::Part          part      = crv::part(id, std::span(g_values).subspan(start), enabled, {}, {});
+extern "C" uint64_t rt_crv_held(uint64_t part) {
+    const Part before = part == 0 ? Part{} : g_parts[part - 1];
+    // Numbered from that part, which its members and links refer to.
+    std::vector<crv::Part> parts;
+    std::vector<crv::Link> links(g_links.begin() + before.links, g_links.end());
+    for (crv::Link& link : links) {
+        link.part -= static_cast<uint32_t>(part);
+    }
+    static constexpr uint8_t in_force[] = { 1 };
+    Part                     last       = before;
+    for (size_t k = part; k < g_parts.size(); ++k) {
+        const Part& p = g_parts[k];
+        assert(p.model->block_count == 1 && "a condition and its members have one block, in force");
+        parts.push_back(solver_part(k,
+                                    part,
+                                    std::span(g_values).subspan(last.values, p.values - last.values),
+                                    in_force,
+                                    std::span(links).subspan(last.links - before.links, p.links - last.links)));
+        last = p;
+    }
     // With no random variable the solver draws nothing.
-    const crv::SolveResult result = g_solver->solve({ &part, 1 }, [] { return uint64_t{ 0 }; });
-    g_values.resize(start);
+    const crv::SolveResult result = g_solver->solve(parts, [] { return uint64_t{ 0 }; });
+    const rt_crv_model*    model  = g_parts[part].model;
+    g_parts.resize(part);
+    g_values.resize(before.values);
+    g_links.resize(before.links);
+    g_enabled.resize(before.enabled);
+    g_deps.resize(before.deps);
     switch (result.status) {
         case crv::Status::Solved:
             return 1;
@@ -930,7 +1087,7 @@ extern "C" uint64_t rt_crv_size(uint32_t key, uint64_t current, uint32_t loop) {
     // would add nothing.
     if (loop != 0) {
         if (!g_walked) {
-            walk(root_parts());
+            walk(root_end());
             g_walked = true;
         }
         const Home* const home = g_names.find_size(key);

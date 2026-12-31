@@ -3146,7 +3146,9 @@ Lowerer::NamedVariables Lowerer::describe_parts(const ConstraintParts& of, hir::
                 ConstraintBuilder               guard(*this, variables, b, naming, nullptr, call);
                 const Restore<ConstraintScope*> scope(constraint_scope_, &guard);
                 guard.only(condition);
-                b.assign(cell.lv(b, l), b.rand_model(ir::RandOp::CrvHolds, {}, guard.finish(name), u64, l), l);
+                // The guard is a part, which this solves and drops.
+                const std::array<ir::Operand, 1> first{ part(guard, word(0), word(0), nullptr) };
+                b.assign(cell.lv(b, l), b.rand_query(ir::RandOp::CrvHeld, first, u64, l), l);
             };
             if (condition.outer) {
                 where(holding(*cells[*condition.outer]), ask);
