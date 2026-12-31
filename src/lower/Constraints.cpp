@@ -1916,6 +1916,12 @@ private:
             case ConstraintKind::Foreach: {
                 const auto& item  = c.as<slang::ast::ForeachConstraint>();
                 Around      inner = around;
+                // What finds the array of the loop is read before the loop can run, so
+                // every size read on the way is waited for, however it is read.
+                Around path;
+                read(item.arrayRef, path, found);
+                inner.needs.insert(inner.needs.end(), path.needs.begin(), path.needs.end());
+                inner.needs.insert(inner.needs.end(), path.sets.begin(), path.sets.end());
                 if (const std::optional<uint32_t> prop = property_of(item.arrayRef); prop && resizable(*prop)) {
                     inner.needs.push_back(*prop);
                 }
@@ -1997,7 +2003,18 @@ private:
                 naming_.dep(number, prop, ir::CrvDepKind::May);
             }
         }
+        counted_.clear();
         loop.fault = mark_reached(array, number, "foreach_fault");
+        // Until the sizes read on the way are chosen, the array found may be another one than
+        // the call constrains: the marker and what the loop holds wait for them.
+        if (sizes_ != nullptr) {
+            for (const uint32_t prop : counted_) {
+                if (sizes_->set[prop] && !std::ranges::contains(loop.over, prop)) {
+                    loop.over.push_back(prop);
+                }
+            }
+            depends_on_counted({ number });
+        }
         return t.expr;
     }
 
@@ -4802,8 +4819,9 @@ Lowerer::NamedVariables Lowerer::describe_parts(const ConstraintParts& of, hir::
         call->describe();
     }
     {
-        // A loop reads how many elements its array has, and names it as its block does.
-        const Restore<ConstraintScope*> scope(constraint_scope_, call != nullptr ? &model : constraint_scope_);
+        // A loop finds its array with the sizes of this solve, as the model does, and names it
+        // as its block does.
+        const Restore<ConstraintScope*> scope(constraint_scope_, &model);
         for (const ConstraintBuilder::Loop& loop : model.loops) {
             in_constraint_block(loop.from->block, b, [&] { run(loop, cells, root, flag_of); });
         }
