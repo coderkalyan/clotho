@@ -2114,6 +2114,9 @@ private:
     // `s[i]` is equivalent to.
     ir::Index lower_string_index(const Expression& e, hir::Builder& b);
 
+    // Whether an index of type `t` is read as signed. `$` is a signed `int`, -1 on an empty queue.
+    static bool is_signed_index(const slang::ast::Type& t);
+
     // An operand the backend reads as a SIGNED number -- an index, a size, a count.
     // A signed value passes through, and the backend sign-extends it; an unsigned
     // one is zero-extended one bit past its width (at least to 64 bits first), so
@@ -7609,12 +7612,11 @@ private:
         std::optional<ObjectCopies> copies{};
     };
 
-    // The queue handle / type `$` resolves against while lowering the bounds of
-    // a queue range-select (`q[a:$]`, `q[$:a]`, `q[$-1:$]` -- LRM 7.10.4/11.5.1).
+    // The queue handle / type `$` resolves against while lowering a queue's index or
+    // range bounds (`q[$+1]`, `q[a:$]`, `q[0:$-1]` -- LRM 7.10.1, 7.10.4).
     // `$` there stands for the queue's last valid index (size - 1), a RUNTIME
     // value, unlike a fixed/packed array's `$` (its declared high bound, a
-    // constant folded earlier by slang). Nullopt outside such a slice's bounds;
-    // scoped by Restore, never assigned bare.
+    // constant folded earlier by slang). Scoped by Restore, never assigned bare.
     struct QueueDollarCtx {
         ir::Place                src;
         ir::Ref                  qty;
@@ -9228,8 +9230,8 @@ private:
     // slang leaves for it in the connection's right-hand side (lower_port_output).
     // Nullopt outside one; scoped by Restore, never assigned bare.
     std::optional<ir::Index> port_value_;
-    // The queue `$` resolves against inside a queue range-select's bounds (see
-    // QueueDollarCtx). Nullopt outside one; scoped by Restore, never assigned
+    // The queue `$` resolves against inside a queue's index or range bounds (see
+    // QueueDollarCtx). Nullopt outside them; scoped by Restore, never assigned
     // bare.
     std::optional<QueueDollarCtx> queue_dollar_;
     // What `this` means where the frame's own does not (current_object). One is the

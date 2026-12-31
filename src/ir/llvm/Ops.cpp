@@ -162,9 +162,10 @@ BodyEmitter::ElemBelow BodyEmitter::elem_index_below(Plane idx, ValueType t, llv
     llvm::Value* m = must_of(idx, t.four_state);
     if (t.width <= 64) {
         llvm::Value* idx64 = cast(m, 64, true);
-        return { idx64, b_.CreateICmpULT(idx64, len) };
+        return { idx64, b_.CreateICmpULT(idx64, len), b_.CreateICmpEQ(idx64, len) };
     }
-    return { cast(m, 64, false), b_.CreateICmpULT(m, cast(len, t.width, false)) };
+    llvm::Value* const wide = cast(len, t.width, false);
+    return { cast(m, 64, false), b_.CreateICmpULT(m, wide), b_.CreateICmpEQ(m, wide) };
 }
 
 // Uses the runtime helper above 256 bits to avoid quadratic LLVM shift legalization.

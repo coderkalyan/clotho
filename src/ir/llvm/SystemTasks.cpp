@@ -1206,18 +1206,19 @@ std::pair<llvm::Value*, uint32_t> Emitter::mem_inner_dims(Ref array_type) {
 }
 
 // LRM 21.4, 21.3.4.4, 7.4.5, 7.10.1, 21.4.1.
-BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
-                                                       Ref         type,
-                                                       Ref         base_type,
-                                                       uint32_t    slice,
-                                                       Index       slice_base,
-                                                       Index       slice_end,
-                                                       const char* task,
-                                                       Access      access) {
+BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index                               target,
+                                                       Ref                                 type,
+                                                       Ref                                 base_type,
+                                                       uint32_t                            slice,
+                                                       Index                               slice_base,
+                                                       Index                               slice_end,
+                                                       const char*                         task,
+                                                       Access                              access,
+                                                       llvm::SmallVectorImpl<QueueAppend>* appends) {
     // A task that only reads the array creates no entry and fires no change.
     const bool      writes = access != Access::Read;
     const HandleUse use    = writes ? HandleUse::Place : HandleUse::Read;
-    const Guarded   g      = place(target, access);
+    const Guarded   g      = appends != nullptr ? place_for_load(target, *appends) : place(target, access);
     emit_bounds_reports(g, writes);
 
     const Ref  named     = slice != kMemSliceNone ? base_type : type;
@@ -1438,8 +1439,16 @@ void BodyEmitter::lower_fread_word(Index i) {
 void BodyEmitter::lower_fread_mem(Index i) {
     const Index fdi  = ir_->payload(i).op_extra.op;
     const auto  info = ir_->extra_data<FreadMemInfo>(ir_->payload(i).op_extra.extra);
-    const MemTarget t    = resolve_mem_target(
-      info.target, info.type, info.base_type, info.slice, info.slice_base, info.slice_end, "$fread", Access::Create);
+    llvm::SmallVector<QueueAppend, 1> appends;
+    const MemTarget                   t = resolve_mem_target(info.target,
+                                                             info.type,
+                                                             info.base_type,
+                                                             info.slice,
+                                                             info.slice_base,
+                                                             info.slice_end,
+                                                             "$fread",
+                                                             Access::Create,
+                                                             &appends);
 
     llvm::Value* fd        = cast(must_of(fdi), 32, true);
     const auto   i64_of    = [&](Index idx) { return cast(must_of(idx), 64, true); };
@@ -1476,6 +1485,7 @@ void BodyEmitter::lower_fread_mem(Index i) {
                                          alloc_site_global(loc_text(i), "associative array"),
                                          loc_global(loc_text(i)) });
         finish_mem_load(t, r, "fread");
+        undo_appends(appends, b_.CreateICmpNE(r, b_.getInt32(0)));
         set_value(i, two_val(r));
         return;
     }
@@ -1502,6 +1512,7 @@ void BodyEmitter::lower_fread_mem(Index i) {
                                        loc_global(loc_text(i)),
                                        now });
     finish_mem_load(t, r, "fread");
+    undo_appends(appends, b_.CreateICmpNE(r, b_.getInt32(0)));
     set_value(i, two_val(r));
 }
 
@@ -1511,14 +1522,16 @@ void BodyEmitter::lower_readmem(Index i) {
     const auto      info  = ir_->extra_data<ReadMemInfo>(ir_->payload(i).op_extra.extra);
     const Index     fname = ir_->payload(i).op_extra.op;
     const bool      write = ir_->tag(i) == Inst::Tag::WriteMem;
-    const MemTarget t     = resolve_mem_target(info.target,
-                                               info.type,
-                                               info.base_type,
-                                               info.slice,
-                                               info.slice_base,
-                                               info.slice_end,
-                                               write ? "$writemem" : "$readmem",
-                                               write ? Access::Read : Access::Create);
+    llvm::SmallVector<QueueAppend, 1> appends;
+    const MemTarget                   t = resolve_mem_target(info.target,
+                                                             info.type,
+                                                             info.base_type,
+                                                             info.slice,
+                                                             info.slice_base,
+                                                             info.slice_end,
+                                                             write ? "$writemem" : "$readmem",
+                                                             write ? Access::Read : Access::Create,
+                                                             write ? nullptr : &appends);
 
     // LRM 21.4. Flags bit 4 skips packed-vector byte reversal for string-object filenames.
     const ValueType fty          = type_of(fname);
@@ -1596,10 +1609,17 @@ void BodyEmitter::lower_readmem(Index i) {
                                                loc_global(loc_text(i)) });
         if (!write) {
             finish_mem_load(t, changed, "readmem");
+            undo_appends(appends, b_.CreateICmpNE(changed, b_.getInt32(0)));
         }
         return;
     }
 
+    // Whether the load stored a word, which `changed` does not tell.
+    llvm::Value* stored = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
+    if (!appends.empty()) {
+        stored = entry_alloca(b_.getInt8Ty(), "readmem.stored");
+        b_.CreateStore(b_.getInt8(0), stored);
+    }
     llvm::Value* changed = b_.CreateCall(RUNTIME_FN(rt_readmem),
                                          { path,
                                            path_len,
@@ -1618,9 +1638,13 @@ void BodyEmitter::lower_readmem(Index i) {
                                            start,
                                            finish,
                                            with_bad(flags),
-                                           loc_global(loc_text(i)) });
+                                           loc_global(loc_text(i)),
+                                           stored });
     if (!write) {
         finish_mem_load(t, changed, "readmem");
+    }
+    if (!appends.empty()) {
+        undo_appends(appends, b_.CreateICmpNE(b_.CreateLoad(b_.getInt8Ty(), stored), b_.getInt8(0)));
     }
 }
 

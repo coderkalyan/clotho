@@ -276,6 +276,11 @@ public:
     // that any other instruction but `make` or `fill` takes is read as it is. A function's
     // result or a queue pop is storage of its own, which is not copied.
     //
+    // A write into a queue element can append it first (LRM 7.10.1), which can move the queue's
+    // ring. A string is a pointer into the storage it was read from, so an instruction with a
+    // place inside a queue element has its strings copied. A struct or array is a place, which
+    // is walked after the target's.
+    //
     // That is enough. Every operand of a `make` or `fill` is then a finished value, or lies in
     // storage that nothing writes again, so the writes of either go straight into the target.
     // A value copied straight from its variable is still what was read, and overlaps the
@@ -292,6 +297,7 @@ public:
         for (size_t k = 0; k < hir_.tags_.size(); ++k) {
             const Tag              tag = hir_.tags_[k];
             const ir::InstPayload& p   = hir_.payloads_[k];
+            keep_from_append(k);
             switch (tag) {
                 case Tag::Assign:
                 case Tag::AssignNb: {
@@ -373,6 +379,54 @@ private:
             default:
                 return;
         }
+    }
+
+    // Copy the strings that the instruction at `k` takes, where a write through one of its
+    // places can move them.
+    void keep_from_append(size_t k) {
+        const Tag       tag              = hir_.tags_[k];
+        const auto      kind             = ir::payload_kind(tag);
+        ir::InstPayload p                = hir_.payloads_[k];
+        const auto      for_each_operand = [&](auto&& fn) {
+            ir::for_each_payload_operand(kind, p, fn, [&] {
+                with_record(tag, [&]<class R>(std::type_identity<R>) {
+                    ir::for_each_record_operand(
+                      ir::decode_extra<R>(hir_.extra_, ir::record_at(kind, p)), hir_.extra_, fn);
+                });
+            });
+        };
+        bool appends = false;
+        for_each_operand([&](const ir::Index& op) { appends = appends || in_queue_element(op); });
+        if (!appends) {
+            return;
+        }
+        for_each_operand([&](const ir::Index& op) {
+            if (op == ir::kNoIndex) {
+                return;
+            }
+            // Only a load, or a choice between two, is storage's own pointer. A load of a whole
+            // value has no type here, and `keep` asks a string's alone.
+            const auto at     = static_cast<uint32_t>(op);
+            const Tag  from   = hir_.tags_[at];
+            const bool loaded = from == Tag::Load && hir_.whole_type(hir_.payloads_[at].unary) == ir::Ref::Invalid;
+            if ((loaded || from == Tag::Select || from == Tag::SelectLazy) && hir_.type_of(op).is_string) {
+                keep(op);
+            }
+        });
+    }
+
+    bool in_queue_element(ir::Index place) const {
+        for (; place != ir::kNoIndex; place = ir::select_base(hir_, place)) {
+            const auto k = static_cast<uint32_t>(place);
+            if (hir_.tags_[k] != Tag::ElemSelect) {
+                continue;
+            }
+            const auto es = ir::decode_extra<ir::ElemSelect>(hir_.extra_, hir_.payloads_[k].op_extra.extra);
+            if (ir::types::type_of(hir_.pool_, es.array_type).kind == ir::Type::Kind::Queue) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // Whether the path to `place` goes through a slice.

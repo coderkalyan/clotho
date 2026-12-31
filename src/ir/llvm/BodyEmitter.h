@@ -1131,7 +1131,8 @@ private:
                            Index             idx_expr,
                            llvm::Value*      inrange,
                            llvm::Value*      unknown,
-                           llvm::Value*      extent);
+                           llvm::Value*      extent,
+                           llvm::Value*      legal);
 
     void lower_queue_push(Index i, bool front);
 
@@ -1290,10 +1291,11 @@ private:
     ElemPos fixed_elem_pos(Plane idx, ValueType t, int32_t left, int32_t right);
 
     // A dynamic-array / queue index `idx < len`; `idx64` addresses the element
-    // only when `below`.
+    // only when `below`. `at_end` is `idx == len`.
     struct ElemBelow {
-        llvm::Value* idx64 = nullptr;
-        llvm::Value* below = nullptr;
+        llvm::Value* idx64  = nullptr;
+        llvm::Value* below  = nullptr;
+        llvm::Value* at_end = nullptr;
     };
 
     ElemBelow elem_index_below(Plane idx, ValueType t, llvm::Value* len);
@@ -1421,6 +1423,35 @@ private:
 
     Guarded place(Index i, Access access);
 
+    // The place a method or `putc` changes. `writes` is whether the operation writes anything
+    // where that place was not there before, which decides whether a queue element [$+1] on
+    // the way is appended (LRM 7.4.5).
+    Guarded method_place(Index i, llvm::Value* writes);
+
+    // An element [$+1] that a walk appended: its queue, and whether the append happened (a full
+    // bounded queue takes none).
+    struct QueueAppend {
+        llvm::Value* handle;
+        llvm::Value* grew;
+        Ref          type;
+    };
+
+    // The place of a memory load's target, adding to `appends` what has to go again if the load
+    // stores nothing (LRM 7.4.5), which only the load itself tells.
+    Guarded place_for_load(Index i, llvm::SmallVectorImpl<QueueAppend>& appends);
+    void    undo_appends(llvm::ArrayRef<QueueAppend> appends, llvm::Value* stored);
+
+    // The place `top`, being walked, and whether the operation on it writes anything where
+    // it is new.
+    struct PlaceUse {
+        Index        top;
+        llvm::Value* writes;
+        // Where to record the appends, for an operation that may undo them.
+        llvm::SmallVectorImpl<QueueAppend>* appends = nullptr;
+    };
+
+    Guarded walk_place(Index i, Access access, const PlaceUse& use);
+
     const Guarded& path_root(Index i) const;
 
     Guarded packed_place(Guarded lv, Index at, Index offset, uint32_t width, BoundsWhat what);
@@ -1431,7 +1462,26 @@ private:
 
     Guarded slice_place(Guarded lv, const ArrSlice& as);
 
-    Guarded container_elem_place(const Guarded& box, Index at, const ElemSelect& es, Access access);
+    // `make()` where `ok` holds and `otherwise` where not; a null `ok` always holds.
+    llvm::Value* pointer_if(llvm::Value* ok, llvm::function_ref<llvm::Value*()> make, llvm::Value* otherwise);
+
+    Guarded container_elem_place(const Guarded&    box,
+                                 Index             at,
+                                 const ElemSelect& es,
+                                 Access            access,
+                                 const PlaceUse&   use);
+
+    // LRM 7.10.1. A write to Q[$+1] of the queue `box` first appends the element. Returns
+    // whether the index was that one, for which no bounds report is due.
+    llvm::Value* append_past_end(const Guarded&    box,
+                                 llvm::Value*      handle,
+                                 Index             at,
+                                 const ElemSelect& es,
+                                 const PlaceUse&   use);
+
+    // Whether the path from the element the select `at` gives down to `top` stays inside that
+    // element while it holds its default.
+    llvm::Value* path_in_new_element(Index top, Index at);
 
     Guarded entry_place(const Guarded& map, std::optional<Index> key, Access access);
 
@@ -1615,14 +1665,15 @@ private:
         bool       container = false;
     };
 
-    MemTarget resolve_mem_target(Index       target,
-                                 Ref         type,
-                                 Ref         base_type,
-                                 uint32_t    slice,
-                                 Index       slice_base,
-                                 Index       slice_end,
-                                 const char* task,
-                                 Access      access);
+    MemTarget resolve_mem_target(Index                               target,
+                                 Ref                                 type,
+                                 Ref                                 base_type,
+                                 uint32_t                            slice,
+                                 Index                               slice_base,
+                                 Index                               slice_end,
+                                 const char*                         task,
+                                 Access                              access,
+                                 llvm::SmallVectorImpl<QueueAppend>* appends = nullptr);
 
     void finish_mem_load(const MemTarget& t, llvm::Value* changed, const char* prefix);
 

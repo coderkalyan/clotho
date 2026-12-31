@@ -821,25 +821,18 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
 }
 
 // Element address for a variable-size array (dynamic array or queue) index
-// over the handle lvalue `base`. Handles the queue `$` selector (q[$] is the
-// last element, index size-1; size-1 == -1 selects the OOB default on an
-// empty queue).
+// over the handle lvalue `base`. In a queue's index `$` is the last element of
+// that queue, index size-1 (LRM 7.10): -1 on an empty queue reads the default,
+// and `$+1` is the element a write appends (7.10.1).
 ir::Place Lowerer::var_elem_select(const ElementSelectExpression& es,
                                    ir::Place                      base,
                                    hir::Builder&                  b,
                                    ir::SourceLoc                  l) {
     const ir::Ref arr_ty = lower_type(*es.value().type);
-    if (is_queue(es.value()) && es.selector().type->isUnbounded()) {
-        const ir::Ref   i32  = make_int_type(32, false);
-        const ir::Index size = b.container_size(base, l);
-        const ir::Index idx  = b.binary(hir::Inst::Tag::Sub, size, b.constant(module_.pool.put_int(i32, 1), l), l);
-        return b.elem_select(base, idx, arr_ty, l);
-    }
-    // Inside a slice bound of another queue, or the index of a random one in a constraint, `$` is
-    // the last index of this one (LRM 6.20.7). Elsewhere, as in `q[s[$-1]]` outside a constraint,
-    // `$` with operators is refused, since a write to `$+1` has to append (#164).
+    // In a queue's index `$` is that queue's last index, so `$+1` is the element that a write
+    // appends (LRM 7.10.1).
     std::optional<Restore<std::optional<QueueDollarCtx>>> dollar;
-    if (is_queue(es.value()) && queue_dollar_) {
+    if (is_queue(es.value())) {
         dollar.emplace(queue_dollar_, QueueDollarCtx{ base, arr_ty });
     }
     const ir::Place sel = b.elem_select(base, lower_index(es.selector(), b), arr_ty, l);
