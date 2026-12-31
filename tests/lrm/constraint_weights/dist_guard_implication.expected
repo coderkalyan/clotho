@@ -1,0 +1,4 @@
+null: g=0 x: 0 1 2 3
+null: g=1 x: 0 1 2 3
+object: g=0 x: 0 1 2 3
+object: g=1 x: 0 2 3

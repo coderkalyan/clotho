@@ -283,7 +283,7 @@ public:
             naming_.dep(kEveryBlock, prop, ir::CrvDepKind::Read);
         }
         for (const Guard& guard : guards_) {
-            outer_.push_back(node(guard));
+            path_.push_back(node(guard));
         }
         top(loop.node->body);
     }
@@ -1636,7 +1636,6 @@ private:
               }
               v.visitDefault(n);
           },
-          [&](auto&, const slang::ast::DistExpression& n) { refuse(E(405), n, "dist constraints are not supported"); },
           [&](auto& v, const slang::ast::ElementSelectExpression& n) {
               // An element of a random array reads its indexes, not the array as a whole.
               Selects                       selects;
@@ -2315,7 +2314,8 @@ private:
             }
             if (each.kind == Kind::Tolerance) {
                 members.push_back(within_tolerance((*each.equality)->as<slang::ast::BinaryExpression>(),
-                                                   n.rangeList()[k]->as<slang::ast::ValueRangeExpression>()));
+                                                   n.rangeList()[k]->as<slang::ast::ValueRangeExpression>())
+                                    .matches);
                 continue;
             }
             if (join_member(each, joins)) {
@@ -2363,13 +2363,22 @@ private:
         return *all;
     }
 
+    // What an item of a `dist` that is a range holds: whether the value is in it, and its bounds,
+    // which `:=` counts its values between, signed numbers if `is_signed`.
+    struct Counted {
+        crv::Expr matches;
+        crv::Expr low;
+        crv::Expr high;
+        bool      is_signed;
+    };
+
     // Whether the value is in the tolerance range `range` (LRM 11.4.13). `compared` is the
     // comparison of the value with A, which says in what type the two compare, as for the other
     // members. The bounds are those of any other `inside` (inside_range_bounds). Where A and B
     // are state they are inputs, computed in the call as any state expression; else the
     // arithmetic is translated, which has no real numbers.
-    crv::Expr within_tolerance(const slang::ast::BinaryExpression&       compared,
-                               const slang::ast::ValueRangeExpression& range) {
+    Counted within_tolerance(const slang::ast::BinaryExpression&     compared,
+                             const slang::ast::ValueRangeExpression& range) {
         const Expression&       a    = compared.right();
         const Expression&       b    = range.right();
         const slang::ast::Type& type = *a.type;
@@ -2407,7 +2416,28 @@ private:
             lo                                 = translate(bounds.lo, range);
             hi                                 = translate(bounds.hi, range);
         }
-        return model_.in_range(x.expr, lo.expr, hi.expr, type.isSigned());
+        return { model_.in_range(x.expr, lo.expr, hi.expr, type.isSigned()), lo.expr, hi.expr, type.isSigned() };
+    }
+
+    // Range `of` of a set as an item of a `dist`. The two bounds are of one type: that of
+    // `low <= high` where slang made that comparison, and else that of the value's comparisons.
+    Counted counted(const slang::ast::SetMember& of) {
+        using slang::ast::BinaryExpression;
+        const crv::Expr matches = member(of);
+        // Beside a value that is not integral, a `$` side has no bound.
+        if (!of.low || !of.high) {
+            refuse(
+              E(413), **(of.low ? of.low : of.high), "a constraint over a value that is not integral is not supported");
+        }
+        const Expression* from = &(*of.low)->as<BinaryExpression>().right();
+        const Expression* to   = &(*of.high)->as<BinaryExpression>().right();
+        if (of.nonEmpty) {
+            const auto& both = (*of.nonEmpty)->as<BinaryExpression>();
+            from             = &both.left();
+            to               = &both.right();
+        }
+        const bool is_signed = from->type->isSigned() && to->type->isSigned();
+        return { matches, term(*from).expr, term(*to).expr, is_signed };
     }
 
     // A range of the solver's `inside`: the values of one value expression in one type, given as bounds in that
@@ -2580,14 +2610,70 @@ private:
         return parts && !ours;
     }
 
-    // `c`, or the parts of it of the kind being translated, as a constraint of the model.
+    // `c`, or the parts of it of the kind being translated, as a constraint of the model, and
+    // one for each `dist` in them.
     void constrain(const slang::ast::Constraint& c) {
         crv::Expr whole = holds(c);
-        for (const crv::Expr when : std::views::reverse(outer_)) {
+        // A `dist` by itself says all of it.
+        const auto* e = c.as_if<slang::ast::ExpressionConstraint>();
+        if (e != nullptr && e->expr.kind == ExpressionKind::Dist) {
+            return;
+        }
+        // holds has left on the path the guards of a foreach body alone.
+        for (const crv::Expr when : std::views::reverse(path_)) {
             whole = model_.implies(when, whole);
         }
         (void)model_.constraint(blocks_[unit()], whole);
         constraints_.push_back({ to_source_span(range_of(c)), symbol_->name });
+    }
+
+    // Adds `value dist { items }` (LRM 18.5.3), at `at`, to the model as a constraint of its
+    // own, under the guards around it: the `if`s and `->`s, a false one of which removes it
+    // with its errors (18.5.12).
+    void dist(const slang::ast::DistExpression& d, slang::SourceRange at) {
+        using Kind             = slang::ast::SetMember::Kind;
+        const Expression& left = d.left().unwrapImplicitConversions();
+        check(left);
+        const Term value = term(left);
+
+        std::vector<crv::DistItem> items;
+        for (size_t k = 0; k < d.items().size(); ++k) {
+            const auto&                  item   = d.items()[k];
+            const Expression&            set    = item.value;
+            const slang::ast::SetMember& member = d.members()[k];
+            check(set);
+            if (member.kind == Kind::NotNumeric) {
+                refuse(E(405), set, "dist over a string or handle is not supported in a constraint");
+            }
+            // 1 where no weight is written.
+            crv::Expr weight = constant(32, 1).expr;
+            if (item.weight) {
+                check(*item.weight->expr);
+                weight = term(*item.weight->expr).expr;
+            }
+            const bool per_each = !item.weight || item.weight->kind == slang::ast::DistExpression::DistWeight::PerValue;
+            if (member.kind == Kind::Value) {
+                const auto& equal = (*member.equality)->as<slang::ast::BinaryExpression>();
+                items.push_back(crv::value_item(this->member(member), term(equal.right()).expr, weight));
+                continue;
+            }
+            const Counted range = member.kind == Kind::Tolerance
+                                    ? within_tolerance((*member.equality)->as<slang::ast::BinaryExpression>(),
+                                                       set.as<slang::ast::ValueRangeExpression>())
+                                    : counted(member);
+            items.push_back(per_each ? crv::each_item(range.matches, range.low, range.high, weight, range.is_signed)
+                                     : crv::range_item(range.matches, range.low, range.high, weight, range.is_signed));
+        }
+        if (const slang::ast::DistExpression::DistWeight* rest = d.defaultWeight()) {
+            check(*rest->expr);
+            // The binder gives the values that `default` can cover, as a range after the items;
+            // none for a value that is not integral, which has no lowest or highest.
+            const bool      ranged = d.members().size() > d.items().size();
+            const crv::Expr own    = ranged ? member(d.members().back()) : model_.constant(1, 1);
+            items.push_back(crv::default_item(own, term(*rest->expr).expr));
+        }
+        (void)model_.dist(blocks_[unit()], path_, value.expr, items);
+        constraints_.push_back({ to_source_span(at), symbol_->name });
     }
 
     // Enters `guard`: it reads a random variable (returned) or is a condition.
@@ -2610,11 +2696,13 @@ private:
         condition_ = around;
     }
 
-    // Whether `c` holds, inside the guard `predicate` of an `->` or `if`.
-    crv::Expr under(const Expression& predicate, bool negated, const slang::ast::Constraint& c) {
+    // Whether `c` holds, inside the guard `predicate` of an `->` or `if`, whose node is `when`.
+    crv::Expr under(const Expression& predicate, bool negated, crv::Expr when, const slang::ast::Constraint& c) {
         const std::optional<size_t> around = condition_;
         const bool                  random = enter_guard({ &predicate, negated });
-        const crv::Expr             h      = holds(c);
+        path_.push_back(negated ? model_.logical_not(when) : when);
+        const crv::Expr h = holds(c);
+        path_.pop_back();
         leave_guard(random, around);
         return h;
     }
@@ -2622,7 +2710,8 @@ private:
     // Whether the constraint `c` holds (LRM 18.5). An implication and an if-else are guards: a false guard
     // leaves its body out, so the body restricts nothing (LRM 18.5.5, 18.5.6). The guard is a node of the
     // model, so an evaluation error in it is an error of the whole constraint (LRM 18.5.12). A guarded body is
-    // one constraint, and an if/else is one select.
+    // one constraint, and an if/else is one select. A `dist` is not part of that: the model has
+    // it as a constraint of its own, under the guards around it.
     crv::Expr holds(const slang::ast::Constraint& c) {
         using slang::ast::ConstraintKind;
         if (kind_ != nullptr && c.kind != ConstraintKind::List && other_kind(c)) {
@@ -2648,19 +2737,24 @@ private:
                 if (item.isSoft) {
                     refuse_range(E(405), range_of(c), "soft constraints are not supported");
                 }
+                if (const auto* d = item.expr.as_if<slang::ast::DistExpression>()) {
+                    dist(*d, range_of(c));
+                    return model_.constant(1, 1);
+                }
                 return predicate(item.expr);
             }
             case ConstraintKind::Implication: {
                 const auto&     item = c.as<slang::ast::ImplicationConstraint>();
                 const crv::Expr when = predicate(item.predicate);
-                return model_.implies(when, under(item.predicate, false, item.body));
+                return model_.implies(when, under(item.predicate, false, when, item.body));
             }
             case ConstraintKind::Conditional: {
                 const auto&     item = c.as<slang::ast::ConditionalConstraint>();
                 const crv::Expr when = predicate(item.predicate);
-                const crv::Expr then = under(item.predicate, false, item.ifBody);
-                return item.elseBody != nullptr ? model_.select(when, then, under(item.predicate, true, *item.elseBody))
-                                                : model_.implies(when, then);
+                const crv::Expr then = under(item.predicate, false, when, item.ifBody);
+                return item.elseBody != nullptr
+                         ? model_.select(when, then, under(item.predicate, true, when, *item.elseBody))
+                         : model_.implies(when, then);
             }
             case ConstraintKind::Uniqueness:
                 // Fewer than two members constrain nothing (LRM 18.5.4).
@@ -2745,11 +2839,11 @@ private:
     // The constraints being translated.
     const ConstraintSource* symbol_ = nullptr;
     // Around the constraint being translated: the guards that read a random variable, and the
-    // innermost condition. Those guards around the whole body of a foreach are also nodes,
-    // which wrap each of its constraints.
+    // innermost condition. path_ has the nodes of the guards: those around the whole body of a
+    // foreach, which wrap each of its constraints, and then those inside the constraint.
     std::vector<Guard>     guards_;
     std::optional<size_t>  condition_;
-    std::vector<crv::Expr> outer_;
+    std::vector<crv::Expr> path_;
     // What tells whose a name in the block being translated is.
     RandScope                                                names_;
     uint32_t                                                 variables_ = 0;
