@@ -1,0 +1,78 @@
+diff --git a/scripts/diagnostics.txt b/scripts/diagnostics.txt
+index a17aeaa46..b315eee8f 100644
+--- a/scripts/diagnostics.txt
++++ b/scripts/diagnostics.txt
+@@ -820,6 +820,7 @@ warning dynamic-non-procedural DynamicNotProcedural "cannot refer to an element
+ warning nonstandard-string-concat NonstandardStringConcat "string concatenation using '+' operator is non-standard"
+ warning inc-dec-bit IncDecBit "increment/decrement of a 1-bit operand"
+ warning string-int-concat ConcatWithStringInt "cannot mix strings and integers in a concatenation (use a cast if this is desired)"
++warning string-byte-concat StringByteConcat "an 8-bit 2-state operand in a string concatenation is not standard SystemVerilog (IEEE 1800 6.16); write string'(...) around it"
+ warning range-select-reversed RangeSelectReversed "range of selection [{}:{}] from {} is reversed"
+ 
+ subsystem Statements
+@@ -1326,7 +1327,7 @@ group default = { default-arg-earlier-formal real-underflow real-overflow vector
+                   qualifiers-on-out-of-block member-impl-not-found shift-count-overflow shift-count-negative
+                   initializer-required package-import-in-class foreach-call-expr nonstandard-hierarchical-cross
+                   nonstandard-inside nonstandard-bare-assoc-pattern literal-leading-underscore ref-arg-automatic
+-                  string-int-concat range-select-reversed nonstandard-constraint-block format-empty-arg
++                  string-int-concat string-byte-concat range-select-reversed nonstandard-constraint-block format-empty-arg
+                   format-too-many-args clockvar-target-assign cross-ident-in-binsof ref-arg-in-fork-join
+                   cannot-index-scalar string-in-constraint virtual-arg-name-mismatch undefined-param-override
+                   redefinition redefinition-different-type }
+diff --git a/scripts/warning_docs.txt b/scripts/warning_docs.txt
+index 03b131dba..f5c3ebd2b 100644
+--- a/scripts/warning_docs.txt
++++ b/scripts/warning_docs.txt
+@@ -1930,6 +1930,20 @@ function void foo(ref int i);
+ endfunction
+ ```
+ 
++-Wstring-byte-concat
++A 2-state 8-bit operand, such as a `byte`, in a concatenation with a `string`, which
++is converted to a string of one character, or to the empty string if it is zero.
++IEEE 1800 6.16 requires a cast there, `string'(c)`.
++```
++module m;
++    string s;
++    byte c;
++    initial begin
++        s = {s, c};
++    end
++endmodule
++```
++
+ -Wstring-int-concat
+ String concatenations can only accept `string` typed operands and string literals.
+ Some tools allow integer operands as well, implicitly converting them to strings,
+diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
+index 8b4b72777..a595a8c6d 100644
+--- a/source/ast/expressions/OperatorExpressions.cpp
++++ b/source/ast/expressions/OperatorExpressions.cpp
+@@ -2023,6 +2023,13 @@ void InsideExpression::serializeTo(ASTSerializer& serializer) const {
+     }
+ }
+ 
++// Whether a string concatenation takes a value of this type without the cast LRM 6.16 has it
++// need: a 2-state 8-bit one, equivalent to `byte` or `byte unsigned` (6.22.2). An enum is
++// left out, since its `name()` is what is usually meant there.
++static bool isCharacterType(const Type& type) {
++    return type.isIntegral() && !type.isEnum() && !type.isFourState() && type.getBitWidth() == 8;
++}
++
+ Expression& ConcatenationExpression::fromSyntax(Compilation& comp,
+                                                 const ConcatenationExpressionSyntax& syntax,
+                                                 const ASTContext& context,
+@@ -2189,8 +2196,11 @@ Expression& ConcatenationExpression::fromSyntax(Compilation& comp,
+                     selfDetermined(context, expr);
+                 }
+                 else {
+-                    if (!expr->isImplicitString())
+-                        context.addDiag(diag::ConcatWithStringInt, expr->sourceRange);
++                    if (!expr->isImplicitString()) {
++                        context.addDiag(isCharacterType(*expr->type) ? diag::StringByteConcat
++                                                           : diag::ConcatWithStringInt,
++                                        expr->sourceRange);
++                    }
+ 
+                     expr = &ConversionExpression::makeImplicit(context, comp.getStringType(),
+                                                                ConversionKind::Explicit, *expr,

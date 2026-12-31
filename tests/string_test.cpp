@@ -2442,6 +2442,145 @@ TEST_CASE("a number does not convert to a string without a cast") {
     }
 }
 
+// A deliberate departure from 6.16 (docs/lrm/1012.md): beside a string, a 2-state 8-bit value
+// converts as `string'(c)` does, so a zero adds no character.
+TEST_CASE("a 2-state byte converts to a string beside one, and a constant agrees with run time") {
+    constexpr std::string_view src = R"(
+        module m;
+            typedef byte char_t;
+            typedef byte unsigned uchar_t;
+            class C;
+                byte member = "m";
+            endclass
+            parameter byte P = "p";
+            localparam byte ZERO = 0, HIGH = -56;
+            localparam string A = "a";
+            localparam string FOLDED = {A, P, ZERO, HIGH};
+            byte c = "b", zero = 0, high = -56;
+            byte unsigned u = "u";
+            char_t d = "d";
+            uchar_t e = "e";
+            byte arr[2] = '{"q", "r"};
+            struct packed { char_t x, y; } pair = '{"x", "y"};
+            byte q[$] = '{"z"};
+            string s = "a", t, in = "abc", out, back;
+            int n = 2;
+            C obj = new;
+            bit x = 1;
+            bit [7:0] b8 = "h";
+            bit signed [7:0] sb8 = "i";
+            bit [1:0][3:0] vec = "j";
+            struct packed { bit [3:0] hi, lo; } ps = "k";
+            var bit [0:7] two = "l";
+            bit [15:0] w = "no";
+            logic [7:0] l8 = "v";
+
+            function byte f();
+                return "f";
+            endfunction
+
+            initial begin
+                t = {s, c};            $display(t);
+                t = {c, s};            $display(t);
+                t = {s, u, d, e};      $display(t);
+                t = {s, s[0], s.getc(0)};  $display(t);
+                t = {s, arr[1], pair.y, obj.member, f(), P, m.c};  $display(t);
+                t = {s, byte'(98), q.pop_front()};  $display(t);
+                t = {s, b8, sb8, vec, ps, two};  $display(t);
+                t = {s, 8'h62, w[15:8], w[7 -: 8]};  $display(t);
+                t = {s, x ? c : d, c + c - c, (c = "g")};  $display(t);
+                c = "b";
+                t = {s, {c}, {w[15:12], w[3:0]}, byte'(l8)};  $display(t);
+                t = {s, zero};         $display("%s %0d", t, t.len());
+                t = {2{s, c}};         $display(t);
+                t = {n{s, c}};         $display(t);
+                t = {s, {s, c}};       $display(t);
+                foreach (in[i]) begin
+                    out = {out, in[i]};
+                    back = {in[i], back};
+                end
+                $display("%s %s", out, back);
+                t = {"a", c == "b" ? s : "n", c};  $display(t);
+                t = {s, P, zero, high};
+                $display("%0d %0d %0d %0d", FOLDED.len(), t.len(), FOLDED == t, t[2] == high);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "ab\n"
+                              "ba\n"
+                              "aude\n"
+                              "aaa\n"
+                              "arymfpb\n"
+                              "abz\n"
+                              "ahijkl\n"
+                              "abno\n"
+                              "abbg\n"
+                              "abov\n"
+                              "a 1\n"
+                              "abab\n"
+                              "abab\n"
+                              "aab\n"
+                              "abc cba\n"
+                              "aab\n"
+                              "3 3 1 1\n");
+}
+
+TEST_CASE("each 8-bit operand beside a string is warned about") {
+    const LowerResult r = lower_text(R"(
+        module m;
+            string s, t;
+            byte c, d;
+            initial t = {s, c, "x", string'(d), 8'h64};
+        endmodule
+    )");
+    INFO(r.diagnostic_text());
+    CHECK(r.ok);
+    CHECK(test::count_of_text(r.diagnostic_text(), "is not standard SystemVerilog (IEEE 1800 6.16)") == 2);
+    CHECK(test::count_of_text(r.diagnostic_text(), "string-byte-concat") == 2);
+}
+
+// Only 2-state 8-bit values are taken: nothing 4-state, of another width, or of an enum type.
+TEST_CASE("another integral operand beside a string needs a cast") {
+    constexpr std::string_view mix = "cannot mix strings and integers";
+    struct Row {
+        std::string_view stmt;
+        std::string_view needle;
+    };
+    for (const Row row : { Row{ "t = {s, i};", mix },
+                           Row{ "t = {s, l8};", mix },
+                           Row{ "t = {s, sl8};", mix },
+                           Row{ "t = {s, pl};", mix },
+                           Row{ "t = {s, 8'b0x};", mix },
+                           Row{ "t = {s, LP};", mix },
+                           Row{ "t = {s, b7};", mix },
+                           Row{ "t = {s, b9};", mix },
+                           Row{ "t = {s, b16};", mix },
+                           Row{ "t = {s, 98};", mix },
+                           Row{ "t = {s, en};", mix },
+                           Row{ "t = {s, {c, c}};", mix },
+                           Row{ "t = {s, {2{c}}};", mix },
+                           Row{ "t = {s, {0{c}}};", mix },
+                           Row{ "t = {s, x ? c : l8};", mix },
+                           Row{ "t = {s, l ? c : c};", mix },
+                           Row{ "t = {s, c + 1};", mix },
+                           Row{ "t = {c, c};", "no implicit conversion" },
+                           Row{ "t = c;", "no implicit conversion" },
+                           Row{ "if (s == c) ;", "invalid operands to binary expression" },
+                           Row{ R"({s, c} = "ab";)", "expression is not assignable" } }) {
+        const LowerResult r = lower_text(std::format("module m; "
+                                                     "typedef enum byte {{ A = 65 }} e_t; "
+                                                     "string s, t; bit x; logic l; int i; byte c; e_t en; "
+                                                     "logic [7:0] l8; logic signed [7:0] sl8; "
+                                                     "struct packed {{ logic [7:0] m; }} pl; "
+                                                     "bit [6:0] b7; bit [8:0] b9; bit [15:0] b16; "
+                                                     "localparam LP = 8'h62; "
+                                                     "initial begin {} end endmodule",
+                                                     row.stmt));
+        INFO(row.stmt);
+        clotho::test::check_error(r, ErrorReason::Illegal, row.needle);
+    }
+}
+
 TEST_CASE("string literals stay strings through replication, ?: and a cast") {
     constexpr std::string_view src = R"(
         module m;

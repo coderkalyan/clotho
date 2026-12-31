@@ -1543,6 +1543,27 @@ endmodule
     CHECK(contains(strict.err, "error: too many arguments provided for format string"));
 }
 
+// The one warning for what 6.16 does not allow is slang's to the user's options, like any other.
+TEST_CASE("cli: -Wno-string-byte-concat silences the warning for a byte beside a string") {
+    const Scratch  s;
+    const fs::path design = s.write("byte.sv", R"(module top;
+  string s = "a";
+  byte c = "b";
+  initial $display("%s", string'({s, c}));
+endmodule
+)");
+    const Result r = s.run(std::format("run \"{}\"", design.string()));
+    CHECK(r.code == 0);
+    CHECK(r.out == "ab\n");
+    CHECK(contains(r.err, "warning: an 8-bit 2-state operand in a string concatenation"));
+    CHECK(contains(r.err, "string-byte-concat"));
+
+    const Result quiet = s.run(std::format("run -Wno-string-byte-concat \"{}\"", design.string()));
+    CHECK(quiet.code == 0);
+    CHECK(quiet.out == "ab\n");
+    CHECK_FALSE(contains(quiet.err, "string concatenation"));
+}
+
 // What a design's diagnostics honour of slang's diagnostic options: `-W`, `-Werror`,
 // `--error-limit`, `--suppress-warnings` and `--waiver-file` used to configure only the
 // Driver's own engine, which reports nothing of the design. Oracle: slang's own

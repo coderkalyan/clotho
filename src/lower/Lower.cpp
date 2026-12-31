@@ -55,7 +55,11 @@ Severity to_severity(slang::DiagnosticSeverity s) {
 
 // Constructs the LRM makes illegal -- "shall be an error", "shall not", or no
 // derivation from the Annex A grammar -- that slang accepts with a warning for
-// compatibility with other tools. Clotho rejects source the LRM rejects.
+// compatibility with other tools. Clotho rejects source the LRM rejects, with one
+// departure (docs/lrm/1012.md): a 2-state 8-bit value beside a string in a concatenation,
+// such as a `byte`, converts without the cast 6.16 asks for.
+// slang-string-byte-concat.patch gives that operand a warning of its own, so
+// ConcatWithStringInt below is every other integral operand.
 // Most are errors by default in slang's own driver (driver/CompatSettings.cpp),
 // which `clotho run` reports through, but not in a fresh engine (lower_text), so
 // every entry point gets them from here.
