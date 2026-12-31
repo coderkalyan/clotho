@@ -184,11 +184,20 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   with operators on the members' outputs, so random and state arrays take one path and the
   solver has no case of its own for them. A list says whether its array can be reached, and
   where it cannot, as through a null handle, no member is described.
+- An element of a fixed or dynamic array or a queue that an index with a random variable selects
+  is a list too: the solver picks a member by the position of the element (18.5.7.1). Each member
+  translates what has the select, with the select standing for that member's element, so that
+  `a[y]`, `h[y].x`, `m[y].sum()`, `x inside {m[y]}` and `unique {m[y], x}` take one path, and a
+  further random index in a member is a list of that member. A member with an error is one that
+  cannot be picked, whatever caused the error (docs/lrm/1010.md).
 - A list whose members differ between the iterations of the loops around it at most with the
   values of loop variables, since it reads no iterator of an enclosing `with` clause, gives its
   members once for each set of values of the loop variables that it reads, where each of those
   is an integral value of at most 64 bits; one that reads a string, wider or aggregate index of
-  an associative array is not shared. The first part that
+  an associative array is not shared, and neither is one that reads an element that a random index
+  selected for the member it is in. Two lists are the same list where they have one
+  operation and their members translate one node of the syntax tree; `inside` gives each of its
+  comparisons a node of its own, in that comparison's types (11.4.13). The first part that
   describes it emits them, and the later ones take them from that part (`rt_crv_share`), so the
   generated code reads `s` once in `foreach (a[i]) a[i] < s.sum();`, and each row once in
   `foreach (b[i,j]) b[i][j] < m[i].sum();`. libcrv combines the members
@@ -198,8 +207,8 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   two lengths.
 - A call identifies a random variable by its object, its property and its element, a scalar
   being element 0 and an array element its position in draw order. Each variable of a part
-  says which one it stands for, and those that say the same one are one variable. The index
-  of an element is computed by the generated code of the call, in an `attempt`, so `a[k]`,
+  says which one it stands for, and those that say the same one are one variable. An index
+  that reads no random variable is computed by the generated code of the call, in an `attempt`, so `a[k]`,
   `a[i - 1]` and `a[0]` are resolved as they run. An index that is out of range, unknown or
   not computed leaves the variable unsaid and therefore without a value, which is an
   evaluation error unless a guard discards it (18.5.12, 18.5.7.1).
@@ -373,7 +382,8 @@ A constraint form that the solver does not support is refused at its construct b
 `unsupported`: `dist`, `soft`, `disable soft`,
 `solve … before`, a tolerance
 range with a random operand that takes real arithmetic, a string in the set of `inside`, a real value in a constraint such as
-`if (r)` with a real `r`, random indexes, an array query or `$bits` (LRM 20.6.2, 20.7) that reads a random variable to give its answer, an index that holds a reduction or such an `inside`, a reduction, `inside` or `unique` over an associative
+`if (r)` with a real `r`, a random index of a packed value or an associative array, a `foreach` over an
+array that a random index selects, a `unique` with more than one item that has a random index, an array query or `$bits` (LRM 20.6.2, 20.7) that reads a random variable to give its answer, an index that holds a reduction or such an `inside`, a reduction, `inside` or `unique` over an associative
 array, over a slice other than a constant one of a fixed array, or over an array that is an argument
 of `std::randomize` or one that is computed from a random variable, a reduction or `inside`, a `rand` array or sub-array compared or otherwise read as a whole, the size of a `rand` dynamic array or queue of class handles (E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
 through a handle that is not the object's own. A function call is refused too, except a cast (LRM 6.24.1)

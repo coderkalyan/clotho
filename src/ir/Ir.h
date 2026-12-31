@@ -1326,9 +1326,9 @@ enum class RandOp : uint32_t {
     // RandQuery.
     CrvPart,   // (iteration, parent) -> the number of the part that the values since the last one
                // are, of the model at RandInfo::model
-    CrvShare,  // (start, end, list, values...) -> 1 if list `list` of the part described next takes the
-               // members of the first such list of this solve with the same start, end and values, else 0,
-               // and it is that first one
+    CrvShare,  // (place, node, list, values...) -> 1 if list `list` of the part described next takes the
+               // members of the first such list of this solve with the same place, node and values,
+               // else 0, and it is that first one
     CrvHeld,   // (part) -> 1 if that part and those after it, all without a random variable, are
                // satisfied; it drops them
     CrvSolve,  // (session, generator's lvalue) -> 1 if the parts are solved

@@ -63,7 +63,7 @@ std::vector<crv::Part>  g_solved; // the parts as the solver takes them
 // and by the arguments of rt_crv_share the list whose members they are.
 std::vector<crv::Borrowed>                                                                 g_borrows;
 ankerl::unordered_dense::map<std::tuple<uint64_t, uint64_t, uint64_t>, std::pair<uint32_t, uint32_t>>
-  g_shared; // {part, list}, by start, end and the number of the values
+  g_shared; // {part, list}, by place, node and the number of the values
 // The sequences of values that rt_crv_share_value has given, each numbered from 1: by the number
 // of the sequence before its last value, and that value. 0 is the empty one.
 ankerl::unordered_dense::map<std::pair<uint64_t, uint64_t>, uint64_t> g_share_sequences;
@@ -1042,9 +1042,9 @@ extern "C" void rt_crv_share_value(uint64_t value) {
     g_share_sequence   = at->second;
 }
 
-extern "C" uint64_t rt_crv_share(uint64_t start, uint64_t end, uint32_t list) {
+extern "C" uint64_t rt_crv_share(uint64_t place, uint64_t node, uint32_t list) {
     const auto next        = static_cast<uint32_t>(g_parts.size());
-    const auto [at, first] = g_shared.try_emplace({ start, end, std::exchange(g_share_sequence, 0) }, next, list);
+    const auto [at, first] = g_shared.try_emplace({ place, node, std::exchange(g_share_sequence, 0) }, next, list);
     // A part does not borrow from itself.
     if (first || at->second.first == next) {
         return 0;
