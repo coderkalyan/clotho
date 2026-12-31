@@ -1,0 +1,5 @@
+d[3 +: 2] returned 0: 7
+d[-1 +: 2] returned 0: 7
+d[4 +: 2] returned 0: 7
+d[4294967297 +: 2] returned 0: 7
+d[2 +: 2] returned 1: 12

@@ -1,0 +1,2 @@
+randomize(n) returned 1: n 6, [1:2] of 1 2 4 8
+randomize(q) returned 1: n 30, [1:2], q[1] 15, q[2] 15

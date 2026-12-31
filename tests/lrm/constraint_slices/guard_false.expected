@@ -1,0 +1,3 @@
+on 0, p 3: failed 0, wrong n 0 x 0 y 0
+on 0, p x: failed 0, wrong n 0 x 0 y 0
+on 1, p 0: failed 0, wrong n 0 x 0 y 0

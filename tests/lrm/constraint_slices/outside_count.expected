@@ -1,0 +1,3 @@
+[3 +: 2] returned 0: 7, returned 0: 7, returned 0: 7, returned 0: 7
+[-1 +: 2] returned 0: 7, returned 0: 7, returned 0: 7, returned 0: 7
+[2 +: 2] returned 1: 2, returned 1: 2, returned 1: 2, returned 1: 2

@@ -1,0 +1,4 @@
+a[0 -: 2] returned 0: 7
+a[4 -: 2] returned 0: 7
+a[9 -: 2] returned 0: 7
+a[3 -: 2] returned 1: 12
