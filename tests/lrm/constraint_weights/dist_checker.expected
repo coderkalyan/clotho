@@ -1,0 +1,5 @@
+null, x=5: returned 1
+null, x=2: returned 0
+null, x=7: returned 0
+y: returned 1 x=5
+y: returned 0 x=2

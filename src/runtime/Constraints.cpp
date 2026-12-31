@@ -361,12 +361,12 @@ void report_invalid(uint32_t part, size_t constraint) {
         .notes = std::move(notes) });
 }
 
-// The constraints that miss most, each once however many parts have it: the first five
-// of those of the solver's list, with their blocks and places, and for one of a foreach
-// the iteration where the list first has it.
-std::string missed_note(std::span<const crv::PartConstraint> constraints) {
+// `lead` and the constraints of a list of the solver's, each once however many parts have
+// it: the first five, with their blocks and places, and for one of a foreach the iteration
+// where the list first has it.
+std::string constraints_note(std::string_view lead, std::span<const crv::PartConstraint> constraints) {
     std::vector<const rt_crv_constraint*> found;
-    std::string                           note = "hardest to meet: ";
+    std::string                           note(lead);
     for (const crv::PartConstraint& each : constraints) {
         const rt_crv_constraint* const c = &g_parts[each.part].model->constraints[each.constraint];
         if (std::ranges::find(found, c) != found.end()) {
@@ -403,12 +403,19 @@ void warn_approximate(uint64_t session, const crv::SolveResult& result) {
     const uint64_t key = (uint64_t{ 1 } << 63) | (number << 48) | address;
     // One for the class is enough, however many of its objects the call solves.
     rand_warn(session, key, [&] {
-        Report report{ .kind     = ReportKind::Warning,
-                       .headline = fmt::format("{}: the values meet the constraints but are not "
-                                               "equally likely",
-                                               call_of(model->class_name)) };
+        // Where no constraint names a reason for the odds, only the weights are off.
+        const bool weights_alone = result.constraints.empty() && !result.weights.empty();
+        Report     report{ .kind     = ReportKind::Warning,
+                           .headline = fmt::format("{}: the values meet the constraints but {}",
+                                                   call_of(model->class_name),
+                                                   weights_alone ? "`dist` weights are followed only roughly"
+                                                                 : "are not equally likely") };
         if (!result.constraints.empty()) {
-            report.notes.push_back(missed_note(result.constraints));
+            // The constraints that miss most come first.
+            report.notes.push_back(constraints_note("hardest to meet: ", result.constraints));
+        }
+        if (!result.weights.empty()) {
+            report.notes.push_back(constraints_note("`dist` weights followed only roughly: ", result.weights));
         }
         if (chose_any()) {
             report.notes.push_back(chosen_note());
