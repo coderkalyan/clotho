@@ -283,21 +283,23 @@ TEST_CASE("cli: --help lists the commands and the options most designs need") {
     CHECK(contains(r.out, "clotho --help-all"));
 }
 
+// Sets an environment variable, or removes it, until this goes out of scope.
+struct Variable {
+    std::string                name;
+    std::optional<std::string> old;
+    Variable(const char* variable, const char* value)
+      : name(variable) {
+        if (const char* const v = std::getenv(variable); v != nullptr) {
+            old = v;
+        }
+        value != nullptr ? setenv(variable, value, 1) : unsetenv(variable);
+    }
+    ~Variable() {
+        old ? setenv(name.c_str(), old->c_str(), 1) : unsetenv(name.c_str());
+    }
+};
+
 TEST_CASE("cli: CLOTHO_CACHE_DIR says where compiled code is kept") {
-    struct Variable {
-        std::string                name;
-        std::optional<std::string> old;
-        Variable(const char* variable, const char* value)
-          : name(variable) {
-            if (const char* const v = std::getenv(variable); v != nullptr) {
-                old = v;
-            }
-            value != nullptr ? setenv(variable, value, 1) : unsetenv(variable);
-        }
-        ~Variable() {
-            old ? setenv(name.c_str(), old->c_str(), 1) : unsetenv(name.c_str());
-        }
-    };
     const Scratch     s;
     // What a second process must find has to hold nothing of the first one, such as an address.
     const std::string design = s.write("d.sv", R"(
@@ -381,6 +383,50 @@ endmodule
         CHECK(contains(run(""), "warning: compiled code is not kept: '" + file + "'"));
         CHECK(contains(build(""), "warning: compiled code is not kept: '" + file + "'"));
     }
+}
+
+// The constraint code of a unit must not depend on what else the design holds: not on how many
+// lists the units lowered before it share, nor on the macros they use.
+TEST_CASE("cli: an edit of one module leaves the compiled constraints of another to be found") {
+    const Scratch  s;
+    const Variable v("CLOTHO_CACHE_DIR", s.path("cache").c_str());
+    const auto     a = [&](std::string_view more) {
+        return s.write("a.sv",
+                       std::format(R"(
+`define ODD(v) v % 2 == 1
+module a;
+  class A;
+    bit [7:0] s[4] = '{{1, 2, 3, 4}};
+    rand bit [7:0] x[3];
+    constraint c {{ foreach (x[i]) x[i] < s.sum(); {} }}
+  endclass
+  A o = new;
+  initial if (o.randomize()) $display("a");
+endmodule
+)",
+                                   more));
+    };
+    const fs::path b   = s.write("b.sv", R"(
+`define IN(v, set) v inside {set}
+module b;
+  class B;
+    bit [7:0] s[4] = '{1, 2, 3, 4};
+    rand bit [7:0] x[3];
+    constraint c { foreach (x[i]) `IN(x[i], s); }
+  endclass
+  B o = new;
+  initial if (o.randomize()) $display("b");
+endmodule
+)");
+    const auto     run = [&](const fs::path& edited) {
+        const Result r = s.run(std::format("run --stat parallel \"{}\" \"{}\"", edited.string(), b.string()));
+        CHECK(r.code == 0);
+        CHECK(r.out == "a\nb\n");
+        return r.err;
+    };
+    CHECK(contains(run(a("")), "cache: 0 of 3 modules"));
+    // Another shared list and a use of a macro in `a`: its unit is compiled again, and no other.
+    CHECK(contains(run(a("foreach (x[i]) `ODD(x[i]); foreach (x[i]) x[i] != s.xor();")), "cache: 2 of 3 modules"));
 }
 
 TEST_CASE("cli: <command> --help lists only the options that command takes") {
