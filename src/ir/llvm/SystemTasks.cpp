@@ -526,7 +526,7 @@ llvm::Value* BodyEmitter::cover_type_value(uint32_t t) {
     return b_.getInt32(t);
 }
 
-// The rt_crv_model of a CrvPart or CrvHolds, from the CrvModelInfo its instruction holds.
+// The rt_crv_model of a CrvPart, from the CrvModelInfo its instruction holds.
 llvm::Constant* BodyEmitter::crv_model_global(const RandInfo& info) {
     const CrvModelInfo model  = ir_->extra_data<CrvModelInfo>(info.model);
     auto* const        ptr    = llvm::PointerType::getUnqual(ctx_);
@@ -713,11 +713,17 @@ void BodyEmitter::lower_rand(Index i) {
         case RandOp::CrvBlock:
             call(RUNTIME_FN(rt_crv_block), { u32(0), word(1) });
             return;
+        case RandOp::CrvMember:
+            call(RUNTIME_FN(rt_crv_member), { word(0), u32(1) });
+            return;
         case RandOp::CrvPart:
             call(RUNTIME_FN(rt_crv_part), { crv_model_global(info), word(0), word(1) });
             return;
-        case RandOp::CrvHolds:
-            call(RUNTIME_FN(rt_crv_holds), { crv_model_global(info) });
+        case RandOp::CrvShare:
+            call(RUNTIME_FN(rt_crv_share), { word(0), word(1), u32(2) });
+            return;
+        case RandOp::CrvHeld:
+            call(RUNTIME_FN(rt_crv_held), { word(0) });
             return;
         case RandOp::CrvSolve:
             call(RUNTIME_FN(rt_crv_solve), { word(0), addr(1) });
