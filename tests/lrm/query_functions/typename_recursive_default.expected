@@ -1,0 +1,12 @@
+handle 1
+elaboration 1
+specializations differ 1
+other argument differs 1
+enumerators enum{C=32'sd0,D=32'sd1}
+two defaults differ 1
+nested classes differ 1
+unrelated argument int
+mutual differ 1
+mutual struct{
+interface arguments differ 1
+same virtual interface 1
