@@ -5742,6 +5742,7 @@ private:
     };
 
     static DeclIndexMap decl_index_map(const Expression& recv);
+    static DeclIndexMap decl_index_map(const slang::ast::Type& type);
 
     ir::Index decl_index_at(const DeclIndexMap& m, ir::Index pos, ir::Ref i32, hir::Builder& b, ir::SourceLoc l);
 
@@ -7205,6 +7206,10 @@ private:
     Checked<ir::Place> lower_conversion_place(const Expression& expr, hir::Builder& b);
 
     std::optional<std::pair<int64_t, int64_t>> const_select(const Expression& select);
+    // The lowest and highest index of `[left:right]`, `[left +: right]` or `[left -: right]`.
+    static std::pair<int64_t, int64_t> selected_bounds(slang::ast::RangeSelectionKind kind,
+                                                       int64_t                        left,
+                                                       int64_t                        right);
 
     // The variable that an expression names, or a part of, seen through a modport (LRM 25.5). `symbol` is null
     // for any other expression.
