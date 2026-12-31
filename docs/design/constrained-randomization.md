@@ -348,8 +348,8 @@ every way out.
 ## Refusal surface
 
 A constraint form that the solver does not support is refused at its construct by
-`unsupported`: `soft`, `disable soft`,
-`solve … before`, `unique` over an array or a slice, a tolerance
+`unsupported`: `soft` and `disable soft` in a call that
+chooses array sizes, `disable soft` of a whole array or structure, `solve … before`, `unique` over an array or a slice, a tolerance
 range with a random operand that takes real arithmetic, `inside` over an array, a queue or a string, a real value in a constraint such as
 `if (r)` with a real `r`, array reductions, random indexes, a `rand` array or sub-array read
 as a whole, the size of a `rand` dynamic array or queue of class handles (E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read

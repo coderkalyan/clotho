@@ -57,6 +57,10 @@ std::vector<crv::Part>  g_solved; // the parts as the solver takes them
 // Storage of a solve of a SizedCall: the key of each of g_parts, and the variables whose values
 // it keeps.
 std::vector<uint64_t> g_part_keys;
+// What the priorities of the soft constraints of each part begin with, one after another, and
+// where each part's end (rank_parts).
+std::vector<uint32_t> g_ranks;
+std::vector<size_t>   g_rank_ends;
 std::vector<uint32_t> g_size_variables;
 
 // A named random variable: an element of a rand property of the object, a scalar being element
@@ -387,6 +391,30 @@ std::string constraints_note(std::string_view lead, std::span<const crv::PartCon
     return note;
 }
 
+// The soft constraints of a solve that had `outcome`.
+std::vector<crv::PartConstraint> softs_with(const crv::SolveResult& result, crv_soft_outcome outcome) {
+    std::vector<crv::PartConstraint> found;
+    for (const crv::Soft& soft : result.soft) {
+        if (soft.outcome == outcome) {
+            found.push_back({ soft.part, soft.constraint });
+        }
+    }
+    return found;
+}
+
+enum class WarningKind : uint64_t { Approximate };
+
+// The key under which the warning of `kind` of the call of `session` is said once: a key of its
+// own for each kind, class and call. An address takes 48 bits, and the classes of a design are
+// numbered in the order in which the solver was given them.
+uint64_t warning_key(uint64_t session, WarningKind kind) {
+    const rt_crv_model* const model   = g_parts.front().model;
+    const auto                number  = static_cast<uint64_t>(g_models.find(model) - g_models.begin());
+    const uint64_t            address = reinterpret_cast<uint64_t>(rand_call(session).at);
+    assert(number < (1u << 14) && (address >> 48) == 0);
+    return (uint64_t{ 1 } << 63) | (static_cast<uint64_t>(kind) << 62) | (number << 48) | address;
+}
+
 // Holds in `session` the warning that the values of a solve are not uniformly distributed,
 // as they are to be (LRM 18.5.9), to be said once for each randomize() call and class.
 void warn_approximate(uint64_t session, const crv::SolveResult& result) {
@@ -394,22 +422,22 @@ void warn_approximate(uint64_t session, const crv::SolveResult& result) {
         return;
     }
     const rt_crv_model* const model = g_parts.front().model;
-    const rt_loc* const       call  = rand_call(session).at;
-    // A key of its own for each pair: an address takes 48 bits, and the classes of a
-    // design are numbered in the order in which the solver was given them.
-    const auto     number  = static_cast<uint64_t>(g_models.find(model) - g_models.begin());
-    const uint64_t address = reinterpret_cast<uint64_t>(call);
-    assert(number < (1u << 15) && (address >> 48) == 0);
-    const uint64_t key = (uint64_t{ 1 } << 63) | (number << 48) | address;
     // One for the class is enough, however many of its objects the call solves.
-    rand_warn(session, key, [&] {
+    rand_warn(session, warning_key(session, WarningKind::Approximate), [&] {
+        // Soft constraints given up on without a proof that they cannot hold (docs/lrm/1000.md).
+        const std::vector<crv::PartConstraint> undecided = softs_with(result, CRV_SOFT_OUTCOME_UNDECIDED);
         // Where no constraint names a reason for the odds, only the weights are off.
-        const bool weights_alone = result.constraints.empty() && !result.weights.empty();
-        Report     report{ .kind     = ReportKind::Warning,
-                           .headline = fmt::format("{}: the values meet the constraints but {}",
-                                                   call_of(model->class_name),
-                                                   weights_alone ? "`dist` weights are followed only roughly"
-                                                                 : "are not equally likely") };
+        const bool        weights_alone = result.constraints.empty() && !result.weights.empty();
+        const std::string headline =
+          !undecided.empty()
+            ? "a soft constraint is discarded, as no way to meet it was found within the limit of the solver's work"
+          : weights_alone ? "the values meet the constraints but `dist` weights are followed only roughly"
+                          : "the values meet the constraints but are not equally likely";
+        Report report{ .kind     = ReportKind::Warning,
+                       .headline = fmt::format("{}: {}", call_of(model->class_name), headline) };
+        if (!undecided.empty()) {
+            report.notes.push_back(constraints_note("discarded: ", undecided));
+        }
         if (!result.constraints.empty()) {
             // The constraints that miss most come first.
             report.notes.push_back(constraints_note("hardest to meet: ", result.constraints));
@@ -436,6 +464,36 @@ void key_parts(SizedCall& sized) {
     }
 }
 
+// Whether part `p` has a soft constraint or a `disable soft`.
+bool has_soft(const Part& p) {
+    return p.model->soft != 0;
+}
+
+// Gives each part what the priorities of its soft constraints begin with (rt_crv_model), where
+// some part has one.
+void rank_parts() {
+    g_ranks.clear();
+    g_rank_ends.clear();
+    if (std::ranges::none_of(g_parts, has_soft)) {
+        g_rank_ends.resize(g_parts.size());
+        return;
+    }
+    for (const Part& p : g_parts) {
+        if (p.iteration != RT_CRV_ROOT) {
+            const size_t from = p.parent == 0 ? 0 : g_rank_ends[p.parent - 1];
+            for (size_t k = from; k < g_rank_ends[p.parent]; ++k) {
+                const uint32_t around = g_ranks[k]; // a copy: the vector grows
+                g_ranks.push_back(around);
+            }
+        }
+        g_ranks.push_back(p.model->rank);
+        if (p.iteration != RT_CRV_ROOT) {
+            g_ranks.push_back(static_cast<uint32_t>(p.iteration));
+        }
+        g_rank_ends.push_back(g_ranks.size());
+    }
+}
+
 // Solves the parts with the block flags `flags`, one for each block of each part in turn, or
 // with those of rt_crv_part where that is empty. With `sized`, the solve is one of its solves,
 // and keeps the values of `sizes`, as {part, variable} in the order of the parts.
@@ -455,9 +513,12 @@ crv::SolveResult solve_parts(uint64_t                                       sess
             g_size_variables.push_back(variable);
         }
     }
+    rank_parts();
     size_t taken = 0; // of `sizes`, by the parts before
     for (size_t k = 0; k < g_parts.size(); ++k) {
-        const Part&              p = g_parts[k];
+        const size_t             ranked   = k == 0 ? 0 : g_rank_ends[k - 1];
+        const auto               priority = std::span<const uint32_t>(g_ranks).subspan(ranked, g_rank_ends[k] - ranked);
+        const Part&              p        = g_parts[k];
         std::span<const uint8_t> enabled =
           p.flagged ? std::span<const uint8_t>(g_enabled).subspan(before.enabled, p.enabled - before.enabled)
                     : std::span<const uint8_t>(in_force);
@@ -474,9 +535,9 @@ crv::SolveResult solve_parts(uint64_t                                       sess
             }
             const auto of_part = std::span<const uint32_t>(g_size_variables).subspan(taken, end - taken);
             taken              = end;
-            g_solved.push_back(crv::call_part(p.id, values, enabled, g_part_keys[k], of_part, links, {}));
+            g_solved.push_back(crv::call_part(p.id, values, enabled, g_part_keys[k], of_part, links, priority));
         } else {
-            g_solved.push_back(crv::part(p.id, values, enabled, links, {}));
+            g_solved.push_back(crv::part(p.id, values, enabled, links, priority));
         }
         before = p;
     }
@@ -805,6 +866,22 @@ uint64_t solve_sized(uint64_t session, uint64_t* rng) {
         sizes.emplace_back(home->part, home->variable);
     }
     std::ranges::sort(sizes);
+    // The solver does not ask which soft constraints can hold at some size. The compiler
+    // refuses one in a class that chooses sizes; a class derived from the one a call names can
+    // do so unseen.
+    if (const auto soft = std::ranges::find_if(g_parts, has_soft); soft != g_parts.end()) {
+        const Use& set = *std::ranges::find(g_sets, ready.front(), &Use::key);
+        print_report(
+          { .kind     = ReportKind::Error,
+            .headline = fmt::format("{}: soft constraints are not supported where randomize() chooses the size "
+                                    "of a rand array; randomize() returns 0",
+                                    call_of(model->class_name)),
+            .loc      = soft->model->constraints[soft->model->soft - 1].at,
+            .notes    = { fmt::format("the constraint at {} chooses that of '{}' (clotho#1501)",
+                                      g_parts[set.part].model->constraints[set.block].at->where,
+                                      array_name(ready.front())) } });
+        return 0;
+    }
     const crv::SolveResult result = solve_parts(session, flags, rng, &sized, sizes);
     if (result.status != crv::Status::Solved) {
         return failed(result);
