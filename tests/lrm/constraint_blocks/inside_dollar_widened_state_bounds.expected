@@ -1,0 +1,5 @@
+[low:$]: 2 3
+signed [$:high]: -2 -1
+6 or [random:$]: 2 3 6
+state operands: 1 0 0
+[4:$]: returned 0

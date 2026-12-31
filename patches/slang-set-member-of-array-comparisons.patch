@@ -1,10 +1,33 @@
+--- a/include/slang/ast/expressions/OperatorExpressions.h
++++ b/include/slang/ast/expressions/OperatorExpressions.h
+@@ -204,16 +204,17 @@ private:
+ /// types of its own operands.
+ struct SetMember {
+     enum class Kind : uint8_t {
+-        Value,     ///< one value, compared with `==`
++        Value,     ///< one value, or each element of an array, compared with `==`
+         Range,     ///< a range of values
+         Tolerance, ///< a tolerance range `[A +/- B]` or `[A +%- B]`
+-        NotNumeric ///< an array, a queue, a string or anything else with no comparisons
++        NotNumeric ///< a string, an array of strings or handles, or anything else with no comparisons
+     };
+ 
+     Kind kind = Kind::NotNumeric;
+ 
+     /// `value == member` of a Value, and `value == A` of a Tolerance, which only says in what
+-    /// types the two compare.
++    /// types the two compare. For an array, the right side is an EmptyArgumentExpression that
++    /// stands for one element.
+     std::optional<const Expression*> equality;
+ 
+     /// `value >= low` and `value <= high` of a Range. Beside an integral value, a `$` bound is
 --- a/source/ast/expressions/OperatorExpressions.cpp
 +++ b/source/ast/expressions/OperatorExpressions.cpp
-@@ -1864,7 +1864,27 @@ std::span<const SetMember> InsideExpression::bindMembers(
+@@ -1830,7 +1830,27 @@ std::span<const SetMember> InsideExpression::bindMembers(
  
          if (item->kind != SyntaxKind::ValueRangeExpression) {
              member.kind = SetMember::Kind::Value;
--            member.equality = compare(*syntax.expr, *item, BinaryOperator::Equality);
+-            member.equality = compare(create(*syntax.expr), create(*item), BinaryOperator::Equality);
 +            // An array member is compared element by element (LRM 11.4.13), all in the
 +            // types of the one comparison here, whose right side stands for an element.
 +            Expression& array = create(*item);
@@ -13,7 +36,7 @@
 +                leaf = leaf->getArrayElementType();
 +
 +            if (array.bad() || leaf == array.type || !leaf->isNumeric()) {
-+                member.equality = compare(*syntax.expr, *item, BinaryOperator::Equality);
++                member.equality = compare(create(*syntax.expr), array, BinaryOperator::Equality);
 +            }
 +            else if (Expression& value = create(*syntax.expr);
 +                     !value.bad() && value.type->isNumeric()) {
@@ -29,28 +52,3 @@
          }
          else {
              const auto& range = item->as<ValueRangeExpressionSyntax>();
---- a/include/slang/ast/expressions/OperatorExpressions.h
-+++ b/include/slang/ast/expressions/OperatorExpressions.h
-@@ -204,10 +204,10 @@
- /// types of its own operands.
- struct SetMember {
-     enum class Kind : uint8_t {
--        Value,     ///< one value, compared with `==`
-+        Value,     ///< one value, or each element of an array, compared with `==`
-         Range,     ///< a range of values
-         Tolerance, ///< a tolerance range `[A +/- B]` or `[A +%- B]`
--        NotNumeric ///< an array, a queue, a string or anything else with no comparisons
-+        NotNumeric ///< a string, an array of strings or handles, or anything else with no comparisons
-     };
- 
-     /// A bound of a Range.
-@@ -222,7 +222,8 @@
-     Kind kind = Kind::NotNumeric;
- 
-     /// `value == member` of a Value, and `value == A` of a Tolerance, which only says in what
--    /// types the two compare. For the range `[$:$]`, `value == value`.
-+    /// types the two compare. For the range `[$:$]`, `value == value`. For an array, the right
-+    /// side is an EmptyArgumentExpression that stands for one element.
-     std::optional<const Expression*> equality;
- 
-     Bound low;

@@ -3809,8 +3809,8 @@ private:
         const auto comparison = [](const std::optional<const Expression*>& c) {
             return c ? (*c)->as_if<BinaryExpression>() : nullptr;
         };
-        const BinaryExpression* low  = comparison(of.low.comparison);
-        const BinaryExpression* high = comparison(of.high.comparison);
+        const BinaryExpression* low  = comparison(of.low);
+        const BinaryExpression* high = comparison(of.high);
         if (low != nullptr && high != nullptr && !of.nonEmpty && low->left().type->isIntegral() &&
             high->left().type->isIntegral() && low->left().type->isSigned() == high->left().type->isSigned() &&
             reads_random(low->left())) {
@@ -3823,7 +3823,7 @@ private:
             }
         }
         std::optional<crv::Expr> all;
-        for (const auto& c : { of.equality, of.low.comparison, of.high.comparison, of.nonEmpty }) {
+        for (const auto& c : { of.equality, of.low, of.high, of.nonEmpty }) {
             if (c) {
                 const crv::Expr t = truth(term(**c)).expr;
                 all               = all ? model_.and_(*all, t) : t;
@@ -3932,7 +3932,7 @@ private:
             limit = bound.known;
             return true;
         };
-        if (!take(member.equality, point) || !take(member.low.comparison, low) || !take(member.high.comparison, high) ||
+        if (!take(member.equality, point) || !take(member.low, low) || !take(member.high, high) ||
             (member.nonEmpty && !holds_always(constant_of(**member.nonEmpty)))) {
             return false;
         }

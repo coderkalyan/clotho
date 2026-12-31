@@ -1222,7 +1222,8 @@ Ruled by the LRM judges (Inferred).
   `case ... inside` sizes the same way. Against it, the left operand is one expression that takes
   two values.
 - A range is `(e >= lo) && (e <= hi) && !(lo > hi)`, each comparison sized and signed on its own,
-  and a `$` bound drops its comparison. With `logic signed [7:0] s = -1;`, `s inside {[0:8'd255]}`
+  and in a constraint a `$` bound is the value that docs/lrm/1008.md gives it (outside constraints
+  it drops its comparison, issue #1312). With `logic signed [7:0] s = -1;`, `s inside {[0:8'd255]}`
   is 0; `5 inside {[-5:8'd10]}` is 0 because `-5 > 8'd10` unsigned, so the range is empty. 11.4.13
   defines a range through `>=` and `<=`, which take two operands each. Against it, 11.4.13 says
   "inclusively within the range", which suggests one ordering for all three values.
