@@ -2657,6 +2657,11 @@ private:
     // that an index does not reach is folded to the default of its type, so a select of an
     // unpacked array is left to the call, where it is an evaluation error.
     slang::ConstantValue constant_of(const Expression& e) {
+        // `disable soft` covers what a soft constraint mentions (18.5.13.2), so nothing that
+        // mentions a random variable is folded away from one.
+        if (in_soft_ && reads_random(e)) {
+            return {};
+        }
         bool selects = false;
         auto scan    = slang::ast::makeVisitor(
           [&](auto& v, const slang::ast::ElementSelectExpression& n) {
@@ -3627,6 +3632,10 @@ private:
         // Which bits of the exponent are set; all in one test where the exponent is a constant.
         crv::Expr                result = one;
         std::optional<crv::Expr> square = base.expr;
+        // A power of 0 is 1 whatever the base, which a soft constraint still mentions.
+        if (in_soft_ && exp.known == 0) {
+            result = model_.add(model_.multiply(base.expr, zero), one);
+        }
         for (uint32_t k = 0; k < exp.width; ++k) {
             if (!exp.known) {
                 const crv::Expr bit = model_.truncate(model_.shift_right(exp.expr, model_.constant(exp.width, k)), 1);
@@ -4289,15 +4298,17 @@ private:
         if (sizes_ == nullptr) {
             return;
         }
-        std::string why = "as a constraint of the design uses the size of one";
+        std::string why = "as a constraint of the design does";
         if (sizes_->use) {
             const auto [prop, use] = *sizes_->use;
-            why =
-              fmt::format("as the constraint at {}chooses that of '{}'", l_.banner_at(use.start()), vars_[prop].name);
+            // banner_at ends in ": ".
+            std::string at_use = l_.banner_at(use.start());
+            at_use.resize(at_use.size() - 2);
+            why = fmt::format("as the constraint at {} uses that of '{}'", at_use, vars_[prop].name);
         }
         refuse_range(E(405),
                      at,
-                     fmt::format("soft constraints are not supported where randomize() chooses the size of a rand "
+                     fmt::format("soft constraints are not supported where a constraint uses the size of a rand "
                                  "array, {} (clotho#1501)",
                                  why));
     }
@@ -4320,6 +4331,7 @@ private:
     void soft(const slang::ast::ExpressionConstraint& item, slang::SourceRange at) {
         check_soft(at);
         const auto priority = priority_of(item);
+        const Lowerer::Restore<bool> softly(in_soft_, true);
         if (const auto* d = item.expr.as_if<slang::ast::DistExpression>()) {
             const auto [value, items] = dist_items(*d);
             add_soft(at, [&](crv::BlockId block) { return model_.soft_dist(block, path_, value, items, priority); });
@@ -4360,7 +4372,7 @@ private:
             refuse(E(405), target, "disable soft of a whole array or structure is not supported");
         }
         if (selects_bits(target)) {
-            illegal(E(418), target, "disable soft takes a variable, not some of its bits (LRM 18.5.13.2)");
+            refuse(E(405), target, "disable soft of some bits of a variable is not supported (clotho#1529)");
         }
         // One that may be an argument is state where it is not, which the run tells.
         if (names_.call != nullptr && !argument_named(target, names_) &&
@@ -4625,6 +4637,8 @@ private:
     hir::Builder                                                      scratch_builder_;
     crv::Builder                                                      model_;
     ankerl::unordered_dense::map<const slang::ast::Symbol*, uint32_t> prop_index_;
+    // Whether what is translated is what stands after `soft` (constant_of).
+    bool in_soft_ = false;
     // Whether new_input is lowering an input: its reads and divisors are tested (see read).
     bool                                                              in_input_ = false;
     // Whether this builder looks for sizes (find_sizes), or translates a foreach body.
