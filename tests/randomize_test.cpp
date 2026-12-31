@@ -2884,9 +2884,27 @@ TEST_CASE("a set in a constraint warns where its values stop short of its left o
     }
 }
 
+// Legal, as the variable is referenced (docs/lrm/1011.md), so refused as unsupported.
+TEST_CASE("disable soft of some bits of a variable is refused") {
+    for (const std::string_view operand : { std::string_view{ "v[0]" }, std::string_view{ "v[2:1]" } }) {
+        CAPTURE(operand);
+        const LowerResult r = lower_text(std::string("module t;\n"
+                                                     "  class C; rand bit [3:0] v;\n"
+                                                     "    constraint s { disable soft ") +
+                                         std::string(operand) +
+                                         "; }\n"
+                                         "  endclass\n"
+                                         "  initial begin automatic C c = new(); void'(c.randomize()); end\n"
+                                         "endmodule\n");
+        const Diagnostic& d =
+          clotho::test::check_error(r, ErrorReason::Unsupported, "disable soft of some bits of a variable");
+        CHECK(d.code == "E0405");
+    }
+}
+
 // The solver does not ask which soft constraints can hold at some size (clotho#1501), so a
-// class that chooses the size of a rand array takes none, nor a `disable soft`. The report is
-// at the soft constraint and names the constraint that chooses the size.
+// class whose constraints use the size of a rand array takes none, nor a `disable soft`. The
+// report is at the soft constraint and names a constraint that uses the size.
 TEST_CASE("a soft constraint is refused in a class that chooses an array size") {
     for (const std::string_view item : { std::string_view{ "soft x == 1;" }, std::string_view{ "disable soft x;" } }) {
         CAPTURE(item);
@@ -2906,7 +2924,7 @@ TEST_CASE("a soft constraint is refused in a class that chooses an array size") 
           clotho::test::check_error(r, ErrorReason::Unsupported, "soft constraints are not supported where");
         CHECK(d.code == "E0405");
         CHECK(d.message.find("clotho#1501") != std::string::npos);
-        CHECK(d.message.find(":6:") != std::string::npos);
+        CHECK(d.message.find(":6 uses that of 'q'") != std::string::npos);
         CHECK(d.rendered.find(":3:") != std::string::npos);
         // So is one of std::randomize, which chooses the size of its own argument.
         const LowerResult scope = lower_text(std::string("module t;\n"
