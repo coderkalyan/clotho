@@ -1320,8 +1320,9 @@ struct rt_crv_model {
 // bit k of word `word` for block word*64+k, the flag set when the block is in force. A block
 // without a flag is in force. Each part is given its flags by the calls before its rt_crv_part.
 //
-// rt_crv_part: `iteration` counts the parts of the current run of its `foreach`, for reports,
-// or is RT_CRV_ROOT.
+// rt_crv_part: returns the number of the part. `iteration` counts the parts of the current run
+// of its `foreach`, or is RT_CRV_ROOT; `parent` is the number of the part whose `foreach` that
+// is, unused for a root part.
 //
 // rt_crv_holds: whether `model`, one without random variables, is satisfied by the values given
 // since the last part, which it drops. It reports nothing.
@@ -1350,7 +1351,7 @@ void     rt_crv_ref(uint32_t variable,
                     uint32_t size,
                     uint32_t active,
                     uint64_t value);
-void     rt_crv_part(const struct rt_crv_model* model, uint64_t iteration);
+uint64_t rt_crv_part(const struct rt_crv_model* model, uint64_t iteration, uint64_t parent);
 void     rt_crv_dep(uint32_t variable, uint32_t key, uint32_t kind);
 uint64_t rt_crv_holds(const struct rt_crv_model* model);
 uint64_t rt_crv_solve(uint64_t session, uint64_t* rng);

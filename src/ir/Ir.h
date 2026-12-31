@@ -1320,7 +1320,8 @@ enum class RandOp : uint32_t {
     CrvBegin, // (first): a solve; the first of a call forgets the sizes chosen before
     CrvRef,   // (variable, object, key, element, size, active, value): a random variable
     CrvPut,   // (variable, value): it has this value in the call
-    CrvPart,  // (iteration): the values since the last part are one of the model at RandInfo::model
+    CrvPart,  // (iteration, parent) -> its number: the values since the last part are one of the model at
+              // RandInfo::model
     // RandQuery.
     CrvHolds,  // () -> 1 if the values since the last part solve the model at RandInfo::model
     CrvSolve,  // (session, generator's lvalue) -> 1 if the parts are solved
