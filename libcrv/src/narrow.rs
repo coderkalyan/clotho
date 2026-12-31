@@ -247,7 +247,9 @@ impl Narrowed {
             let width = model.width(expr);
             let domain = match values[expr.index()] {
                 Value::Known(value) => Domain::only(width, Some(value)),
-                Value::Error(_) => unreachable!("no relevant operand of a random one is an error"),
+                // Only a member of an element at a random position is an error and
+                // still read. It has no value, so the position is not its own.
+                Value::Error(_) => Domain::only(width, None),
                 Value::Random if graph.operands[position].is_empty() => {
                     Domain::defined(Set::full(width))
                 }
@@ -588,9 +590,12 @@ impl Narrowed {
             let (_, &at) = all.find(|&(operand, _)| operand == expr)?;
             self.domains[at].as_only().flatten()
         };
-        let ignored = node.ignored_operand(known);
+        let selected = node.selected_operands(known);
         let all = node.operands().zip(operands);
-        all.filter_map(move |(operand, &at)| (Some(operand) != ignored).then_some(at))
+        all.filter_map(move |(operand, &at)| match selected {
+            Some((chooses, chosen)) if operand != chooses && operand != chosen => None,
+            _ => Some(at),
+        })
     }
 
     /// Restricts every expression whose relevant operands have one possibility each to

@@ -95,7 +95,7 @@ impl Domain {
 /// variable nor a constant.
 pub(crate) fn forward(node: &Node, width: Width, operands: &[Domain]) -> Domain {
     if absorbs_undefined(node) {
-        return logic::connective_forward(node, operands);
+        return logic::connective_forward(node, width, operands);
     }
     // Every other operator is undefined if an operand is, so its rule only has to
     // handle combinations of values.
@@ -183,6 +183,7 @@ fn absorbs_undefined(node: &Node) -> bool {
             operator: BinaryOperator::LogicalAnd | BinaryOperator::LogicalOr,
             ..
         } | Node::Select { .. }
+            | Node::Element { .. }
     )
 }
 
@@ -210,7 +211,7 @@ fn forward_defined(node: &Node, width: Width, operands: &[Domain]) -> Domain {
         Node::Table { entries, .. } => return logic::table_forward(entries, width, values(0)),
         Node::Unique(_) => logic::unique_forward(&all_values()),
         Node::Sum(_) => arithmetic::sum_forward(width, &all_values()),
-        Node::Select { .. } => unreachable!("absorbs undefined operands"),
+        Node::Select { .. } | Node::Element { .. } => unreachable!("absorbs undefined operands"),
         Node::Variable(_) | Node::Constant(_) => unreachable!("has no rule"),
         Node::List { .. } => unreachable!("joining replaces a list"),
     };

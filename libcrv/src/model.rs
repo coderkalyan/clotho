@@ -155,7 +155,6 @@ operators! {
         SignExtend,
         Truncate,
         CountOnes,
-        HasValue,
     }
 }
 
@@ -169,7 +168,6 @@ impl UnaryOperator {
             SignExtend => "sign_extend",
             Truncate => "truncate",
             CountOnes => "count_ones",
-            HasValue => "has_value",
         }
     }
 }
@@ -287,6 +285,16 @@ pub(crate) enum Node {
     Unique(Box<[Expr]>),
     /// The sum of at least two operands, in ascending order here.
     Sum(Box<[Expr]>),
+    /// The member at the unsigned `position`, from 0, all members having the width of
+    /// the expression. It is undefined past the last one. Joining the parts of a call
+    /// makes it of a list of [`ListOperation::Element`].
+    ///
+    /// Only the member at the position counts: one that is an error of the call leaves
+    /// that position undefined where the position is random.
+    Element {
+        position: Expr,
+        members: Box<[Expr]>,
+    },
     /// The list with this number, which joining the parts of a call replaces with
     /// what its members give.
     List {
@@ -311,6 +319,7 @@ impl Node {
             } => ([Some(*condition), Some(*then), Some(*otherwise)], &[]),
             Node::Inside { value, .. } => ([Some(*value), None, None], &[]),
             Node::Table { index, .. } => ([Some(*index), None, None], &[]),
+            Node::Element { position, members } => ([Some(*position), None, None], members),
             Node::Unique(operands) | Node::Sum(operands) | Node::List { operands, .. } => {
                 ([None; 3], operands)
             }
@@ -322,28 +331,43 @@ impl Node {
 impl Node {
     /// The operands that the value depends on, where `known` gives those whose value
     /// is certain: with a known condition, only the selected operand of `?:` counts
-    /// (11.4.11), so the other one is left out.
+    /// (11.4.11), and with a known position only that member of an element, so the
+    /// others are left out.
     pub(crate) fn relevant_operands(
         &self,
         known: impl Fn(Expr) -> Option<u64>,
     ) -> impl Iterator<Item = Expr> {
-        let ignored = self.ignored_operand(known);
-        self.operands()
-            .filter(move |&operand| Some(operand) != ignored)
+        let selected = self.selected_operands(known);
+        self.operands().filter(move |&operand| match selected {
+            Some((chooses, chosen)) => operand == chooses || operand == chosen,
+            None => true,
+        })
     }
 
-    /// The operand that [`relevant_operands`](Self::relevant_operands) leaves out,
-    /// if there is one.
-    pub(crate) fn ignored_operand(&self, known: impl Fn(Expr) -> Option<u64>) -> Option<Expr> {
+    /// Where a known operand selects what else counts, that operand and the one it
+    /// selects. An element at a position past its members selects none, and the
+    /// position stands twice.
+    #[inline]
+    pub(crate) fn selected_operands(
+        &self,
+        known: impl Fn(Expr) -> Option<u64>,
+    ) -> Option<(Expr, Expr)> {
         match *self {
+            // With equal arms all operands count.
             Node::Select {
                 condition,
                 then,
                 otherwise,
-            } if then != otherwise => known(condition)
-                .map(|value| if value == 1 { otherwise } else { then })
-                // The condition counts even if it is also that operand.
-                .filter(|&ignored| ignored != condition),
+            } if then != otherwise => {
+                known(condition).map(|value| (condition, if value == 1 { then } else { otherwise }))
+            }
+            Node::Element {
+                position,
+                ref members,
+            } => known(position).map(|value| {
+                let member = usize::try_from(value).ok().and_then(|at| members.get(at));
+                (position, member.copied().unwrap_or(position))
+            }),
             _ => None,
         }
     }
@@ -364,6 +388,10 @@ impl Node {
             } => (*condition, *then, *otherwise) = (map(*condition), map(*then), map(*otherwise)),
             Node::Inside { value, .. } => *value = map(*value),
             Node::Table { index, .. } => *index = map(*index),
+            Node::Element { position, members } => {
+                *position = map(*position);
+                members.iter_mut().for_each(|each| *each = map(*each));
+            }
             Node::Unique(operands) | Node::Sum(operands) | Node::List { operands, .. } => {
                 operands.iter_mut().for_each(|each| *each = map(*each));
             }
@@ -871,7 +899,6 @@ impl ModelBuilder {
             Node::Unary { operator, operand } => match operator {
                 Not => self.not(operand),
                 CountOnes => self.count_ones(operand, width),
-                HasValue => self.has_value(operand),
                 ZeroExtend | SignExtend | Truncate => self.resize(operator, operand, width),
             },
             Node::Binary {
@@ -895,6 +922,10 @@ impl ModelBuilder {
             Node::Table { index, ref entries } => self.table(index, width, entries),
             Node::Unique(ref operands) => self.unique(operands),
             Node::Sum(ref operands) => self.sum(width, operands),
+            Node::Element {
+                position,
+                ref members,
+            } => self.element(width, position, members),
             Node::List { .. } => unreachable!("a list is made with its members"),
         }
     }
@@ -919,9 +950,10 @@ impl ModelBuilder {
     /// result.
     ///
     /// `Element` is the member at the unsigned position that the one operand gives,
-    /// from 0, each with one output of `width` bits. A member whose value is an error
-    /// ([`has_value`](Self::has_value)) cannot be selected. The result is undefined at a
-    /// position past the last member and at a member that cannot be selected.
+    /// from 0, each with one output of `width` bits. The result is undefined at a
+    /// position past the last member, and at a member whose value is an error where
+    /// the position is random; where state gives the position, that error and a
+    /// position past the last member are errors of the result.
     ///
     /// Panics if `width` is not as the operation requires, `present` is not a Boolean
     /// or the operation has another number of operands.
@@ -1748,11 +1780,12 @@ impl ModelBuilder {
         self.unary(UnaryOperator::CountOnes, value, width)
     }
 
-    /// 0 if `value` is an error that the values of the call alone make, as a read of an x
-    /// bit or through a null handle, and 1 otherwise. A value that random values leave
-    /// undefined makes this undefined too, as for any other operator.
-    pub fn has_value(&mut self, value: Expr) -> Expr {
-        self.unary(UnaryOperator::HasValue, value, Width::BOOLEAN)
+    /// The member at `position`, all of `width` bits: [`Node::Element`].
+    #[track_caller]
+    pub(crate) fn element(&mut self, width: Width, position: Expr, members: &[Expr]) -> Expr {
+        self.require_all("element", members, width);
+        let members = members.into();
+        self.push(Node::Element { position, members }, width)
     }
 
     /// The Boolean that says whether the operands, all of one width, are pairwise

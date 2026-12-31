@@ -441,6 +441,24 @@ impl Set {
         )
     }
 
+    /// [`union`](Self::union) of any number of sets of `width`, sorting their ranges once.
+    pub(crate) fn union_all<'a>(width: Width, sets: impl Iterator<Item = &'a Set>) -> Set {
+        let (mut zeros, mut ones) = (width.max_value(), width.max_value());
+        let mut all: Vec<Range> = Vec::new();
+        // As in `union`, the empty set, which has no known bits, is left out.
+        for set in sets.filter(|set| !set.is_empty()) {
+            assert_eq!(set.width, width, "sets of different widths");
+            zeros &= set.zeros;
+            ones &= set.ones;
+            all.extend_from_slice(&set.ranges);
+        }
+        if all.is_empty() {
+            return Set::empty(width);
+        }
+        all.sort_unstable_by_key(|range| range.low);
+        Set::normalized(width, zeros, ones, all)
+    }
+
     /// The members other than `value`, and never a value that `self` lacks. Exact unless the result
     /// would need more than [`MAX_RANGES`] ranges; then it is `self` unchanged. Panics if `value`
     /// does not fit the width.

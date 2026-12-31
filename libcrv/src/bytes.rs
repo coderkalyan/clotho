@@ -22,7 +22,7 @@ use crate::set::Range;
 use crate::width::Width;
 
 /// The number of the format, which changes whenever the meaning of the bytes does.
-const FORMAT: u32 = 5;
+const FORMAT: u32 = 6;
 
 // What the first byte of an expression says it is. Its width is the second.
 const VARIABLE: u8 = 0;
@@ -64,6 +64,7 @@ impl Model {
                 Node::Unique(_) => UNIQUE,
                 Node::Sum(_) => SUM,
                 Node::List { .. } => LIST,
+                Node::Element { .. } => unreachable!("joining makes it"),
             };
             // A width is at most 64.
             out.extend([tag, width.bits() as u8]);
@@ -115,6 +116,7 @@ impl Model {
                         put_expr(&mut out, operand);
                     }
                 }
+                Node::Element { .. } => unreachable!("joining makes it"),
                 Node::Unique(operands) | Node::Sum(operands) => {
                     put_length(&mut out, operands.len());
                     for &operand in operands {

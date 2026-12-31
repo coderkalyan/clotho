@@ -42,7 +42,7 @@ use smallvec::SmallVec;
 
 use crate::budget::{Budget, DRAW_LIMIT, GUIDED_LIMIT, SEARCH_LIMIT};
 use crate::evaluate::evaluate;
-use crate::model::{ConstraintId, Expr, Model};
+use crate::model::{ConstraintId, Expr, Model, Node};
 use crate::narrow::{Group, Narrowed};
 use crate::plan::number;
 use crate::prepare::{Component, GroupPlan};
@@ -412,6 +412,15 @@ impl<'a> Stuck<'a> {
             let count = ways[expr.index()];
             for operand in self.model.node(expr).operands() {
                 ways[operand.index()] = ways[operand.index()].saturating_add(count);
+            }
+            // An element constrains `position == k -> element == member k` for each
+            // member k, and each of these reads the position. So the position counts
+            // once for each member. Counted once, what gives the position would be
+            // decided after the members, and a combination of members that no
+            // positions allow would be found late, as in `q[p[i]] == i`.
+            if let Node::Element { position, members } = self.model.node(expr) {
+                let more = count.saturating_mul(members.len().saturating_sub(1) as u32);
+                ways[position.index()] = ways[position.index()].saturating_add(more);
             }
         }
         let variables = &self.group.variables;
