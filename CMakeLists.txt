@@ -466,6 +466,12 @@ FetchContent_Declare(
   # expression. The value now parses as a data type when it is no expression, and the
   # override reaches the type parameter's builder through the hierarchy override node,
   # keyed by its declarator like a value parameter's (LRM 6.20.3, 23.10.2). Not upstream.
+  # slang-string-byte-concat: beside a string, a 2-state 8-bit value in a concatenation,
+  # such as a `byte`, converts as `string'(c)` does, with its own warning,
+  # `string-byte-concat`; slang reported it under `string-int-concat`, which Clotho makes
+  # an error (LRM 6.16). A deliberate departure from the LRM (docs/lrm/1012.md). Not
+  # upstream.
+  #
   # slang-string-unbounded-range: `s inside {["m":$]}`, `case (s) inside ["m":$]`,
   # `r inside {[5.0:$]}` and `e inside {[B:$]}` over an enum (IEEE 1800-2023 11.4.13)
   # aborted in ConversionExpression::makeImplicit's assertion (a slang Debug build; a

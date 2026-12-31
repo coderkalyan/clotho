@@ -2886,8 +2886,9 @@ Ruled by the LRM judges (Inferred).
 A string literal does, and so does a concatenation, replication or `?:` built only from string
 literals. An operator that computes with a literal treats it as a number (11.10), so its result
 needs a cast, and so does a form with a number in any part: `s = -"a"`, `s == ("a" ^ "b")`,
-`s = c ? "a" : 8'h41`, `s = {8'h41, "c"}`, `s inside {["a" : 8'h7a]}` and `{s, "0" + n}`
-are illegal. So is a tolerance range in a string comparison, `[A +/- B]` or `[A +%- B]`, whose
+`s = c ? "a" : 8'h41`, `s = {8'h41, "c"}`, `s inside {["a" : 8'h7a]}` and, with an `int`
+`n`, `{s, "0" + n}` are illegal ([lrm/1012.md](lrm/1012.md) has the 8-bit operands that a
+concatenation with a string takes). So is a tolerance range in a string comparison, `[A +/- B]` or `[A +%- B]`, whose
 bounds are computed (11.4.13).
 
 Inferred, except the `?:` and concatenation assignments, which the text settles. Code:
@@ -3100,11 +3101,10 @@ Ruled by the LRM judges (Inferred).
 
 ## 206. Strings and integral operands (6.16, 11.4.12.2, Table 6-9)
 
-- `{s, i}` and `{s, u[0]}` with integral `i` and `u` are errors: each operand "can be a string
-literal or an expression of string type". Only literals, and expressions built from them, convert
-without a cast. Against it, 11.4.12.2 says "all other arguments are implicitly converted".
-- `s == i` is an error for the same reason, and `s == string'(i)` is legal. Against it, the table of
-operators allows any operand type for `==`.
+- Integral operands of a concatenation with a string, such as `{s, i}`, are in
+[A byte converts to a string beside one in a concatenation](lrm/1012.md).
+- `s == i` is an error: only literals, and expressions built from them, convert without a cast, and
+`s == string'(i)` is legal. Against it, the table of operators allows any operand type for `==`.
 - `s = {0{s}}` gives the empty string, and so does `{0{"a"}}` (note 101). The zero replication makes
 a string wherever it stands, so `v = {{0{"a"}}, "bc"}` with a vector `v` needs a cast. Against it,
 11.4.12.1 allows a zero replication beside a sized operand for parameterized code.
