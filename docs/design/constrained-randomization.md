@@ -187,8 +187,11 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 - A list whose members are the same in every iteration of the loops around it, since it reads
   no loop variable and no outer iterator, gives its members once. The first part that
   describes it emits them, and the later ones take them from that part (`rt_crv_share`), so the
-  generated code reads `s` once in `foreach (a[i]) a[i] < s.sum();`. libcrv still combines all
-  members for each iteration, so the time of a solve grows with the product of the two lengths.
+  generated code reads `s` once in `foreach (a[i]) a[i] < s.sum();`. libcrv combines the members
+  once for all lists of one set that have the same operation, width and operands. It still
+  prepares each component with all that its constraints read, so where the iterations are
+  separate components, as with a state `s`, the time of a solve grows with the product of the
+  two lengths.
 - A call identifies a random variable by its object, its property and its element, a scalar
   being element 0 and an array element its position in draw order. Each variable of a part
   says which one it stands for, and those that say the same one are one variable. The index
