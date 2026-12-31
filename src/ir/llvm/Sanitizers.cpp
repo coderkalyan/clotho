@@ -94,7 +94,7 @@ void BodyEmitter::add_select_bounds_check(LValueInfo&          target,
                                       BoundsWhat           what,
                                       uint32_t             container_width,
                                       uint32_t             sel_width) {
-    if (check_attempt(FaultKind::Index, [&] { return v.fully; })) {
+    if (check_attempt(FaultKind::Select, [&] { return v.fully; })) {
         return;
     }
     if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
