@@ -383,7 +383,7 @@ every way out.
 ## Refusal surface
 
 A constraint form that the solver does not support is refused at its construct by
-`unsupported`: `soft`, `disable soft`,
+`unsupported`: `soft` and `disable soft` in a call that chooses array sizes, `disable soft` of a whole array or structure or of a name that may be an argument of `std::randomize` (clotho#1506),
 `solve … before`, a tolerance
 range with a random operand that takes real arithmetic, a string in the set of `inside`, a real value in a constraint such as
 `if (r)` with a real `r`, a random index of a packed value or an associative array, a `foreach` over an
