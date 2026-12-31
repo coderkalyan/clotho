@@ -407,7 +407,7 @@ pub(crate) fn preferences(model: &Model, request: Request) -> Result<Preferred, 
             Some(Soft {
                 priority,
                 kind: SoftKind::Disable { guard, operands },
-            }) => Some((priority, *guard, operands)),
+            }) => Some((priority, guard.map(|guard| guard.live), operands)),
             _ => None,
         })
         .collect();
@@ -450,11 +450,12 @@ pub(crate) fn preferences(model: &Model, request: Request) -> Result<Preferred, 
             .collect();
         // What stands in front of `soft` is not discarded (18.5.12).
         if let Some(guard) = guard {
-            if failed(*guard) {
+            if failed(guard.on) {
                 return Err(id);
             }
-            defined.push(*guard);
+            defined.push(guard.on);
         }
+        let guard = guard.map(|guard| guard.live);
         // An error in the condition of a `disable soft` is reported there, and
         // `Disabled` only where the constraint's own guard holds.
         if covering
@@ -484,7 +485,7 @@ pub(crate) fn preferences(model: &Model, request: Request) -> Result<Preferred, 
             Some(Cause::Invalid) => return Err(id),
             None => candidates.push(Candidate {
                 id,
-                guard: *guard,
+                guard,
                 condition: *condition,
                 off: covering
                     .into_iter()
@@ -545,7 +546,8 @@ pub(crate) fn preferences(model: &Model, request: Request) -> Result<Preferred, 
 /// values of random variables are taken in stages: first those whose condition,
 /// weights and bounds are state; then each after those on whose expression it reads,
 /// and those that read each other together. A stage that reads random variables
-/// takes them from a solution drawn uniformly from those left. It then takes one
+/// takes its conditions, and the weights and bounds of those that apply, from a
+/// solution drawn uniformly from those left. It then takes one
 /// item of each of its distributions that apply, in proportion to the product of
 /// their weights, among the combinations that a solution has, and the solutions that
 /// have them are left. Those left at the end are equally likely.
@@ -563,7 +565,7 @@ pub(crate) fn weighted(model: &Model, request: Request) -> Vec<(Vec<u64>, f64)> 
         .filter_map(|(id, off)| Some((model.dist(id)?, off)))
         .filter(|(dist, _)| {
             let applies = dist
-                .guard
+                .condition()
                 .is_none_or(|g| state_value(model, request.values, g) != Value::Known(0));
             applies && random(dist.expr)
         })
@@ -670,9 +672,16 @@ impl Weights<'_> {
             let values = stage
                 .iter()
                 .flat_map(|&d| {
-                    let inputs = self.dists[d].inputs();
-                    let inputs = inputs.chain(self.offs[d].iter().copied());
-                    inputs.map(move |e| self.value(solution, e))
+                    let dist = self.dists[d];
+                    let value = |expr: Expr| self.value(solution, expr);
+                    let off = self.offs[d].iter().any(|&off| value(off) == 1);
+                    let applies = !off && dist.condition().is_none_or(|guard| value(guard) != 0);
+                    let numbers = dist.numbers().filter(move |_| applies);
+                    let conditions = dist
+                        .condition()
+                        .into_iter()
+                        .chain(self.offs[d].iter().copied());
+                    conditions.chain(numbers).map(value)
                 })
                 .collect();
             inputs.entry(values).or_default().push(solution);
@@ -701,7 +710,7 @@ impl Weights<'_> {
             let off = self.offs[d].iter().any(|&off| self.value(first, off) == 1);
             if off
                 || dist
-                    .guard
+                    .condition()
                     .is_some_and(|guard| self.value(first, guard) == 0)
             {
                 continue;

@@ -15,14 +15,14 @@
 //! of the caller and reading them panics.
 
 use crate::model::{
-    BinaryOperator, DistItem, Distribution, Expr, ListOperation, Model, ModelBuilder, Node,
+    BinaryOperator, DistItem, Distribution, Expr, Guard, ListOperation, Model, ModelBuilder, Node,
     SoftKind, UnaryOperator,
 };
 use crate::set::Range;
 use crate::width::Width;
 
 /// The number of the format, which changes whenever the meaning of the bytes does.
-const FORMAT: u32 = 5;
+const FORMAT: u32 = 6;
 
 // What the first byte of an expression says it is. Its width is the second.
 const VARIABLE: u8 = 0;
@@ -150,7 +150,7 @@ impl Model {
             match (&soft.kind, dist) {
                 (SoftKind::Disable { guard, operands }, _) => {
                     out.push(DISABLE_SOFT);
-                    put_optional(&mut out, *guard);
+                    put_guard(&mut out, *guard);
                     put_length(&mut out, operands.len());
                     for &operand in operands {
                         put_expr(&mut out, operand);
@@ -167,7 +167,7 @@ impl Model {
                     None,
                 ) => {
                     out.push(SOFT);
-                    put_optional(&mut out, *guard);
+                    put_guard(&mut out, *guard);
                     put_expr(&mut out, *condition);
                 }
             }
@@ -215,7 +215,7 @@ impl Model {
             // What the constraint is made of: every expression that the builder makes
             // for it has been read.
             if kind == DIST || kind == SOFT_DIST {
-                let guard = input.optional(&builder);
+                let guard = input.guard(&builder);
                 let expr = input.operand(&builder);
                 let items: Vec<DistItem> = input.list(|input| input.item(&builder));
                 let priority: Option<Vec<u32>> =
@@ -223,15 +223,15 @@ impl Model {
                 let nodes = builder.model().nodes().len();
                 match priority {
                     Some(priority) => {
-                        builder.soft_dist(block, guard.as_slice(), expr, &items, &priority)
+                        builder.soft_dist_within(block, guard, expr, &items, &priority)
                     }
-                    None => builder.dist(block, guard.as_slice(), expr, &items),
+                    None => builder.dist_within(block, guard, expr, &items),
                 };
                 require(builder.model().nodes().len() == nodes);
                 continue;
             }
             require(kind == SOFT || kind == DISABLE_SOFT);
-            let guard = input.optional(&builder);
+            let guard = input.guard(&builder);
             let operands: Vec<Expr> = match kind {
                 SOFT => vec![input.operand(&builder)],
                 _ => input.list(|input| input.operand(&builder)),
@@ -239,7 +239,7 @@ impl Model {
             let priority: Vec<u32> = input.list(Reader::u32);
             let nodes = builder.model().nodes().len();
             if kind == SOFT {
-                builder.soft(block, guard.as_slice(), operands[0], &priority);
+                builder.soft_within(block, guard, operands[0], &priority);
             } else {
                 let variable = |&e: &Expr| matches!(builder.model().node(e), Node::Variable(_));
                 require(operands.iter().all(variable));
@@ -261,8 +261,15 @@ fn put_optional(out: &mut Vec<u8>, expr: Option<Expr>) {
     expr.into_iter().for_each(|expr| put_expr(out, expr));
 }
 
+fn put_guard(out: &mut Vec<u8>, guard: Option<Guard>) {
+    put_optional(out, guard.map(|guard| guard.live));
+    if let Some(guard) = guard {
+        put_expr(out, guard.on);
+    }
+}
+
 fn put_dist(out: &mut Vec<u8>, dist: &Distribution) {
-    put_optional(out, dist.guard);
+    put_guard(out, dist.guard);
     put_expr(out, dist.expr);
     put_length(out, dist.items.len());
     for item in &dist.items {
@@ -382,6 +389,13 @@ impl Reader<'_> {
         let present = self.u8();
         require(present <= 1);
         (present == 1).then(|| self.operand(builder))
+    }
+
+    /// What `put_guard` wrote.
+    fn guard(&mut self, builder: &ModelBuilder) -> Option<Guard> {
+        let live = self.optional(builder)?;
+        let on = self.operand(builder);
+        Some(Guard { live, on })
     }
 
     /// An item of a distribution.
