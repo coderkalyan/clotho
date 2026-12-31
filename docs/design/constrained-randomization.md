@@ -373,13 +373,15 @@ A constraint form that the solver does not support is refused at its construct b
 `unsupported`: `dist`, `soft`, `disable soft`,
 `solve … before`, a tolerance
 range with a random operand that takes real arithmetic, a string in the set of `inside`, a real value in a constraint such as
-`if (r)` with a real `r`, random indexes, an index that holds a reduction or such an `inside`, a reduction, `inside` or `unique` over an associative
+`if (r)` with a real `r`, random indexes, an array query or `$bits` (LRM 20.6.2, 20.7) that reads a random variable to give its answer, an index that holds a reduction or such an `inside`, a reduction, `inside` or `unique` over an associative
 array, over a slice other than a constant one of a fixed array, or over an array that is an argument
 of `std::randomize` or one that is computed from a random variable, a reduction or `inside`, a `rand` array or sub-array compared or otherwise read as a whole, the size of a `rand` dynamic array or queue of class handles (E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
 through a handle that is not the object's own. A function call is refused too, except a cast (LRM 6.24.1)
 and `$countones`, `$onehot` and `$onehot0` (LRM 20.9), which are translated also
 over random variables; a bit-vector or size system function, and the size method of
 an array, that reads no random variable is an input, and a user function is refused.
+An array query does not read its operand. A random dimension number is allowed for a type of a fixed
+size, where the solver chooses among the dimensions.
 `$isunknown`, `$countbits` and `$clog2` over a random variable are refused. A connective inside the index of
 a state array (`a[k ? 0 : 1]`) is refused with the lowering's message, `this
 expression is not supported in a constraint`, although the index reads only state.
