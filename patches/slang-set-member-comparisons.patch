@@ -18,10 +18,10 @@ index 2db093af3..aacfdfdde 100644
  /// Various flags that can be applied to a constant expression evaluation.
  enum class SLANG_EXPORT EvalFlags : uint8_t {
 diff --git a/include/slang/ast/expressions/OperatorExpressions.h b/include/slang/ast/expressions/OperatorExpressions.h
-index 0b11feaaf..8c18ed6cb 100644
+index 0b11feaaf..6dfe96cb5 100644
 --- a/include/slang/ast/expressions/OperatorExpressions.h
 +++ b/include/slang/ast/expressions/OperatorExpressions.h
-@@ -200,12 +200,47 @@ private:
+@@ -200,12 +200,40 @@ private:
      bool isTrue;
  };
  
@@ -35,23 +35,16 @@ index 0b11feaaf..8c18ed6cb 100644
 +        NotNumeric ///< an array, a queue, a string or anything else with no comparisons
 +    };
 +
-+    /// A bound of a Range.
-+    struct Bound {
-+        /// Whether it is `$`, which has no comparison.
-+        bool isDollar = false;
-+
-+        /// `value >= low`, or `value <= high`.
-+        std::optional<const Expression*> comparison;
-+    };
-+
 +    Kind kind = Kind::NotNumeric;
 +
 +    /// `value == member` of a Value, and `value == A` of a Tolerance, which only says in what
-+    /// types the two compare. For the range `[$:$]`, `value == value`.
++    /// types the two compare.
 +    std::optional<const Expression*> equality;
 +
-+    Bound low;
-+    Bound high;
++    /// `value >= low` and `value <= high` of a Range. Beside an integral value, a `$` bound is
++    /// a constant; beside any other value it has no comparison.
++    std::optional<const Expression*> low;
++    std::optional<const Expression*> high;
 +
 +    /// `low <= high`, without which a range holds no value. Made where the types of the
 +    /// value and the bounds differ.
@@ -71,7 +64,7 @@ index 0b11feaaf..8c18ed6cb 100644
      }
  
      /// @returns the left-hand side operand
-@@ -214,6 +249,10 @@ public:
+@@ -214,6 +242,10 @@ public:
      /// @returns the lsit of ranges denoting the set to check for membership.
      std::span<const Expression* const> rangeList() const { return rangeList_; }
  
@@ -82,7 +75,7 @@ index 0b11feaaf..8c18ed6cb 100644
      ConstantValue evalImpl(EvalContext& context) const;
      bool isEquivalentImpl(const InsideExpression& rhs) const;
  
-@@ -233,8 +272,13 @@ public:
+@@ -233,8 +265,13 @@ public:
      }
  
  private:
@@ -96,6 +89,27 @@ index 0b11feaaf..8c18ed6cb 100644
  };
  
  /// Represents a concatenation expression.
+diff --git a/scripts/diagnostics.txt b/scripts/diagnostics.txt
+index a97988e95..f814e5c17 100644
+--- a/scripts/diagnostics.txt
++++ b/scripts/diagnostics.txt
+@@ -802,6 +802,7 @@ warning comparison-mismatch ComparisonMismatch "comparison between operands of d
+ warning sign-compare SignCompare "comparison of differently signed types ({} and {})"
+ warning case-type CaseTypeMismatch "comparison of different types in '{}' statement ({} and {})"
+ warning case-outside-range CaseOutsideRange "'{}' item with {} bits can never match the {} bit case expression"
++warning dollar-below-value DollarBelowValue "'$' is the lowest or highest value of the {}-bit type of the left operand, so values beyond it are not in the set"
+ warning bitwise-rel-precedence BitwiseRelPrecedence "'{}' has lower precedence than '{}'; '{}' will be evaluated first"
+ note NotePrecedenceBitwiseFirst "place parentheses around the '{}' expression to evaluate it first"
+ note NotePrecedenceSilence "place parentheses around the '{}' expression to silence this warning"
+@@ -1297,7 +1298,7 @@ error CommandLineError "{}"
+ // Following are groups of diagnostics, to make it easy to control them from the command line.
+ // The default group is the set of warnings that are enabled by default.
+ 
+-group default = { default-arg-earlier-formal real-underflow real-overflow vector-overflow int-overflow unconnected-input-port
++group default = { dollar-below-value default-arg-earlier-formal real-underflow real-overflow vector-overflow int-overflow unconnected-input-port
+                   unconnected-output-port unconnected-inout-port null-port
+                   unconnected-unnamed-port redef-macro unknown-pragma unknown-warning-option
+                   extra-pragma-args expected-diag-arg unknown-diag-arg pragma-diag-level explicit-static
 diff --git a/source/ast/Constraints.cpp b/source/ast/Constraints.cpp
 index 6907717ab..fffb6be11 100644
 --- a/source/ast/Constraints.cpp
@@ -132,16 +146,114 @@ index 7a0d57d43..29afb3506 100644
      // Let declarations expand directly to an expression.
      if (symbol.kind == SymbolKind::LetDecl)
 diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
-index 563010bc1..330a188f9 100644
+index 563010bc1..01c53df22 100644
 --- a/source/ast/expressions/OperatorExpressions.cpp
 +++ b/source/ast/expressions/OperatorExpressions.cpp
-@@ -1714,6 +1714,74 @@ void ConditionalExpression::serializeTo(ASTSerializer& serializer) const {
+@@ -13,6 +13,7 @@
+ #include "slang/ast/EvalContext.h"
+ #include "slang/ast/Patterns.h"
+ #include "slang/ast/expressions/ConversionExpression.h"
++#include "slang/ast/expressions/LiteralExpressions.h"
+ #include "slang/ast/expressions/MiscExpressions.h"
+ #include "slang/ast/statements/ConditionalStatements.h"
+ #include "slang/ast/symbols/ParameterSymbols.h"
+@@ -1714,6 +1715,173 @@ void ConditionalExpression::serializeTo(ASTSerializer& serializer) const {
      serializer.write("right", right());
  }
  
++// Whether `expr` can have a value beyond its own type where it is evaluated in a wider one: an
++// operation that carries past the type of its operands, or one around such an operation that
++// takes its size from the context (IEEE 1800-2023 Table 11-21).
++static bool canExceedItsType(const Expression& expr) {
++    switch (expr.kind) {
++        case ExpressionKind::Conversion: {
++            const auto& conversion = expr.as<ConversionExpression>();
++            return conversion.isImplicit() && canExceedItsType(conversion.operand());
++        }
++        case ExpressionKind::ConditionalOp: {
++            const auto& conditional = expr.as<ConditionalExpression>();
++            return canExceedItsType(conditional.left()) || canExceedItsType(conditional.right());
++        }
++        case ExpressionKind::UnaryOp: {
++            const auto& unary = expr.as<UnaryExpression>();
++            if (unary.op == UnaryOperator::Plus)
++                return canExceedItsType(unary.operand());
++            return unary.op == UnaryOperator::Minus || unary.op == UnaryOperator::BitwiseNot;
++        }
++        case ExpressionKind::BinaryOp: {
++            const auto& binary = expr.as<BinaryExpression>();
++            switch (binary.op) {
++                case BinaryOperator::Add:
++                case BinaryOperator::Subtract:
++                case BinaryOperator::Multiply:
++                case BinaryOperator::Power:
++                case BinaryOperator::LogicalShiftLeft:
++                case BinaryOperator::ArithmeticShiftLeft:
++                case BinaryOperator::BinaryXnor:
++                    return true;
++                case BinaryOperator::BinaryAnd:
++                case BinaryOperator::BinaryOr:
++                case BinaryOperator::BinaryXor:
++                case BinaryOperator::Divide:
++                case BinaryOperator::Mod:
++                    return canExceedItsType(binary.left()) || canExceedItsType(binary.right());
++                case BinaryOperator::LogicalShiftRight:
++                case BinaryOperator::ArithmeticShiftRight:
++                    return canExceedItsType(binary.left());
++                default:
++                    return false;
++            }
++        }
++        default:
++            return false;
++    }
++}
++
++// The `$` bound of a range beside `value`: the highest or lowest value of the type that the value has
++// by itself (LRM 11.4.13), as a constant of the type in which the value compares with `other`, the
++// other bound, and in the order of that comparison. `warning` is given where that type is wider than
++// the value's, which can then have values beyond the bound.
++static Expression& dollarBound(const Expression& value, const Type& other, bool upper,
++                               SourceRange range, const ASTContext& context,
++                               std::optional<DiagCode> warning) {
++    auto& compilation = context.getCompilation();
++    const Type& own = *value.type;
++    const bitwidth_t ownWidth = own.getBitWidth();
++    const bool isSigned = own.isSigned() && (!other.isIntegral() || other.isSigned());
++    const bitwidth_t bits = isSigned ? ownWidth - 1 : ownWidth;
++    if (other.isFloating()) {
++        const double past = std::ldexp(1.0, int(bits));
++        const double end = upper ? past - 1 : isSigned ? -past : 0;
++        return *compilation.emplace<RealLiteral>(compilation.getRealType(), end, range);
++    }
++
++    bitwidth_t width = ownWidth;
++    if (other.isIntegral() && other.getBitWidth() > width) {
++        width = other.getBitWidth();
++        if (warning && canExceedItsType(value))
++            context.addDiag(*warning, range) << ownWidth;
++    }
++
++    const SVInt one(width, 1, isSigned);
++    SVInt end = one.shl(bits) - one;
++    if (!upper)
++        end = isSigned ? ~end : SVInt(width, 0, false);
++    end.setSigned(isSigned);
++
++    bitmask<IntegralFlags> flags;
++    if (isSigned)
++        flags |= IntegralFlags::Signed;
++    // Beside an enum the constant has the enum's type, where it has its width and sign, so
++    // that its comparison is not one between different types.
++    const bool likeValue = own.isEnum() && width == ownWidth && isSigned == own.isSigned();
++    const Type& type = likeValue ? own : compilation.getType(width, flags);
++    return *compilation.emplace<IntegerLiteral>(compilation, type, end,
++                                                /* isDeclaredUnsized */ false, range);
++}
++
 +// In a constraint, the comparisons of each member with the value (LRM 11.4.13), each bound from the syntax
-+// so that it keeps the types of its own operands. A `$` bound has no comparison, and a member that does not
-+// bind to numbers has none. The value is bound again for each comparison, so a set nested in the value or a
++// so that it keeps the types of its own operands. A member that does not bind to numbers has none. The
++// value is bound again for each comparison, so a set nested in the value or a
 +// member is bound once per comparison: its binding cost is exponential in the nesting.
 +std::span<const SetMember> InsideExpression::bindMembers(
 +    Compilation& compilation, const InsideExpressionSyntax& syntax, const ASTContext& context) {
@@ -152,10 +264,8 @@ index 563010bc1..330a188f9 100644
 +    for (const ExpressionSyntax* item : syntax.ranges->valueRanges) {
 +        SetMember member;
 +        bool whole = true;
-+        const auto compare = [&](const ExpressionSyntax& a, const ExpressionSyntax& b,
++        const auto compare = [&](Expression& l, Expression& r,
 +                                 BinaryOperator op) -> std::optional<const Expression*> {
-+            Expression& l = create(a);
-+            Expression& r = create(b);
 +            if (l.bad() || r.bad() || !l.type->isNumeric() || !r.type->isNumeric()) {
 +                whole = false;
 +                return std::nullopt;
@@ -166,36 +276,47 @@ index 563010bc1..330a188f9 100644
 +
 +        if (item->kind != SyntaxKind::ValueRangeExpression) {
 +            member.kind = SetMember::Kind::Value;
-+            member.equality = compare(*syntax.expr, *item, BinaryOperator::Equality);
++            member.equality = compare(create(*syntax.expr), create(*item), BinaryOperator::Equality);
 +        }
 +        else {
 +            const auto& range = item->as<ValueRangeExpressionSyntax>();
 +            if (range.op.kind == TokenKind::PlusDivMinus || range.op.kind == TokenKind::PlusModMinus) {
 +                member.kind = SetMember::Kind::Tolerance;
-+                member.equality = compare(*syntax.expr, *range.left, BinaryOperator::Equality);
++                member.equality = compare(create(*syntax.expr), create(*range.left),
++                                          BinaryOperator::Equality);
 +            }
 +            else {
 +                member.kind = SetMember::Kind::Range;
 +                const Expression& value = create(*syntax.expr);
-+                const Expression& low = create(*range.left);
-+                const Expression& high = create(*range.right);
-+                member.low.isDollar = low.kind == ExpressionKind::UnboundedLiteral;
-+                member.high.isDollar = high.kind == ExpressionKind::UnboundedLiteral;
-+                if (!member.low.isDollar) {
-+                    member.low.comparison =
-+                        compare(*syntax.expr, *range.left, BinaryOperator::GreaterThanEqual);
-+                }
-+                if (!member.high.isDollar) {
-+                    member.high.comparison =
-+                        compare(*syntax.expr, *range.right, BinaryOperator::LessThanEqual);
-+                }
++                // A bound, or null for a `$` that has no value: one beside a value that is not
++                // integral.
++                const auto bound = [&](bool upper) -> Expression* {
++                    Expression& e = create(upper ? *range.right : *range.left);
++                    if (!e.type->isUnbounded())
++                        return &e;
++                    if (!value.type->isIntegral())
++                        return nullptr;
++                    const Type& other = *create(upper ? *range.left : *range.right).type;
++                    return &dollarBound(value, other, upper, e.sourceRange, context,
++                                        diag::DollarBelowValue);
++                };
++                Expression* low = bound(false);
++                Expression* high = bound(true);
 +                // Matching types compare in one type (LRM 11.8.2), where lo > hi admits no value.
-+                const bool sameType =
-+                    value.type->isMatching(*low.type) && value.type->isMatching(*high.type);
-+                if (!member.low.isDollar && !member.high.isDollar && !sameType)
-+                    member.nonEmpty = compare(*range.left, *range.right, BinaryOperator::LessThanEqual);
-+                if (member.low.isDollar && member.high.isDollar)
-+                    member.equality = compare(*syntax.expr, *syntax.expr, BinaryOperator::Equality);
++                const bool sameType = low && high && value.type->isMatching(*low->type) &&
++                                      value.type->isMatching(*high->type);
++                if (low) {
++                    member.low = compare(create(*syntax.expr), *low,
++                                         BinaryOperator::GreaterThanEqual);
++                }
++                if (high) {
++                    member.high = compare(create(*syntax.expr), *high,
++                                          BinaryOperator::LessThanEqual);
++                }
++                if (low && high && !sameType) {
++                    member.nonEmpty = compare(*bound(false), *bound(true),
++                                              BinaryOperator::LessThanEqual);
++                }
 +            }
 +        }
 +        // A member that does not compare as numbers has no comparisons at all.
@@ -210,7 +331,7 @@ index 563010bc1..330a188f9 100644
  Expression& InsideExpression::fromSyntax(Compilation& compilation,
                                           const InsideExpressionSyntax& syntax,
                                           const ASTContext& context) {
-@@ -1727,9 +1795,14 @@ Expression& InsideExpression::fromSyntax(Compilation& compilation,
+@@ -1727,9 +1895,14 @@ Expression& InsideExpression::fromSyntax(Compilation& compilation,
                                     /* unwrapUnpacked */ true, /* allowTypeReferences */ false,
                                     /* allowValueRange */ true, *syntax.expr, expressions, bound);
  
