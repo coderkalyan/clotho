@@ -1149,11 +1149,11 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
         const LowerResult r = lower_text(
           std::string(
             "module m;\n"
-            "  class N; rand int v; endclass\n"
+            "  class N; rand int v; rand int q[$]; endclass class P; int v; endclass\n"
             "  class C;\n"
             "    rand bit [3:0] x, y; rand N h; int q[$]; randc bit [1:0] r; rand int dyn[]; rand int dq[$];\n"
             "    rand bit [3:0] a[2]; static rand bit [3:0] s; rand bit [64:0] w; int st[2]; int sm[2][2]; bit kk; "
-            "string str; rand "
+            "string str; P ps[2]; rand "
             "bit signed [3:0] sg; int sv; int unsigned us; logic [3:0] la[2]; logic [3:0] lq[$]; real rv;\n"
             "    static rand bit [3:0] sa[2]; rand N hs[2]; rand bit [64:0] wa[2]; rand bit [3:0] m[2][2]; static rand "
             "int sd[]; int aa[int]; int am[2][int]; typedef bit [3:0] A2[2];\n"
@@ -1250,6 +1250,26 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("x inside {st[sv +: 1]};", slice, "E0412");
     refused("x inside {lq[0:1]};", slice, "E0412");
     refused("x inside {m[y]};", "a random index in a constraint is not supported", "E0412");
+    const std::string_view query = "a query that reads a random variable to give its answer is not supported in a "
+                                   "constraint";
+    refused("sv == $size(lq, y);", query, "E0412");
+    refused("sv == $size(str, y);", query, "E0412");
+    refused("sv == $size(dyn, y);", query, "E0412");
+    refused("sv == $size(am[y]);", query, "E0412");
+    // A cast of a random value to a string is computed to be queried.
+    refused("sv == $size(string'(y));", query, "E0412");
+    refused("sv == $bits(string'(y));", query, "E0412");
+    refused("sv == $size(string'(a[1]));", query, "E0412");
+    // The bits of a handle are counted from its object.
+    refused("sv == $bits(ps[y]);", query, "E0412");
+    // What a query reads is checked as outside one, also where no random variable of the object
+    // is in it.
+    const std::string_view through = "a constraint that reads a rand variable through a handle is not supported";
+    refused("sv == $size(m, h.v);", through, "E0409");
+    refused("sv == $size(am[h.v]);", through, "E0409");
+    refused("sv == $size(st, h.q.size());", through, "E0409");
+    refused("foreach (hs[i]) sv == $size(st, hs[i].v);", through, "E0409");
+    refused("sv == $size(st, (sv === 1) + 1);", "4-state operators are illegal", "E0418", ErrorReason::Illegal);
     // The iterator of a reduction over a random array is a random variable (18.5.7.2).
     refused("a.sum() with (st[item]) == 1;", "a random index in a constraint is not supported", "E0412");
     refused("x == st[sv inside {st}];",

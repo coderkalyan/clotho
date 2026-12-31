@@ -43,6 +43,7 @@
 
 #include <slang/ast/Bitstream.h>
 #include <slang/ast/Constraints.h>
+#include <slang/ast/SystemSubroutine.h>
 
 #include <map>
 
@@ -455,7 +456,10 @@ public:
               }
               if (const std::optional<uint32_t> prop = size_use(n)) {
                   found |= !in_state_ || !std::ranges::binary_search(kind_->needs, *prop);
-              } else if (!is_query_call(n) && !counted_array(n)) {
+              } else if (is_query_call(n)) {
+                  const Lowerer::Restore<bool> state(in_state_, true);
+                  query_reads(n, [&](const Expression& operand) { operand.visit(v); });
+              } else if (!counted_array(n)) {
                   const bool                   takes_state = constraint_call(n) == ConstraintCall::State;
                   const Lowerer::Restore<bool> state(in_state_, in_state_ || takes_state);
                   v.visitDefault(n);
@@ -544,6 +548,9 @@ public:
         }
         if (const std::optional<uint32_t> prop = size_use(e)) {
             return stand_in(size_of(*prop), l_.make_int_type(32, e.type->isFourState()), l_.loc(e));
+        }
+        if (const std::optional<Term> query = queried_dimension(e)) {
+            return stand_in(*query, l_.make_int_type(query->width, e.type->isFourState()), l_.loc(e));
         }
         if (const std::optional<RandomRef> ref = resolve(e)) {
             return scratch->load(array_stand_in(*ref, *e.type, l_.loc(e)), l_.loc(e));
@@ -1482,7 +1489,10 @@ private:
                   } else if (!vars_[*prop].shared) {
                       around.needs.push_back(*prop);
                   }
-              } else if (!is_query_call(n)) {
+              }
+              if (is_query_call(n)) {
+                  query_reads(n, [&](const Expression& operand) { operand.visit(v); });
+              } else if (!counted_array(n)) {
                   v.visitDefault(n);
               }
           });
@@ -1973,6 +1983,116 @@ private:
         return n.isSystemCall() && Lowerer::is_query_sysfn(n.getSubroutineName());
     }
 
+    // Whether the type of the operand of the query `n`, as written, gives the answer for every
+    // value, so that the operand is not read (LRM 20.6.2, 20.7): as lowering decides it.
+    bool type_answers(const slang::ast::CallExpression& n) const {
+        const slang::ast::Type& type = *n.arguments()[0]->type;
+        const std::string_view  name = n.getSubroutineName();
+        if (name == "$typename") {
+            return true;
+        }
+        // The bits of a class handle are those of its object.
+        if (name == "$bits") {
+            return type.isFixedSize() && !Lowerer::stream_shape(type).objects;
+        }
+        const auto answers = [&](int32_t dimension) {
+            return slang::ast::getArrayQuery(type, n.getKnownSystemName(), dimension).has_value();
+        };
+        if (n.arguments().size() < 2) {
+            return answers(1);
+        }
+        const slang::ConstantValue* number = n.arguments()[1]->getConstant();
+        if (number != nullptr && number->isInteger()) {
+            if (const std::optional<int32_t> k = number->integer().as<int32_t>()) {
+                return answers(*k);
+            }
+        }
+        for (int32_t k = 1; type.getDimension(k) != nullptr; ++k) {
+            if (!answers(k)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // What the query `n` reads when it runs: its dimension number, and, where the type of its
+    // operand does not give the answer, the indexes on the way to the storage whose size is
+    // asked, or the whole operand where that is computed. Calls `read` with each.
+    template<typename Read>
+    void query_reads(const slang::ast::CallExpression& n, Read&& read) const {
+        const auto arguments = n.arguments();
+        if (arguments.empty()) {
+            return;
+        }
+        for (size_t k = 1; k < arguments.size(); ++k) {
+            read(*arguments[k]);
+        }
+        const Expression& operand = *arguments[0];
+        if (operand.kind == ExpressionKind::DataType || type_answers(n)) {
+            return;
+        }
+        // The bits of a handle are counted from its object, which is read.
+        if (n.getSubroutineName() == "$bits" && Lowerer::stream_shape(*operand.type).objects) {
+            read(operand);
+            return;
+        }
+        // Lowering looks through a conversion that keeps the bits to storage of its own size;
+        // one of a value of a fixed size, as `string'(y)`, is computed.
+        const Expression& bare = Lowerer::unwrap_conversion(operand);
+        const Expression* at   = bare.type->isFixedSize() ? &operand : &bare;
+        while (true) {
+            if (const auto* select = at->as_if<slang::ast::ElementSelectExpression>()) {
+                read(select->selector());
+                at = &select->value();
+            } else if (const auto* range = at->as_if<slang::ast::RangeSelectExpression>()) {
+                read(range->left());
+                read(range->right());
+                at = &range->value();
+            } else if (const auto* member = at->as_if<slang::ast::MemberAccessExpression>()) {
+                at = &member->value();
+            } else {
+                break;
+            }
+        }
+        // A name is not a read of a value here. Anything else, such as a call, is computed to be
+        // queried.
+        if (at->kind != ExpressionKind::NamedValue && at->kind != ExpressionKind::HierarchicalValue) {
+            read(*at);
+        }
+    }
+
+    // The value of `e` if it is a query of a type of a fixed size with a random dimension
+    // number: the solver chooses among the dimensions. A number that no dimension has gives
+    // 'x (LRM 20.7), which leaves that number out (18.3, 18.5.12).
+    std::optional<Term> queried_dimension(const Expression& e) {
+        const auto* call = e.as_if<slang::ast::CallExpression>();
+        if (call == nullptr || !is_query_call(*call) || call->arguments().size() != 2) {
+            return std::nullopt;
+        }
+        const slang::ast::Type& array  = *call->arguments()[0]->type;
+        const Expression&       number = *call->arguments()[1];
+        if (!array.isFixedSize() || !index_reads_random(number)) {
+            return std::nullopt;
+        }
+        const uint32_t width = e.type->getBitWidth();
+        // As wide as any number, so that no other reads as that of a dimension.
+        const Term at    = resize(term(number), 64, number.type->isSigned());
+        crv::Expr  value = model_.constant(width, 0);
+        crv::Expr  some  = model_.constant(1, 0);
+        for (int32_t k = 1; array.getDimension(k) != nullptr; ++k) {
+            const std::optional<slang::SVInt> answer =
+              slang::ast::getArrayQuery(array, call->getKnownSystemName(), k);
+            if (!answer) {
+                l_.internal_error("internal: a query of a type of a fixed size has no answer for a dimension");
+            }
+            const crv::Expr is = model_.equal(at.expr, model_.constant(64, static_cast<uint64_t>(k)));
+            value              = model_.select(is, constant(width, *answer->getRawPtr()).expr, value);
+            some               = model_.or_(some, is);
+        }
+        const crv::Expr conditions[] = { some };
+        return Term{ model_.defined_where(conditions, value), width };
+    }
+
     // The value of `e` if it is the same in every call and can be computed here. An element
     // that an index does not reach is folded to the default of its type, so a select of an
     // unpacked array is left to the call, where it is an evaluation error.
@@ -2452,16 +2572,37 @@ private:
                   refuse(E(409), n, "a constraint that reads a rand variable through a handle is not supported");
               }
               if (is_query_call(n) && queries_part_of_array(n)) {
+                  const Expression* whole = &Lowerer::unwrap_conversion(*n.arguments()[0]);
+                  while (const auto* select = whole->as_if<slang::ast::ElementSelectExpression>()) {
+                      whole = &select->value();
+                  }
                   refuse(E(412),
                          n,
-                         "a query of part of a random dynamic array or queue, or of a value that holds one, is not "
-                         "supported in a constraint");
+                         reads_chosen_count(*whole)
+                           ? "a query of part of a random dynamic array or queue, or of a value that holds one, is not "
+                             "supported in a constraint"
+                           : "a query of an array that an index picks by a size that the call chooses is not "
+                             "supported in a constraint");
               }
-              // A query does not read its operand, so the operand is not visited. A cast (LRM 6.24.1),
+              // A query does not read its operand, so the operand is not visited, only the random
+              // variables that the call of it reads. A cast (LRM 6.24.1),
               // a count of ones or a one-hot test is translated, also over random variables, and a
               // bit-vector function, $clog2 or the size method of an array (LRM 7.5.2, 7.10.2) that reads no
               // random variable is an input. Any other function call is not supported.
               if (is_query_call(n)) {
+                  query_reads(n, [&](const Expression& operand) {
+                      // Of what a query reads, only the dimension number of a type of a fixed
+                      // size may be random: the solver chooses among its dimensions.
+                      const bool chosen = n.arguments().size() > 1 && &operand == n.arguments()[1] &&
+                                          n.arguments()[0]->type->isFixedSize();
+                      if (!chosen && index_reads_random(operand)) {
+                          refuse(E(412),
+                                 n,
+                                 "a query that reads a random variable to give its answer is not supported in a "
+                                 "constraint");
+                      }
+                      operand.visit(v);
+                  });
                   return;
               }
               const ConstraintCall kind  = constraint_call(n);
