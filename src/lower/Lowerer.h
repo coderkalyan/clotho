@@ -8173,6 +8173,8 @@ private:
         ir::Index number; // as rand_element counts the elements, in 64 bits, where `valid`
         ir::Index valid;  // every index is known and in range
         ir::Index held;   // what the element holds, 0 where the variable does not hold it or it is not read
+        // An index has an x or z bit. Nothing where the types of all of them have none.
+        std::optional<ir::Index> unknown{};
     };
 
     // The element of `lv`, of type `shape`, that `indexes` select, one for each dimension,

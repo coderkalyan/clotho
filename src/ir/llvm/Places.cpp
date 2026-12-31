@@ -491,7 +491,7 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
         // LRM 7.8.6, 7.9.11. The access of an entry that is not there, with no default of the
         // user's to stand for it. Events can also have the default that reads make.
         if (key) {
-            check_attempt(FaultKind::Index, [&]() -> llvm::Value* {
+            check_attempt(FaultKind::NoElement, [&]() -> llvm::Value* {
                 if (!types::has_ctor_leaf(mod_.pool, elem)) {
                     return b_.CreateIsNotNull(slot);
                 }
