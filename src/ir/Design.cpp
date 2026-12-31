@@ -56,8 +56,7 @@ struct FlatInstance {
     uint32_t monitor_count = 0;
 };
 
-// Each unit's key (InstanceScope::unit_key), which names its LLVM module and the
-// symbols of its code. A definition that is one unit is named by its definition
+// Module::unit_names. A definition that is one unit is named by its definition
 // name alone, so what calls into it (a hierarchical or package call names the
 // callee's symbol) does not change when its body is edited. Units that share a
 // definition name (parameterizations, a class specialization) add a hash of their
@@ -94,10 +93,9 @@ std::vector<std::string> name_units(const Design& design) {
 
 class Flattener {
 public:
-    Flattener(Design& design, Module& module, std::vector<std::string> unit_keys)
+    Flattener(Design& design, Module& module)
       : d_(design)
-      , m_(module)
-      , unit_keys_(std::move(unit_keys)) {}
+      , m_(module) {}
 
     void run() {
         expand();
@@ -539,7 +537,7 @@ private:
                 Function copy = signature_of(src);
                 copy.ir       = src.ir.rebased(mapper);
                 copy.scope    = fi.scope;
-                copy.unit_key = unit_keys_[static_cast<uint32_t>(fi.unit)];
+                copy.unit     = static_cast<uint32_t>(fi.unit);
                 if (src.disable_target != kNoDisableTarget) {
                     copy.disable_target = mapper.map(HandleFamily::DisableTarget, src.disable_target);
                 }
@@ -663,8 +661,7 @@ private:
             s.name      = fi.name;
             s.hier_name = fi.hier_name;
             s.def_name  = u.def_name;
-            s.unit_key = unit_keys_[static_cast<uint32_t>(fi.unit)];
-            s.unit     = static_cast<uint32_t>(fi.unit);
+            s.unit      = static_cast<uint32_t>(fi.unit);
             // A port the instance declares but its parent supplies the storage of
             // is a name for what the parent binds, listed first, as ports are.
             if (fi.parent != kNone) {
@@ -823,7 +820,6 @@ private:
     Design&                             d_;
     Module&                             m_;
     std::vector<FlatInstance>           insts_;
-    std::vector<std::string>            unit_keys_;
     std::vector<uint32_t>               root_inst_;
     std::vector<std::vector<uint32_t>>  instances_of_;
     std::vector<std::optional<NameMap>> signal_names_;
@@ -894,9 +890,10 @@ Function signature_of(const Function& f) {
 
 std::unique_ptr<Module> flatten(Design&& design) {
     // Before the module takes the design's pool: printing a unit reads it.
-    auto keys   = name_units(design);
-    auto module = std::make_unique<Module>(std::move(design.pool));
-    Flattener(design, *module, std::move(keys)).run();
+    auto names         = name_units(design);
+    auto module        = std::make_unique<Module>(std::move(design.pool));
+    module->unit_names = std::move(names);
+    Flattener(design, *module).run();
     return module;
 }
 

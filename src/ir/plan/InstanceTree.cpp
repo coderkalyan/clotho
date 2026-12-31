@@ -5,16 +5,25 @@
 
 namespace clotho::ir {
 
-std::string InstanceTree::code_symbol(uint32_t i) const {
-    if (i == none) {
-        return std::string(kRootSymbol);
+InstanceTree::CodeOwner InstanceTree::code_owner(uint32_t i) const {
+    return i == none ? CodeOwner{} : CodeOwner{ .unit = instances_[i].decl.unit, .instance = i };
+}
+
+InstanceTree::CodeOwner InstanceTree::code_owner(const Function& f) const {
+    const uint32_t i = of_scope(f.scope);
+    return i == none ? CodeOwner{ .unit = f.unit } : code_owner(i);
+}
+
+std::string InstanceTree::code_symbol(const CodeOwner& owner) const {
+    if (owner.unit != InstanceScope::no_unit) {
+        return unit_names_.at(owner.unit);
     }
-    const Instance& inst = instances_[i];
-    return inst.decl.unit_key.empty() ? "clotho.inst." + inst.path : inst.decl.unit_key;
+    return owner.instance == none ? std::string(kRootSymbol) : "clotho.inst." + instances_[owner.instance].path;
 }
 
 InstanceTree::InstanceTree(const Module& mod)
-  : owner_(mod.signals().size(), none)
+  : unit_names_(mod.unit_names)
+  , owner_(mod.signals().size(), none)
   , function_home_(mod.function_count())
   , disable_home_(mod.disable_targets)
   , cover_home_(mod.cover_types.size())

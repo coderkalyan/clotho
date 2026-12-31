@@ -90,9 +90,10 @@ private:
     // The name of the state struct, without its suffix.
     std::string unit_name(uint32_t anchor) const;
 
-    // Every site that decides where an instance's group, subroutine or entry goes asks here,
-    // so callers and callees agree on the module.
-    ModuleEnv* home_env(uint32_t a);
+    // The LLVM module code goes to: its unit's when split, and root for code of no instance.
+    // Every site that decides where a group, subroutine, entry or counter array goes asks
+    // here, so callers and callees agree on the module.
+    ModuleEnv* home_env(const InstanceTree::CodeOwner& owner);
 
     ModuleEnv& scratch_env(llvm::Module& scratch, const ModuleEnv& real);
 
@@ -346,7 +347,7 @@ private:
     // The order the functions are lowered in.
     void plan_subroutines();
 
-    // The module a function is emitted into: its unit's, else root.
+    // The module a function is emitted into: home_env's, and root for a DPI import.
     ModuleEnv* subroutine_env(FunctionId id);
 
     // -- Branch feedback --

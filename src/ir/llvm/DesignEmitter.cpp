@@ -133,7 +133,7 @@ void DesignEmitter::run() {
     std::map<std::tuple<uint32_t, uint32_t, std::vector<uint64_t>>, SharedBody> once;
     for (uint32_t g = 0; g < sched_state_.groups.size(); ++g) {
         const uint32_t ua = sched_state_.group_unit_anchor[g];
-        env_ = home_env(ua);
+        env_                 = home_env(tree_.code_owner(ua));
         const bool candidate = config_.dedup && ua != SignalSlot::no_anchor &&
                                tree_[ua].decl.unit != InstanceScope::no_unit;
         if (!candidate) {
@@ -399,8 +399,8 @@ Emitter::LoweredBody DesignEmitter::for_instance(const SharedBody& rep, uint32_t
     return body;
 }
 
-ModuleEnv* DesignEmitter::home_env(uint32_t a) {
-    return config_.split && a != SignalSlot::no_anchor ? &unit_env(a) : &root_env_;
+ModuleEnv* DesignEmitter::home_env(const InstanceTree::CodeOwner& owner) {
+    return config_.split && owner.instance != InstanceTree::none ? &unit_env(owner.instance) : &root_env_;
 }
 
 std::string DesignEmitter::unit_name(uint32_t anchor) const {
@@ -418,7 +418,8 @@ ModuleEnv& DesignEmitter::unit_env(uint32_t anchor) {
                  inst.decl.unit != InstanceScope::no_unit ? StateLayout::none : layout_->region_of(anchor) },
       nullptr);
     if (inserted) {
-        const std::string name = inst.decl.unit_key.empty() ? unit_name(anchor) : inst.decl.unit_key;
+        const std::string name =
+          inst.decl.unit != InstanceScope::no_unit ? tree_.code_symbol(anchor) : unit_name(anchor);
         auto m = std::make_unique<llvm::Module>(name, ctx_);
         m->setTargetTriple(root_env_.llmod.getTargetTriple());
         m->setDataLayout(root_env_.llmod.getDataLayout());
