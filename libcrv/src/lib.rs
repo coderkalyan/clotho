@@ -76,6 +76,7 @@
 //!     links: &[],
 //!     priority: &[],
 //!     member: None,
+//!     borrowed: &[],
 //! };
 //! let solution = solver.solve(&[part], &mut random)?.expect("there are solutions");
 //! // `Some` if the solver ran out of the work of exact draws.
@@ -124,7 +125,7 @@ pub use model::{
     BlockId, ConstraintId, DistItem, Expr, List, ListOperation, Model, ModelBuilder, Variable,
 };
 pub use random::RandomSource;
-pub use request::{Cause, Link, Member, ModelId, Part, Value};
+pub use request::{Borrowed, Cause, Link, Member, ModelId, Part, Value};
 pub use soft::SoftOutcome;
 pub use solver::{PartConstraint, Reached, SoftResult, Solution, SolveError, Solver};
 pub use width::Width;

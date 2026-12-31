@@ -57,6 +57,7 @@ fn solve(model: &Model, values: &[Value], seed: u64) -> Result<Option<Call>, Sol
         links: &[],
         priority: &[],
         member: None,
+        borrowed: &[],
     };
     let mut source = SplitMix64(seed);
     let mut random = move || source.next();
@@ -727,6 +728,7 @@ fn soft_constraints_of_several_parts() {
             links,
             priority,
             member: None,
+            borrowed: &[],
         };
         // The second part comes later, so it is the stronger one.
         let parts = [part(first, &[], &[0]), part(second, &links, &[1])];
@@ -880,6 +882,7 @@ fn hashed(
             links: &[],
             priority: &[],
             member: None,
+            borrowed: &[],
         };
         let mut source = SplitMix64(seed);
         let mut random = move || source.next();

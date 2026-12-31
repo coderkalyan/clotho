@@ -760,6 +760,7 @@ impl Model {
             links: &[],
             priority: &[],
             member: None,
+            borrowed: &[],
         };
         let joined = join_parts(std::slice::from_ref(self), &[part]).model;
         let count = joined.nodes().len();

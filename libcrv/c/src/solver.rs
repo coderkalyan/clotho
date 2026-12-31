@@ -6,8 +6,8 @@ use std::ffi::{CString, c_char, c_void};
 use std::ptr;
 
 use crv::{
-    Call, CallPart, Cause, Link, Member, Model, Part, PartConstraint, RandomSource, Reached,
-    SoftOutcome, Solution, SolveError, Solver, Value,
+    Borrowed, Call, CallPart, Cause, Link, Member, Model, Part, PartConstraint, RandomSource,
+    Reached, SoftOutcome, Solution, SolveError, Solver, Value,
 };
 
 use crate::{Handle, array, enter, free, give};
@@ -55,6 +55,23 @@ pub struct CrvLink {
     pub other: u32,
 }
 
+/// Makes a list of a part, and those on the same members (crv_builder_list_over), have
+/// the members of a list of an earlier part, as the iterations of a loop read one array.
+/// It is as if the part had members of its own that are those parts over again, without
+/// giving them. The list it borrows from has members of its own, or none, and the
+/// borrowing list has only those. A borrow is refused where a part would wait for
+/// itself: a part does not borrow a list that it is a member of, directly or through
+/// other members.
+#[repr(C)]
+pub struct CrvBorrowed {
+    /// The number of the list in the part that borrows.
+    pub list: u32,
+    /// The number of the part with the members in the call, from 0: an earlier one.
+    pub part: u32,
+    /// The number of the list in that part's model.
+    pub other: u32,
+}
+
 /// One of the models that a call solves together, with the call's values for it.
 #[repr(C)]
 pub struct CrvPart {
@@ -98,6 +115,11 @@ pub struct CrvPart {
     pub member_part: u32,
     /// The number of the list in that part's model, for a member.
     pub member_list: u32,
+    /// The lists of this part that have the members of a list of an earlier part, at
+    /// most one for each set of members.
+    pub borrowed: *const CrvBorrowed,
+    /// The number of elements of `borrowed`.
+    pub borrowed_count: usize,
 }
 
 /// A constraint of one part of a call.
@@ -288,6 +310,7 @@ pub struct CrvSolver {
     values: Vec<Value>,
     enabled: Vec<bool>,
     links: Vec<Link>,
+    borrowed: Vec<Borrowed>,
     /// The sizes of all parts, one after the other.
     sizes: Vec<usize>,
     /// The model and the number of values, flags and links of each part.
@@ -312,6 +335,7 @@ struct Shape {
     sizes: usize,
     priority: usize,
     member: Option<Member>,
+    borrowed: usize,
 }
 
 impl Handle for CrvSolver {
@@ -328,6 +352,7 @@ pub extern "C" fn crv_solver_new() -> *mut CrvSolver {
         values: Vec::new(),
         enabled: Vec::new(),
         links: Vec::new(),
+        borrowed: Vec::new(),
         sizes: Vec::new(),
         shapes: Vec::new(),
         constraints: Vec::new(),
@@ -521,18 +546,20 @@ impl CrvSolver {
         self.values.clear();
         self.enabled.clear();
         self.links.clear();
+        self.borrowed.clear();
         self.sizes.clear();
         self.priorities.clear();
         self.shapes.clear();
         for part in parts {
             // SAFETY: the caller's guarantee.
-            let (values, enabled, links, sizes, priority) = unsafe {
+            let (values, enabled, links, sizes, priority, borrowed) = unsafe {
                 (
                     array(part.values, part.value_count),
                     array(part.enabled, part.enabled_count),
                     array(part.links, part.link_count),
                     array(part.sizes, part.size_count),
                     array(part.priority, part.priority_count),
+                    array(part.borrowed, part.borrowed_count),
                 )
             };
             self.priorities.extend_from_slice(priority);
@@ -544,6 +571,12 @@ impl CrvSolver {
                 part: link.part as usize,
                 other: link.other as usize,
             }));
+            self.borrowed
+                .extend(borrowed.iter().map(|borrowed| Borrowed {
+                    list: borrowed.list as usize,
+                    part: borrowed.part as usize,
+                    other: borrowed.other as usize,
+                }));
             self.shapes.push(Shape {
                 model: part.model,
                 values: values.len(),
@@ -556,6 +589,7 @@ impl CrvSolver {
                     part: part.member_part as usize,
                     list: part.member_list as usize,
                 }),
+                borrowed: borrowed.len(),
             });
         }
     }
@@ -570,6 +604,7 @@ impl CrvSolver {
             &self.enabled,
             &self.links,
             &self.priorities,
+            &self.borrowed,
         );
         CrvResult::from(
             self.solver.solve(&parts, random),
@@ -588,6 +623,7 @@ impl CrvSolver {
             &self.enabled,
             &self.links,
             &self.priorities,
+            &self.borrowed,
         );
         self.solver.reach(&parts, absorb, visit);
     }
@@ -601,6 +637,7 @@ impl CrvSolver {
             &self.enabled,
             &self.links,
             &self.priorities,
+            &self.borrowed,
         );
         let mut sizes = &self.sizes[..];
         let parts: Vec<CallPart> = (parts.iter().zip(&self.shapes))
@@ -699,6 +736,7 @@ fn parts<'a>(
     mut enabled: &'a [bool],
     mut links: &'a [Link],
     mut priorities: &'a [u32],
+    mut borrowed: &'a [Borrowed],
 ) -> Vec<Part<'a>> {
     let mut parts = Vec::with_capacity(shapes.len());
     for shape in shapes {
@@ -711,6 +749,8 @@ fn parts<'a>(
         links = rest;
         let (own_priority, rest) = priorities.split_at(shape.priority);
         priorities = rest;
+        let (own_borrowed, rest) = borrowed.split_at(shape.borrowed);
+        borrowed = rest;
         parts.push(Part {
             model: model.unwrap_or_else(|| panic!("no model has the number {}", shape.model)),
             values: own_values,
@@ -718,6 +758,7 @@ fn parts<'a>(
             links: own_links,
             priority: own_priority,
             member: shape.member,
+            borrowed: own_borrowed,
         });
     }
     parts

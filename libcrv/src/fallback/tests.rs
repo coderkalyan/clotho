@@ -218,6 +218,7 @@ fn the_same_words_give_the_same_values_from_any_solver() {
             links: &[],
             priority: &[],
             member: None,
+            borrowed: &[],
         };
         let solution = solver.solve(&[part], &mut || random()).expect("a solution");
         solution.expect("there are solutions").values.to_vec()
@@ -340,6 +341,7 @@ fn an_approximate_result_names_the_constraints_by_part() {
             links: &[],
             priority: &[],
             member: None,
+            borrowed: &[],
         },
         Part {
             model: ids[1],
@@ -348,6 +350,7 @@ fn an_approximate_result_names_the_constraints_by_part() {
             links: &[],
             priority: &[],
             member: None,
+            borrowed: &[],
         },
     ];
     let solution = solver.solve(&parts, &mut seeded(1)).expect("a solution");

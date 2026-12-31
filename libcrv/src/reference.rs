@@ -990,6 +990,7 @@ impl One {
             links: &[],
             priority: &[],
             member: None,
+            borrowed: &[],
         };
         self.solver.solve(&[part], random)
     }

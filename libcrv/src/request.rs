@@ -64,6 +64,9 @@ pub struct Part<'a> {
     /// The list that the part's [outputs](crate::ModelBuilder::output) are a member
     /// of, if any.
     pub member: Option<Member>,
+    /// The lists of this part that have the members of a list of an earlier part, at
+    /// most one for each set of members.
+    pub borrowed: &'a [Borrowed],
 }
 
 /// Makes the outputs of a part one member of a [list](crate::ModelBuilder::list) of an
@@ -75,6 +78,24 @@ pub struct Member {
     pub part: usize,
     /// The number of the list in that part's model.
     pub list: usize,
+}
+
+/// Makes a list of a part, and those on the same members
+/// ([`ModelBuilder::list_over`](crate::ModelBuilder::list_over)), have the members of a
+/// list of an earlier part, as the iterations of a loop read one array. It is as if the
+/// part had members of its own that are those parts over again, without giving them.
+///
+/// The list it borrows from has members of its own, or none, and the borrowing list has
+/// only those. A borrow is refused where a part would wait for itself: a part does not
+/// borrow a list that it is a member of, directly or through other members.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Borrowed {
+    /// The number of the list in the part that borrows.
+    pub list: usize,
+    /// The number of the part with the members in the call, from 0: an earlier one.
+    pub part: usize,
+    /// The number of the list in that part's model.
+    pub other: usize,
 }
 
 /// Makes a variable of a part the same as one before it in the call: of an earlier
