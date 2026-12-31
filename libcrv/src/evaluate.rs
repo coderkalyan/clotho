@@ -70,6 +70,8 @@ pub(crate) fn evaluate_state(
     // is an error too (11.4.3, 18.5.12).
     if random && !by_zero {
         Value::Random
+    } else if matches!(node, Node::Table { missing: true, .. }) {
+        Value::Error(Cause::Missing)
     } else {
         Value::Error(Cause::Invalid)
     }
@@ -115,7 +117,9 @@ pub(crate) fn evaluate(
             let first = ranges.partition_point(|range| range.high < value);
             u64::from(ranges.get(first).is_some_and(|range| range.low <= value))
         }
-        Node::Table { index, entries } => *entries.get(usize::try_from(value_of(*index)?).ok()?)?,
+        Node::Table { index, entries, .. } => {
+            *entries.get(usize::try_from(value_of(*index)?).ok()?)?
+        }
         Node::Unique(operands) => {
             let values = operands.iter().map(|&expr| value_of(expr));
             let mut values = values.collect::<Option<Vec<_>>>()?;

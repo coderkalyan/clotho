@@ -96,7 +96,14 @@ impl Model {
                     put_expr(&mut out, *value);
                     put_ranges(&mut out, ranges);
                 }
-                Node::Table { index, entries } => {
+                Node::Table {
+                    index,
+                    entries,
+                    missing,
+                } => {
+                    // Only joining makes one with `missing`, and no joined model is
+                    // written.
+                    assert!(!missing, "a model that was joined");
                     put_expr(&mut out, *index);
                     put_length(&mut out, entries.len());
                     for &entry in entries {
@@ -464,6 +471,7 @@ impl Reader<'_> {
             TABLE => Node::Table {
                 index: self.operand(builder),
                 entries: self.list(Self::u64),
+                missing: false,
             },
             UNIQUE => Node::Unique(self.list(|input| input.operand(builder))),
             SUM => Node::Sum(self.list(|input| input.operand(builder))),
