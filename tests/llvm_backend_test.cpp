@@ -5645,14 +5645,19 @@ namespace {
 
 // Two definitions, so the design is more than one module.
 constexpr const char* kObjectDesign = R"(
+    package pk;
+        function automatic int twice(int v); return 2 * v; endfunction
+        class Counter; int n; function void bump(); n++; endfunction endclass
+    endpackage
     module child(input logic clk, output logic [7:0] q);
         always_ff @(posedge clk) q <= q + 1;
     endmodule
     module top;
         logic clk = 0;
         logic [7:0] q;
+        pk::Counter n = new;
         child c(.clk(clk), .q(q));
-        initial begin #1 clk = 1; #1 $display("%0d", q); end
+        initial begin #1 clk = 1; n.bump(); #1 $display("%0d %0d", q, pk::twice(n.n)); end
     endmodule
 )";
 

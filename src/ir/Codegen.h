@@ -59,9 +59,8 @@ struct RuntimeSymbol {
 inline constexpr const char* kSwapWakeSymbol = "clotho.swap.wake";
 
 // The lowered design: modules[0] is the root module (state globals, scheduler
-// machinery, functions, the `clotho_main` entry rt_run calls), followed by one
-// module per elaborated-definition unit holding its single-scope process groups
-// (config.split; a single root module otherwise). `feedback` says what each
+// machinery, the `clotho_main` entry rt_run calls), followed by one module per
+// unit (config.split; a single root module otherwise). `feedback` says what each
 // feedback counter the modules define means; empty unless
 // `config.feedback_report` asked for counters. `swap_entries` are sorted.
 // `runtime_symbols` lists what the modules use of the runtime.

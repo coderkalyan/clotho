@@ -153,14 +153,18 @@ instances that need the same code and generates it only once (`codegen.md`).
 
 ## LLVM
 
-LLVM optimizes each LLVM module and compiles it to machine code. Several modules are
-compiled at the same time on different threads.
+The backend makes one LLVM module for each specialization of a module, for each package, and for
+each specialization of a class in a package, and one, called root, that connects them. LLVM
+optimizes each LLVM module and compiles it to machine code. Several are compiled at the same time
+on different threads. A function is inlined only into callers in its own LLVM module, so a call from
+one class to a short method of another takes longer than one within a class.
 
 Clotho keeps the machine code of each LLVM module in a cache on disk. When the same LLVM IR is
 compiled again with the same options, by the same build of Clotho, it takes the code from there
 and skips LLVM. After an edit, only the modules whose IR changed are compiled. That can include
 modules that were not edited: the IR contains the line numbers of messages, so adding a line
-changes the modules below it in the same file, and a new class changes the numbers of others.
+changes the modules below it in the same file, and code that creates an object of a class contains
+the size of the object.
 
 A design still has to start quickly the first time and after an edit, so the default is a short
 list of passes. They split coroutines into their parts, inline functions, keep values in registers instead of

@@ -148,7 +148,7 @@ void TierUp::compile() {
         return;
     }
     // Whatever the copies do not define is the first compilation's, hidden symbols
-    // included: a unit's exported globals are hidden (DesignEmitter::run).
+    // included: the globals that a compilation exports for this are hidden (DesignEmitter::run).
     jd->addToLinkOrder(jit_.getMainJITDylib(), llvm::orc::JITDylibLookupFlags::MatchAllSymbols);
 
     std::map<std::string, std::vector<std::string>> by_module;

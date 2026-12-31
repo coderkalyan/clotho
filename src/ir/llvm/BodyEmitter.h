@@ -227,6 +227,9 @@ private:
 
     llvm::Value* storage_ptr(const SignalSlot& s);
 
+    // The address that `ptr`, one of DesignEmitter::static_ptrs_, holds.
+    llvm::Value* load_static_ptr(llvm::GlobalVariable* ptr);
+
     // `no_bind` when the signal is addressed directly.
     static constexpr uint32_t no_bind = ~0u;
     uint32_t                  binding_of(const SignalSlot& s);

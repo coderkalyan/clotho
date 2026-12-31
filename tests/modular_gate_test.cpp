@@ -4,6 +4,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <map>
 #include <sstream>
 #include <string>
@@ -117,7 +118,8 @@ TEST_CASE("an edit to one module's body changes that unit's module and no other"
 TEST_CASE("an edit to the module that instantiates others leaves theirs alone") {
     const auto base   = modules_of(instantiate("d + 8'(N)", "t2"));
     const auto edited = modules_of(instantiate("d + 8'(N)", "t2 ^ pk::bump(t1)"));
-    const auto [gone, fresh] = differing(base, edited);
+    auto [gone, fresh] = differing(base, edited);
+    CHECK(std::erase(fresh, "pk") == 1); // Its function was not used before.
     REQUIRE(gone.size() == 1);
     REQUIRE(fresh.size() == 1);
     CHECK(gone[0].starts_with("pair"));
@@ -254,8 +256,16 @@ constexpr std::string_view kTopExtra = R"(
 
 // The unit modules that changed, as (only in a, only in b) name lists, which must
 // all start with `unit`.
-void only_unit_changed(const std::string& base, const std::string& edited, std::string_view unit, size_t count) {
-    const auto [gone, fresh] = differing(modules_of(base), modules_of(edited));
+// `added` is a unit that only the edited design has.
+void only_unit_changed(const std::string& base,
+                       const std::string& edited,
+                       std::string_view   unit,
+                       size_t             count,
+                       std::string_view   added = "") {
+    auto [gone, fresh] = differing(modules_of(base), modules_of(edited));
+    if (!added.empty()) {
+        CHECK(std::erase(fresh, added) == 1);
+    }
     CHECK(gone.size() == count);
     CHECK(fresh.size() == count);
     for (const auto& n : gone) {
@@ -304,8 +314,8 @@ TEST_CASE("a rich design: an edit to one definition changes its units' modules o
     SUBCASE("the module that instantiates it") {
         only_unit_changed(base, rich({ .pair = "^ 8'h1" }), "pair", 1);
     }
-    SUBCASE("a package function: package code is root's") {
-        only_unit_changed(base, rich({ .bump = "v ^ 8'(K)" }), "", 0);
+    SUBCASE("a package function") {
+        only_unit_changed(base, rich({ .bump = "v ^ 8'(K)" }), "pk", 1);
     }
 }
 
@@ -335,8 +345,7 @@ TEST_CASE("a rich design: what an edit adds to the design's numbering changes no
 }
 
 TEST_CASE("an unrelated class or interface class does not change code that casts and dispatches") {
-    // The module makes no object of a package class: a method table names package functions, whose
-    // symbols are numbered in the package. The fork makes one of a class the compiler adds.
+    // The fork makes an object of a class that the compiler adds.
     const auto design = [](std::string_view first, std::string_view before = "") {
         return std::string(before) + "package pk; " + std::string(first) + R"(
   interface class Coded; pure virtual function int code(); endclass
@@ -352,6 +361,7 @@ module user(input logic clk);
   pk::Coded c;
   always @(posedge clk) begin
     b = pk::make();
+    if (b == null) begin p = new; b = p; end
     if ($cast(p, b) && $cast(c, b)) $display("%0d %0d", c.code(), p != null);
   end
   task automatic later(int v); fork #1 $display("%0d", v); join_none endtask
@@ -366,7 +376,7 @@ endmodule
     };
     const std::string base = design("");
     SUBCASE("a class") {
-        only_unit_changed(base, design("class Other; int x; endclass Other other = new;"), "", 0);
+        only_unit_changed(base, design("class Other; int x; virtual function int code(); return x; endfunction endclass Other other = new;"), "", 0, "pk::Other");
     }
     SUBCASE("an interface class and a class that implements it") {
         only_unit_changed(base,
@@ -375,7 +385,8 @@ endmodule
                                  "endfunction virtual function int area(); return 2; endfunction endclass "
                                  "Sized sized; Box box = new;"),
                           "",
-                          0);
+                          0,
+                          "pk::Box");
     }
     SUBCASE("classes of the same names in another package") {
         only_unit_changed(
@@ -384,11 +395,126 @@ endmodule
                  "package other; interface class Coded; endclass class Packet implements Coded; endclass "
                  "Coded coded; Packet packet = new; endpackage "),
           "",
-          0);
+          0,
+          "other::Packet");
     }
     SUBCASE("a fork that captures a variable") {
         only_unit_changed(
           base, design("task automatic wait_for(byte v); fork #1 $display(v); join_none endtask"), "", 0);
+    }
+}
+
+// Each specialization of a class of a package is a unit, and so is the rest of the package.
+TEST_CASE("an edit to a class changes that class's module and no other") {
+    struct Edit {
+        std::string_view run    = "";
+        std::string_view box    = "";
+        std::string_view driver = "";
+        std::string_view pack   = "";
+        std::string_view get    = "";
+        std::string_view plain  = "";
+        std::string_view local  = "";
+        std::string_view other  = "";
+    };
+    const auto design = [](const Edit& e) {
+        return "class Plain; int n; function void add(); n++;" + std::string(e.plain) +
+               " endfunction endclass\npackage pk;\n" + std::string(e.pack) + R"(
+  int   total = 0;
+  event done;
+  class Item;
+    int    v;
+    string name = "item";
+    static int made = 0;
+    static Item live[$];
+    function new(int v); this.v = v; made++; live.push_back(this); endfunction
+    virtual function int get();)" +
+               std::string(e.get) + R"( return v; endfunction
+  endclass
+  class Box #(type T = int);
+    T held;
+    static int puts = 0;
+    function void put(T t); held = t; puts++;)" +
+               std::string(e.box) + R"( endfunction
+  endclass
+  class Driver;
+    Box #(Item) items = new;
+    Box #(byte) bytes = new;)" +
+               std::string(e.driver) + R"(
+    task run();
+      Item it;
+      it = new(4);)" +
+               std::string(e.run) + R"(
+      items.put(it);
+      bytes.put(8'd3);
+      total += items.held.get() + bytes.held;
+      #1 -> done;
+      wait (total == 0);
+      $display("%0d %0d", Item::made, Item::live.size());
+    endtask
+  endclass
+  function automatic int twice(int v); return 2 * v; endfunction
+endpackage
+module user;
+  class Mine; int n; function void add(); n++;)" +
+               std::string(e.local) + R"( endfunction endclass
+  Mine m = new;
+  pk::Box #(Mine) b = new;
+  initial begin m.add(); b.put(m); $display("%0d %0d", b.held.n, b.puts); end
+endmodule
+module other;)" +
+               std::string(e.other) + R"(
+endmodule
+module top;
+  import pk::*;
+  Driver d = new;
+  Plain p = new;
+  user u();
+  other o();
+  initial begin p.add(); $display("%0d", p.n); end
+  initial d.run();
+  initial begin @(done); $display("%0d", twice(total)); total = 0; end
+endmodule
+)";
+    };
+    const std::string base = design({});
+    SUBCASE("a statement in a method") {
+        only_unit_changed(base, design({ .run = " it.v++;" }), "pk::Driver", 1);
+    }
+    SUBCASE("a statement in a generic class, which has three specializations") {
+        only_unit_changed(base, design({ .box = " puts++;" }), "pk::Box#", 3);
+    }
+    SUBCASE("a statement in a virtual method") {
+        only_unit_changed(base, design({ .get = " v += 0;" }), "pk::Item", 1);
+    }
+    SUBCASE("a class outside any package") {
+        only_unit_changed(base, design({ .plain = " n++;" }), "Plain", 1);
+    }
+    SUBCASE("a class declared in a module, which is part of the module") {
+        only_unit_changed(base, design({ .local = " n++;" }), "user", 1);
+    }
+    SUBCASE("another module that specializes a generic class with its own type") {
+        // The new specialization is a unit. Its name contains a hash.
+        const auto [gone, fresh] =
+          differing(modules_of(base),
+                    modules_of(design({ .other = " class Own; int x; endclass Own w = new; pk::Box #(Own) b = new; "
+                                                 "initial begin b.put(w); $display(\"%0d\", b.puts); end" })));
+        CHECK(gone.empty()); // The module had no code.
+        CHECK(fresh.size() == 2);
+        CHECK(std::ranges::count(fresh, "other") == 1);
+        CHECK(std::ranges::count_if(fresh, [](const std::string& n) { return n.starts_with("pk::Box#"); }) == 1);
+    }
+    SUBCASE("a property, which changes the size of the objects that the top makes") {
+        units_changed(base, design({ .driver = " int extra[$]; string label;" }), { { "pk::Driver", 1 }, { "top", 1 } });
+    }
+    SUBCASE("a static, which moves the others in the state") {
+        only_unit_changed(base, design({ .driver = " static longint start = 5; static Item first[$];" }), "", 0);
+    }
+    SUBCASE("a function and variables of the package") {
+        only_unit_changed(base,
+                          design({ .pack = "string s; int early[4]; function automatic int half(int v); return v / 2; "
+                                           "endfunction int h = half(8);" }),
+                          "pk",
+                          1);
     }
 }
 

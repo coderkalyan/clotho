@@ -215,14 +215,45 @@ void Lowerer::note_specialization(const InstanceSymbol& inst, uint32_t scope) {
     spec_bodies_[spec].push_back(&inst.body);
 }
 
-const ir::Owner& Lowerer::owner_in(const Scope* scope) const {
-    static const ir::Owner glue{ .kind = ir::Owner::Kind::Glue };
+ir::Owner Lowerer::owner_in(const Scope* scope) const {
+    const ClassType* cls = nullptr;
     for (const Scope* s = scope; s != nullptr; s = s->asSymbol().getParentScope()) {
         if (const auto it = owners_->scopes.find(s); it != owners_->scopes.end()) {
-            return it->second;
+            // A class declared in a package or `$unit` is a unit of its own, each specialization one.
+            return cls != nullptr && it->second.kind == ir::Owner::Kind::Static
+                     ? own_static(*cls, class_unit_name(*cls))
+                     : it->second;
+        }
+        if (cls == nullptr) {
+            cls = s->asSymbol().as_if<ClassType>();
         }
     }
-    return glue;
+    return { .kind = ir::Owner::Kind::Glue };
+}
+
+// The name of a class's unit, which its symbols and its LLVM module start with: its path, with
+// what follows the first arguments of a specialization, which can be long, replaced by a digest
+// and the name of the class.
+std::string Lowerer::class_unit_name(const ClassType& cls) {
+    const std::string path = unit_path(cls, nullptr);
+    const size_t      args = path.find("#(");
+    if (args == std::string::npos) {
+        return path;
+    }
+    std::string name = std::format(
+      "{}#{:016x}", path.substr(0, args), ankerl::unordered_dense::detail::wyhash::hash(path.data(), path.size()));
+    if (!std::string_view(path).substr(0, args).ends_with(cls.name)) {
+        name.append("::").append(cls.name);
+    }
+    return name;
+}
+
+ir::Owner Lowerer::own_static(const Scope& scope, std::string name) const {
+    std::vector<std::string>& statics = owners_->attribution.statics;
+    const ir::Owner owner{ .kind = ir::Owner::Kind::Static, .index = static_cast<uint32_t>(statics.size()) };
+    statics.push_back(std::move(name));
+    owners_->scopes.insert_or_assign(&scope, owner);
+    return owner;
 }
 
 const Scope* Lowerer::owner_frame(const Scope* scope) const {
@@ -287,7 +318,9 @@ std::string Lowerer::unique_import_name(ir::Owner owner, std::string name, std::
 }
 
 void Lowerer::own_function(ir::FunctionId id, const Symbol& decl, std::string_view suffix) {
-    const ir::Owner owner = owner_in(decl.getParentScope());
+    // What the compiler makes for a class is the class's.
+    const auto*     cls   = decl.as_if<ClassType>();
+    const ir::Owner owner = owner_in(cls != nullptr ? cls : decl.getParentScope());
     record_function(id, owner, unique_import_name(owner, import_name(decl) + std::string(suffix), ""));
 }
 
@@ -917,11 +950,6 @@ void Lowerer::lower_globals(const Compilation& comp, const RootSymbol& root) {
     // the registry is complete. Initializer EXPRESSIONS still lower right
     // here -- only bodies they merely reserved wait.
     // Every package and compilation unit is a static unit of its own.
-    const auto own_static = [&](const Scope& scope, std::string name) {
-        std::vector<std::string>& statics = owners_->attribution.statics;
-        own_scope(scope, ir::Owner{ .kind = ir::Owner::Kind::Static, .index = static_cast<uint32_t>(statics.size()) });
-        statics.push_back(std::move(name));
-    };
     for (const PackageSymbol* pkg : comp.getPackages()) {
         own_static(*pkg, std::string(pkg->name));
     }

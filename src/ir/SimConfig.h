@@ -246,13 +246,11 @@ struct SimulationConfig {
     // oscillation (rt_oscillation_abort). Not on the CLI: the tests of designs that
     // never settle lower it.
     uint64_t activation_limit = 10'000'000;
-    // Emit one llvm::Module per elaborated definition (unit = the definition
-    // state-struct identity) holding its instances' process groups and the entry
-    // of a schedule group that runs just one of them, plus a root module with
-    // everything else (state globals, scheduler machinery, functions/tasks, the
-    // dispatchers of schedule groups that run the groups of several instances,
-    // main). Prep for per-definition object caching; the JIT links the set into
-    // one dylib, so semantics are identical either way. Disable for bisection /
+    // Emit one llvm::Module per unit: a specialization of a module, with its processes and
+    // subroutines, a package, `$unit`, or a specialization of a class declared in either. A root
+    // module holds what connects them (state globals, scheduler machinery, the dispatchers of
+    // schedule groups that run the groups of several instances, main). An edit then recompiles
+    // only the units it changes. Semantics are identical either way. Disable for bisection and
     // debugging (one module, the same functions).
     bool split = true;
     // Register LLVM's perf JITEventListener on the object-linking layer so the
