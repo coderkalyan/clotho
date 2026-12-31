@@ -188,7 +188,7 @@ fn format_number_follows_the_encoding() {
         });
     assert_eq!(
         (FORMAT, hash),
-        (6, 0x06f3_9273_9cf2_ba7e),
+        (7, 0x335f_14c4_990b_a77f),
         "the bytes of a model changed: increase FORMAT in bytes.rs, then update this value"
     );
 }
