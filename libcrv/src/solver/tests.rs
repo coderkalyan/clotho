@@ -1031,6 +1031,7 @@ fn reach_stops_at_what_known_values_decide() {
         links: &[],
         priority: &[],
         member: None,
+        borrowed: &[],
     }];
     solver.reach(&part, true, |at| found.push((at.block, at.variable)));
     found.sort_unstable();

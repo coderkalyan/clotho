@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use crate::model::{Expr, ListOperation, Model, ModelBuilder, Node};
 use crate::reference::{SplitMix64, evaluate_all_with, for_seeds, state_value_with};
-use crate::request::{Cause, Link, Member, ModelId, Part, Value};
+use crate::request::{Borrowed, Cause, Link, Member, ModelId, Part, Value};
 use crate::solver::{SolveError, Solver};
 use crate::width::Width;
 
@@ -19,6 +19,7 @@ struct Spec {
     enabled: Vec<bool>,
     links: Vec<Link>,
     member: Option<Member>,
+    borrowed: Vec<Borrowed>,
 }
 
 /// A call, and the numbers of its variables once linked ones are one.
@@ -73,12 +74,37 @@ impl Call {
 
     /// The parts that are members of list `list` of part `part`.
     fn members(&self, part: usize, list: usize) -> impl Iterator<Item = usize> {
-        let model = &self.specs[part].model;
-        let group = model.list_members(list);
+        let spec = &self.specs[part];
+        let group = spec.model.list_members(list);
+        let borrowed = (spec.borrowed.iter()).find(|b| spec.model.list_members(b.list) == group);
+        let (owner, group) = borrowed.map_or((part, group), |b| {
+            (b.part, self.specs[b.part].model.list_members(b.other))
+        });
+        let model = &self.specs[owner].model;
         (0..self.specs.len()).filter(move |&at| {
             let member = self.specs[at].member;
-            member.is_some_and(|m| m.part == part && model.list_members(m.list) == group)
+            member.is_some_and(|m| m.part == owner && model.list_members(m.list) == group)
         })
+    }
+
+    /// The parts, each after the members of its lists.
+    fn order(&self) -> Vec<usize> {
+        fn visit(call: &Call, part: usize, order: &mut Vec<usize>) {
+            if order.contains(&part) {
+                return;
+            }
+            for list in 0..call.specs[part].model.lists() {
+                for member in call.members(part, list) {
+                    visit(call, member, order);
+                }
+            }
+            order.push(part);
+        }
+        let mut order = Vec::new();
+        for part in 0..self.specs.len() {
+            visit(self, part, &mut order);
+        }
+        order
     }
 
     fn operation(&self, part: usize, list: usize) -> (ListOperation, Width) {
@@ -98,7 +124,7 @@ impl Call {
     /// call.
     fn evaluate(&self, states: &[Vec<Value>], assignment: &[u64]) -> Vec<Vec<Option<u64>>> {
         let mut results = vec![Vec::new(); self.specs.len()];
-        for part in (0..self.specs.len()).rev() {
+        for part in self.order() {
             let spec = &self.specs[part];
             let values: Vec<u64> = self.numbers[part].iter().map(|&n| assignment[n]).collect();
             results[part] = evaluate_all_with(&spec.model, &values, |list, operands| {
@@ -181,7 +207,7 @@ impl Call {
     /// What every expression of every part is before the random variables have values.
     fn states(&self) -> Vec<Vec<Value>> {
         let mut states: Vec<Vec<Value>> = vec![Vec::new(); self.specs.len()];
-        for part in (0..self.specs.len()).rev() {
+        for part in self.order() {
             let model = &self.specs[part].model;
             let values: Vec<Value> = self.numbers[part].iter().map(|&n| self.values[n]).collect();
             let list = |list: usize, operands: &[Value]| {
@@ -336,6 +362,7 @@ impl Call {
                 links: &spec.links,
                 priority: &[],
                 member: spec.member,
+                borrowed: &spec.borrowed,
             })
             .collect()
     }
@@ -402,6 +429,18 @@ struct Generator {
     specs: Vec<Spec>,
     /// The random bits spent.
     bits: u32,
+    /// The lists with members of their own whose members are all there, which later
+    /// parts can borrow from.
+    closed: Vec<Source>,
+}
+
+/// A list to borrow from.
+#[derive(Clone, Copy)]
+struct Source {
+    part: usize,
+    list: usize,
+    /// Its members' outputs are variables, as `unique` takes them.
+    variables: bool,
 }
 
 /// A variable of an earlier part that a later one can link to.
@@ -460,12 +499,16 @@ impl Generator {
             _ => width,
         };
         let list = owner.list(operation, result, present, &operands);
-        let member = Member {
-            part: shared.part,
-            list: list.index(),
-        };
-        for _ in 0..self.below(4) {
-            self.member(depth, member, operation, width);
+        let unique = operation == ListOperation::Unique;
+        if !self.borrow(shared, list.index(), unique) {
+            let member = Member {
+                part: shared.part,
+                list: list.index(),
+            };
+            for _ in 0..self.below(4) {
+                self.member(depth, member, operation, width);
+            }
+            self.close(shared.part, list.index(), unique);
         }
         if self.below(4) != 0 {
             return list.expr();
@@ -487,21 +530,58 @@ impl Generator {
             _ => Vec::new(),
         };
         let second = owner.list_over(list, other, result, present, &operands);
+        // What borrows can name either list of the members, and so can what borrows
+        // from them.
+        match shared.borrowed.iter_mut().find(|b| b.list == list.index()) {
+            Some(borrowed) if self.below(2) == 0 => borrowed.list = second.index(),
+            Some(_) => {}
+            None => self.close(shared.part, second.index(), other == ListOperation::Unique),
+        }
         owner.xor(list.expr(), second.expr())
     }
 
     /// A sum of members, of the part that `shared` is of.
-    fn sum(&mut self, builder: &mut ModelBuilder, shared: &Shared, width: Width) -> Expr {
+    fn sum(&mut self, builder: &mut ModelBuilder, shared: &mut Shared, width: Width) -> Expr {
         let present = builder.constant(Width::BOOLEAN, 1);
         let list = builder.list(ListOperation::Sum, width, present, &[]);
-        let member = Member {
-            part: shared.part,
-            list: list.index(),
-        };
-        for _ in 0..self.below(3) {
-            self.member(0, member, ListOperation::Sum, width);
+        if !self.borrow(shared, list.index(), false) {
+            let member = Member {
+                part: shared.part,
+                list: list.index(),
+            };
+            for _ in 0..self.below(3) {
+                self.member(0, member, ListOperation::Sum, width);
+            }
+            self.close(shared.part, list.index(), false);
         }
         list.expr()
+    }
+
+    fn close(&mut self, part: usize, list: usize, variables: bool) {
+        self.closed.push(Source {
+            part,
+            list,
+            variables,
+        });
+    }
+
+    /// Sometimes has list `list` of the part borrow from a closed one, one of
+    /// variables if `unique`.
+    fn borrow(&mut self, shared: &mut Shared, list: usize, unique: bool) -> bool {
+        let sources: Vec<Source> = (self.closed.iter())
+            .filter(|source| source.part < shared.part && (source.variables || !unique))
+            .copied()
+            .collect();
+        if sources.is_empty() || self.below(3) != 0 {
+            return false;
+        }
+        let source = sources[self.below(sources.len() as u64) as usize];
+        shared.borrowed.push(Borrowed {
+            list,
+            part: source.part,
+            other: source.list,
+        });
+        true
     }
 
     /// A member of a list: a part whose output is one of its variables, or made of
@@ -514,6 +594,7 @@ impl Generator {
             enabled: Vec::new(),
             links: Vec::new(),
             member: Some(member),
+            borrowed: Vec::new(),
         });
         let mut builder = ModelBuilder::new();
         let mut shared = Shared::new(number);
@@ -522,7 +603,7 @@ impl Generator {
         let nested = depth > 0 && operation != ListOperation::Unique && self.below(8) == 0;
         let mut value = if nested {
             // A list in a list, as of rows.
-            self.sum(&mut builder, &shared, width)
+            self.sum(&mut builder, &mut shared, width)
         } else {
             shared.variable(self, &mut builder, width)
         };
@@ -534,14 +615,16 @@ impl Generator {
         self.specs[number].model = builder.finish();
         self.specs[number].values = shared.values;
         self.specs[number].links = shared.links;
+        self.specs[number].borrowed = shared.borrowed;
     }
 }
 
-/// The variables of the part that is being made.
+/// The variables and lists of the part that is being made.
 struct Shared {
     part: usize,
     values: Vec<Value>,
     links: Vec<Link>,
+    borrowed: Vec<Borrowed>,
 }
 
 impl Shared {
@@ -550,6 +633,7 @@ impl Shared {
             part,
             values: Vec::new(),
             links: Vec::new(),
+            borrowed: Vec::new(),
         }
     }
 
@@ -595,6 +679,7 @@ fn generate(seed: u64) -> (Call, String) {
         random: SplitMix64(seed),
         specs: Vec::new(),
         bits: 0,
+        closed: Vec::new(),
     };
     let width = Width::new(1 + generator.below(2) as u32).unwrap();
     for _ in 0..1 + generator.below(4) / 3 {
@@ -605,6 +690,7 @@ fn generate(seed: u64) -> (Call, String) {
             enabled: Vec::new(),
             links: Vec::new(),
             member: None,
+            borrowed: Vec::new(),
         });
         let mut builder = ModelBuilder::new();
         let mut shared = Shared::new(number);
@@ -637,6 +723,7 @@ fn generate(seed: u64) -> (Call, String) {
         spec.model = model;
         spec.values = shared.values;
         spec.links = shared.links;
+        spec.borrowed = shared.borrowed;
     }
     for spec in &mut generator.specs {
         if spec.enabled.len() != spec.model.blocks() {
@@ -646,7 +733,8 @@ fn generate(seed: u64) -> (Call, String) {
     let mut description = format!("problem {seed}");
     for (part, spec) in generator.specs.iter().enumerate() {
         description += &format!(
-            "\n part {part} {:?}\n  nodes {:?}\n  constraints {:?} outputs {:?}\n  values {:?} links {:?}",
+            "\n part {part} borrows {:?} {:?}\n  nodes {:?}\n  constraints {:?} outputs {:?}\n  values {:?} links {:?}",
+            spec.borrowed,
             spec.member,
             spec.model.nodes(),
             spec.model.constraints().collect::<Vec<_>>(),
@@ -693,6 +781,7 @@ fn owner(random: usize, width: Width, make: impl Fn(&mut ModelBuilder, &[Expr]) 
         enabled: vec![true],
         links: Vec::new(),
         member: None,
+        borrowed: Vec::new(),
     }
 }
 
@@ -712,6 +801,7 @@ fn element(member: Member, width: Width, same_as: Option<(usize, usize)>) -> Spe
             })
             .collect(),
         member: Some(member),
+        borrowed: Vec::new(),
     }
 }
 
@@ -834,6 +924,7 @@ fn a_position_past_the_members_is_no_solution() {
             enabled: vec![true],
             links: Vec::new(),
             member: None,
+            borrowed: Vec::new(),
         };
         let mut specs = vec![owner];
         for _ in 0..count {
@@ -846,6 +937,7 @@ fn a_position_past_the_members_is_no_solution() {
                 enabled: Vec::new(),
                 links: Vec::new(),
                 member: Some(Member { part: 0, list: 0 }),
+                borrowed: Vec::new(),
             });
         }
         let elements = 1usize << (2 * count);
@@ -877,6 +969,7 @@ fn a_member_with_an_error_cannot_be_selected() {
             enabled: vec![true],
             links: Vec::new(),
             member: None,
+            borrowed: Vec::new(),
         };
         let mut failed = element(Member { part: 0, list: 0 }, width, None);
         failed.values = vec![Value::Error(Cause::Invalid)];
@@ -913,6 +1006,7 @@ fn conditions_of_a_defined_value_combine_strictly() {
         enabled: vec![true],
         links: Vec::new(),
         member: None,
+        borrowed: Vec::new(),
     };
     assert_eq!(solutions(vec![spec]), 0);
 }
@@ -1039,6 +1133,7 @@ fn a_part_that_is_no_member_is_refused() {
                 links: &spec.links,
                 priority: &[],
                 member: spec.member,
+                borrowed: &spec.borrowed,
             })
             .collect();
         let mut random = || 0;
@@ -1121,6 +1216,7 @@ fn disable_soft_sees_a_member_with_a_known_value() {
         enabled: vec![true],
         links: Vec::new(),
         member: None,
+        borrowed: Vec::new(),
     };
     let member = element(Member { part: 0, list: 0 }, width, Some((0, 1)));
     let call = Call::new(vec![owner, member]);
@@ -1133,6 +1229,325 @@ fn disable_soft_sees_a_member_with_a_known_value() {
         seen.insert(solution.expect("solutions").values[0]);
     }
     assert_eq!(seen.into_iter().collect::<Vec<_>>(), [0, 1, 2, 3]);
+}
+
+/// A part with a random `x`, a state `s` that is the second variable of part 0, and
+/// `x inside {s}` over the members of list 0 of part 0, `soft` if asked and then
+/// disabled for `s` if asked.
+fn borrower(width: Width, soft: bool, disable: bool) -> Spec {
+    let mut builder = ModelBuilder::new();
+    let x = builder.variable(width);
+    let s = builder.variable(width);
+    let present = builder.constant(Width::BOOLEAN, 1);
+    let inside = builder.list(
+        ListOperation::Contains,
+        Width::BOOLEAN,
+        present,
+        &[x.expr()],
+    );
+    let block = builder.block();
+    if soft {
+        builder.soft(block, &[], inside.expr(), &[0]);
+    } else {
+        builder.constraint(block, inside.expr());
+    }
+    if disable {
+        builder.disable_soft(block, &[], &[s], &[1]);
+    }
+    Spec {
+        model: builder.finish(),
+        values: vec![Value::Random, Value::Error(Cause::Invalid)],
+        enabled: vec![true],
+        links: vec![Link {
+            variable: 1,
+            part: 0,
+            other: 1,
+        }],
+        member: None,
+        borrowed: vec![Borrowed {
+            list: 0,
+            part: 0,
+            other: 0,
+        }],
+    }
+}
+
+/// Part 0 with `x inside {s}` over its own member `s`, which is state.
+fn lender(width: Width) -> [Spec; 2] {
+    let mut owner = contains(2, width);
+    owner.values[1] = Value::Known(2);
+    let member = element(Member { part: 0, list: 0 }, width, Some((0, 1)));
+    [owner, member]
+}
+
+/// What a part reads through a borrowed list is what `disable soft` and a walk see it
+/// read.
+#[test]
+fn a_part_reads_the_members_that_it_borrows() {
+    let width = Width::new(2).unwrap();
+    let call = |soft, disable| {
+        let [owner, member] = lender(width);
+        let call = Call::new(vec![owner, member, borrower(width, soft, disable)]);
+        let (mut solver, ids) = call.solver();
+        let mut generator = SplitMix64(3);
+        let mut random = move || generator.next();
+        let mut seen = BTreeSet::new();
+        for _ in 0..80 {
+            let solution = solver.solve(&call.parts(&ids), &mut random).unwrap();
+            seen.insert(solution.expect("solutions").values[3]);
+        }
+        seen.into_iter().collect::<Vec<_>>()
+    };
+    assert_eq!(call(false, false), [2]);
+    assert_eq!(call(true, false), [2]);
+    assert_eq!(call(true, true), [0, 1, 2, 3]);
+
+    // A random `s`, which the walk from the borrower's constraint reaches as its own.
+    let [mut owner, member] = lender(width);
+    owner.values[1] = Value::Random;
+    let mut walked = borrower(width, false, false);
+    walked.links.clear();
+    let call = Call::new(vec![owner, member, walked]);
+    let (mut solver, ids) = call.solver();
+    let mut parts = call.parts(&ids);
+    parts[1].links = &[];
+    let mut found = Vec::new();
+    solver.reach(&parts, false, |at| {
+        if at.part == 2 {
+            found.push((at.variable_part, at.variable));
+        }
+    });
+    found.sort_unstable();
+    assert_eq!(found, [(1, 0), (2, 0)]);
+}
+
+#[test]
+#[should_panic(expected = "has a part wait for itself")]
+fn borrowing_from_an_owner_is_refused() {
+    let width = Width::new(2).unwrap();
+    let [owner, _] = lender(width);
+    // A member of list 0 of part 0 whose own list borrows from that list.
+    let mut member = borrower(width, false, false);
+    member.member = Some(Member { part: 0, list: 0 });
+    let mut builder = ModelBuilder::new();
+    let x = builder.variable(width);
+    let s = builder.variable(width);
+    let present = builder.constant(Width::BOOLEAN, 1);
+    let inside = builder.list(
+        ListOperation::Contains,
+        Width::BOOLEAN,
+        present,
+        &[x.expr()],
+    );
+    let block = builder.block();
+    builder.constraint(block, inside.expr());
+    builder.output(s.expr());
+    member.model = builder.finish();
+    let call = Call::new(vec![owner, member]);
+    let (mut solver, ids) = call.solver();
+    let mut generator = SplitMix64(3);
+    let mut random = move || generator.next();
+    let _ = solver.solve(&call.parts(&ids), &mut random);
+}
+
+/// Part 0 with `x inside {s}` and `s == x inside {s}` over two sets of members, and a
+/// member of the first that borrows the second: it waits for that set's members, not
+/// for part 0, which waits for it.
+#[test]
+fn a_member_borrows_another_list_of_its_owner() {
+    let width = Width::new(2).unwrap();
+    let mut builder = ModelBuilder::new();
+    let x = builder.variable(width).expr();
+    let present = builder.constant(Width::BOOLEAN, 1);
+    let first = builder.list(ListOperation::Contains, Width::BOOLEAN, present, &[x]);
+    let second = builder.list(ListOperation::Sum, width, present, &[]);
+    let block = builder.block();
+    builder.constraint(block, first.expr());
+    let sum = builder.equal(second.expr(), x);
+    builder.constraint(block, sum);
+    let owner = Spec {
+        model: builder.finish(),
+        values: vec![Value::Random],
+        enabled: vec![true],
+        links: Vec::new(),
+        member: None,
+        borrowed: Vec::new(),
+    };
+    let mut builder = ModelBuilder::new();
+    let present = builder.constant(Width::BOOLEAN, 1);
+    let sum = builder.list(ListOperation::Sum, width, present, &[]);
+    builder.output(sum.expr());
+    let borrowing = Spec {
+        model: builder.finish(),
+        values: Vec::new(),
+        enabled: Vec::new(),
+        links: Vec::new(),
+        member: Some(Member {
+            part: 0,
+            list: first.index(),
+        }),
+        borrowed: vec![Borrowed {
+            list: 0,
+            part: 0,
+            other: second.index(),
+        }],
+    };
+    let of_second = Member {
+        part: 0,
+        list: second.index(),
+    };
+    let mut member = element(of_second, width, None);
+    member.values = vec![Value::Known(2)];
+    assert_eq!(solutions(vec![owner, borrowing, member]), 1);
+}
+
+/// Part 0 as [`lender`] makes it, its member, and a [`borrower`] changed by `change`,
+/// which is to be refused.
+fn refused(change: impl FnOnce(&mut Spec)) {
+    let width = Width::new(2).unwrap();
+    let [owner, member] = lender(width);
+    let mut borrowing = borrower(width, false, false);
+    change(&mut borrowing);
+    let call = Call::new(vec![owner, member]);
+    let (mut solver, mut ids) = call.solver();
+    ids.push(solver.add(borrowing.model.clone()));
+    let mut parts = call.parts(&ids);
+    parts.push(Part {
+        model: ids[2],
+        values: &borrowing.values,
+        enabled: &borrowing.enabled,
+        links: &borrowing.links,
+        priority: &[],
+        member: None,
+        borrowed: &borrowing.borrowed,
+    });
+    let mut generator = SplitMix64(3);
+    let mut random = move || generator.next();
+    let _ = solver.solve(&parts, &mut random);
+}
+
+#[test]
+#[should_panic(expected = "not from an earlier one")]
+fn borrowing_from_the_part_itself_is_refused() {
+    refused(|spec| spec.borrowed[0].part = 2);
+}
+
+#[test]
+#[should_panic(expected = "not from an earlier one")]
+fn borrowing_from_a_later_part_is_refused() {
+    refused(|spec| spec.borrowed[0].part = 3);
+}
+
+#[test]
+#[should_panic(expected = "which it does not have")]
+fn borrowing_for_no_list_is_refused() {
+    refused(|spec| spec.borrowed[0].list = 1);
+}
+
+#[test]
+#[should_panic(expected = "which part 0 does not have")]
+fn borrowing_from_no_list_is_refused() {
+    refused(|spec| spec.borrowed[0].other = 1);
+}
+
+#[test]
+#[should_panic(expected = "has not the outputs of a member")]
+fn borrowing_members_of_another_width_is_refused() {
+    refused(|spec| {
+        let width = Width::new(3).unwrap();
+        let mut builder = ModelBuilder::new();
+        let x = builder.variable(width).expr();
+        let s = builder.variable(Width::new(2).unwrap());
+        let present = builder.constant(Width::BOOLEAN, 1);
+        let inside = builder.list(ListOperation::Contains, Width::BOOLEAN, present, &[x]);
+        let block = builder.block();
+        builder.constraint(block, inside.expr());
+        let _ = s;
+        spec.model = builder.finish();
+    });
+}
+
+/// `unique` counts a variable once and knows one only as a variable, so it takes no
+/// borrowed member whose output is an expression.
+#[test]
+#[should_panic(expected = "its output is no variable")]
+fn borrowing_an_expression_for_unique_is_refused() {
+    let width = Width::new(2).unwrap();
+    let make = |operation| {
+        owner(0, width, move |b, _| {
+            let present = b.constant(Width::BOOLEAN, 1);
+            let result = match operation {
+                ListOperation::Unique => Width::BOOLEAN,
+                _ => Width::new(2).unwrap(),
+            };
+            let list = b.list(operation, result, present, &[]).expr();
+            b.equal(list, list)
+        })
+    };
+    let mut builder = ModelBuilder::new();
+    let v = builder.variable(width).expr();
+    let sum = builder.add(v, v);
+    builder.output(sum);
+    let member = Spec {
+        model: builder.finish(),
+        values: vec![Value::Random],
+        enabled: Vec::new(),
+        links: Vec::new(),
+        member: Some(Member { part: 0, list: 0 }),
+        borrowed: Vec::new(),
+    };
+    let mut borrowing = make(ListOperation::Unique);
+    borrowing.borrowed = vec![Borrowed {
+        list: 0,
+        part: 0,
+        other: 0,
+    }];
+    let call = Call::new(vec![make(ListOperation::Sum), member, borrowing]);
+    let (mut solver, ids) = call.solver();
+    let mut generator = SplitMix64(3);
+    let mut random = move || generator.next();
+    let _ = solver.solve(&call.parts(&ids), &mut random);
+}
+
+#[test]
+#[should_panic(expected = "borrows from a list that borrows")]
+fn borrowing_from_a_borrower_is_refused() {
+    let width = Width::new(2).unwrap();
+    let [owner, member] = lender(width);
+    let mut second = borrower(width, false, false);
+    second.borrowed[0].part = 2;
+    let call = Call::new(vec![owner, member, borrower(width, false, false), second]);
+    let (mut solver, ids) = call.solver();
+    let mut generator = SplitMix64(3);
+    let mut random = move || generator.next();
+    let _ = solver.solve(&call.parts(&ids), &mut random);
+}
+
+#[test]
+#[should_panic(expected = "borrows twice for one set of members")]
+fn borrowing_twice_is_refused() {
+    let width = Width::new(2).unwrap();
+    let [owner, member] = lender(width);
+    let mut twice = borrower(width, false, false);
+    twice.borrowed.push(twice.borrowed[0]);
+    let call = Call::new(vec![owner, member, twice]);
+    let (mut solver, ids) = call.solver();
+    let mut generator = SplitMix64(3);
+    let mut random = move || generator.next();
+    let _ = solver.solve(&call.parts(&ids), &mut random);
+}
+
+#[test]
+#[should_panic(expected = "for a list that has members of its own")]
+fn borrowing_beside_own_members_is_refused() {
+    let width = Width::new(2).unwrap();
+    let [owner, member] = lender(width);
+    let own = element(Member { part: 2, list: 0 }, width, None);
+    let call = Call::new(vec![owner, member, borrower(width, false, false), own]);
+    let (mut solver, ids) = call.solver();
+    let mut generator = SplitMix64(3);
+    let mut random = move || generator.next();
+    let _ = solver.solve(&call.parts(&ids), &mut random);
 }
 
 /// A `soft`, a `disable soft` and a `dist` act on a constraint over a list as on any
@@ -1159,6 +1574,7 @@ fn soft_constraints_and_distributions_see_the_members() {
             enabled: vec![true],
             links: Vec::new(),
             member: None,
+            borrowed: Vec::new(),
         };
         let member = Member { part: 0, list: 0 };
         let call = Call::new(vec![owner, element(member, width, Some((0, 0)))]);
@@ -1192,6 +1608,7 @@ fn soft_constraints_and_distributions_see_the_members() {
         enabled: vec![true],
         links: Vec::new(),
         member: None,
+        borrowed: Vec::new(),
     };
     let member = Member { part: 0, list: 0 };
     let elements = [element(member, width, None), element(member, width, None)];
