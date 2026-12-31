@@ -1817,6 +1817,7 @@ refused "inline_constraints/vif_class_block_member" #1419
 bug "set_membership_and_streaming/object_bits_force" #1414 a legal force and procedural assign are rejected
 bug "constraint_soft/disable_argument" #1506 legal code rejected
 bug "constraint_soft/missing_beside_error" #1515 a soft constraint that has to fail the call is discarded
+bug "constraint_soft/disable_x_value" #1526 disable soft of a variable that holds x fails the call
 refused "constraint_soft/missing_random_index" TODO: Random variables in constraints: random indexes
 refused "constraint_soft/disable_array_operand" TODO: Constraint blocks: inside over an array
 refused "constraint_soft/disable_array_order" TODO: Constraint blocks
