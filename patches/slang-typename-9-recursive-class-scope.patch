@@ -1,0 +1,206 @@
+diff --git a/include/slang/ast/Symbol.h b/include/slang/ast/Symbol.h
+--- a/include/slang/ast/Symbol.h
++++ b/include/slang/ast/Symbol.h
+@@ -13,6 +13,7 @@
+ 
+ namespace slang::ast {
+ 
++class ClassType;
+ class DeclaredType;
+ class DefinitionSymbol;
+ class Scope;
+@@ -179,9 +180,10 @@
+     /// Gets the symbol's hierarchical path.
+     std::string getHierarchicalPath() const;
+ 
+-    /// Gets the symbol's hierarchical path, formatting class type parameters with
+-    /// typenameStyle when requested (LRM 20.6.1).
+-    std::string getHierarchicalPath(bool typenameStyle) const;
++    /// Gets the symbol's hierarchical path as the scope prefix of a type name (LRM 20.6.1):
++    /// class type parameters are formatted with typenameStyle. A class in @a openClasses,
++    /// whose parameters are already being printed, appears without them.
++    std::string getHierarchicalPath(std::vector<const ClassType*>& openClasses) const;
+ 
+     /// Gets the symbol's hierarchical path by walking up to the root node and appending
+     /// each parent's name to the provided buffer.
+diff --git a/include/slang/ast/types/TypePrinter.h b/include/slang/ast/types/TypePrinter.h
+--- a/include/slang/ast/types/TypePrinter.h
++++ b/include/slang/ast/types/TypePrinter.h
+@@ -85,6 +85,13 @@
+ 
+     void appendParameters(std::span<const Symbol* const> parameters, bool includeNames);
+ 
++    /// Append a class specialization's parameter list. Appends nothing for a class that is
++    /// not a specialization, or whose parameters are already being printed.
++    void appendClassParameters(const ClassType& type);
++
++    /// The classes whose parameters are being printed.
++    std::vector<const ClassType*> openClasses;
++
+     void visit(const ScalarType& type, std::string_view overrideName);
+     void visit(const PredefinedIntegerType& type, std::string_view overrideName);
+     void visit(const FloatingType& type, std::string_view overrideName);
+@@ -128,9 +135,6 @@
+     void printAKA(const Type& type);
+ 
+     std::unique_ptr<FormatBuffer> buffer;
+-
+-    // The generic classes whose parameters are being printed.
+-    std::vector<const ClassType*> openClasses;
+ };
+ 
+ /// A diagnostic argument formatter specifically for formatting types.
+diff --git a/source/ast/Symbol.cpp b/source/ast/Symbol.cpp
+--- a/source/ast/Symbol.cpp
++++ b/source/ast/Symbol.cpp
+@@ -91,7 +91,9 @@
+ }
+ 
+ static void getHierarchicalPathImpl(const Symbol& symbol, FormatBuffer& buffer,
+-                                    SmallSet<const Symbol*, 4>& visited, bool typenameStyle) {
++                                    SmallSet<const Symbol*, 4>& visited,
++                                    bool typenameStyle,
++                                    std::vector<const ClassType*>& openClasses) {
+     auto scope = symbol.getParentScope();
+     auto current = &symbol;
+     if (scope && symbol.kind == SymbolKind::InstanceBody) {
+@@ -116,7 +118,7 @@
+     if (scope) {
+         auto& parent = scope->asSymbol();
+         if (parent.kind != SymbolKind::Root && parent.kind != SymbolKind::CompilationUnit) {
+-            getHierarchicalPathImpl(parent, buffer, visited, typenameStyle);
++            getHierarchicalPathImpl(parent, buffer, visited, typenameStyle, openClasses);
+             if (parent.kind == SymbolKind::Package || parent.kind == SymbolKind::ClassType ||
+                 parent.kind == SymbolKind::CovergroupType) {
+                 separator = "::"sv;
+@@ -192,24 +194,24 @@
+         }
+     }
+     else if (current->kind == SymbolKind::ClassType) {
+-        auto& classType = current->as<ClassType>();
+-        if (classType.genericClass) {
+-            TypePrinter printer;
+-            printer.options.typenameStyle = typenameStyle;
+-            printer.appendParameters(classType.genericParameters, false);
+-            buffer.append(printer.toString());
+-        }
++        TypePrinter printer;
++        printer.options.typenameStyle = typenameStyle;
++        printer.openClasses = openClasses;
++        printer.appendClassParameters(current->as<ClassType>());
++        buffer.append(printer.toString());
+     }
+ }
+ 
+ std::string Symbol::getHierarchicalPath() const {
+-    return getHierarchicalPath(false);
++    std::string buf;
++    appendHierarchicalPath(buf);
++    return buf;
+ }
+ 
+-std::string Symbol::getHierarchicalPath(bool typenameStyle) const {
++std::string Symbol::getHierarchicalPath(std::vector<const ClassType*>& openClasses) const {
+     FormatBuffer buffer;
+     SmallSet<const Symbol*, 4> visited;
+-    getHierarchicalPathImpl(*this, buffer, visited, typenameStyle);
++    getHierarchicalPathImpl(*this, buffer, visited, true, openClasses);
+     if (buffer.empty())
+         buffer.append("$unit");
+ 
+@@ -219,7 +221,8 @@
+ void Symbol::appendHierarchicalPath(std::string& result) const {
+     FormatBuffer buffer;
+     SmallSet<const Symbol*, 4> visited;
+-    getHierarchicalPathImpl(*this, buffer, visited, false);
++    std::vector<const ClassType*> openClasses;
++    getHierarchicalPathImpl(*this, buffer, visited, false, openClasses);
+     if (buffer.empty())
+         buffer.append("$unit");
+ 
+diff --git a/source/ast/types/TypePrinter.cpp b/source/ast/types/TypePrinter.cpp
+--- a/source/ast/types/TypePrinter.cpp
++++ b/source/ast/types/TypePrinter.cpp
+@@ -15,13 +15,15 @@
+ // The prefix of a user-defined type name for the scope that holds it (LRM 20.6.1 f). With
+ // typenameStyle an instance body gives its instance path (`top.u0`), not its definition's
+ // name (`sub`), so each instance has types of its own, and any enclosing parameterized class
+-// prints its parameters with typenameStyle.
+-static std::string getScopePath(const Scope* scope, bool typenameStyle) {
++// prints its parameters with typenameStyle, unless they are already being printed.
++static std::string getScopePath(const Scope* scope, bool typenameStyle,
++                                std::vector<const ClassType*>& openClasses) {
+     if (!scope || scope->asSymbol().kind == SymbolKind::CompilationUnit)
+         return "";
+ 
+     auto& sym = scope->asSymbol();
+-    std::string str = typenameStyle ? sym.getHierarchicalPath(true) : sym.getLexicalPath();
++    std::string str = typenameStyle ? sym.getHierarchicalPath(openClasses)
++                                    : sym.getLexicalPath();
+ 
+     if (sym.kind == SymbolKind::Package || sym.kind == SymbolKind::ClassType ||
+         sym.kind == SymbolKind::CovergroupType) {
+@@ -49,7 +51,8 @@
+ 
+     if (options.printAKA && type.kind == SymbolKind::TypeAlias) {
+         if (!options.elideScopeNames)
+-            buffer->append(getScopePath(type.getParentScope(), options.typenameStyle));
++            buffer->append(
++                getScopePath(type.getParentScope(), options.typenameStyle, openClasses));
+         buffer->append(type.name);
+     }
+     else {
+@@ -389,14 +392,7 @@
+     if (options.typenameStyle)
+         printScope(type.getParentScope());
+     buffer->append(type.name);
+-
+-    // A default type can refer to the class itself, as in `class C #(type T = struct { C#() c; })`:
+-    // inside its own parameters the name stands alone.
+-    if (type.genericClass && std::ranges::find(openClasses, &type) == openClasses.end()) {
+-        openClasses.push_back(&type);
+-        appendParameters(type.genericParameters, false);
+-        openClasses.pop_back();
+-    }
++    appendClassParameters(type);
+ }
+ 
+ void TypePrinter::visit(const CovergroupType& type, std::string_view) {
+@@ -450,7 +446,8 @@
+         downstreamOverrideName = type.name;
+     }
+     else {
+-        std::string path = getScopePath(type.getParentScope(), options.typenameStyle);
++        std::string path = getScopePath(type.getParentScope(), options.typenameStyle,
++                                        openClasses);
+         path.append(type.name);
+         downstreamOverrideName = path;
+     }
+@@ -507,6 +504,18 @@
+     buffer->append("}");
+ }
+ 
++// A default type can refer to the class itself, as in `class C #(type T = struct { C#() c; })`,
++// or have the class as its scope, as in `class C #(type T = enum {A})`: inside its own
++// parameters the class name stands alone.
++void TypePrinter::appendClassParameters(const ClassType& type) {
++    if (!type.genericClass || std::ranges::find(openClasses, &type) != openClasses.end())
++        return;
++
++    openClasses.push_back(&type);
++    appendParameters(type.genericParameters, false);
++    openClasses.pop_back();
++}
++
+ void TypePrinter::appendParameters(std::span<const Symbol* const> parameters, bool includeNames) {
+     buffer->append("#(");
+     if (parameters.empty()) {
+@@ -593,7 +602,7 @@
+     if (options.elideScopeNames)
+         return;
+ 
+-    buffer->append(getScopePath(scope, options.typenameStyle));
++    buffer->append(getScopePath(scope, options.typenameStyle, openClasses));
+ }
+ 
+ void TypePrinter::printAKA(const Type& type) {
