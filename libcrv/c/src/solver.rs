@@ -140,7 +140,8 @@ pub enum CrvSoftOutcome {
     Missing,
     /// Discarded by a disable soft.
     Disabled,
-    /// Discarded without proof: within the limits there was no solution with it.
+    /// Discarded without proof: no solution with it was found within the limits, which
+    /// past the limit of the call (crv_result.past_limit) allow no search.
     Undecided,
 }
 
@@ -199,6 +200,11 @@ pub struct CrvResult {
     /// For a circular order, a block of that part's model with an ordering on the
     /// circle.
     pub block: u32,
+    /// If solved, true if the call as a whole was too hard: the groups of
+    /// variables drawn took so much work that later ones have lost weights of
+    /// distributions, orderings or soft constraints without a search for what they
+    /// ask. The result is then approximate.
+    pub past_limit: bool,
 }
 
 impl CrvResult {
@@ -218,6 +224,7 @@ impl CrvResult {
             soft: ptr::null(),
             soft_count: 0,
             block: 0,
+            past_limit: false,
         }
     }
 
@@ -275,6 +282,7 @@ impl CrvResult {
                     constraint_count,
                     soft: first_soft,
                     soft_count,
+                    past_limit: solution.past_limit,
                     ..CrvResult::of(CrvStatus::Solved)
                 }
             }

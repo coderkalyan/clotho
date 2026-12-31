@@ -29,6 +29,20 @@ pub(crate) const SEARCH_RUN: u64 = DRAW_LIMIT;
 /// without a solution or a proof.
 pub(crate) const SEARCH_LIMIT: u64 = DRAW_LIMIT;
 
+/// The work of one group of variables, one that no constraint connects with the
+/// others, that does not count toward [`CALL_LIMIT`]. Groups that each take no more
+/// never lead to that limit, however many there are.
+pub(crate) const FREE_WORK: u64 = DRAW_LIMIT / 10;
+
+/// What the work of the groups of one call above [`FREE_WORK`] may add up to. The
+/// groups drawn after that are over the limit: what their weights, orderings and soft
+/// constraints ask for gets no search.
+pub(crate) const CALL_LIMIT: u64 = 100 * DRAW_LIMIT;
+
+/// The tries of each group in the draws of a group over the [limit](CALL_LIMIT) with
+/// the weights, orderings and soft constraints that it may lose.
+pub(crate) const FIRST_TRIES: u32 = 8;
+
 /// The work of a call or of a part of it, and the most it may be.
 #[derive(Clone, Debug)]
 pub(crate) struct Budget {
@@ -68,7 +82,7 @@ pub(crate) fn with_limits_divided(by: u64, test: impl FnOnce()) {
 }
 
 /// A limit as the budgets of this thread have it.
-fn scaled(limit: u64) -> u64 {
+pub(crate) fn scaled(limit: u64) -> u64 {
     #[cfg(test)]
     let limit = limit / DIVISOR.get();
     limit

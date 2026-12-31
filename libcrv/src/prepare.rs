@@ -506,6 +506,9 @@ pub(crate) enum Prepared {
 pub(crate) struct Ready {
     /// What narrowing took, which counts toward the component's limit.
     pub(crate) work: u64,
+    /// What splitting took while the component was narrowed, which has a limit of
+    /// its own.
+    pub(crate) split: u64,
     /// The number and value of each random variable with one possible value.
     pub(crate) decided: Vec<(usize, u64)>,
     pub(crate) groups: Vec<GroupPlan>,
@@ -565,6 +568,7 @@ pub(crate) fn prepare(
                 choices,
                 scratch,
                 false,
+                SPLIT_LIMIT,
             );
             found.map_or(Prepared::Unsatisfiable, |mut ready| {
                 ready.outcomes = open.outcomes;
@@ -592,6 +596,7 @@ impl Ready {
         choices: &Choices,
         scratch: &mut Scratch,
         keep: bool,
+        split: u64,
     ) -> Option<Box<Ready>> {
         // What is carried for a distribution stands in place of choosing for it.
         let carries = choices.carried.any_in(model, component);
@@ -626,9 +631,10 @@ impl Ready {
             heights,
             variables,
         );
-        let mut splitting = Budget::new(SPLIT_LIMIT);
+        let mut splitting = Budget::new(split);
         let mut ready = Box::new(Ready::of(model, &narrowed, &rest, &mut splitting, scratch)?);
         ready.work = work;
+        ready.split = splitting.used();
         ready.clusters = clusters;
         ready.narrowed = (keep || carries).then(|| Box::new(narrowed));
         Some(ready)
@@ -670,6 +676,7 @@ impl Ready {
         // Planning and splitting can prove what narrowing does not.
         Some(Ready {
             work: 0,
+            split: 0,
             decided,
             groups: plans.collect::<Option<_>>()?,
             of_groups,

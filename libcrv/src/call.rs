@@ -15,7 +15,10 @@
 //! Which soft constraints over sizes hold at some size is not asked yet. A call stops
 //! with a panic where that would decide its result: where a size solve discards a soft
 //! constraint, which then must not size anything (18.4), and where a later solve
-//! cannot keep what a size solve has kept.
+//! cannot keep what a size solve has kept. A constraint that is left undecided in a
+//! component over the limit of the call ([`Solution::past_limit`]) is instead
+//! discarded from that solve alone: a size solve then chooses without it, and a later
+//! solve can drop what the sizes were chosen with.
 
 use std::collections::BTreeSet;
 
@@ -57,6 +60,9 @@ pub struct Call {
     dropped: BTreeSet<(u64, usize)>,
     /// Set once a carried value has been given up.
     dropped_values: bool,
+    /// [`Choices::excess`] and [`Choices::past_limit`] of its solves.
+    excess: u64,
+    past_limit: bool,
     /// The soft constraints that size solves have kept.
     sized_softs: BTreeSet<(u64, usize)>,
 }
@@ -99,7 +105,11 @@ impl Call {
         if let Some(key) = gone {
             panic!("no part has the key {key}, for which a choice is carried");
         }
-        let mut choices = Choices::default();
+        let mut choices = Choices {
+            excess: self.excess,
+            past_limit: self.past_limit,
+            ..Choices::default()
+        };
         let (mut constraints, mut values) = (0, 0);
         for part in parts {
             self.store
@@ -140,6 +150,9 @@ impl Call {
             self.dropped.insert(key(id));
         }
         self.dropped_values |= !choices.dropped.values.is_empty();
+        let cut: BTreeSet<(u64, usize)> = choices.cut_softs.iter().map(|&id| key(id)).collect();
+        self.excess = choices.excess;
+        self.past_limit = choices.past_limit;
         self.store.update(&choices.dropped, choices.chosen, key, at);
         // What was given up stays so in the solves after.
         for (number, part) in parts.iter().enumerate() {
@@ -152,13 +165,23 @@ impl Call {
             }
         }
         let dropped = !self.dropped.is_empty() || self.dropped_values;
+        // What a solve has lost to the limit leaves the solves after it approximate.
+        let dropped = dropped || self.past_limit;
         let solution = solver.solution(approximate || dropped);
         for soft in solution.soft {
             let key = parts[soft.constraint.part].key;
             let id = (key, soft.constraint.constraint.index());
             // One that a `disable soft` removes or that has no value sizes nothing,
             // at any size; only a contradiction can depend on the sizes.
-            let lost = matches!(soft.outcome, SoftOutcome::Conflict | SoftOutcome::Undecided);
+            // In a component over the limit of the call, a try that needs a search
+            // ends without a proof, so what is discarded as undecided there says
+            // nothing about the sizes: they stay, and the constraint is out of that
+            // solve.
+            let lost = match soft.outcome {
+                SoftOutcome::Conflict => true,
+                SoftOutcome::Undecided => !cut.contains(&id),
+                _ => false,
+            };
             if sized {
                 assert!(!lost, "{UNPROBED}");
                 if soft.outcome == SoftOutcome::Kept {
