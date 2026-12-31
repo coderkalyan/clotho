@@ -11,7 +11,9 @@ up to its last identifier (23.6): the first error there is held back, and the na
 caller's, whose own error, if it lacks the name, is that one. Index expressions, call
 arguments and whatever follows the last identifier are not part of the name: their errors
 are the object's where the name resolves. The arguments of
-`super.randomize()` are properties of the base class (18.11). Only a name bound in
+`super.randomize()` are properties of the base class (18.11). An argument of any call is the
+property of that name in the class of the object, inherited or not (8.14), and is written
+as an identifier (Syntax 18-10). Only a name bound in
 the object is read without the caller having one: a non-static property named by
 the caller from a static method is an error (8.10). An operand of `==` in a block is not tried as an interface name, which
 crashed on `super.x`.
@@ -650,10 +652,38 @@ index cabe5f883..2dca811dc 100644
                  // written "super.whatever".
                  first = nameParts.back().name;
 diff --git a/source/ast/builtins/MiscSystemFuncs.cpp b/source/ast/builtins/MiscSystemFuncs.cpp
-index f01fb3103..f51543019 100644
+index 364c8a101..e1cb3368c 100644
 --- a/source/ast/builtins/MiscSystemFuncs.cpp
 +++ b/source/ast/builtins/MiscSystemFuncs.cpp
-@@ -146,6 +146,8 @@ public:
+@@ -19,6 +19,7 @@
+ #include "slang/ast/symbols/MemberSymbols.h"
+ #include "slang/diagnostics/DeclarationsDiags.h"
+ #include "slang/diagnostics/SysFuncsDiags.h"
++#include "slang/syntax/AllSyntax.h"
+ 
+ namespace slang::ast::builtins {
+ 
+@@ -126,6 +127,19 @@ public:
+         withClauseMode = WithClauseMode::Randomize;
+     }
+ 
++    // An argument is `null` or an identifier (IEEE 1800-2023 Syntax 18-10). A qualified or
++    // parenthesized name binds to the same property, so it is refused by how it is written.
++    const Expression& bindArgument(size_t argIndex, const ASTContext& context,
++                                   const ExpressionSyntax& syntax, const Args& args) const final {
++        if (syntax.kind != SyntaxKind::IdentifierName &&
++            syntax.kind != SyntaxKind::NullLiteralExpression) {
++            auto& comp = context.getCompilation();
++            context.addDiag(diag::ExpectedClassPropertyName, syntax.sourceRange());
++            return *comp.emplace<InvalidExpression>(nullptr, comp.getErrorType());
++        }
++        return SystemSubroutine::bindArgument(argIndex, context, syntax, args);
++    }
++
+     const Type& checkArguments(const ASTContext& context, const Args& args, SourceRange range,
+                                const Expression* thisExpr) const final {
+         bool isMethod = thisExpr != nullptr;
+@@ -148,6 +162,8 @@ public:
          const Scope* ct;
          if (thisExpr)
              ct = &thisExpr->type->getCanonicalType().as<ClassType>();
@@ -662,6 +692,18 @@ index f01fb3103..f51543019 100644
          else
              ct = Lookup::getContainingClass(*context.scope).first;
  
+@@ -160,8 +176,10 @@ public:
+                 return comp.getErrorType();
+             }
+ 
++            // The property of that name in the class of the object, which is an inherited
++            // one unless a derived declaration hides it (IEEE 1800-2023 8.14, 18.11).
+             auto sym = arg->getSymbolReference();
+-            if (!sym || sym->kind != SymbolKind::ClassProperty || sym->getParentScope() != ct) {
++            if (!sym || sym->kind != SymbolKind::ClassProperty || ct->find(sym->name) != sym) {
+                 context.addDiag(diag::ExpectedClassPropertyName, arg->sourceRange);
+                 return comp.getErrorType();
+             }
 diff --git a/source/ast/expressions/CallExpression.cpp b/source/ast/expressions/CallExpression.cpp
 index 857fc4dfe..244ff625d 100644
 --- a/source/ast/expressions/CallExpression.cpp

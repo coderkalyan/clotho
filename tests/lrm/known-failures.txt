@@ -244,7 +244,6 @@ bug "interface_classes/illegal_conflict_redeclared_in_diamond" #504 illegal code
 bug "interface_classes/illegal_default_not_constant" #504 illegal code accepted
 bug "interface_classes/illegal_default_value" #504 illegal code accepted
 bug "interface_classes/illegal_implements_class_scope" #504 illegal code accepted
-bug "random_variables_and_randomize/args_unconstrained" #383 legal code rejected
 bug "random_variables_and_randomize/hooks_inactive_object" #564 `rand_mode` acts on the object, not the handle
 bug "random_variables_and_randomize/hooks_rand_mode" #564 `rand_mode` acts on the object, not the handle
 bug "random_variables_and_randomize/many_variables_handles" #564 `rand_mode` acts on the object, not the handle
@@ -1002,6 +1001,7 @@ refused "constraint_sizes/randomize_nonrand_array" TODO: randomize(x) naming a n
 refused "constraint_sizes/resized_struct_elements" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
 refused "random_variables_and_randomize/args_array" TODO: randomize(x) naming a non-rand property
 refused "random_variables_and_randomize/args_enum" TODO: randomize(x) naming a non-rand property
+refused "random_variables_and_randomize/args_inherited_nonrand" TODO: randomize(x) naming a non-rand property
 refused "random_variables_and_randomize/args_object" TODO: randomize(x) naming a non-rand property
 refused "random_variables_and_randomize/args_set" TODO: randomize(x) naming a non-rand property
 refused "random_variables_and_randomize/args_scope" TODO: randomize(x) naming a non-rand property
