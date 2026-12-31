@@ -1729,6 +1729,13 @@ private:
     // is not chosen is lowered as a branch (lower_lazy_conditional), since its reads are not
     // speculation-safe.
     void read(const Expression& e, ir::Index v, hir::Builder& b) override {
+        // What is not lowered for the model is code of the call, which runs before the solve:
+        // a random variable there has the value it had before.
+        // A name of another object's rand variable is refused in a class's constraints; in the
+        // block of a call it can be state.
+        if (&b != scratch && e.type->isIntegral() && (resolve(e) || (call_ == nullptr && is_rand_elsewhere(e)))) {
+            l_.internal_error("internal: the code of a call reads a random variable of the constraints it solves");
+        }
         if (!in_input_) {
             return;
         }
@@ -2275,6 +2282,16 @@ private:
     bool is_rand_value(const slang::ast::Symbol& symbol) {
         const auto* prop = symbol.as_if<slang::ast::ClassPropertySymbol>();
         return prop != nullptr && l_.is_rand_value(*prop);
+    }
+
+    // Whether `e` names a rand variable of another object, which check_property_name refuses.
+    bool is_rand_elsewhere(const Expression& e) {
+        const auto* access = e.as_if<slang::ast::MemberAccessExpression>();
+        if (access == nullptr || !is_rand_value(access->member)) {
+            return false;
+        }
+        const std::optional<PropertyName> name = property_name(e, names_);
+        return !name || name->reach == NameReach::Handle;
     }
 
     // A rand variable of the object that `e` names as a whole: it is a variable of the model
