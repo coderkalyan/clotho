@@ -746,10 +746,38 @@ private:
     // Emits the code of a call that gives `variables` their values, each with give_value: where
     // the block is in force, in an attempt, with the counts it reads recorded.
     template<typename Code>
-    void give(ir::SourceLoc l, std::initializer_list<uint32_t> variables, Code&& code) {
+    void give(ir::SourceLoc l, std::initializer_list<uint32_t> variables, bool missable, Code&& code) {
         counted_.clear();
-        when_on(l, [&] { mark_missing(attempt(l, code), variables, l); });
+        when_on(l, [&] {
+            const ir::Index fault = attempt(l, code);
+            if (missable) {
+                mark_missing(fault, variables, l);
+            }
+        });
         depends_on_counted(variables);
+    }
+
+    // Whether evaluating `e` can come upon an element or object that does not exist.
+    static bool can_miss(const Expression& e) {
+        bool found = false;
+        auto scan  = slang::ast::makeVisitor(
+          [&](auto& v, const slang::ast::ElementSelectExpression& n) {
+              found |= n.value().type->isUnpackedArray();
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::RangeSelectExpression& n) {
+              found |= n.value().type->isUnpackedArray();
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::MemberAccessExpression& n) {
+              const slang::ast::Type& through = n.value().type->getCanonicalType();
+              found |= through.isClass() || through.isVirtualInterface();
+              v.visitDefault(n);
+          },
+          [&](auto&, const slang::ast::CallExpression&) { found = true; },
+          [&](auto&, const slang::ast::StreamingConcatenationExpression&) { found = true; });
+        e.visit(scan);
+        return found;
     }
 
     // Where `fault`, that of the attempt that gives `variables` their values, is of an element or
@@ -790,7 +818,7 @@ private:
         const Term          t = at->second = new_variable(width);
         const uint32_t      number = variables_ - 1;
         const ir::SourceLoc l      = l_.loc(e);
-        give(l, { number }, [&] { l_.give_value(out_, word(number, l), l_.lower_expr(e, out_), l); });
+        give(l, { number }, can_miss(e), [&] { l_.give_value(out_, word(number, l), l_.lower_expr(e, out_), l); });
         return t;
     }
 
@@ -2374,7 +2402,10 @@ private:
             }
             naming_.name(own, variable, element.number, false, element.held);
         });
-        mark_missing(fault, { variable }, l);
+        // A scalar of the object is always there; an argument of std::randomize need not be.
+        if (!ref.selects.empty() || names_.call != nullptr) {
+            mark_missing(fault, { variable }, l);
+        }
         if (sizes_ != nullptr) {
             depends_on_counted({ variable });
         }
@@ -2535,7 +2566,7 @@ private:
             const uint32_t at   = variables_ - 1;
             hi                  = new_variable(width);
             const ir::SourceLoc l = l_.loc(range);
-            give(l, { at, at + 1 }, [&] {
+            give(l, { at, at + 1 }, can_miss(a) || can_miss(b), [&] {
                 const Lowerer::InsideBounds bounds = l_.inside_range_bounds(range, a, ty, type.isSigned(), out_);
                 l_.give_value(out_, word(at, l), bounds.lo, l);
                 l_.give_value(out_, word(at + 1, l), bounds.hi, l);
