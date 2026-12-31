@@ -391,6 +391,8 @@ bool link_host(std::span<const std::string> objects,
         "-m",
         emulation,
         "-Bdynamic",
+        // As CMakeLists.txt gives clotho: the default is 1 MB.
+        "--stack=8388608",
         "-o",
         output,
         kit_path(scratch, "crt2.o"),
