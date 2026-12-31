@@ -23,13 +23,16 @@
 //! not constrain each other.
 
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::budget::Budget;
-use crate::model::{ConstraintId, DistItem, Distribution, Expr, Model, Node};
+use crate::model::{
+    BinaryOperator, ConstraintId, DistItem, Distribution, Expr, Model, Node, UnaryOperator,
+};
 use crate::narrow::{DisjointSets, Narrowed};
 use crate::plan::number;
 use crate::plan::weight::Weight;
+use crate::prepare::Component;
 use crate::request::Value;
 use crate::rules::Domain;
 use crate::set::Set;
@@ -145,6 +148,87 @@ pub(crate) fn waits(
 pub(crate) fn cone(model: &Model, dists: &[ConstraintId], states: &[Value]) -> Vec<Expr> {
     let dists = dists.iter().filter_map(|&id| model.dist(id));
     random_below(model, dists.flat_map(Distribution::inputs), states)
+}
+
+/// Calls `visit` with each bit of a random variable that `expr` is computed from, as
+/// `64 * variable + position`. A part of a variable, its low bits or those above a
+/// constant right shift, reads those alone; any other operator all of its operands.
+fn bits_read(model: &Model, states: &[Value], expr: Expr, visit: &mut impl FnMut(usize)) {
+    let all = |expr: Expr| model.width(expr).max_value();
+    let mut pending = vec![(expr, all(expr))];
+    let mut seen = HashSet::new();
+    while let Some((expr, wanted)) = pending.pop() {
+        if wanted == 0 || !random(model, states, expr) || !seen.insert((expr.index(), wanted)) {
+            continue;
+        }
+        match *model.node(expr) {
+            Node::Variable(number) => {
+                let set = (0..u64::BITS as usize).filter(|&bit| wanted & (1 << bit) != 0);
+                set.for_each(|bit| visit(64 * number + bit));
+            }
+            Node::Unary {
+                operator: UnaryOperator::Truncate | UnaryOperator::ZeroExtend,
+                operand,
+            } => pending.push((operand, wanted & all(operand))),
+            Node::Binary {
+                operator: BinaryOperator::ShiftRight,
+                left,
+                right,
+            } if let Node::Constant(amount) = *model.node(right) => {
+                let read = u32::try_from(amount)
+                    .ok()
+                    .and_then(|by| wanted.checked_shl(by));
+                pending.push((left, read.unwrap_or(0) & all(left)));
+            }
+            ref node => pending.extend(node.operands().map(|each| (each, all(each)))),
+        }
+    }
+}
+
+/// Whether the constraints of `component` connect bits that two of `several` weigh:
+/// choosing their items independently, by the product of their weights, is then not
+/// what each of them asks. What a distribution only reads in a condition, weight or
+/// bound is fixed by then and connects nothing through the distribution.
+pub(crate) fn depend(
+    model: &Model,
+    component: &Component,
+    states: &[Value],
+    several: &[ConstraintId],
+) -> bool {
+    // The bits of each constraint, of a distribution those of its expression and of
+    // what its items match.
+    let mut numbers = HashMap::new();
+    let mut read = Vec::new();
+    let mut ends = Vec::new();
+    for &(id, expr) in component.constraints() {
+        let mut add = |bit: usize| {
+            let next = numbers.len();
+            read.push(*numbers.entry(bit).or_insert(next));
+        };
+        match model.dist(id) {
+            Some(dist) => {
+                let roots = std::iter::once(dist.expr).chain(dist.matches.iter().copied());
+                roots.for_each(|root| bits_read(model, states, root, &mut add));
+            }
+            None => bits_read(model, states, expr, &mut add),
+        }
+        ends.push((id, read.len()));
+    }
+    let mut sets = DisjointSets::new(numbers.len());
+    let mut first = Vec::new();
+    let mut start = 0;
+    for (id, end) in ends {
+        let bits = &read[start..end];
+        start = end;
+        if let Some(&one) = bits.first() {
+            bits.iter().for_each(|&bit| sets.join(one, bit));
+            if several.contains(&id) {
+                first.push(one);
+            }
+        }
+    }
+    let mut weighed = HashSet::new();
+    !first.into_iter().all(|bit| weighed.insert(sets.find(bit)))
 }
 
 /// What a distribution reads that choosing its items takes: the expression, whether

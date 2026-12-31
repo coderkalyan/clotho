@@ -14,7 +14,7 @@
 //! [`evaluate_state`] has the rules for operators.
 
 use crate::evaluate::evaluate_state;
-use crate::model::{ConstraintId, Distribution, Expr, Model, Node, Soft, SoftKind};
+use crate::model::{ConstraintId, Distribution, Expr, Guard, Model, Node, Soft, SoftKind};
 use crate::request::{Cause, Value};
 use crate::soft::SoftOutcome;
 
@@ -87,7 +87,7 @@ pub(crate) fn settle_within(
         }) = model.soft(id)
         {
             let soft = Preference {
-                guard: *guard,
+                guard: guard.map(|guard| guard.live),
                 condition: *condition,
                 disables,
                 written: written.map(|(guard, _)| guard),
@@ -130,7 +130,7 @@ struct Preference<'a> {
     condition: Expr,
     disables: &'a [Option<Expr>],
     /// The guard as written.
-    written: Option<Expr>,
+    written: Option<Guard>,
     dist: Option<&'a Distribution>,
 }
 
@@ -146,7 +146,7 @@ impl Preference<'_> {
     fn settle(&self, values: &[Value]) -> Result<Settled, Invalid> {
         let value = |expr: Expr| values[expr.index()];
         let failed = |expr: Expr| matches!(value(expr), Value::Error(_));
-        if self.written.is_some_and(failed) {
+        if self.written.is_some_and(|guard| failed(guard.on)) {
             return Err(Invalid);
         }
         // An error in the condition of a `disable soft` is that constraint's, which
@@ -163,7 +163,7 @@ impl Preference<'_> {
             let applies =
                 |disable: &Option<Expr>| disable.is_none_or(|d| value(d) == Value::Known(1));
             // `guard` also requires that no `disable soft` applies.
-            let own = self.written.map(value) != Some(Value::Known(0));
+            let own = self.written.map(|guard| value(guard.live)) != Some(Value::Known(0));
             return Ok(match own && self.disables.iter().any(applies) {
                 true => Settled::Done(SoftOutcome::Disabled),
                 false => Settled::Absent,

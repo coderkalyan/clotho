@@ -1424,3 +1424,77 @@ fn easy_groups_never_lead_to_the_limit() {
         assert_eq!((soft, past), (vec![(1, Undecided)], false));
     });
 }
+
+/// A condition that is 0 hides what is inside it also inside one that depends on
+/// random variables, errors included (18.5.12).
+#[test]
+fn a_false_condition_inside_a_random_one_hides_a_soft_constraint() {
+    let model = model(4, |m, [r, x, k], block| {
+        let zero = m.constant(width(4), 0);
+        let ten = m.constant(width(4), 10);
+        let random = is(m, r, 1);
+        let nonzero = m.not_equal(k, zero);
+        let quotient = m.divide_unsigned(ten, k);
+        let tenth = m.equal(x, quotient);
+        m.soft(block, &[random, nonzero], tenth, &[1]);
+        let failing = m.equal(quotient, zero);
+        m.soft(block, &[random, nonzero, failing], tenth, &[2]);
+    });
+    let values = [Value::Random, Value::Random, Value::Known(0)];
+    let (_, soft) = call(&model, &values);
+    assert_eq!(soft, []);
+}
+
+/// An error in a condition that is read fails the call, whatever a condition inside
+/// it comes to.
+#[test]
+fn an_error_in_a_condition_around_a_false_one_fails_the_call() {
+    let model = model(4, |m, [x, k, never], block| {
+        let ten = m.constant(width(4), 10);
+        let zero = m.constant(width(4), 0);
+        let quotient = m.divide_unsigned(ten, k);
+        let failing = m.equal(quotient, zero);
+        let off = is(m, never, 1);
+        let one = is(m, x, 1);
+        m.soft(block, &[failing, off], one, &[1]);
+    });
+    let values = [Value::Random, Value::Known(0), Value::Known(0)];
+    assert!(solve(&model, &values, 1).is_err());
+}
+
+/// A soft distribution under two conditions is read back from its bytes, and a
+/// `disable soft` covers it.
+#[test]
+fn a_soft_distribution_under_two_conditions() {
+    let build = |disabled: bool| {
+        model(4, |m, [r, x, on], block| {
+            let random = is(m, r, 1);
+            let state = is(m, on, 1);
+            let one = m.constant(width(4), 1);
+            let weight = m.constant(width(32), 1);
+            let item = m.value_item(x, one, weight);
+            m.soft_dist(block, &[random, state], x, &[item], &[1]);
+            if disabled {
+                let guard = is(m, on, 1);
+                let x = variable(m, x);
+                m.disable_soft(block, &[random, guard], &[x], &[2]);
+            }
+        })
+    };
+    for disabled in [false, true] {
+        let model = build(disabled);
+        let bytes = model.to_bytes();
+        assert_eq!(Model::from_bytes(&bytes).to_bytes(), bytes);
+        for on in [0, 1] {
+            for r in [0, 1] {
+                let values = [Value::Known(r), Value::Random, Value::Known(on)];
+                let drawn: Vec<u64> = (0..64)
+                    .map(|seed| solve(&model, &values, seed).expect("no error"))
+                    .map(|solved| solved.expect("a solution").0[1])
+                    .collect();
+                let required = r == 1 && on == 1 && !disabled;
+                assert_eq!(drawn.iter().all(|&x| x == 1), required, "{r} {on}");
+            }
+        }
+    }
+}

@@ -413,12 +413,36 @@ pub enum DistItem {
     },
 }
 
+/// The nested `if`s and `->`s that a constraint of its own is inside (18.5.12): of
+/// its conditions, the outermost first, each is read only where those before it
+/// are 1, and one that is 0 hides all that is inside, also where one around it
+/// depends on random variables. Those inside one another share what is made of
+/// the conditions that they have in common.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Guard {
+    /// 0 where a condition is 0: there is no constraint.
+    pub(crate) live: Expr,
+    /// Undefined or an error where a condition that is read is, which is then one
+    /// of the constraint.
+    pub(crate) on: Expr,
+}
+
+impl Guard {
+    /// The same guard with each expression as `there` has it.
+    pub(crate) fn map(self, there: impl Fn(Expr) -> Expr) -> Guard {
+        Guard {
+            live: there(self.live),
+            on: there(self.on),
+        }
+    }
+}
+
 /// What a model keeps of a distribution, beside the constraint that says an item of
 /// it with a weight above 0 matches.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Distribution {
-    /// The condition under which the distribution applies.
-    pub(crate) guard: Option<Expr>,
+    /// The conditions that it was made under.
+    pub(crate) guard: Option<Guard>,
     /// What the weights are on.
     pub(crate) expr: Expr,
     pub(crate) items: Box<[DistItem]>,
@@ -434,14 +458,19 @@ impl Distribution {
     pub(crate) fn applies(&self, known: impl Fn(Expr) -> Option<u64>) -> Option<bool> {
         match self.guard {
             None => Some(true),
-            Some(guard) => known(guard).map(|value| value != 0),
+            Some(guard) => known(guard.live).map(|value| value != 0),
         }
+    }
+
+    /// The Boolean that is 0 where a condition is, if the distribution has any.
+    pub(crate) fn condition(&self) -> Option<Expr> {
+        self.guard.map(|guard| guard.live)
     }
 
     /// What a call has to have a value for before the distribution can weigh: the
     /// condition, and the weights and bounds of the items.
     pub(crate) fn inputs(&self) -> impl Iterator<Item = Expr> {
-        self.guard.into_iter().chain(self.numbers())
+        self.condition().into_iter().chain(self.numbers())
     }
 
     /// The weights and bounds of the items, and whether their ranges have values.
@@ -536,22 +565,22 @@ pub(crate) struct Soft {
 pub(crate) enum SoftKind {
     /// A constraint that is discarded where it contradicts stronger ones.
     Prefer {
-        /// The condition outside `soft`.
-        guard: Option<Expr>,
+        /// The conditions outside `soft`.
+        guard: Option<Guard>,
         /// What follows `soft`; for a `dist`, that an item matches.
         condition: Expr,
         /// The conditions of the `disable soft`s that cover it, `None` for one without:
         /// set where models are joined, and `guard` then has them.
         disables: Box<[Option<Expr>]>,
         /// The guard without what `disable soft`s add to it, and the Boolean that holds
-        /// where it is defined. An error in it is one of the call, also where the
-        /// constraint is discarded, as only what follows `soft` is (18.5.12).
-        written: Option<(Expr, Expr)>,
+        /// where its conditions are defined. An error in one is one of the call, also
+        /// where the constraint is discarded, as only what follows `soft` is (18.5.12).
+        written: Option<(Guard, Expr)>,
     },
     /// `disable soft` (18.5.13.2): discards the weaker soft constraints that read a
     /// bit of one of the operands.
     Disable {
-        guard: Option<Expr>,
+        guard: Option<Guard>,
         /// Variables.
         operands: Box<[Expr]>,
     },
@@ -1148,8 +1177,20 @@ impl ModelBuilder {
         expr: Expr,
         items: &[DistItem],
     ) -> ConstraintId {
+        let guard = self.guard("dist", guards);
+        self.dist_within(block, guard, expr, items)
+    }
+
+    /// [`dist`](Self::dist) inside a guard that is made.
+    #[track_caller]
+    pub(crate) fn dist_within(
+        &mut self,
+        block: BlockId,
+        guard: Option<Guard>,
+        expr: Expr,
+        items: &[DistItem],
+    ) -> ConstraintId {
         assert!(!items.is_empty(), "`dist`: the list of items is empty");
-        let guard = self.nested("dist", guards);
         let defaults = |item: &&DistItem| matches!(item, DistItem::Default { .. });
         assert!(
             items.iter().filter(defaults).count() <= 1,
@@ -1231,10 +1272,8 @@ impl ModelBuilder {
         let member = member.expect("an item");
         // Also where no item reads the expression.
         let defined = self.defined(expr);
-        let mut member = self.and(member, defined);
-        if let Some(guard) = guard {
-            member = self.implies(guard, member);
-        }
+        let member = self.and(member, defined);
+        let member = self.inside_guard(guard, member);
         let constraint = self.constraint(block, member);
         self.model.constraints[constraint.0].dist = Some(Box::new(Distribution {
             guard,
@@ -1267,12 +1306,21 @@ impl ModelBuilder {
         condition: Expr,
         priority: &[u32],
     ) -> ConstraintId {
-        let guard = self.nested("soft", guards);
+        let guard = self.guard("soft", guards);
+        self.soft_within(block, guard, condition, priority)
+    }
+
+    /// [`soft`](Self::soft) inside a guard that is made.
+    #[track_caller]
+    pub(crate) fn soft_within(
+        &mut self,
+        block: BlockId,
+        guard: Option<Guard>,
+        condition: Expr,
+        priority: &[u32],
+    ) -> ConstraintId {
         self.require("soft", 0, condition, Width::BOOLEAN);
-        let holds = match guard {
-            Some(guard) => self.implies(guard, condition),
-            None => condition,
-        };
+        let holds = self.inside_guard(guard, condition);
         let constraint = self.constraint(block, holds);
         self.prefer(constraint, guard, condition, priority);
         constraint
@@ -1291,15 +1339,28 @@ impl ModelBuilder {
         items: &[DistItem],
         priority: &[u32],
     ) -> ConstraintId {
+        let guard = self.guard("soft_dist", guards);
+        self.soft_dist_within(block, guard, expr, items, priority)
+    }
+
+    /// [`soft_dist`](Self::soft_dist) inside a guard that is made.
+    #[track_caller]
+    pub(crate) fn soft_dist_within(
+        &mut self,
+        block: BlockId,
+        guard: Option<Guard>,
+        expr: Expr,
+        items: &[DistItem],
+        priority: &[u32],
+    ) -> ConstraintId {
         // Without its guards, what the items require is the constraint's expression.
-        let constraint = self.dist(block, &[], expr, items);
+        let constraint = self.dist_within(block, None, expr, items);
         let condition = self.model.constraints[constraint.0].expr;
-        let guard = self.nested("soft_dist", guards);
-        if let Some(guard) = guard {
-            let holds = self.implies(guard, condition);
+        if guard.is_some() {
+            let holds = self.inside_guard(guard, condition);
             let made = &mut self.model.constraints[constraint.0];
             made.expr = holds;
-            made.dist.as_mut().expect("a distribution").guard = Some(guard);
+            made.dist.as_mut().expect("a distribution").guard = guard;
         }
         self.prefer(constraint, guard, condition, priority);
         constraint
@@ -1328,20 +1389,20 @@ impl ModelBuilder {
                 None => self.constant(Width::BOOLEAN, 0),
             };
             guard = Some(match guard {
-                Some(guard) => self.logical_and(guard, off),
-                None => off,
+                Some(guard) => self.nest(guard, off),
+                None => Guard { live: off, on: off },
             });
         }
-        let guard = guard.expect("something covers it");
-        let holds = self.implies(guard, condition);
+        assert!(guard.is_some(), "something covers it");
+        let holds = self.inside_guard(guard, condition);
         let constraint = &mut self.model.constraints[id.0];
         constraint.expr = holds;
         if let Some(dist) = &mut constraint.dist {
-            dist.guard = Some(guard);
+            dist.guard = guard;
         }
         let soft = constraint.soft.as_mut().expect("a soft constraint");
         soft.kind = SoftKind::Prefer {
-            guard: Some(guard),
+            guard,
             condition,
             disables: disables.into(),
             written,
@@ -1351,11 +1412,11 @@ impl ModelBuilder {
     fn prefer(
         &mut self,
         constraint: ConstraintId,
-        guard: Option<Expr>,
+        guard: Option<Guard>,
         condition: Expr,
         priority: &[u32],
     ) {
-        let written = guard.map(|guard| (guard, self.defined(guard)));
+        let written = guard.map(|guard| (guard, self.defined(guard.on)));
         self.model.constraints[constraint.0].soft = Some(Box::new(Soft {
             priority: priority.into(),
             kind: SoftKind::Prefer {
@@ -1381,7 +1442,7 @@ impl ModelBuilder {
         operands: &[Variable],
         priority: &[u32],
     ) -> ConstraintId {
-        let guard = self.nested("disable_soft", guards);
+        let guard = self.guard("disable_soft", guards);
         let operands = operands.iter().enumerate().map(|(position, operand)| {
             let own = self.model.variables.get(operand.index());
             assert!(
@@ -1398,15 +1459,15 @@ impl ModelBuilder {
     pub(crate) fn disable(
         &mut self,
         block: BlockId,
-        guard: Option<Expr>,
+        guard: Option<Guard>,
         operands: &[Expr],
         priority: &[u32],
     ) -> ConstraintId {
         // The condition has to be defined, as that of any constraint.
         let defined = match guard {
             Some(guard) => {
-                self.require("disable_soft", 0, guard, Width::BOOLEAN);
-                self.defined(guard)
+                self.require("disable_soft", 0, guard.live, Width::BOOLEAN);
+                self.defined(guard.on)
             }
             None => self.constant(Width::BOOLEAN, 1),
         };
@@ -1464,18 +1525,46 @@ impl ModelBuilder {
         Some(Variable { number, expr })
     }
 
-    /// The one condition that nested `if`s with the conditions `guards`, the
-    /// outermost first, are, or `None` without any.
+    /// The guard that nested `if`s with the conditions `guards`, the outermost
+    /// first, are, or `None` without any.
     #[track_caller]
-    fn nested(&mut self, operator: &str, guards: &[Expr]) -> Option<Expr> {
+    fn guard(&mut self, operator: &str, guards: &[Expr]) -> Option<Guard> {
         for (position, &guard) in guards.iter().enumerate() {
             self.require(operator, position, guard, Width::BOOLEAN);
         }
-        let (&innermost, outer) = guards.split_last()?;
-        Some(outer.iter().rev().fold(innermost, |inner, &outer| {
-            let without = self.constant(Width::BOOLEAN, 0);
-            self.select(outer, inner, without)
-        }))
+        let (&first, inner) = guards.split_first()?;
+        let outermost = Guard {
+            live: first,
+            on: first,
+        };
+        Some(
+            inner
+                .iter()
+                .fold(outermost, |outer, &condition| self.nest(outer, condition)),
+        )
+    }
+
+    /// `outer` with an `if` with `condition` inside it.
+    fn nest(&mut self, outer: Guard, condition: Expr) -> Guard {
+        let without = self.constant(Width::BOOLEAN, 0);
+        // The condition is read where no condition around it is 0: `outer.on` alone
+        // is not known to be 0 while one of them depends on random variables.
+        let read = self.select(outer.live, condition, without);
+        Guard {
+            live: self.logical_and(outer.live, condition),
+            on: self.select(outer.on, read, without),
+        }
+    }
+
+    /// Whether a constraint that requires `body` inside `guard` holds.
+    fn inside_guard(&mut self, guard: Option<Guard>, body: Expr) -> Expr {
+        let Some(guard) = guard else {
+            return body;
+        };
+        // An error in a condition is one of the constraint also where the body holds.
+        let defined = self.defined(guard.on);
+        let implied = self.implies(guard.live, body);
+        self.and(defined, implied)
     }
 
     /// The model of the variables and constraints made.
