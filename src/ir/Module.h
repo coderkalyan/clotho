@@ -152,12 +152,6 @@ struct InstanceScope {
     // The Design unit this instance expands (flatten), or no_unit for a module
     // built without one, whose every scope is a unit of its own.
     uint32_t unit = no_unit;
-    // What the unit's LLVM module and the symbols of its code are named, the
-    // same for every instance of the unit: the definition name and a hash of
-    // the unit's own content (flatten), so an edit to another unit renames
-    // nothing here and no instance name or design-wide number appears in it.
-    // Empty when `unit` is no_unit.
-    std::string unit_key;
     // Every signal the instance defines, in its unit's signal order: `signals`
     // and the storage the compiler adds to the unit without declaring it in the
     // scope (driver slots, constant tables, assertion state). Empty when
@@ -831,10 +825,10 @@ struct Function {
     // a unit's functions are its instance's by position, and flatten, which makes
     // one copy per instance, assigns it.
     uint32_t scope = Process::no_scope;
-    // InstanceScope::unit_key of the unit that declares the function, which names
-    // its symbol; flatten sets it, like `scope`. Empty for a body built without a
-    // unit.
-    std::string unit_key;
+    // The Design unit that declares the function, as InstanceScope::unit numbers
+    // them, for every instance's copy and for a unit that has no instance. flatten
+    // sets it, like `scope`; no_unit for a body built without a unit.
+    uint32_t unit = InstanceScope::no_unit;
     // The lowered body.
     Ir ir;
     // Storage type of every frame local, indexed by the Local handle's index:
@@ -1118,6 +1112,12 @@ public:
     std::string top_name;
     // Module name.
     std::string name;
+    // What each unit's LLVM module and the symbols of its code are named, indexed
+    // by InstanceScope::unit and Function::unit: the definition name and a hash of
+    // the unit's own content (flatten), so an edit to another unit renames nothing
+    // there and no instance name or design-wide number appears in it. Empty for a
+    // module built without units.
+    std::vector<std::string> unit_names;
     // Whether lowering may write a large array in a loop. `synth` prints a write of each element
     // and has no form for the loop.
     bool element_loops = true;

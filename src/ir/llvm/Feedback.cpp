@@ -40,12 +40,12 @@ void DesignEmitter::build_feedback() {
     for (size_t o = 0; o < map.owners.size(); ++o) {
         const feedback::Owner& owner = map.owners[o];
         auto* const            ty    = llvm::ArrayType::get(b_.getInt64Ty(), owner.counters);
-        auto* const            gv    = new llvm::GlobalVariable(home_env(feedback_->instance(o))->llmod,
-                                                                ty,
-                                                                false,
-                                                                llvm::GlobalValue::ExternalLinkage,
-                                                                llvm::ConstantAggregateZero::get(ty),
-                                                                owner.symbol);
+        auto* const            gv = new llvm::GlobalVariable(home_env(tree_.code_owner(feedback_->instance(o)))->llmod,
+                                                             ty,
+                                                             false,
+                                                             llvm::GlobalValue::ExternalLinkage,
+                                                             llvm::ConstantAggregateZero::get(ty),
+                                                             owner.symbol);
         gv->setAlignment(llvm::Align(8));
         gv->setDSOLocal(true);
         assert(gv->getName() == owner.symbol && "an owner's symbol names nothing else");

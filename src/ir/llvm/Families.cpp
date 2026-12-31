@@ -86,15 +86,12 @@ void DesignEmitter::plan_subroutines() {
 
 ModuleEnv* DesignEmitter::subroutine_env(FunctionId id) {
     const Function& f = mod_.function(id);
-    const uint32_t  a = subroutine_anchor(f);
-    return f.is_dpi ? &root_env_ : home_env(a);
+    // A DPI import is a declaration of native code, which root makes for every caller.
+    return f.is_dpi ? &root_env_ : home_env(tree_.code_owner(f));
 }
 
 std::string DesignEmitter::subroutine_base(const Function& f) {
-    if (const uint32_t a = subroutine_anchor(f); a != SignalSlot::no_anchor) {
-        return tree_.code_symbol(a);
-    }
-    return f.unit_key.empty() ? std::string(kRootSymbol) : f.unit_key;
+    return tree_.code_symbol(tree_.code_owner(f));
 }
 
 std::string DesignEmitter::subroutine_symbol(const Function& f, std::string_view kind) {

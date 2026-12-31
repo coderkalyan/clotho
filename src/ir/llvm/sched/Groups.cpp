@@ -814,7 +814,7 @@ llvm::Function* BodyEmitter::emit_unit_entry(llvm::Function* row, uint32_t g0) {
     const uint32_t ua   = design_.sched_state_.group_unit_anchor[g0];
     auto*          ptr  = llvm::PointerType::getUnqual(ctx_);
     auto*          fnty = llvm::FunctionType::get(b_.getVoidTy(), { ptr, ptr, ptr }, false);
-    env_   = design_.home_env(ua);
+    env_                = design_.home_env(design_.tree_.code_owner(ua));
     fn_    = llvm::Function::Create(fnty, llvm::Function::InternalLinkage, row->getName() + ".entry", env_->llmod);
     wheel_ = fn_->getArg(2);
     wheel_->setName("wheel");

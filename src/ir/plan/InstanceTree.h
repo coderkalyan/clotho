@@ -54,6 +54,13 @@ public:
         uint32_t ordinal  = 0;
     };
 
+    // Whose a piece of code is: its unit and, when the unit has instances, one of
+    // them. The symbols of the code and its LLVM module follow from this.
+    struct CodeOwner {
+        uint32_t unit     = InstanceScope::no_unit;
+        uint32_t instance = none;
+    };
+
     explicit InstanceTree(const Module& mod);
 
     uint32_t size() const {
@@ -63,9 +70,15 @@ public:
     const Instance& operator[](uint32_t i) const {
         return instances_[i];
     }
-    // What the symbols of an instance's code start with: its unit's name, its own when it has no
-    // unit, and kRootSymbol for `none`.
-    std::string code_symbol(uint32_t i) const;
+    // Of the code of instance `i`, or of no instance and no unit for `none`.
+    CodeOwner code_owner(uint32_t i) const;
+    CodeOwner code_owner(const Function& f) const;
+    // What the symbols of code start with: its unit's name; without a unit the instance's own, and
+    // kRootSymbol for no instance.
+    std::string code_symbol(const CodeOwner& owner) const;
+    std::string code_symbol(uint32_t i) const {
+        return code_symbol(code_owner(i));
+    }
     // Children before their parent, siblings in declaration order.
     std::span<const uint32_t> bottom_up() const {
         return bottom_up_;
@@ -103,6 +116,7 @@ public:
 private:
     void add(const Module& mod, const InstanceScope& scope, std::string path, std::string hier_path);
 
+    const std::vector<std::string>&                  unit_names_;
     std::vector<Instance>                            instances_;
     std::vector<uint32_t>                            bottom_up_;
     std::vector<uint32_t>                            of_scope_;
