@@ -1197,7 +1197,8 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
             "  class N; rand int v; endclass\n"
             "  class C;\n"
             "    rand bit [3:0] x, y; rand N h; int q[$]; randc bit [1:0] r; rand int dyn[]; rand int dq[$];\n"
-            "    rand bit [3:0] a[2]; static rand bit [3:0] s; rand bit [64:0] w; int st[2]; bit kk; string str; rand "
+            "    rand bit [3:0] a[2]; static rand bit [3:0] s; rand bit [64:0] w; int st[2]; int sm[2][2]; bit kk; "
+            "string str; rand "
             "bit signed [3:0] sg; int sv; int unsigned us; logic [3:0] la[2]; logic [3:0] lq[$]; real rv;\n"
             "    static rand bit [3:0] sa[2]; rand N hs[2]; rand bit [64:0] wa[2]; rand bit [3:0] m[2][2]; static rand "
             "int sd[]; int aa[int]; int am[2][int]; typedef bit [3:0] A2[2];\n"
@@ -1254,10 +1255,6 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("foreach (a[i]) a[a[i]] == i;", "a random index in a constraint is not supported", "E0412");
     refused("m[0] == m[1];", "a whole random array in a constraint is not supported", "E0412");
     refused("wa[0] == 1;", "a constraint over a vector wider than 64 bits is not supported", "E0416");
-    refused("unique {dyn};", "a unique constraint over an array or a slice is not supported", "E0412");
-    refused("if (x == 1) { unique {st[0], dq[0:1]}; }",
-            "a unique constraint over an array or a slice is not supported",
-            "E0412");
     refused("unique {x, sa[0]};", "a static rand variable in a constraint is not supported", "E0411");
     refused("unique {x, a[y]};", "a random index in a constraint is not supported", "E0412");
     const std::string_view associative = "a constraint over an associative array is not supported";
@@ -1275,11 +1272,24 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("x inside {A2'{4'd1, 4'd3}};", "an array written as a pattern in a constraint is not supported", "E0412");
     refused("x inside {(y == 1 ? st : st)};", computed, "E0412");
     refused("x inside {(st.sum() > 0 ? st : st)};", computed, "E0412");
+    refused("unique {aa};", associative, "E0412");
+    refused("unique {am};", associative, "E0412");
+    const std::string_view part_of = "a unique constraint that lists a non-random array or slice with a part of it";
+    refused("unique {st, st[0]};", part_of, "E0412");
+    refused("unique {st[kk], st};", part_of, "E0412");
+    refused("unique {st[0:0], st[0]};", part_of, "E0412");
+    refused("unique {st[0:1], st[1:1]};", part_of, "E0412");
+    refused("unique {sm, sm[0]};", part_of, "E0412");
+    refused("unique {sm[kk], sm[kk][0]};", part_of, "E0412");
+    // A state element that is listed with its array is checked as any other operand is.
+    refused("unique {st, st[f()]};", "a function call in a constraint is not supported", "E0407");
+    refused(
+      "unique {st, st[h.v]};", "a constraint that reads a rand variable through a handle is not supported", "E0409");
     refused("sa.sum() == 4'd1;", "a static rand variable in a constraint is not supported", "E0411");
     refused("m[sv inside {1}].sum() == 1;", "this expression is not supported in a constraint", "E0415");
-    refused("unique {a[x +: 1], y};", "a unique constraint over an array or a slice is not supported", "E0412");
     const std::string_view slice = "a constraint over a slice is supported only for a fixed array, with constant "
                                    "bounds inside it";
+    refused("unique {a[x +: 1], y};", slice, "E0412");
     refused("lq.sum() with (1) == lq[0:1].sum();", slice, "E0412");
     refused("st[sv +: 1].sum() == 1;", slice, "E0412");
     refused("x inside {st[sv +: 1]};", slice, "E0412");
@@ -1296,6 +1306,7 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     const std::string_view wide = "a constraint over a vector wider than 64 bits is not supported";
     refused("wa.sum() == 1;", wide, "E0416");
     refused("x inside {wa};", wide, "E0416");
+    refused("unique {wa};", wide, "E0416");
     refused("sa[0] == x;", "a static rand variable in a constraint is not supported", "E0411");
     refused("foreach (sa[i]) x != i;", "a static rand variable in a constraint is not supported", "E0411");
     refused("foreach (hs[i]) hs[i].v < 4;",
@@ -1559,6 +1570,7 @@ TEST_CASE("a use of a rand dynamic array or queue that nothing solves is refused
         { "foreach (h.d[i]) y != i;", "E0409" },
         { "rh.d.sum() == 3;", "E0409" },
         { "y inside {rh.d};", "E0409" },
+        { "unique {y, rh.d};", "E0409" },
         // The size of an array of handles is random too.
         { "hd.size() == 1;", "E0412" },
         // Through a rand handle the array is a random variable of another object, whose size
