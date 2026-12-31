@@ -473,10 +473,10 @@ std::span<const RuntimeSymbol> runtime_bitcode_callees() {
         #f, reinterpret_cast<const void*>(&f), true \
     }
     static const std::array callees{
-        CALLEE(rt_assoc_assign),     CALLEE(rt_assoc_reset),     CALLEE(rt_dynarr_assign),     CALLEE(rt_dynarr_delete),
-        CALLEE(rt_gc_identity),      CALLEE(rt_key_buf_grow),    CALLEE(rt_key_encode_nested), CALLEE(rt_queue_assign),
-        CALLEE(rt_queue_delete_all), CALLEE(rt_queue_drop_tail), CALLEE(rt_queue_grow),        CALLEE(rt_string_assign),
-        CALLEE(rt_string_data),      CALLEE(rt_string_deinit),   CALLEE(rt_string_len)
+        CALLEE(rt_assoc_assign),     CALLEE(rt_assoc_reset),   CALLEE(rt_dynarr_assign),     CALLEE(rt_dynarr_delete),
+        CALLEE(rt_gc_identity),      CALLEE(rt_key_buf_grow),  CALLEE(rt_key_encode_nested), CALLEE(rt_queue_assign),
+        CALLEE(rt_queue_delete_all), CALLEE(rt_queue_discard), CALLEE(rt_queue_drop_tail),   CALLEE(rt_queue_grow),
+        CALLEE(rt_string_assign),    CALLEE(rt_string_data),   CALLEE(rt_string_deinit),     CALLEE(rt_string_len)
     };
 #undef CALLEE
     return callees;

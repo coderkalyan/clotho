@@ -63,17 +63,32 @@ void q_rotate_tail_to(const Sequence& s, uint64_t i, uint64_t tail) {
     }
 }
 
-} // namespace
-
-extern "C" void rt_queue_push_back(rt_queue*            h,
-                                   const rt_elem_ops*   ops,
-                                   uint64_t             bound,
-                                   const void*          elem,
-                                   const rt_alloc_site* site) {
+// Put a copy of `elem` before position `at <= len`: the one way a single element joins a
+// queue. `elem` may be an element of this queue.
+[[gnu::always_inline]] inline void q_insert_copy(rt_queue*            h,
+                                                 const rt_elem_ops*   ops,
+                                                 uint64_t             bound,
+                                                 uint64_t             at,
+                                                 const void*          elem,
+                                                 const rt_alloc_site* site) {
+    // A bounded queue discards an element put past its bound and stays as it was (LRM
+    // 7.10.5), so no reference into it is outdated (7.10.3).
+    if (exceeds_bound(at + 1, bound)) [[unlikely]] {
+        rt_queue_discard(h, bound, site);
+        return;
+    }
     if (h->len == h->cap) [[unlikely]] {
-        rt_queue_grow(h, ops, h->len, elem, site);
+        rt_queue_grow(h, ops, at, elem, site);
+    } else if (at == 0 && h->len != 0) {
+        h->head = h->head == 0 ? h->cap - 1 : h->head - 1;
+        copy_element(ops, sequence_of(h, ops->stride).at(0), elem, site);
     } else {
-        copy_element(ops, sequence_of(h, ops->stride).at(h->len), elem, site);
+        // Into the free slot past the tail first: `elem` may be one of those that move.
+        const Sequence s = sequence_of(h, ops->stride);
+        copy_element(ops, s.at(s.len), elem, site);
+        if (at != s.len) {
+            q_rotate_tail_to(s, at, s.len);
+        }
     }
     h->len += 1;
     apply_bound(h, ops, bound, site);
@@ -82,22 +97,22 @@ extern "C" void rt_queue_push_back(rt_queue*            h,
     ++h->epoch;
 }
 
+} // namespace
+
+extern "C" void rt_queue_push_back(rt_queue*            h,
+                                   const rt_elem_ops*   ops,
+                                   uint64_t             bound,
+                                   const void*          elem,
+                                   const rt_alloc_site* site) {
+    q_insert_copy(h, ops, bound, h->len, elem, site);
+}
+
 extern "C" void rt_queue_push_front(rt_queue*            h,
                                     const rt_elem_ops*   ops,
                                     uint64_t             bound,
                                     const void*          elem,
                                     const rt_alloc_site* site) {
-    if (h->len == h->cap) [[unlikely]] {
-        rt_queue_grow(h, ops, 0, elem, site);
-    } else {
-        h->head = h->head == 0 ? h->cap - 1 : h->head - 1;
-        copy_element(ops, sequence_of(h, ops->stride).at(0), elem, site);
-    }
-    h->len += 1;
-    apply_bound(h, ops, bound, site);
-    // Every live element's logical index shifted up by one, so this reindexes
-    // the whole queue even when the ring did not move.
-    ++h->epoch;
+    q_insert_copy(h, ops, bound, 0, elem, site);
 }
 
 extern "C" void rt_queue_pop_back(rt_queue* h, const rt_elem_ops* ops, void* out) {
@@ -127,20 +142,9 @@ extern "C" void rt_queue_insert(rt_queue*            h,
                                 uint64_t             i,
                                 const void*          elem,
                                 const rt_alloc_site* site) {
-    if (i > h->len) {
-        return;
+    if (i <= h->len) {
+        q_insert_copy(h, ops, bound, i, elem, site);
     }
-    if (h->len == h->cap) [[unlikely]] {
-        rt_queue_grow(h, ops, i, elem, site);
-    } else {
-        // Into the free slot past the tail first: `elem` may be one of those that move.
-        const Sequence s = sequence_of(h, ops->stride);
-        copy_element(ops, s.at(s.len), elem, site);
-        q_rotate_tail_to(s, i, s.len);
-    }
-    h->len += 1;
-    apply_bound(h, ops, bound, site);
-    ++h->epoch;
 }
 
 extern "C" void rt_queue_delete_idx(rt_queue* h, const rt_elem_ops* ops, uint64_t i) {
@@ -225,5 +229,9 @@ extern "C" void rt_queue_drop_tail(rt_queue* h, const rt_elem_ops* ops, uint64_t
         destroy_element(ops, sequence_of(h, ops->stride).at(i));
     }
     h->len = bound + 1;
+}
+
+extern "C" void rt_queue_discard(const rt_queue* h, uint64_t bound, const rt_alloc_site* site) {
+    rt_queue_overflow_report(site, bound, h->len + 1, rt_diag_now());
 }
 #endif
