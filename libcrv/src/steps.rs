@@ -476,7 +476,8 @@ impl<C: Choose> Drawing<'_, C> {
         let constraints = component.constraints().iter().map(|&(id, _)| id);
         let approximate = self.approximate.get_or_insert_default();
         approximate.constraints.extend(constraints);
-        self.in_steps(component, cluster, false, splitting)
+        let plain = cluster.unordered(self.model, &self.scratch.states);
+        self.in_steps(component, &plain, false, splitting)
     }
 
     /// Chooses the items of the distributions of a cluster and draws its variables,
@@ -623,6 +624,7 @@ impl<C: Choose> Drawing<'_, C> {
             self.require(narrowed.to_mut(), &required)
                 .ok_or(Stop::Undecided)?;
             fixed = true;
+            self.record_ahead(tuple, &later);
             held = self.hold(found, &cluster.variables);
             for id in waiting {
                 let dist = model.dist(id).expect("a distribution");
@@ -655,6 +657,26 @@ impl<C: Choose> Drawing<'_, C> {
             }
             Attempt::Refuted | Attempt::Undecided => Err(Stop::Undecided),
         }
+    }
+
+    /// Adds to what is chosen the values that the draw of a step has fixed for its
+    /// variables, `tuple`, where a size is among the variables of the `later` steps:
+    /// the later solves of the call have to keep what is chosen ahead of a size.
+    fn record_ahead(&mut self, tuple: &[Expr], later: &[Expr]) {
+        let model = self.model;
+        let sizes = &self.choices.sizes;
+        let size = |&variable: &Expr| sizes.binary_search(&number(model, variable)).is_ok();
+        if !later.iter().any(size) {
+            return;
+        }
+        let ahead = tuple.iter().filter(|&variable| !size(variable));
+        let ahead: SmallVec<[(usize, u64); 4]> = ahead
+            .map(|&variable| {
+                let number = number(model, variable);
+                (number, self.solution[number])
+            })
+            .collect();
+        self.choices.chosen.values.extend(ahead);
     }
 
     /// What is held after the draw of a step has `found` this.
