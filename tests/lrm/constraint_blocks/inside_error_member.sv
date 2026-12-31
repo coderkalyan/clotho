@@ -32,14 +32,20 @@ module t;
   C c = new;
   F f = new;
 
+  int ok;
+
   initial begin
     a.x = 5;
-    $display("RA %0d x=%0d", a.randomize(), a.x);
+    ok = a.randomize();
+    $display("RA %0d x=%0d", ok, a.x);
     b.x = 5;
-    $display("RB %0d x=%0d", b.randomize(), b.x);
+    ok = b.randomize();
+    $display("RB %0d x=%0d", ok, b.x);
     c.x = 5;
-    $display("RC %0d x=%0d", c.randomize(), c.x);
+    ok = c.randomize();
+    $display("RC %0d x=%0d", ok, c.x);
     f.x = 5;
-    $display("RF %0d x=%0d", f.randomize(), f.x);
+    ok = f.randomize();
+    $display("RF %0d x=%0d", ok, f.x);
   end
 endmodule
