@@ -42,22 +42,24 @@ using ListOperation = crv_list_operation;
 
 // One item of a distribution; see crv_builder_dist. `value := weight` is
 // value_item(), a range with `:/` range_item() and one with `:=` each_item().
+// `matches` is whether the expression matches the item.
 using DistItem = crv_dist_item;
-constexpr DistItem value_item(Expr left, Expr value, Expr weight) {
-  return {CRV_DIST_KIND_VALUE, left, value, value, weight};
+constexpr DistItem value_item(Expr matches, Expr value, Expr weight) {
+  return {CRV_DIST_KIND_VALUE, matches, value, value, weight};
 }
-constexpr DistItem range_item(Expr left, Expr low, Expr high, Expr weight,
+constexpr DistItem range_item(Expr matches, Expr low, Expr high, Expr weight,
                               bool is_signed = false) {
-  return {is_signed ? CRV_DIST_KIND_SIGNED_RANGE : CRV_DIST_KIND_RANGE, left, low, high,
+  return {is_signed ? CRV_DIST_KIND_SIGNED_RANGE : CRV_DIST_KIND_RANGE, matches, low, high,
           weight};
 }
-constexpr DistItem each_item(Expr left, Expr low, Expr high, Expr weight,
+constexpr DistItem each_item(Expr matches, Expr low, Expr high, Expr weight,
                              bool is_signed = false) {
-  return {is_signed ? CRV_DIST_KIND_SIGNED_RANGE_EACH : CRV_DIST_KIND_RANGE_EACH, left,
+  return {is_signed ? CRV_DIST_KIND_SIGNED_RANGE_EACH : CRV_DIST_KIND_RANGE_EACH, matches,
           low, high, weight};
 }
-constexpr DistItem default_item(Expr weight) {
-  return {CRV_DIST_KIND_DEFAULT, {}, {}, {}, weight};
+// `within` is whether the expression has a value that the default can cover.
+constexpr DistItem default_item(Expr within, Expr weight) {
+  return {CRV_DIST_KIND_DEFAULT, within, {}, {}, weight};
 }
 
 // What a call says about one variable.
@@ -144,6 +146,9 @@ struct SolveResult {
   // If solved, whether the exact draws ran out of work: the values are then legal, but
   // only roughly as likely as the others, and can be far from it (crv_result).
   bool approximate;
+  // The distributions whose weights are only roughly followed (crv_result), valid
+  // until the next call on the solver.
+  std::span<const PartConstraint> weights;
   // The constraints that an approximate solution is due to (crv_result), valid until
   // the next call on the solver.
   std::span<const PartConstraint> constraints;
@@ -190,12 +195,16 @@ inline SolveResult solve_result(const crv_result &result) {
   if (result.constraints != nullptr) {
     constraints = {result.constraints, result.constraint_count};
   }
+  std::span<const PartConstraint> weights;
+  if (result.weights != nullptr) {
+    weights = {result.weights, result.weight_count};
+  }
   std::span<const Soft> soft;
   if (result.soft != nullptr) {
     soft = {result.soft, result.soft_count};
   }
   return {status(result.status), result.part, {result.constraint}, solution,
-          result.approximate, constraints, soft};
+          result.approximate, weights, constraints, soft};
 }
 
 // A function object or function pointer `random` as the library calls it. `noexcept`:

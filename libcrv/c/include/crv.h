@@ -258,7 +258,7 @@ enum crv_dist_kind
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
  {
   /**
-   * `value := weight` or `value :/ weight`: `left` equals `low`.
+   * `value := weight` or `value :/ weight`: the value is `low`.
    */
   CRV_DIST_KIND_VALUE,
   /**
@@ -278,7 +278,7 @@ enum crv_dist_kind
    */
   CRV_DIST_KIND_SIGNED_RANGE_EACH,
   /**
-   * `default :/ weight`; only `weight` is read.
+   * `default :/ weight`; only `matches` and `weight` are read.
    */
   CRV_DIST_KIND_DEFAULT,
 };
@@ -459,16 +459,18 @@ struct crv_dist_item {
    */
   uint32_t kind;
   /**
-   * The expression that the weights are on, converted to the type in which this
-   * item compares it, as `inside` converts it.
+   * A Boolean: whether the expression that the weights are on matches the item,
+   * compared as `inside` compares it. For a default, whether it has a value that
+   * the item can cover, which the other items then take from it.
    */
-  struct crv_expr left;
+  struct crv_expr matches;
   /**
-   * The value, or the smallest value of the range, of the width of `left`.
+   * The value, or the first value of the range. A range that `:=` weighs counts
+   * the values from `low` to `high`.
    */
   struct crv_expr low;
   /**
-   * The largest value of the range, of the width of `left`.
+   * The last value of the range, of the width of `low`.
    */
   struct crv_expr high;
   /**
@@ -684,11 +686,21 @@ struct crv_result {
    * If solved, false if the solutions have the probabilities of 18.5: all equally
    * likely without a `dist`. True if the values are legal but only roughly as
    * likely as that: the exact draws ran out of work for some variables, which can
-   * be far from it, as for long chains of comparisons; or distributions that
-   * constraints connect had their items chosen by the product of their weights;
-   * or no items with a solution were found within the limits.
+   * be far from it, as for long chains of comparisons, or `weights` says why.
    */
   bool approximate;
+  /**
+   * The distributions whose weights are only roughly followed, or not at all:
+   * constraints connect their variables, and their items were chosen by the
+   * product of their weights; no items with a solution were found within the
+   * limits; or what an earlier solve of the call chose for them was given up.
+   * Valid until the next call on the solver; null for none.
+   */
+  const struct crv_constraint *weights;
+  /**
+   * The number of elements of `weights`.
+   */
+  size_t weight_count;
   /**
    * For an approximate solution, the constraints on such variables: for each group
    * of variables, those that the most tries missed first. Valid until the next

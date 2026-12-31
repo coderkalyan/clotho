@@ -23,7 +23,7 @@ use crate::model::ConstraintId;
 use crate::random::RandomSource;
 use crate::request::Part;
 use crate::soft::SoftOutcome;
-use crate::solver::{Solution, SolveError, Solver};
+use crate::solver::{PartConstraint, Solution, SolveError, Solver};
 use crate::steps::{Carried, Choices};
 
 const UNPROBED: &str = "a soft constraint on an array size would have to be probed, \
@@ -49,8 +49,8 @@ pub struct CallPart<'a> {
 pub struct Call {
     /// What later solves have to require, by the key of the part and the constraint.
     carried: BTreeMap<(u64, usize), Carried>,
-    /// Set once something carried has been given up.
-    dropped: bool,
+    /// The distributions whose carried items have been given up, as in `carried`.
+    dropped: BTreeSet<(u64, usize)>,
     /// The soft constraints that size solves have kept.
     sized_softs: BTreeSet<(u64, usize)>,
 }
@@ -120,13 +120,24 @@ impl Call {
             (parts[at.part].key, at.constraint.index())
         };
         for constraint in choices.dropped {
-            self.carried.remove(&key(constraint));
-            self.dropped = true;
+            let key = key(constraint);
+            self.carried.remove(&key);
+            self.dropped.insert(key);
         }
         for (constraint, carried) in choices.chosen {
             self.carried.insert(key(constraint), carried);
         }
-        let solution = solver.solution(approximate || self.dropped);
+        // What was given up stays so in the solves after.
+        for (number, part) in parts.iter().enumerate() {
+            let dropped = self.dropped.range((part.key, 0)..=(part.key, usize::MAX));
+            for &(_, constraint) in dropped {
+                solver.roughly_weighed(PartConstraint {
+                    part: number,
+                    constraint: ConstraintId(constraint),
+                });
+            }
+        }
+        let solution = solver.solution(approximate || !self.dropped.is_empty());
         for soft in solution.soft {
             let key = parts[soft.constraint.part].key;
             let id = (key, soft.constraint.constraint.index());

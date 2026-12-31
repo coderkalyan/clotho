@@ -34,11 +34,8 @@ fn evenly(m: &mut ModelBuilder, block: BlockId, value: Expr, count: u64) {
 
 /// `value := weight` of 8 bits.
 fn item(m: &mut ModelBuilder, value: Expr, v: u64, weight: u64) -> DistItem {
-    DistItem::Value {
-        left: value,
-        value: number(m, v),
-        weight: number(m, weight),
-    }
+    let (v, weight) = (number(m, v), number(m, weight));
+    m.value_item(value, v, weight)
 }
 
 /// The blocks in force in each solve of a call, and the variables that are sizes in
@@ -191,6 +188,64 @@ fn an_item_that_the_elements_exclude_is_chosen_again_for_the_size() {
     assert_near(approximate, 11.0 / 18.0 * 6.0 / 11.0);
 }
 
+/// What a solve has given up, every solve after it names, also one that chooses
+/// nothing again.
+#[test]
+fn a_later_solve_names_what_has_been_given_up() {
+    let mut solver = Solver::new();
+    let id = solver.add(model(|m, [x, size], sizes, elements| {
+        evenly(m, sizes, x, 3);
+        let range = m.inside(size, std::slice::from_ref(&(3..=3)));
+        m.constraint(sizes, range);
+        // Connects `x` with the size, so that its item is chosen with it.
+        let below = m.less(x, size);
+        m.constraint(sizes, below);
+        let two = is(m, x, 2);
+        let not = m.logical_not(two);
+        m.constraint(elements, not);
+    }));
+    let mut source = SplitMix64(1);
+    let mut random = move || source.next();
+    let every = vec![true; solver.model(id).blocks()];
+    let mut given_up = 0;
+    for _ in 0..60 {
+        let mut call = Call::new();
+        let mut values = [Value::Random; 2];
+        // The size, then the elements twice over.
+        let mut first = None;
+        for (round, enabled, sizes) in [
+            (0, SIZES, &[1][..]),
+            (1, &every[..], &[1][..]),
+            (2, &every[..], &[][..]),
+        ] {
+            let part = CallPart {
+                part: Part {
+                    model: id,
+                    values: &values,
+                    enabled,
+                    links: &[],
+                    priority: &[],
+                    member: None,
+                },
+                key: 0,
+                sizes,
+            };
+            let solved = call.solve(&mut solver, &[part], &mut random);
+            let solution = solved.expect("no error").expect("a solution");
+            let named = !solution.weights.is_empty();
+            match round {
+                1 => first = Some(named),
+                2 => assert_eq!(Some(named), first),
+                _ => assert!(!named),
+            }
+            assert_eq!(solution.approximate.is_some(), named);
+            values[1] = Value::Known(solution.values[1]);
+        }
+        given_up += u32::from(first == Some(true));
+    }
+    assert!(given_up > 0);
+}
+
 /// A size that the elements leave without a solution fails the call, and no other is
 /// tried: half of the calls choose the size that does.
 #[test]
@@ -281,14 +336,7 @@ fn a_random_weight_is_kept_with_the_item() {
         let either = m.logical_or(one, many);
         m.constraint(sizes, either);
         let [zero, set] = [0, 1].map(|v| number(m, v));
-        let items = [
-            DistItem::Value {
-                left: x,
-                value: zero,
-                weight: w,
-            },
-            item(m, x, 1, 1),
-        ];
+        let items = [m.value_item(x, zero, w), item(m, x, 1, 1)];
         m.dist(sizes, &[], x, &items);
         let chosen = m.equal(x, set);
         let [two, three] = [2, 3].map(|v| number(m, v));
@@ -343,14 +391,8 @@ fn a_random_bound_is_kept_with_the_item() {
         let [one, nine] = [1, 9].map(|v| is(m, hi, v));
         let either = m.logical_or(one, nine);
         m.constraint(sizes, either);
-        let range = DistItem::Range {
-            left: x,
-            low: number(m, 0),
-            high: hi,
-            weight: number(m, 1),
-            signed: false,
-            each: true,
-        };
+        let [low, weight] = [0, 1].map(|v| number(m, v));
+        let range = m.range_item(x, [low, hi], weight, false, true);
         let items = [range, item(m, x, 200, 2)];
         m.dist(sizes, &[], x, &items);
         let high = is(m, x, 200);
@@ -380,14 +422,8 @@ fn a_weight_of_a_size_is_kept() {
         let [one, many] = [1, 15].map(|v| is(m, w, v));
         let either = m.logical_or(one, many);
         m.constraint(sizes, either);
-        let items = [
-            DistItem::Value {
-                left: size,
-                value: number(m, 2),
-                weight: w,
-            },
-            item(m, size, 3, 1),
-        ];
+        let two = number(m, 2);
+        let items = [m.value_item(size, two, w), item(m, size, 3, 1)];
         m.dist(sizes, &[], size, &items);
     }));
     let solves = Solves {

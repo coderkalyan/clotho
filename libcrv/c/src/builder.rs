@@ -71,7 +71,7 @@ pub struct CrvSignedRange {
 #[repr(u32)]
 #[derive(Clone, Copy)]
 pub enum CrvDistKind {
-    /// `value := weight` or `value :/ weight`: `left` equals `low`.
+    /// `value := weight` or `value :/ weight`: the value is `low`.
     Value,
     /// `[low:high] :/ weight`, compared as unsigned numbers.
     Range,
@@ -81,7 +81,7 @@ pub enum CrvDistKind {
     SignedRange,
     /// RangeEach, compared as signed numbers.
     SignedRangeEach,
-    /// `default :/ weight`; only `weight` is read.
+    /// `default :/ weight`; only `matches` and `weight` are read.
     Default,
 }
 
@@ -90,12 +90,14 @@ pub enum CrvDistKind {
 pub struct CrvDistItem {
     /// A crv_dist_kind.
     pub kind: u32,
-    /// The expression that the weights are on, converted to the type in which this
-    /// item compares it, as `inside` converts it.
-    pub left: CrvExpr,
-    /// The value, or the smallest value of the range, of the width of `left`.
+    /// A Boolean: whether the expression that the weights are on matches the item,
+    /// compared as `inside` compares it. For a default, whether it has a value that
+    /// the item can cover, which the other items then take from it.
+    pub matches: CrvExpr,
+    /// The value, or the first value of the range. A range that `:=` weighs counts
+    /// the values from `low` to `high`.
     pub low: CrvExpr,
-    /// The largest value of the range, of the width of `left`.
+    /// The last value of the range, of the width of `low`.
     pub high: CrvExpr,
     /// The weight, of any width, read as unsigned.
     pub weight: CrvExpr,
@@ -331,7 +333,7 @@ fn dist_item(model: &ModelBuilder, position: usize, item: &CrvDistItem) -> DistI
     let read = |number: CrvExpr| expr(model, "dist", position, number);
     let weight = read(item.weight);
     let range = |signed, each| DistItem::Range {
-        left: read(item.left),
+        matches: read(item.matches),
         low: read(item.low),
         high: read(item.high),
         weight,
@@ -340,7 +342,7 @@ fn dist_item(model: &ModelBuilder, position: usize, item: &CrvDistItem) -> DistI
     };
     match item.kind {
         VALUE => DistItem::Value {
-            left: read(item.left),
+            matches: read(item.matches),
             value: read(item.low),
             weight,
         },
@@ -348,7 +350,10 @@ fn dist_item(model: &ModelBuilder, position: usize, item: &CrvDistItem) -> DistI
         RANGE_EACH => range(false, true),
         SIGNED_RANGE => range(true, false),
         SIGNED_RANGE_EACH => range(true, true),
-        DEFAULT => DistItem::Default { weight },
+        DEFAULT => DistItem::Default {
+            within: read(item.matches),
+            weight,
+        },
         other => panic!("`dist`: no item has the kind {other}"),
     }
 }

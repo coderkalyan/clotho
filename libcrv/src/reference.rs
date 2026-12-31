@@ -25,6 +25,46 @@ use crate::soft::SoftOutcome;
 use crate::solver::{Solution, SolveError, Solver};
 use crate::width::Width;
 
+/// The items as `inside` compares them, where the expression and what it is compared
+/// with have one type.
+impl ModelBuilder {
+    /// `value := weight` on `left`.
+    pub(crate) fn value_item(&mut self, left: Expr, value: Expr, weight: Expr) -> DistItem {
+        let matches = self.equal(left, value);
+        DistItem::Value {
+            matches,
+            value,
+            weight,
+        }
+    }
+
+    /// `[low:high] := weight` on `left`, or `:/ weight` without `each`.
+    pub(crate) fn range_item(
+        &mut self,
+        left: Expr,
+        [low, high]: [Expr; 2],
+        weight: Expr,
+        signed: bool,
+        each: bool,
+    ) -> DistItem {
+        let matches = self.in_range(left, low, high, signed);
+        DistItem::Range {
+            matches,
+            low,
+            high,
+            weight,
+            signed,
+            each,
+        }
+    }
+
+    /// `default :/ weight` of an expression that nothing widens.
+    pub(crate) fn default_item(&mut self, weight: Expr) -> DistItem {
+        let within = self.constant(Width::BOOLEAN, 1);
+        DistItem::Default { within, weight }
+    }
+}
+
 /// The most bits the random variables may have together.
 const MAX_RANDOM_BITS: u32 = 20;
 
@@ -683,7 +723,7 @@ impl Weights<'_> {
                         let count = (difference & mask) as f64 + 1.0;
                         (weight, if each { count } else { 1.0 })
                     }
-                    DistItem::Default { weight } => (weight, 1.0),
+                    DistItem::Default { weight, .. } => (weight, 1.0),
                 };
                 let weight = self.value(first, weight) as f64 * size;
                 if weight > 0.0 {

@@ -420,19 +420,26 @@ void distributions() {
     const Expr on      = m.variable(1).expr;
     const auto number  = [&](std::uint64_t value) { return m.constant(4, value); };
     const Expr          one     = number(1);
+    const auto          from    = [&](Expr v, std::uint64_t low, std::uint64_t high) {
+        const crv::Range range[] = { { low, high } };
+        return m.inside(v, range);
+    };
     const crv::DistItem items[] = {
-        crv::value_item(x, one, one),
-        crv::each_item(x, number(4), number(5), one),
-        crv::range_item(x, number(8), number(11), one),
+        crv::value_item(m.equal(x, one), one, one),
+        crv::each_item(from(x, 4, 5), number(4), number(5), one),
+        crv::range_item(from(x, 8, 11), number(8), number(11), one),
     };
     CHECK(m.dist(m.block(), { &on, 1 }, x, items).index == 0);
     // The same with a default, and a weight that reads the first.
-    const crv::DistItem weighted[] = { crv::value_item(w, one, x), crv::default_item(one) };
+    const crv::DistItem weighted[] = { crv::value_item(m.equal(w, one), one, x),
+                                       crv::default_item(m.constant(1, 1), one) };
     CHECK(m.dist(m.block(), {}, w, weighted).index == 1);
     // constraint d { s dist {[-2:1] := 1, 5 := 4}; }
     const Expr          s       = m.variable(4).expr;
-    const crv::DistItem signs[] = { crv::each_item(s, number(14), one, one, true),
-                                    crv::value_item(s, number(5), number(4)) };
+    const crv::DistItem signs[] = {
+        crv::each_item(m.any_of(std::array{ from(s, 14, 15), from(s, 0, 1) }), number(14), one, one, true),
+        crv::value_item(m.equal(s, number(5)), number(5), number(4))
+    };
     CHECK(m.dist(m.block(), {}, s, signs).index == 2);
     CHECK(m.error() == nullptr);
     One                               solver = solver_for(m);
@@ -457,7 +464,27 @@ void distributions() {
     const std::array<std::uint8_t, 3> both{ 1, 1, 1 };
     // The second reads `x` in a weight, so the first comes first and keeps its weights.
     const crv::SolveResult read = solver.solve(values, both, random);
-    CHECK(read.status == Status::Solved && !read.approximate);
+    CHECK(read.status == Status::Solved && !read.approximate && read.weights.empty());
+
+    // Two distributions whose variables a constraint connects are chosen together.
+    Builder            both_ways;
+    const Expr         a      = both_ways.variable(1).expr;
+    const Expr         b      = both_ways.variable(1).expr;
+    const crv::BlockId joined = both_ways.block();
+    both_ways.constraint(joined, both_ways.equal(a, b));
+    for (const Expr each : { a, b }) {
+        const Expr          zero  = both_ways.constant(1, 0);
+        const Expr          unit  = both_ways.constant(1, 1);
+        const crv::DistItem two[] = { crv::value_item(both_ways.equal(each, zero), zero, unit),
+                                      crv::value_item(both_ways.equal(each, unit), unit, unit) };
+        both_ways.dist(joined, {}, each, two);
+    }
+    One                               pair = solver_for(both_ways);
+    const std::array<crv::Value, 2>   two_random{ crv::random_value, crv::random_value };
+    const std::array<std::uint8_t, 1> enabled{ 1 };
+    const crv::SolveResult            roughly = pair.solve(two_random, enabled, random);
+    CHECK(roughly.status == Status::Solved && roughly.approximate);
+    CHECK(roughly.weights.size() == 2 && roughly.constraints.empty());
 
     Builder             wrong;
     const Expr          y = wrong.variable(4).expr;
@@ -476,8 +503,8 @@ static void sizes() {
     const Expr          zero    = m.constant(1, 0);
     const Expr          one     = m.constant(1, 1);
     const Expr          weight  = m.constant(4, 1);
-    const crv::DistItem items[] = { crv::value_item(ack, zero, weight),
-                                    crv::value_item(ack, one, weight) };
+    const crv::DistItem items[] = { crv::value_item(m.equal(ack, zero), zero, weight),
+                                    crv::value_item(m.equal(ack, one), one, weight) };
     const crv::BlockId  chosen  = m.block();
     m.dist(chosen, {}, ack, items);
     const Expr two   = m.equal(size, m.constant(4, 2));

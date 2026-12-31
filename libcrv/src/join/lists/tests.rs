@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::model::{DistItem, Expr, ListOperation, Model, ModelBuilder, Node};
+use crate::model::{Expr, ListOperation, Model, ModelBuilder, Node};
 use crate::reference::{SplitMix64, evaluate_all_with, for_seeds, state_value_with};
 use crate::request::{Cause, Link, Member, ModelId, Part, Value};
 use crate::solver::{SolveError, Solver};
@@ -1108,10 +1108,10 @@ fn soft_constraints_and_distributions_see_the_members() {
     let mut builder = ModelBuilder::new();
     let present = builder.constant(Width::BOOLEAN, 1);
     let sum = builder.list(ListOperation::Sum, width, present, &[]).expr();
-    let items = [1, 3].map(|weight| DistItem::Value {
-        left: sum,
-        value: builder.constant(width, if weight == 1 { 1 } else { 2 }),
-        weight: builder.constant(width, weight),
+    let items = [1, 3].map(|weight| {
+        let value = builder.constant(width, if weight == 1 { 1 } else { 2 });
+        let weight = builder.constant(width, weight);
+        builder.value_item(sum, value, weight)
     });
     let block = builder.block();
     builder.dist(block, &[], sum, &items);

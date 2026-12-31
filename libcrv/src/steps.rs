@@ -134,9 +134,8 @@ pub(crate) struct Drawing<'a, C> {
     /// What choosing the items of the component may take: narrowing for them, and
     /// the copies and passes over its narrowing that this takes.
     pub(crate) choosing: Budget,
-    /// Set to a list once a group is drawn by the fallback: the constraints of such
-    /// groups, and those of distributions whose weights are only roughly met.
-    pub(crate) approximate: Option<Vec<ConstraintId>>,
+    /// Set once the result is approximate.
+    pub(crate) approximate: Option<Approximate>,
     /// Made when the first group of the call runs out of work: what the groups from
     /// that one on share.
     pub(crate) shared: Option<Box<Shared>>,
@@ -148,6 +147,16 @@ pub(crate) struct Drawing<'a, C> {
     /// and can end without a proof.
     pub(crate) capped: bool,
     pub(crate) trials: Trials,
+}
+
+/// What makes a result approximate.
+#[derive(Default)]
+pub(crate) struct Approximate {
+    /// The constraints of the groups that the fallback has drawn, and the soft ones
+    /// that are not decided or not drawn as likely as they should be.
+    pub(crate) constraints: Vec<ConstraintId>,
+    /// The distributions whose weights are only roughly followed, or not at all.
+    pub(crate) weights: Vec<ConstraintId>,
 }
 
 /// What the tries that choose the soft constraints of one component share.
@@ -172,7 +181,7 @@ impl Default for Trials {
 /// How far a [`Drawing`] has come, to [go back](Drawing::back) to.
 #[derive(Clone, Copy)]
 pub(crate) struct Mark {
-    approximate: Option<usize>,
+    approximate: Option<(usize, usize)>,
     chosen: usize,
     outcomes: usize,
     waiting: u64,
@@ -223,7 +232,8 @@ impl<C: Choose> Drawing<'_, C> {
 
     pub(crate) fn mark(&self) -> Mark {
         Mark {
-            approximate: self.approximate.as_ref().map(Vec::len),
+            approximate: (self.approximate.as_ref())
+                .map(|each| (each.constraints.len(), each.weights.len())),
             chosen: self.choices.chosen.len(),
             outcomes: self.choices.outcomes.len(),
             waiting: self.waiting,
@@ -233,10 +243,12 @@ impl<C: Choose> Drawing<'_, C> {
     /// Forgets what a component that could not be drawn has added since `mark`.
     pub(crate) fn back(&mut self, mark: Mark) {
         match mark.approximate {
-            Some(length) => self
-                .approximate
-                .iter_mut()
-                .for_each(|each| each.truncate(length)),
+            Some((constraints, weights)) => {
+                if let Some(each) = &mut self.approximate {
+                    each.constraints.truncate(constraints);
+                    each.weights.truncate(weights);
+                }
+            }
             None => self.approximate = None,
         }
         self.choices.chosen.truncate(mark.chosen);
@@ -365,13 +377,19 @@ impl<C: Choose> Drawing<'_, C> {
             match outcome {
                 Fallback::Exact => {}
                 Fallback::Solved(constraints) => {
-                    self.approximate.get_or_insert_default().extend(constraints);
+                    let approximate = self.approximate.get_or_insert_default();
+                    approximate.constraints.extend(constraints);
                 }
                 Fallback::NoSolution => return Attempt::Refuted,
                 Fallback::Undecided => return Attempt::Undecided,
             }
         }
         Attempt::Drawn
+    }
+
+    fn roughly_weighed(&mut self, dists: impl IntoIterator<Item = ConstraintId>) {
+        let approximate = self.approximate.get_or_insert_default();
+        approximate.weights.extend(dists);
     }
 
     /// Draws the variables of a cluster in `narrowed`, `capped` if that has items
@@ -417,7 +435,7 @@ impl<C: Choose> Drawing<'_, C> {
         let mut known: Option<Values> = None;
         if !cluster.crossed.is_empty() {
             let crossed = cluster.crossed.iter().copied();
-            self.approximate.get_or_insert_default().extend(crossed);
+            self.roughly_weighed(crossed);
         }
         for stage in &cluster.stages {
             if known.is_some() && self.choosing.is_spent() {
@@ -460,7 +478,7 @@ impl<C: Choose> Drawing<'_, C> {
                 }
             }
             if stage.circular {
-                self.approximate.get_or_insert_default().extend(ids);
+                self.roughly_weighed(ids);
             }
         }
         match known {
@@ -483,7 +501,7 @@ impl<C: Choose> Drawing<'_, C> {
     ) -> Result<(), Stop> {
         let constraints = cluster.stages.iter().flat_map(|stage| &stage.dists);
         let constraints = constraints.copied();
-        self.approximate.get_or_insert_default().extend(constraints);
+        self.roughly_weighed(constraints);
         if let Some(values) = known {
             self.restore(cluster, &values);
             return Ok(());
@@ -707,7 +725,7 @@ impl<C: Choose> Drawing<'_, C> {
                 Attempt::Drawn => {
                     if product {
                         let ids = dists.iter().map(|&(id, _)| id);
-                        self.approximate.get_or_insert_default().extend(ids);
+                        self.roughly_weighed(ids);
                     }
                     return Items::Drawn(next, picked);
                 }
@@ -739,10 +757,11 @@ impl<C: Choose> Drawing<'_, C> {
         let states = &self.scratch.states;
         items.retain(|&mut (item, _)| {
             let matches = dist.matches[item];
-            !dist::random(self.model, states, matches)
-                || narrowed
+            dist::settled(self.model, states, matches).unwrap_or_else(|| {
+                narrowed
                     .decided(matches)
                     .is_none_or(|value| value == Some(1))
+            })
         });
     }
 
@@ -763,7 +782,11 @@ impl<C: Choose> Drawing<'_, C> {
             }
             let item = draw(&branches, &mut self.choose);
             picked.push(item);
-            matches.push(self.model.dist(*id).expect("a distribution").matches[item]);
+            // One that reads no random variable holds, and narrowing has no part.
+            let chosen = self.model.dist(*id).expect("a distribution").matches[item];
+            if dist::settled(self.model, &self.scratch.states, chosen).is_none() {
+                matches.push(chosen);
+            }
         }
         let holds = Domain::only(Width::BOOLEAN, Some(1));
         let required = matches.iter().map(|&matches| (matches, &holds));
@@ -807,9 +830,9 @@ impl<C: Choose> Drawing<'_, C> {
                 let item = draw(&branches, &mut self.choose);
                 self.spend(2 * narrowed.len() as u64);
                 let mut next = narrowed.clone();
-                if next
-                    .require(self.model, dist.matches[item], &holds, work)
-                    .is_some()
+                let matches = dist.matches[item];
+                if dist::settled(self.model, &self.scratch.states, matches).is_some()
+                    || next.require(self.model, matches, &holds, work).is_some()
                 {
                     *narrowed = next;
                     picked.push(item);
