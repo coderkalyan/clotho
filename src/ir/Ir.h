@@ -1063,9 +1063,11 @@ enum class FaultKind : uint32_t {
     None,
     // A null class, virtual interface, covergroup or process handle (LRM 8.4, 25.9).
     NullHandle,
-    // An index or select that is unknown or out of range in whole or in part, or an associative
-    // array entry that is not there and has no user-specified default (LRM 7.8.6, 7.9.11).
+    // An index that is unknown or out of range, or an associative array entry that is not there
+    // and has no user-specified default (LRM 7.8.6, 7.9.11).
     Index,
+    // A select of bits that is unknown or out of range in whole or in part (LRM 11.5.1).
+    Select,
     // A tagged union member the tag does not select (LRM 11.9).
     TagMismatch,
     // A replication multiplier that is negative or unknown (LRM 11.4.12.1), or a streaming

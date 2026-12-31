@@ -149,7 +149,7 @@ Guarded BodyEmitter::const_part_place(Guarded lv, const PartSelect& ps) {
     }
     // --sanitize=bounds reports no constant part-select.
     if (sv) {
-        check_attempt(FaultKind::Index, [&] { return sv->fully; });
+        check_attempt(FaultKind::Select, [&] { return sv->fully; });
     }
     return lv;
 }
