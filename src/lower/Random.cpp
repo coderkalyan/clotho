@@ -2737,6 +2737,7 @@ Lowerer::RandElement Lowerer::rand_element_at(ir::Place                  lv,
     const auto    word   = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
     ir::Index     number = word(0);
     ir::Index     valid  = b.constant(module_.pool.put_int(i1, 1), l);
+    std::optional<ir::Index> unknown;
     for (size_t k = 0; k < indexes.size(); ++k) {
         // A dynamic array or queue is the only dimension, and counts from index 0.
         const std::optional<slang::ConstantRange>& range = shape.dims[k].range;
@@ -2744,7 +2745,9 @@ Lowerer::RandElement Lowerer::rand_element_at(ir::Place                  lv,
         ir::Index                                  index = indexes[k];
         const ir::ValueType                        t     = b.type_of(index);
         if (t.four_state) {
-            const ir::Index known = b.unary(hir::Inst::Tag::Lnot, b.unary(hir::Inst::Tag::IsUnknown, index, l), l);
+            const ir::Index bits  = b.unary(hir::Inst::Tag::IsUnknown, index, l);
+            unknown               = unknown ? b.binary(hir::Inst::Tag::Bor, *unknown, bits, l) : bits;
+            const ir::Index known = b.unary(hir::Inst::Tag::Lnot, bits, l);
             valid                 = b.binary(hir::Inst::Tag::Band, valid, known, l);
             index                 = b.to_two(index, make_int_type(t.width, false), l);
         }
@@ -2767,7 +2770,7 @@ Lowerer::RandElement Lowerer::rand_element_at(ir::Place                  lv,
     const TempCell held = make_temp_cell(type, "rand_held");
     b.assign(held.lv(b, l), b.constant(module_.pool.put_int(type, 0), l), l);
     if (!hold) {
-        return { number, valid, b.load(held.lv(b, l), l) };
+        return { number, valid, b.load(held.lv(b, l), l), unknown };
     }
     ir::Index has = valid;
     if (count) {
@@ -2785,7 +2788,7 @@ Lowerer::RandElement Lowerer::rand_element_at(ir::Place                  lv,
     b.open_region();
     const ir::ExtraSlice other = b.close_region();
     b.cond(has, then, other, l);
-    return { number, valid, b.load(held.lv(b, l), l) };
+    return { number, valid, b.load(held.lv(b, l), l), unknown };
 }
 
 void Lowerer::emit_rand_element_if(ir::Place        lv,
