@@ -210,6 +210,8 @@ public:
         // around it that a solve may resize.
         const Sizes::Kind*    kind = nullptr;
         std::vector<uint32_t> over;
+        // The loop variables of this loop and those around it.
+        std::vector<const slang::ast::VariableSymbol*> variables;
     };
 
     // The index of one dimension of an element: that of a select, or the one that a walk of
@@ -238,12 +240,19 @@ public:
     // Makes the part of `sheet` a member of list `list` of the part `owner` of the solve, and
     // describes the members of its own lists.
     using Member = std::function<void(ConstraintBuilder& sheet, ir::Index owner, uint32_t list)>;
+    // What lists with the same members have in common: the source of what they are of, and
+    // the values of the loop variables that it reads, those of `by`.
+    struct ListKey {
+        slang::SourceRange                             source;
+        std::vector<const slang::ast::VariableSymbol*> by;
+    };
+
     // A list of the model, whose members `describe` emits loops over, its model's part being
-    // `owner`. Where no member differs from one iteration of the loops around it to the next,
-    // `shared` is the source of what the list is of: the lists of that source in other parts
-    // of a solve take the members of the first.
+    // `owner`. Where its members differ between the iterations of the loops around it at most
+    // with the values of their loop variables, `shared` is its key: the lists with that key in
+    // other parts of a solve take the members of the first.
     struct List {
-        std::optional<slang::SourceRange>                          shared;
+        std::optional<ListKey>                                     shared;
         uint32_t                                                   number;
         std::function<void(ir::Index owner, const Member& member)> describe;
     };
@@ -312,6 +321,7 @@ public:
     // The constraints of the body of `loop`, for a model of its own.
     void body(const Loop& loop) {
         enter(*loop.from);
+        loop_vars_ = loop.variables;
         guards_ = loop.guards;
         source_ = loop.source;
         kind_   = loop.kind;
@@ -692,11 +702,10 @@ private:
         return t;
     }
 
-    // Whether what `e` reads can differ between the iterations of the loops around it: it
-    // names a loop variable or the iterator of a `with` clause that it is inside of.
-    static bool reads_outer_iterator(const Expression& e) {
-        std::vector<const slang::ast::Symbol*> own;
-        std::vector<const slang::ast::Symbol*> read;
+    // The loop variables and iterators of `with` clauses around `e` that it names.
+    static std::vector<const slang::ast::VariableSymbol*> outer_iterators(const Expression& e) {
+        std::vector<const slang::ast::Symbol*>         own;
+        std::vector<const slang::ast::VariableSymbol*> read;
         auto                                   scan = slang::ast::makeVisitor(
           [&](auto& v, const slang::ast::CallExpression& n) {
               if (reduction_of(n) != nullptr) {
@@ -711,11 +720,34 @@ private:
           },
           [&](auto&, const slang::ast::NamedValueExpression& n) {
               if (n.symbol.kind == slang::ast::SymbolKind::Iterator) {
-                  read.push_back(&n.symbol);
+                  read.push_back(&n.symbol.as<slang::ast::VariableSymbol>());
               }
           });
         e.visit(scan);
-        return std::ranges::any_of(read, [&](const auto* s) { return std::ranges::find(own, s) == own.end(); });
+        std::erase_if(read, [&](const auto* s) { return std::ranges::find(own, s) != own.end(); });
+        return read;
+    }
+
+    // The key of a list at `source` that reads `of`, or nullopt where the list is not shared:
+    // its members can differ with more than loop variables, as with the element that a `with`
+    // clause around it is at, or a variable it reads does not fit whole in a word of the key.
+    // The index of an associative array (LRM 7.8) can be a string, a wider integral or an
+    // aggregate, and such keys that differ could give the same word.
+    std::optional<ListKey> list_key(slang::SourceRange source, std::span<const Expression* const> of) const {
+        ListKey key{ .source = source, .by = {} };
+        for (const Expression* e : of) {
+            for (const slang::ast::VariableSymbol* read : outer_iterators(*e)) {
+                const slang::ast::Type& type = read->getType();
+                if (std::ranges::find(loop_vars_, read) == loop_vars_.end() || !type.isIntegral() ||
+                    type.getBitWidth() > 64) {
+                    return std::nullopt;
+                }
+                if (std::ranges::find(key.by, read) == key.by.end()) {
+                    key.by.push_back(read);
+                }
+            }
+        }
+        return key;
     }
 
     // Whether `range` is a slice of a fixed array whose bounds are constants inside the array
@@ -926,10 +958,11 @@ private:
         std::vector<uint32_t>    over;
         Bound                    bound;
         std::optional<ir::Index> on;
+        std::vector<const slang::ast::VariableSymbol*> loop_vars;
     };
 
     Context context() const {
-        return { symbol_, source_, kind_, over_, bound_, on_ };
+        return { symbol_, source_, kind_, over_, bound_, on_, loop_vars_ };
     }
 
     // Emits the model of one member of list `list`, whose part follows that of `owner`.
@@ -946,6 +979,7 @@ private:
         sheet.over_   = at.over;
         sheet.bound_  = at.bound;
         sheet.on_     = at.on;
+        sheet.loop_vars_ = at.loop_vars;
         translate(sheet);
         member(sheet, owner, list);
     }
@@ -988,8 +1022,9 @@ private:
         const Source    of        = source(array);
         const Present   there     = present(of, with);
         const crv::List list      = model_.list(operation, width, there.expr, {});
+        const Expression* const read_call[] = { &call };
         lists.emplace_back(
-          reads_outer_iterator(call) ? std::nullopt : std::optional(call.sourceRange),
+          list_key(call.sourceRange, read_call),
           list.index,
           [this, from = context(), of, there, width, is_signed, with, iterator, &array, number = list.index](
             ir::Index owner, const Member& member) {
@@ -1028,7 +1063,8 @@ private:
         const Present   there     = present(of, nullptr);
         const crv::Expr operand[] = { value.expr };
         const crv::List list      = model_.list(CRV_LIST_OPERATION_CONTAINS, 1, there.expr, operand);
-        lists.emplace_back(reads_outer_iterator(member) ? std::nullopt : std::optional(member.sourceRange),
+        const Expression* const read[]    = { &member };
+        lists.emplace_back(list_key(member.sourceRange, read),
                            list.index,
                            [this, from = context(), of, there, width, is_signed, &member, number = list.index](
                              ir::Index owner, const Member& part) {
@@ -1096,11 +1132,14 @@ private:
         const std::optional<crv::List> list =
           arrays.empty() ? std::nullopt : std::optional(model_.list(CRV_LIST_OPERATION_UNIQUE, 1, all, scalars));
         if (list) {
-            const bool own =
-              std::ranges::none_of(arrays, [](const Source& a) { return reads_outer_iterator(*a.array); });
+            std::vector<const Expression*> read;
+            read.reserve(arrays.size());
+            for (const Source& a : arrays) {
+                read.push_back(a.array);
+            }
             const slang::SourceRange items{ c.items.front()->sourceRange.start(), c.items.back()->sourceRange.end() };
             lists.emplace_back(
-              own ? std::optional(items) : std::nullopt,
+              list_key(items, read),
               list->index,
               [this, from = context(), arrays, there, number = list->index](ir::Index owner, const Member& member) {
                   for (size_t k = 0; k < arrays.size(); ++k) {
@@ -3404,6 +3443,12 @@ private:
                 loop.source = source_;
                 loop.kind   = kind_;
                 loop.over   = over_;
+                loop.variables = loop_vars_;
+                for (const auto& dim : item.loopDims) {
+                    if (dim.loopVar != nullptr) {
+                        loop.variables.push_back(dim.loopVar);
+                    }
+                }
                 if (sizes_ != nullptr && prop && resizable(*prop)) {
                     loop.resized = prop;
                     if (sizes_->set[*prop]) {
@@ -3479,6 +3524,7 @@ private:
     RandScope                                                names_;
     // The iterators that are random variables here.
     Bound bound_;
+    std::vector<const slang::ast::VariableSymbol*> loop_vars_;
     // The list of each reduction of each source block.
     ankerl::unordered_dense::map<std::pair<const Expression*, size_t>, Term> lists_of_;
     uint32_t                                                 variables_ = 0;
@@ -3880,9 +3926,12 @@ Lowerer::NamedVariables Lowerer::describe_parts(const ConstraintParts& of, hir::
             const auto at = [&](slang::SourceLocation where) {
                 return word(uint64_t{ where.buffer().getId() } << 36 | where.offset());
             };
-            const std::array<ir::Operand, 3> args{ at(list.shared->start()),
-                                                   at(list.shared->end()),
-                                                   word(list.number) };
+            std::vector<ir::Operand> args{ at(list.shared->source.start()),
+                                           at(list.shared->source.end()),
+                                           word(list.number) };
+            for (const slang::ast::VariableSymbol* by : list.shared->by) {
+                args.emplace_back(b.convert(b.load(value_lvalue(*by, b, l), l), u64, false, l));
+            }
             borrowed.emplace_back(b.rand_query(ir::RandOp::CrvShare, args, u64, l));
         }
         return borrowed;

@@ -718,6 +718,9 @@ void BodyEmitter::lower_rand(Index i) {
             call(RUNTIME_FN(rt_crv_part), { crv_model_global(info), word(0), word(1) });
             return;
         case RandOp::CrvShare:
+            for (size_t k = 3; k < args.size(); ++k) {
+                call(RUNTIME_FN(rt_crv_share_value), { word(k) });
+            }
             call(RUNTIME_FN(rt_crv_share), { word(0), word(1), u32(2) });
             return;
         case RandOp::CrvHeld:

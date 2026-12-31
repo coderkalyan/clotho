@@ -184,10 +184,14 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   with operators on the members' outputs, so random and state arrays take one path and the
   solver has no case of its own for them. A list says whether its array can be reached, and
   where it cannot, as through a null handle, no member is described.
-- A list whose members are the same in every iteration of the loops around it, since it reads
-  no loop variable and no outer iterator, gives its members once. The first part that
+- A list whose members differ between the iterations of the loops around it at most with the
+  values of loop variables, since it reads no iterator of an enclosing `with` clause, gives its
+  members once for each set of values of the loop variables that it reads, where each of those
+  is an integral value of at most 64 bits; one that reads a string, wider or aggregate index of
+  an associative array is not shared. The first part that
   describes it emits them, and the later ones take them from that part (`rt_crv_share`), so the
-  generated code reads `s` once in `foreach (a[i]) a[i] < s.sum();`. libcrv combines the members
+  generated code reads `s` once in `foreach (a[i]) a[i] < s.sum();`, and each row once in
+  `foreach (b[i,j]) b[i][j] < m[i].sum();`. libcrv combines the members
   once for all lists of one set that have the same operation, width and operands. It still
   prepares each component with all that its constraints read, so where the iterations are
   separate components, as with a state `s`, the time of a solve grows with the product of the

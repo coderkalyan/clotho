@@ -1344,9 +1344,9 @@ struct rt_crv_model {
 // `part`, as one element of an array that a constraint of that part reads as a whole.
 //
 // rt_crv_share: called before the rt_crv_part of the part with `list`. 1 if the list takes the
-// members of the list of an earlier part that was shared with the same `start` and `end` in
-// this solve; else 0,
-// and its members are to be described.
+// members of the list of an earlier part that was shared with the same `start`, `end` and
+// values in this solve; else 0, and its members are to be described. The values are those
+// that rt_crv_share_value has given since the last rt_crv_share.
 //
 // rt_crv_held: whether part `part` and those after it, which have no random variables, are
 // satisfied; it drops them. It reports nothing.
@@ -1379,6 +1379,7 @@ uint64_t rt_crv_part(const struct rt_crv_model* model, uint64_t iteration, uint6
 void     rt_crv_dep(uint32_t variable, uint32_t key, uint32_t kind);
 void     rt_crv_member(uint64_t part, uint32_t list);
 uint64_t rt_crv_share(uint64_t start, uint64_t end, uint32_t list);
+void     rt_crv_share_value(uint64_t value);
 uint64_t rt_crv_held(uint64_t part);
 uint64_t rt_crv_solve(uint64_t session, uint64_t* rng);
 uint64_t rt_crv_result(uint64_t session, uint64_t object, uint32_t key, uint64_t element, uint32_t size);
