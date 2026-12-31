@@ -1,0 +1,5 @@
+calls: ok
+argument: ok
+other variable: ok
+null, soft: ok
+null, hard: ok
