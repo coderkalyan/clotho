@@ -384,7 +384,6 @@ const ROWS: &[Row] = &[
     Row("count_ones", |w| (vec![w], w.ilog2() + 1), |m, x, to| m.count_ones(x[0], to), &[|c| c.exact_if(c.single_result().is_some_and(|r| r == 0 || r == u64::from(c.operands[0].values.width().bits())))]),
     // Nothing is promised backward: a count cut to one bit is its parity.
     Row("count_ones cut to one bit", tested, |m, x, to| m.count_ones(x[0], to), &[]),
-    Row("has_value", |w| (vec![w], 1), |m, x, _| m.has_value(x[0]), &[|c| c.exact_if(true)]),
     Row("subtract", two, |m, x, _| m.subtract(x[0], x[1]), &[|c| c.exact_if(c.single(0).or(c.single(1)).is_some()), |c| hull(c, true), low_zeros]),
     Row("multiply", two, |m, x, _| m.multiply(x[0], x[1]), &[product]),
     Row("divide_unsigned", two, |m, x, _| m.divide_unsigned(x[0], x[1]), &[|c| c.exact_if(c.single(1).is_some())]),
@@ -408,6 +407,12 @@ const ROWS: &[Row] = &[
     Row("logical_and", |_| (vec![1, 1], 1), |m, x, _| m.logical_and(x[0], x[1]), &[connective]),
     Row("logical_or", |_| (vec![1, 1], 1), |m, x, _| m.logical_or(x[0], x[1]), &[connective]),
     Row("select", |w| (vec![1, w, w], w), |m, x, _| m.select(x[0], x[1], x[2]), &[connective]),
+    // A position of 2 bits reaches past the members.
+    Row("element of no member", |w| (vec![2], w), |m, x, width| m.element(width, x[0], &[]), &[connective]),
+    Row("element of 2", |w| (vec![2, w, w], w), |m, x, width| m.element(width, x[0], &x[1..]), &[connective]),
+    Row("element of 3", |w| (vec![2, w, w, w], w), |m, x, width| m.element(width, x[0], &x[1..]), &[connective]),
+    Row("element by one bit", |w| (vec![1, w, w], w), |m, x, width| m.element(width, x[0], &x[1..]), &[connective]),
+    Row("element by a wide position", |w| (vec![w, 2, 2], 2), |m, x, width| m.element(width, x[0], &x[1..]), &[connective]),
     Row("inside", tested, |m, x, _| inside(m, x[0]), &[|c| c.exact_if(true)]),
     Row("inside no range", tested, |m, x, _| m.inside(x[0], &[]), &[|c| c.exact_if(true)]),
     // Two entries fewer than a small index has values.

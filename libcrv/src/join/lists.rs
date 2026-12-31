@@ -53,62 +53,8 @@ impl ModelBuilder {
                 };
                 self.balanced(equal, either).expect("at least one")
             }
-            ListOperation::Element => self.element(width, operands[0], members),
+            ListOperation::Element => self.element(width, operands[0], &values),
         }
-    }
-
-    /// The member at `position` as [`ModelBuilder::list`] says for `Element`.
-    fn element(&mut self, width: Width, position: Expr, members: &[Vec<Expr>]) -> Expr {
-        let count = members.len() as u64;
-        // As wide as the position and the number of members.
-        let bits = self.width(position).bits().max(64 - count.leading_zeros());
-        let wide = Width::new(bits.max(1)).expect("at most 64 bits");
-        let position = self.zero_extend(position, wide);
-        let limit = self.constant(wide, count);
-        let within = self.less(position, limit);
-        // A member that cannot be selected is not read, so that the error of its value is
-        // none.
-        let ok: Vec<Expr> = (members.iter())
-            .map(|outputs| self.has_value(outputs[0]))
-            .collect();
-        let none = self.constant(width, 0);
-        let values: Vec<Expr> = (members.iter().zip(&ok))
-            .map(|(outputs, &ok)| self.select(ok, outputs[0], none))
-            .collect();
-        let mut conditions = vec![within];
-        if let Some(chosen) = self.at(position, ok) {
-            // A position past the members has none: the limit alone decides it.
-            // `chosen` is then another member's, which may be random, and the strict
-            // `and` of the conditions would be random with it: a position that state
-            // puts past the end would only be excluded, not be an error. The
-            // implication is a known 1 there.
-            conditions.push(self.implies(within, chosen));
-        }
-        // One choice between the values and one undefined value for all, so that a
-        // member that cannot be selected is only an error where its position is.
-        let value = self.at(position, values).unwrap_or(none);
-        self.defined_where(&conditions, value)
-    }
-
-    /// The item at `position`, which the caller bounds, by the bits of the position from
-    /// the lowest. `None` without items.
-    fn at(&mut self, position: Expr, mut items: Vec<Expr>) -> Option<Expr> {
-        let width = self.width(position);
-        let mut bit = 0;
-        while items.len() > 1 {
-            let amount = self.constant(width, bit);
-            let shifted = self.shift_right(position, amount);
-            let set = self.truncate(shifted, Width::BOOLEAN);
-            items = items
-                .chunks(2)
-                .map(|pair| match *pair {
-                    [low, high] => self.select(set, high, low),
-                    _ => pair[0],
-                })
-                .collect();
-            bit += 1;
-        }
-        items.pop()
     }
 
     /// The items combined by `combine` in pairs, pairs of pairs and so on, or

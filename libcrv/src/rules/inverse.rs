@@ -49,6 +49,11 @@ pub(crate) fn is_invertible(
             .1
             .is_some_and(|condition| position == if condition == 1 { 1 } else { 2 }),
         Node::Sum(_) => true,
+        Node::Element {
+            position: chooses, ..
+        } => operand(*chooses)
+            .1
+            .is_some_and(|at| position > 0 && at == position as u64 - 1),
         _ => false,
     }
 }
@@ -74,7 +79,7 @@ pub(crate) fn inverse(
             ..
         } => !result,
         // An extension keeps the operand in its low bits, and a `?:` passes it on.
-        Node::Unary { .. } | Node::Select { .. } => result,
+        Node::Unary { .. } | Node::Select { .. } | Node::Element { .. } => result,
         Node::Binary {
             operator,
             left,

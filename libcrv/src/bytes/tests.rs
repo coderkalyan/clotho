@@ -51,7 +51,6 @@ fn every_kind() -> Model {
     let entry = m.table(a, width(64), &[u64::MAX, 0, 5]);
     let total = m.sum(width(4), &[a, b, chosen]);
     let ones = m.count_ones(total, width(64));
-    m.has_value(a);
     let unique = m.unique(&[a, b, total]);
     let sum = m.sum(width(64), &[wide, entry, ones]);
     let below = m.less_equal(sum, max);
@@ -67,9 +66,7 @@ fn models_come_back_from_their_bytes() {
     assert_round_trip(&every_kind(), "every kind");
     let mut unary = HashSet::new();
     let mut binary = HashSet::new();
-    let every = every_kind();
-    // The random problems make no `has_value`, which only a list's expansion does.
-    let mut models = vec![every.nodes().to_vec()];
+    let mut models = vec![every_kind().nodes().to_vec()];
     for number in 0..1000 {
         let problem = Problem::generate(number);
         assert_round_trip(&problem.model, &problem.description);
@@ -137,7 +134,6 @@ fn format_number_follows_the_encoding() {
     m.sign_extend(a, width(6));
     m.truncate(a, width(2));
     m.count_ones(a, width(3));
-    m.has_value(a);
     m.constant(width(64), 0x0102_0304_0506_0708);
     m.select(p, a, b);
     m.inside(a, &[0..=3, 7..=9]);
@@ -186,7 +182,7 @@ fn format_number_follows_the_encoding() {
         });
     assert_eq!(
         (FORMAT, hash),
-        (5, 0x341f_02fb_d6bb_3a0b),
+        (6, 0x2448_416c_de36_5057),
         "the bytes of a model changed: increase FORMAT in bytes.rs, then update this value"
     );
 }

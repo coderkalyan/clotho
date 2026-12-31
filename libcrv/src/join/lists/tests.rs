@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::budget::units_spent;
 use crate::model::{Expr, ListOperation, Model, ModelBuilder, Node};
 use crate::reference::{SplitMix64, evaluate_all_with, for_seeds, state_value_with};
 use crate::request::{Borrowed, Cause, Link, Member, ModelId, Part, Value};
@@ -1658,4 +1659,60 @@ fn soft_constraints_and_distributions_see_the_members() {
         twos += usize::from(sum == 2);
     }
     assert!((2850..3150).contains(&twos), "{twos}");
+}
+
+/// `q[p[i]] == i`. The positions are `p`, so an element has to count its position
+/// once for each member: with `q` decided first, the fallback's search finds
+/// repeated values of `q` only late, and takes many times the work.
+#[test]
+fn the_positions_of_elements_are_decided_before_their_members() {
+    const COUNT: usize = 12;
+    let width = Width::new(4).unwrap();
+    let mut builder = ModelBuilder::new();
+    let present = builder.constant(Width::BOOLEAN, 1);
+    let positions: Vec<Expr> = (0..COUNT).map(|_| builder.variable(width).expr()).collect();
+    for _ in 0..COUNT {
+        builder.variable(width);
+    }
+    let block = builder.block();
+    let mut first = None;
+    for (number, &position) in positions.iter().enumerate() {
+        let operands = [position];
+        let element = match first {
+            None => builder.list(ListOperation::Element, width, present, &operands),
+            Some(of) => builder.list_over(of, ListOperation::Element, width, present, &operands),
+        };
+        first.get_or_insert(element);
+        let number = builder.constant(width, number as u64);
+        let equal = builder.equal(element.expr(), number);
+        builder.constraint(block, equal);
+    }
+    let mut specs = vec![Spec {
+        model: builder.finish(),
+        values: vec![Value::Random; 2 * COUNT],
+        enabled: vec![true],
+        links: Vec::new(),
+        member: None,
+        borrowed: Vec::new(),
+    }];
+    let member = Member { part: 0, list: 0 };
+    specs.extend((COUNT..2 * COUNT).map(|of| element(member, width, Some((0, of)))));
+    let call = Call::new(specs);
+    let (mut solver, ids) = call.solver();
+    let parts = call.parts(&ids);
+    let mut generator = SplitMix64(1);
+    let mut random = move || generator.next();
+    let spent = units_spent(|| {
+        for _ in 0..4 {
+            let found = solver.solve(&parts, &mut random).unwrap();
+            let values = found.expect("a solution").values;
+            let (p, q) = values[..2 * COUNT].split_at(COUNT);
+            assert!(
+                (0..COUNT).all(|i| q[p[i] as usize] == i as u64),
+                "{values:?}"
+            );
+        }
+    });
+    // Without that, it is a thousand times this much.
+    assert!(spent < 20_000_000, "{spent}");
 }

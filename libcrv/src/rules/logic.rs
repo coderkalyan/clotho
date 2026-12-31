@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-//! Comparisons, `inside`, `table`, `unique` and the operators that absorb undefined operands.
+//! Comparisons, `inside`, `table`, `unique` and the operators that absorb undefined operands:
+//! `logical_and`, `logical_or`, `select` and `element`.
 
 use super::Domain;
 use crate::evaluate::binary;
@@ -222,6 +223,84 @@ pub(super) fn unique_backward(result: &Set, operands: &mut [&mut Set]) {
     }
 }
 
+/// Each position that `position` can be and that a member has.
+fn positions<'a>(position: &'a Set, members: &'a [Domain]) -> impl Iterator<Item = usize> + 'a {
+    let count = members.len() as u64;
+    let ranges = position.ranges().iter();
+    let below = ranges.flat_map(move |range| range.low..range.high.saturating_add(1).min(count));
+    below
+        .filter(move |&at| position.contains(at))
+        .map(|at| at as usize)
+}
+
+/// Whether `position` can be past the last of `count` members.
+fn past_end(position: &Set, count: usize) -> bool {
+    position.max().is_some_and(|most| most >= count as u64)
+}
+
+/// `Element`, the first operand being the position. The result is undefined if the
+/// position is, and is otherwise the member at it.
+fn element_forward(width: Width, operands: &[Domain]) -> Domain {
+    let [position, members @ ..] = operands else {
+        unreachable!("an element has a position");
+    };
+    let possible = || positions(&position.values, members).map(|at| &members[at]);
+    Domain {
+        values: Set::union_all(width, possible().map(|member| &member.values)),
+        may_be_undefined: position.may_be_undefined
+            || past_end(&position.values, members.len())
+            || possible().any(|member| member.may_be_undefined),
+    }
+}
+
+/// A position is ruled out if its member cannot give a possibility of `result`. A
+/// member is narrowed only once its position is the only one.
+fn element_backward(result: &Domain, operands: &mut [Domain]) {
+    let [position, members @ ..] = operands else {
+        unreachable!("an element has a position");
+    };
+    let can = |member: &Domain| {
+        !member.values.is_disjoint(&result.values)
+            || member.may_be_undefined && result.may_be_undefined
+    };
+    let mut kept: Vec<Range> = Vec::new();
+    let mut ruled_out = false;
+    for at in positions(&position.values, members) {
+        if !can(&members[at]) {
+            ruled_out = true;
+            continue;
+        }
+        let at = at as u64;
+        match kept.last_mut() {
+            Some(last) if last.high + 1 == at => last.high = at,
+            _ => kept.push(Range::single(at)),
+        }
+    }
+    let width = position.values.width();
+    // An undefined result leaves the positions that have no member.
+    if past_end(&position.values, members.len()) {
+        if result.may_be_undefined {
+            let low = members.len() as u64;
+            kept.push(Range {
+                low,
+                high: width.max_value(),
+            });
+        } else {
+            ruled_out = true;
+        }
+    }
+    // Most applications rule nothing out, and building the set again takes time.
+    if ruled_out {
+        position.values = position.values.intersect(&Set::from_ranges(width, kept));
+    }
+    position.may_be_undefined &= result.may_be_undefined;
+    if let (Some(at), false) = (position.values.as_single(), position.may_be_undefined)
+        && let Some(member) = usize::try_from(at).ok().and_then(|at| members.get_mut(at))
+    {
+        *member = member.intersect(result);
+    }
+}
+
 // The connectives. A Boolean operand has at most the three possibilities 0, 1 and undefined,
 // so `logical_and` and `logical_or` try every combination, which is exact.
 
@@ -255,10 +334,12 @@ fn outcome(node: &Node, [first, second]: [Option<u64>; 2]) -> Option<u64> {
     binary(*operator, (Width::BOOLEAN, first), (Width::BOOLEAN, second))
 }
 
-/// `LogicalAnd`, `LogicalOr` and `Select`.
-pub(super) fn connective_forward(node: &Node, operands: &[Domain]) -> Domain {
-    if let Node::Select { .. } = node {
-        return select_forward(operands);
+/// `LogicalAnd`, `LogicalOr`, `Select` and `Element`.
+pub(super) fn connective_forward(node: &Node, width: Width, operands: &[Domain]) -> Domain {
+    match node {
+        Node::Select { .. } => return select_forward(operands),
+        Node::Element { .. } => return element_forward(width, operands),
+        _ => {}
     }
     boolean_domain(combinations(operands).map(|members| outcome(node, members)))
 }
@@ -266,8 +347,10 @@ pub(super) fn connective_forward(node: &Node, operands: &[Domain]) -> Domain {
 /// Keeps the members of the combinations whose outcome is a possibility of `result`.
 /// Narrowing one operand first removes none of the combinations that count for the other.
 pub(super) fn connective_backward(node: &Node, result: &Domain, operands: &mut [Domain]) {
-    if let Node::Select { .. } = node {
-        return select_backward(result, operands);
+    match node {
+        Node::Select { .. } => return select_backward(result, operands),
+        Node::Element { .. } => return element_backward(result, operands),
+        _ => {}
     }
     for position in 0..operands.len() {
         let kept = combinations(operands)

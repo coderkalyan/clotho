@@ -174,6 +174,7 @@ pub(crate) fn state_value_with(
     let (node, width) = &model.nodes()[expr.index()];
     match node {
         Node::Variable(number) => values[*number],
+        Node::Element { .. } => unreachable!("joining makes it, and the reference takes lists"),
         // Figure 18-3, Conjunction.
         Node::Binary {
             operator: BinaryOperator::LogicalAnd,
@@ -263,6 +264,7 @@ pub(crate) fn operands(node: &Node) -> Vec<Expr> {
         } => vec![*condition, *then, *otherwise],
         Node::Inside { value, .. } => vec![*value],
         Node::Table { index, .. } => vec![*index],
+        Node::Element { position, members } => [&[*position], &members[..]].concat(),
         Node::Unique(operands) | Node::Sum(operands) | Node::List { operands, .. } => {
             operands.to_vec()
         }
