@@ -1909,3 +1909,58 @@ fn distributions_on_separate_fields_are_exact() {
         20_000,
     );
 }
+
+/// Items with constant values and weights that are tests of the value for a set are
+/// one set in the constraint: the weights and the values that may be drawn are those
+/// of the items, and the model is read back from its bytes.
+#[test]
+fn items_that_are_sets_are_one_set_in_the_constraint() {
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(8)).expr();
+    let mut item = |ranges: &[std::ops::RangeInclusive<u64>], value: u64, weight: u64| {
+        let matches = m.inside(x, ranges);
+        let value = m.constant(width(8), value);
+        let weight = m.constant(width(32), weight);
+        m.value_item(x, value, weight);
+        DistItem::Value {
+            matches,
+            value,
+            weight,
+        }
+    };
+    // The two that weigh overlap in 2, and the last has no weight.
+    let items = [
+        item(&[1..=1, 2..=2], 1, 1),
+        item(&[2..=2, 9..=9], 2, 3),
+        item(&[50..=55, 56..=60], 50, 0),
+    ];
+    let block = m.block();
+    m.dist(block, &[], x, &items);
+    let model = m.finish();
+    let bytes = model.to_bytes();
+    assert_eq!(Model::from_bytes(&bytes).to_bytes(), bytes);
+    let expected = [(vec![1], 0.125), (vec![2], 0.5), (vec![9], 0.375)];
+    assert_distribution("sets", model, &[Value::Random], &expected, 20_000);
+}
+
+/// Bits that an arithmetic right shift leaves out, and those of an arm of `?:` that
+/// a condition on state does not select, are not weighed.
+#[test]
+fn bits_that_are_not_read_connect_nothing() {
+    let build = |shift: u64| {
+        let mut m = ModelBuilder::new();
+        let [x, s] = [8, 1].map(|bits| m.variable(width(bits)).expr());
+        let by = m.constant(width(8), shift);
+        let shifted = m.shift_right_signed(x, by);
+        let low = m.truncate(x, width(4));
+        let other = m.constant(width(4), 0);
+        let selected = m.select(s, low, other);
+        dist(&mut m, shifted).value(0, 1).value(255, 3).require();
+        dist(&mut m, selected).value(0, 1).value(1, 1).require();
+        m.finish()
+    };
+    let values = [Value::Random, Value::Known(1)];
+    assert_eq!(weights(build(4), &values), Vec::<usize>::new());
+    // Shifted by 2, both read bits 2 and 3.
+    assert_eq!(weights(build(2), &values).len(), 2);
+}
