@@ -117,6 +117,7 @@ struct Body {
 constexpr uint64_t kNone  = static_cast<uint64_t>(FaultKind::None);
 constexpr uint64_t kNull  = static_cast<uint64_t>(FaultKind::NullHandle);
 constexpr uint64_t kIndex = static_cast<uint64_t>(FaultKind::Index);
+constexpr uint64_t kSelect = static_cast<uint64_t>(FaultKind::Select);
 constexpr uint64_t kTag   = static_cast<uint64_t>(FaultKind::TagMismatch);
 constexpr uint64_t kSize  = static_cast<uint64_t>(FaultKind::BadSize);
 constexpr uint64_t kInput = static_cast<uint64_t>(FaultKind::ConstraintInput);
@@ -168,7 +169,7 @@ TEST_CASE("attempt: an unknown index is an index fault") {
     CHECK(t.run() == lines({ kind(kIndex) }));
 }
 
-TEST_CASE("attempt: a select out of range in whole or in part is an index fault") {
+TEST_CASE("attempt: a select out of range in whole or in part is a select fault") {
     Body         t;
     const Ref    u8 = t.m.pool.int_type(8, false);
     const Ref    u4 = t.m.pool.int_type(4, false);
@@ -187,8 +188,8 @@ TEST_CASE("attempt: a select out of range in whole or in part is an index fault"
         t.set(bit, t.b.load(t.b.bit_select(t.at(v), t.num(7), kLoc), kLoc));
     });
     t.print({ k_bit, k_const_bit, k_part, k_dyn, k_in });
-    CHECK(t.run() ==
-          lines({ kind(kIndex) + " " + kind(kIndex) + " " + kind(kIndex) + " " + kind(kIndex) + " " + kind(kNone) }));
+    CHECK(t.run() == lines({ kind(kSelect) + " " + kind(kSelect) + " " + kind(kSelect) + " " + kind(kSelect) + " " +
+                             kind(kNone) }));
 }
 
 TEST_CASE("attempt: a queue element or method index that does not exist is an index fault") {
@@ -300,7 +301,8 @@ TEST_CASE("attempt: the kinds of invalid index") {
     t.print({ t.get(v) });
     std::string expected;
     for (size_t n = 0; n < std::size(k); ++n) {
-        expected += kind(kIndex) + "\n";
+        const bool select = n == 2 || n >= 7; // of bits of a vector
+        expected += kind(select ? kSelect : kIndex) + "\n";
     }
     for (size_t n = 0; n < std::size(methods); ++n) {
         expected += kind(kIndex) + "\n";
@@ -684,9 +686,10 @@ TEST_CASE("attempt: --sanitize=bounds reports nothing for a failed check in a bo
     std::string       errors;
     const std::string out = t.run(config, &errors);
     std::string       expected;
-    for (size_t n = 0; n < std::size(k); ++n) {
+    for (size_t n = 0; n + 1 < std::size(k); ++n) {
         expected += kind(kIndex) + "\n";
     }
+    expected += kind(kSelect) + "\n"; // of bits of a vector
     CHECK(out == expected);
     size_t warnings = 0;
     for (size_t p = errors.find("warning:"); p != std::string::npos; p = errors.find("warning:", p + 1)) {
