@@ -1061,11 +1061,15 @@ struct LoopInfo {
 // What an `attempt` gives (an i32): why its body ended early, or None if it ran to its end.
 enum class FaultKind : uint32_t {
     None,
+    // From here to kLastMissingFault, what is read does not exist.
     // A null class, virtual interface, covergroup or process handle (LRM 8.4, 25.9).
     NullHandle,
-    // An index that is unknown or out of range, or an associative array entry that is not there
-    // and has no user-specified default (LRM 7.8.6, 7.9.11).
-    Index,
+    // An index out of range, or an associative array entry that is not there and has no
+    // user-specified default (LRM 7.8.6, 7.9.11).
+    NoElement,
+    // From here on, what is read cannot be used.
+    // An index of an array, or a key of an associative array, with an x or z bit.
+    UnknownIndex,
     // A select of bits that is unknown or out of range in whole or in part (LRM 11.5.1).
     Select,
     // A tagged union member the tag does not select (LRM 11.9).
@@ -1079,6 +1083,12 @@ enum class FaultKind : uint32_t {
     // input is given no value, so the randomize call that makes it fails.
     ConstraintInput,
 };
+
+// The kinds that say that what is read does not exist are those from the one after None to
+// this one.
+inline constexpr FaultKind kLastMissingFault = FaultKind::NoElement;
+static_assert(static_cast<uint32_t>(FaultKind::NullHandle) == static_cast<uint32_t>(FaultKind::None) + 1 &&
+              kLastMissingFault < FaultKind::UnknownIndex);
 
 // Extra payload for `attempt`: the body.
 struct AttemptInfo {

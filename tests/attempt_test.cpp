@@ -116,8 +116,9 @@ struct Body {
 
 constexpr uint64_t kNone  = static_cast<uint64_t>(FaultKind::None);
 constexpr uint64_t kNull  = static_cast<uint64_t>(FaultKind::NullHandle);
-constexpr uint64_t kIndex = static_cast<uint64_t>(FaultKind::Index);
-constexpr uint64_t kSelect = static_cast<uint64_t>(FaultKind::Select);
+constexpr uint64_t kAbsent  = static_cast<uint64_t>(FaultKind::NoElement);
+constexpr uint64_t kUnknown = static_cast<uint64_t>(FaultKind::UnknownIndex);
+constexpr uint64_t kSelect  = static_cast<uint64_t>(FaultKind::Select);
 constexpr uint64_t kTag   = static_cast<uint64_t>(FaultKind::TagMismatch);
 constexpr uint64_t kSize  = static_cast<uint64_t>(FaultKind::BadSize);
 constexpr uint64_t kInput = static_cast<uint64_t>(FaultKind::ConstraintInput);
@@ -157,16 +158,16 @@ TEST_CASE("attempt: an out-of-range element ends the body and keeps what it stor
     });
     t.print({ run_time, constant, write, inside });
     t.print({ t.get(x), t.get(y), t.get(z) });
-    CHECK(t.run() == lines({ kind(kIndex) + " " + kind(kIndex) + " " + kind(kIndex) + " " + kind(kNone), "1 5 0" }));
+    CHECK(t.run() == lines({ kind(kAbsent) + " " + kind(kAbsent) + " " + kind(kAbsent) + " " + kind(kNone), "1 5 0" }));
 }
 
-TEST_CASE("attempt: an unknown index is an index fault") {
+TEST_CASE("attempt: an unknown index is a fault of its own") {
     Body         t;
     const Ref    at = t.array(t.i32, 4);
     const Signal a = t.var(at), i = t.var(t.m.pool.int_type(32, true)), y = t.var();
     const Index  k = t.attempt([&] { t.set(y, t.b.load(t.elem(a, at, t.get(i)), kLoc)); });
     t.print({ k });
-    CHECK(t.run() == lines({ kind(kIndex) }));
+    CHECK(t.run() == lines({ kind(kUnknown) }));
 }
 
 TEST_CASE("attempt: a select out of range in whole or in part is a select fault") {
@@ -219,7 +220,7 @@ TEST_CASE("attempt: a queue element or method index that does not exist is an in
     t.print({ k_empty, k_elem, k_insert, k_delete, k_in });
     t.print({ t.get(y), t.b.container_size(t.at(q), kLoc), t.get(ran) });
     CHECK(t.run() ==
-          lines({ kind(kIndex) + " " + kind(kIndex) + " " + kind(kIndex) + " " + kind(kIndex) + " " + kind(kNone),
+          lines({ kind(kAbsent) + " " + kind(kAbsent) + " " + kind(kAbsent) + " " + kind(kAbsent) + " " + kind(kNone),
                   "3 1 0" }));
 }
 
@@ -242,7 +243,7 @@ TEST_CASE("attempt: a legal write of a missing element is no fault") {
     t.print({ t.get(y), t.b.container_size(t.at(a), kLoc) });
     const auto element = [&](uint64_t n) { return t.b.load(t.b.elem_select(t.at(q), t.num(n), q_ty, kLoc), kLoc); };
     t.print({ t.b.container_size(t.at(q), kLoc), element(0), element(1) });
-    CHECK(t.run() == lines({ kind(kIndex) + " " + kind(kNone) + " " + kind(kNone), "9 1", "2 3 7" }));
+    CHECK(t.run() == lines({ kind(kAbsent) + " " + kind(kNone) + " " + kind(kNone), "9 1", "2 3 7" }));
 }
 
 // LRM 7.4.5, 7.8.6, 11.5.1: an index or a select with x or z bits, one below the range, one
@@ -299,13 +300,28 @@ TEST_CASE("attempt: the kinds of invalid index") {
               t.b.load(t.b.elem_select(t.at(q), t.num(0), q_ty, kLoc), kLoc),
               t.b.container_size(t.at(m), kLoc) });
     t.print({ t.get(v) });
+    // A read of a string past its end is 0 (Table 6-9) and no fault; `partly` and `x` have
+    // unknown bits, `minus` none.
     std::string expected;
-    for (size_t n = 0; n < std::size(k); ++n) {
-        const bool select = n == 2 || n >= 7; // of bits of a vector
-        expected += kind(select ? kSelect : kIndex) + "\n";
-    }
-    for (size_t n = 0; n < std::size(methods); ++n) {
-        expected += kind(kIndex) + "\n";
+    for (const uint64_t of : { kUnknown,
+                               kUnknown,
+                               kSelect,
+                               kUnknown,
+                               kAbsent,
+                               kAbsent,
+                               kNone,
+                               kSelect,
+                               kSelect,
+                               kSelect,
+                               // The methods.
+                               kUnknown,
+                               kUnknown,
+                               kAbsent,
+                               kUnknown,
+                               kUnknown,
+                               kAbsent,
+                               kUnknown }) {
+        expected += kind(of) + "\n";
     }
     CHECK(t.run() == expected + "1 3 0\n0\n");
 }
@@ -326,7 +342,8 @@ TEST_CASE("attempt: a dynamic array element that does not exist is an index faul
     t.print({ k[0], k[1], k[2], k[3] });
     t.print(
       { t.get(y), t.b.container_size(t.at(d), kLoc), t.b.load(at(t.num(0)), kLoc), t.b.load(at(t.num(1)), kLoc) });
-    CHECK(t.run() == lines({ kind(kIndex) + " " + kind(kIndex) + " " + kind(kIndex) + " " + kind(kIndex), "5 2 0 0" }));
+    CHECK(t.run() ==
+          lines({ kind(kAbsent) + " " + kind(kUnknown) + " " + kind(kAbsent) + " " + kind(kUnknown), "5 2 0 0" }));
 }
 
 // LRM 11.3.5: the errors of an operand that is not evaluated do not occur.
@@ -386,10 +403,10 @@ TEST_CASE("attempt: an absent associative array entry is a fault unless the user
     const Index k_default =
       t.attempt([&] { t.set(y, t.b.load(t.b.assoc_select(t.at(d), t.num(2), map, kLoc), kLoc)); });
     t.print({ k_default, t.get(y), t.b.container_size(t.at(a), kLoc) });
-    CHECK(t.run() == lines({ kind(kIndex) + " " + kind(kNone) + " 10", kind(kNone) + " 20 1" }));
+    CHECK(t.run() == lines({ kind(kAbsent) + " " + kind(kNone) + " 10", kind(kNone) + " 20 1" }));
 }
 
-TEST_CASE("attempt: a string index past the end is an index fault") {
+TEST_CASE("attempt: a string is read past its end as 0, and a write there is a fault") {
     Body              t;
     const std::string text = "ab";
     const Ref         ab =
@@ -409,7 +426,7 @@ TEST_CASE("attempt: a string index past the end is an index fault") {
     t.print({ k_get, k_put, k_in, t.get(c), t.get(ran) });
     const std::array<FmtArg, 1> text_arg{ FmtArg{ t.get(s) } };
     t.b.display("%s", true, text_arg, kLoc);
-    CHECK(t.run() == lines({ kind(kIndex) + " " + kind(kIndex) + " " + kind(kNone) + " 98 0", "ab" }));
+    CHECK(t.run() == lines({ kind(kNone) + " " + kind(kAbsent) + " " + kind(kNone) + " 98 1", "ab" }));
 }
 
 TEST_CASE("attempt: a null class handle is a null fault, also on a virtual call") {
@@ -528,7 +545,7 @@ TEST_CASE("attempt: a fault ends only the innermost body") {
         t.set(after, t.num(2));
     });
     t.print({ outer, t.get(inner), t.get(after), outer_faults, t.get(y) });
-    CHECK(t.run() == lines({ kind(kNone) + " " + kind(kIndex) + " 1 " + kind(kIndex) + " 2" }));
+    CHECK(t.run() == lines({ kind(kNone) + " " + kind(kAbsent) + " 1 " + kind(kAbsent) + " 2" }));
 }
 
 TEST_CASE("attempt: in a loop each iteration has its own result") {
@@ -547,7 +564,8 @@ TEST_CASE("attempt: in a loop each iteration has its own result") {
     const ExtraSlice step = t.region([&] { t.set(i, t.op(Inst::Tag::Add, t.get(i), t.num(1))); });
     t.b.loop(cond, more, body, step, false, kLoc);
     t.print({ t.get(n) });
-    CHECK(t.run() == lines({ "0 " + kind(kNone), "1 " + kind(kNone), "2 " + kind(kIndex), "3 " + kind(kIndex), "2" }));
+    CHECK(t.run() ==
+          lines({ "0 " + kind(kNone), "1 " + kind(kNone), "2 " + kind(kAbsent), "3 " + kind(kAbsent), "2" }));
 }
 
 TEST_CASE("attempt: a nonblocking assignment after the fault does not happen") {
@@ -561,7 +579,7 @@ TEST_CASE("attempt: a nonblocking assignment after the fault does not happen") {
     });
     t.b.unary(Inst::Tag::Delay, t.num(1), kLoc);
     t.print({ k, t.get(q), t.get(r) });
-    CHECK(t.run() == lines({ kind(kIndex) + " 1 0" }));
+    CHECK(t.run() == lines({ kind(kAbsent) + " 1 0" }));
 }
 
 TEST_CASE("attempt: a fault in one arm leaves the whole body") {
@@ -576,7 +594,7 @@ TEST_CASE("attempt: a fault in one arm leaves the whole body") {
         t.set(after, t.num(1));
     });
     t.print({ k, t.get(after) });
-    CHECK(t.run() == lines({ kind(kIndex) + " 0" }));
+    CHECK(t.run() == lines({ kind(kAbsent) + " 0" }));
 }
 
 TEST_CASE("attempt: the other fatal errors of an expression become faults") {
@@ -686,10 +704,9 @@ TEST_CASE("attempt: --sanitize=bounds reports nothing for a failed check in a bo
     std::string       errors;
     const std::string out = t.run(config, &errors);
     std::string       expected;
-    for (size_t n = 0; n + 1 < std::size(k); ++n) {
-        expected += kind(kIndex) + "\n";
+    for (const uint64_t of : { kAbsent, kAbsent, kAbsent, kAbsent, kUnknown, kNone, kSelect }) {
+        expected += kind(of) + "\n";
     }
-    expected += kind(kSelect) + "\n"; // of bits of a vector
     CHECK(out == expected);
     size_t warnings = 0;
     for (size_t p = errors.find("warning:"); p != std::string::npos; p = errors.find("warning:", p + 1)) {
@@ -772,7 +789,7 @@ TEST_CASE("attempt: --feedback counts the passes and exits that happen") {
       (std::filesystem::temp_directory_path() / (clotho::test::detail::unique_stem() + ".feedback")).string();
     SimulationConfig config;
     config.feedback_report = report;
-    CHECK(t.run(config) == lines({ kind(kNone), kind(kNone), kind(kIndex), kind(kIndex), "4" }));
+    CHECK(t.run(config) == lines({ kind(kNone), kind(kNone), kind(kAbsent), kind(kAbsent), "4" }));
     const std::string counts = clotho::test::detail::read_file(report);
     std::filesystem::remove(report);
     // The inner loop runs 3 passes twice and leaves in its first pass twice.

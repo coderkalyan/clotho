@@ -2208,14 +2208,18 @@ private:
         return check(kind, Outside::Silent, {}, cond, [] {});
     }
 
+    // Leaves an `attempt` body where `unknown`, the x or z bits of an index, is true. Before
+    // the check of the index's range, which it would fail too.
+    void check_index_known(llvm::Value* unknown) {
+        check(FaultKind::UnknownIndex, Outside::Silent, { .fails_if = true }, [&] { return unknown; }, [] {});
+    }
+
     // The check of an index, which --sanitize=bounds reports. `make` gives the BoundsCheck.
     template<class Cond, class Make>
-    void check_index(bool is_write, Cond&& ok, Make&& make) {
-        check(FaultKind::Index,
-              Outside::Report,
-              { .failed = "bounds.bad", .passed = "bounds.ok", .weighted = false },
-              ok,
-              [&] { emit_bounds_call(make(), is_write); });
+    void check_index(FaultKind kind, bool is_write, Cond&& ok, Make&& make) {
+        check(kind, Outside::Report, { .failed = "bounds.bad", .passed = "bounds.ok", .weighted = false }, ok, [&] {
+            emit_bounds_call(make(), is_write);
+        });
     }
 
     void leave_attempt(FaultKind kind);
