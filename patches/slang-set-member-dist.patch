@@ -220,3 +220,23 @@ index 01c53df22..cc57e7722 100644
  
      auto boundSpan = bound.copy(compilation);
      auto result = compilation.emplace<InsideExpression>(compilation.getLogicType(), *boundSpan[0],
+diff --git a/source/parsing/Parser_members.cpp b/source/parsing/Parser_members.cpp
+index 4a300193c..5e78ee60a 100644
+--- a/source/parsing/Parser_members.cpp
++++ b/source/parsing/Parser_members.cpp
+@@ -2337,6 +2337,15 @@ ConstraintItemSyntax* Parser::parseConstraintItem(bool allowBlock, bool isTopLev
+         return nullptr;
+ 
+     if (peek(TokenKind::MinusArrow)) {
++        // The condition of an implication is an expression, which no distribution is.
++        const ExpressionSyntax* inner = expr;
++        while (inner->kind == SyntaxKind::ParenthesizedExpression)
++            inner = inner->as<ParenthesizedExpressionSyntax>().expression;
++        if (inner->kind == SyntaxKind::ExpressionOrDist) {
++            auto& dist = inner->as<ExpressionOrDistSyntax>().distribution;
++            addDiag(diag::InvalidDistExpression, dist->dist.location()) << dist->sourceRange();
++        }
++
+         auto arrow = consume();
+         return &factory.implicationConstraint(*expr, arrow, *parseConstraintItem(true, false));
+     }
