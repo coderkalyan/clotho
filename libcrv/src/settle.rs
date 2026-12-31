@@ -75,6 +75,20 @@ pub(crate) fn settle_within(
     let mut softs = Vec::new();
     let mut outcomes = Vec::new();
     for &(id, expr) in within.constraints {
+        // An operand of `disable soft` that selects no variable is an evaluation error
+        // (18.5.13.2, docs/lrm/1009.md), unless a condition on state removes the statement.
+        if let Some(Soft {
+            kind: SoftKind::Disable { guard, operands },
+            ..
+        }) = model.soft(id)
+            && guard.is_none_or(|guard| values[guard.live.index()] != Value::Known(0))
+            && operands.iter().any(|&operand| {
+                matches!(*model.node(operand), Node::Variable(number)
+                    if matches!(variables[number], Value::Error(_)))
+            })
+        {
+            return Err(Unsettled::Constraint(id));
+        }
         if let Some(Soft {
             kind:
                 SoftKind::Prefer {

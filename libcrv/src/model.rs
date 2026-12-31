@@ -1512,6 +1512,9 @@ impl ModelBuilder {
     /// of the `operands`, or a part of it, after its `soft`, the items of a `dist`
     /// included.
     ///
+    /// An operand without a value makes the call fail, also where a guard depends on random
+    /// variables, unless a guard that depends on none is 0.
+    ///
     /// Panics if the builder does not have the block or an operand.
     #[track_caller]
     pub fn disable_soft(
@@ -1542,11 +1545,15 @@ impl ModelBuilder {
         operands: &[Expr],
         priority: &[u32],
     ) -> ConstraintId {
-        // The condition has to be defined, as that of any constraint.
+        // The condition has to be defined, as that of any constraint. It reads `live` too,
+        // which settling looks at: a condition on state that is 0 inside one on random
+        // variables makes `live` 0 and leaves `on` open.
         let defined = match guard {
             Some(guard) => {
                 self.require("disable_soft", 0, guard.live, Width::BOOLEAN);
-                self.defined(guard.on)
+                let on = self.defined(guard.on);
+                let live = self.defined(guard.live);
+                self.and(on, live)
             }
             None => self.constant(Width::BOOLEAN, 1),
         };
