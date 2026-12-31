@@ -1084,17 +1084,8 @@ void Lowerer::lower_var_decl(const VariableSymbol& vs, hir::Builder& b, bool for
         // register it in the run-once PreInit process, exactly like a
         // module-level static variable (its storage is likewise a persistent
         // signal, declare_static_local). A static initializer is a constant
-        // expression, so it needs no function frame; clear fn_ctx_ so a stray
-        // non-constant reference fails loudly rather than mis-resolving to a
-        // frame local.
-        if (static_init_done_.contains(&vs)) {
-            return; // lowered ahead of the body (declare_interface_statics, declare_method_static)
-        }
-        const Restore<FnCtx*>     no_frame(fn_ctx_, nullptr);
-        const std::optional<Home> home = home_of(vs.getParentScope());
-        HomePreInit               init(*this, home);
-        lower_var_initializer(vs);
-        init.commit();
+        // expression, so it needs no function frame.
+        ensure_static_init(vs, sigmap_.at(&vs));
         return;
     }
     // An AUTOMATIC declaration is initialized on every entry to its block (LRM
