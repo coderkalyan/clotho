@@ -14,14 +14,19 @@
 //! A constraint is kept only with a solution in hand, and discarded as contradicted
 //! only with a proof. Where neither comes within the limits, it is discarded too, and
 //! the call is approximate (docs/lrm/1000.md). The tries use a generator of their own from a fixed seed
-//! and each component has its own limits for them, so what they keep depends on that
-//! component alone. The draw of all of them together uses the generator of the call
-//! and the work limits that the call's components share. It can find a solution where
-//! the limit would stop the tries, so near the limit what is kept can differ from
-//! call to call and with the other components.
+//! and each component has its own limits for them. The draw of all of them together
+//! uses the generator of the call and the work limits that the call's components
+//! share. It can find a solution where the limit would stop the tries, so near the
+//! limit what is kept can differ from call to call and with the other components.
+//!
+//! In a component past the [limit of the call](crate::budget::CALL_LIMIT), the tries
+//! and that draw have no search: a constraint that needs more than narrowing and a
+//! few random tries is discarded as undecided. Those that need no more are still
+//! decided one after another in the order of their strength.
 
 use smallvec::SmallVec;
 
+use crate::budget::SPLIT_LIMIT;
 use crate::model::{ConstraintId, Expr, Model};
 use crate::plan::number;
 use crate::prepare::{Component, Ready};
@@ -45,7 +50,8 @@ pub enum SoftOutcome {
     Missing,
     /// Discarded by a `disable soft`.
     Disabled,
-    /// Discarded without proof: within the limits there was no solution with it.
+    /// Discarded without proof: no solution with it was found within the limits, which
+    /// past the limit of the call allow no search.
     Undecided,
 }
 
@@ -112,33 +118,45 @@ pub(crate) fn draw<C: Choose>(
     outcomes.extend_from_slice(&selection.dropped);
     for &(id, outcome) in &selection.dropped {
         if outcome == SoftOutcome::Undecided {
+            if drawing.cut {
+                drawing.lost = true;
+                drawing.choices.cut_softs.push(id);
+            }
             let approximate = drawing.approximate.get_or_insert_default();
             approximate.constraints.push(id);
         }
     }
     let preferring = !kept.is_empty();
     let before = drawing.mark();
-    let drawn = match prepare(
-        drawing,
-        component,
-        request,
-        open,
-        &selection.kept,
-        true,
-        true,
-    ) {
-        Some(ready) => drawing.draw_soft(component, request, &ready, preferring),
-        None => Err(Stop::NoSolution),
+    // The witness stands where this draw fails. With something carried it can fail
+    // for that, which the witness does not have: it is given up first.
+    let witness = (selection.witness)
+        .filter(|_| preferring && !drawing.choices.carried.any_in(model, component));
+    let draw = |drawing: &mut Drawing<'_, C>| {
+        let ready = prepare(
+            drawing,
+            component,
+            request,
+            open,
+            &selection.kept,
+            true,
+            true,
+        );
+        match ready {
+            Some(ready) => drawing.draw_soft(component, request, &ready, preferring),
+            None => Err(Stop::NoSolution),
+        }
     };
-    match (drawn, selection.witness) {
+    let drawn = match witness {
+        Some(_) => drawing.optional(draw),
+        None => draw(drawing),
+    };
+    match (drawn, witness) {
         // The solution that showed that they can be kept, roughly as likely as any,
-        // without regard to the weights of distributions. With something carried the
-        // draw can fail for that, which the witness does not have: it is given up
-        // first.
-        (Err(Stop::NoSolution | Stop::Undecided), Some(witness))
-            if preferring && !drawing.choices.carried.any_in(model, component) =>
-        {
+        // without regard to the weights of distributions.
+        (Err(Stop::NoSolution | Stop::Undecided), Some(witness)) => {
             drawing.back(before);
+            drawing.lost |= drawing.cut;
             let variables = component.variables(model, request);
             for (variable, value) in variables.zip(witness) {
                 drawing.solution[number(model, variable)] = value;
@@ -162,8 +180,10 @@ fn together<C: Choose>(
     softs: &[(ConstraintId, Expr)],
 ) -> bool {
     let before = drawing.mark();
-    let drawn = prepare(drawing, component, request, open, softs, true, true)
-        .is_some_and(|ready| drawing.draw_soft(component, request, &ready, true).is_ok());
+    let drawn = drawing.optional(|drawing| {
+        prepare(drawing, component, request, open, softs, true, true)
+            .is_some_and(|ready| drawing.draw_soft(component, request, &ready, true).is_ok())
+    });
     if drawn {
         let kept = softs.iter().map(|&(id, _)| (id, SoftOutcome::Kept));
         drawing.choices.outcomes.extend(kept);
@@ -204,6 +224,7 @@ fn prepare<C: Choose>(
     // A try to select draws without orderings, which decide nothing about what can
     // be kept.
     let heights: &[u32] = if carried { drawing.heights } else { &[] };
+    let split = if drawing.may_split() { SPLIT_LIMIT } else { 0 };
     let mut ready = Ready::narrow(
         model,
         request,
@@ -213,6 +234,7 @@ fn prepare<C: Choose>(
         choices,
         drawing.scratch,
         true,
+        split,
     )?;
     ready.component = Some(Box::new(component));
     Some(ready)
@@ -252,7 +274,9 @@ fn select<C: Choose>(
         if !holds {
             set.clone_from(&selection.kept);
             set.extend_from_slice(next);
-            let drawn = match prepare(drawing, component, request, open, &set, false, false) {
+            let ready =
+                drawing.optional(|d| prepare(d, component, request, open, &set, false, false));
+            let drawn = match ready {
                 None => Err(SoftOutcome::Conflict),
                 Some(ready) => {
                     let mut choices = Choices::default();
@@ -261,7 +285,8 @@ fn select<C: Choose>(
                         &mut tried,
                         &mut choices,
                     );
-                    let drawn = trial.draw_soft(component, request, &ready, true);
+                    let drawn =
+                        trial.optional(|trial| trial.draw_soft(component, request, &ready, true));
                     let trials = trial.into_trials();
                     drawing.trials = trials;
                     drawn.map_err(|stop| match stop {

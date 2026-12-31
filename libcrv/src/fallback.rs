@@ -68,7 +68,7 @@ pub(crate) enum Fallback {
 /// work.
 pub(crate) struct Budgets {
     pub(crate) exact: Budget,
-    guided: Budget,
+    pub(crate) guided: Budget,
     /// Of the capped searches of a component, those of its steps that may have no
     /// solution.
     pub(crate) search: Budget,
