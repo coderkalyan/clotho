@@ -218,7 +218,8 @@ public:
         std::function<ir::Place(uint32_t prop)> place;
         // Emits that code: `variable` stands for element `element` of `prop`, which holds `held`,
         // or for the size of the dynamic array or queue `prop` if `size`. A scalar is element 0.
-        std::function<void(uint32_t prop, uint32_t variable, ir::Index element, bool size, ir::Index held)> name;
+        std::function<void(uint32_t prop, uint32_t variable, ir::Index element, bool size, ir::Index held, bool certain)>
+          name;
         // The number of elements that `prop` holds, and the number it has in this solve: for
         // a `loop` over it, 0 while the solve has yet to choose it.
         std::function<ir::Index(uint32_t prop)>            current;
@@ -2179,16 +2180,21 @@ private:
 
     // Says that `variable` is the size of the dynamic array or queue `prop`.
     void name_size(uint32_t prop, uint32_t variable, ir::SourceLoc l) {
-        naming_.name(prop, variable, word(0, l), true, naming_.current(prop));
+        naming_.name(prop, variable, word(0, l), true, naming_.current(prop), true);
     }
 
     // Says which random variable `variable` stands for, with the indexes of this call. An
     // index that is unknown or out of range ends the attempt (LRM 18.5.12).
     void name(const RandRef& ref, uint32_t variable, ir::SourceLoc l) {
-        const uint32_t own = ref.own;
+        name_element(ref.own, ref.selects, variable, /*certain=*/true, l);
+    }
+
+    // Says that `variable` stands for the element `selects` of the variable `own`, and
+    // whether it certainly does.
+    void name_element(uint32_t own, const Selects& selects, uint32_t variable, bool certain, ir::SourceLoc l) {
         // Said whether or not the element can be named: a size the array has yet to get can
         // put the index out of range.
-        if (sizes_ != nullptr && !ref.selects.empty() && resizable(own) && sizes_->set[own]) {
+        if (sizes_ != nullptr && !selects.empty() && resizable(own) && sizes_->set[own]) {
             naming_.dep(variable, own, ir::CrvDepKind::Read);
         }
         counted_.clear();
@@ -2199,7 +2205,7 @@ private:
             // in this solve.
             const Lowerer::Restore<std::optional<Lowerer::QueueDollarCtx>> dollar(l_.queue_dollar_);
             std::optional<ir::Index>                                       count;
-            if (!ref.selects.empty() && shape.dynamic()) {
+            if (!selects.empty() && shape.dynamic()) {
                 count = sizes_ != nullptr ? naming_.extent(own, false) : naming_.current(own);
                 if (shape.dims.front().array->kind == slang::ast::SymbolKind::QueueType) {
                     l_.queue_dollar_ =
@@ -2207,17 +2213,17 @@ private:
                 }
             }
             std::vector<ir::Index> indexes;
-            indexes.reserve(ref.selects.size());
-            for (const slang::ast::ElementSelectExpression* s : ref.selects) {
+            indexes.reserve(selects.size());
+            for (const slang::ast::ElementSelectExpression* s : selects) {
                 indexes.push_back(l_.lower_index(s->selector(), out_));
             }
             // An argument of std::randomize is random: nothing of it is read.
             const Lowerer::RandElement element =
               l_.rand_element_at(place, shape, indexes, count, /*hold=*/names_.call == nullptr, out_, l);
-            if (!ref.selects.empty()) {
-                require(out_, out_.unary(hir::Inst::Tag::Lnot, element.valid, l), ref.selects.front()->selector());
+            if (!selects.empty()) {
+                require(out_, out_.unary(hir::Inst::Tag::Lnot, element.valid, l), selects.front()->selector());
             }
-            naming_.name(own, variable, element.number, false, element.held);
+            naming_.name(own, variable, element.number, false, element.held, certain);
         });
         if (sizes_ != nullptr) {
             depends_on_counted({ variable });
@@ -3015,7 +3021,7 @@ Lowerer::ConstraintSolve Lowerer::solve_variables(const SolveInput&             
     ConstraintBuilder::Naming naming;
     naming.place = in.place;
     naming.most  = in.most;
-    naming.name  = [&](uint32_t prop, uint32_t variable, ir::Index element, bool size, ir::Index held) {
+    naming.name  = [&](uint32_t prop, uint32_t variable, ir::Index element, bool size, ir::Index held, bool) {
         emit_crv_ref(b,
                      { .variable = word(variable),
                        .object   = in.object,
@@ -3079,9 +3085,11 @@ Lowerer::NamedVariables Lowerer::describe_parts(const ConstraintParts& of, hir::
     NamedVariables named;
     named.anywhere.resize(variables.size());
     ConstraintBuilder::Naming naming = emit_names;
-    naming.name = [&](uint32_t prop, uint32_t variable, ir::Index element, bool size, ir::Index held) {
+    named.certain.resize(variables.size());
+    naming.name = [&](uint32_t prop, uint32_t variable, ir::Index element, bool size, ir::Index held, bool certain) {
         named.anywhere[prop] = named.anywhere[prop] || !size;
-        emit_names.name(prop, variable, element, size, held);
+        named.certain[prop]  = named.certain[prop] || (certain && !size);
+        emit_names.name(prop, variable, element, size, held, certain);
     };
     const ir::Ref u64                                                           = make_int_type(64, false);
     const auto    word = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
@@ -3233,10 +3241,10 @@ Lowerer::NamedVariables Lowerer::describe_parts(const ConstraintParts& of, hir::
         }
     }
     // Snapshot before the loops, whose bodies may not run.
-    named.certain = named.anywhere;
+    std::vector<bool> certain = named.certain;
     for (size_t k = 0; k < variables.size(); ++k) {
         if (!Lowerer::rand_shape(*variables[k].type).dims.empty()) {
-            named.certain[k] = false;
+            certain[k] = false;
         }
     }
     if (size_uses != nullptr) {
@@ -3254,6 +3262,7 @@ Lowerer::NamedVariables Lowerer::describe_parts(const ConstraintParts& of, hir::
             in_constraint_block(loop.from->block, b, [&] { run(loop, cells, root, flag_of); });
         }
     }
+    named.certain = std::move(certain);
     return named;
 }
 
