@@ -275,6 +275,12 @@ foreach(pkg fmt mimalloc tomlplusplus Boost)
 endforeach()
 
 if(WIN32 AND NOT MSVC)
+  # Generated code recurses on the main thread's stack, as a stream does through up to
+  # 4096 objects one inside the other. Windows gives a program 1 MB unless it asks for more;
+  # this is what Linux and macOS give. src/link/Link.cpp does the same for the executables
+  # that clotho makes.
+  add_link_options("LINKER:--stack=8388608")
+
   # $finish longjmps out of the middle of a simulation, back to the setjmp in
   # run_jit, deliberately abandoning the JIT'd coroutine frames it jumps over.
   # Windows' longjmp is SEH-based: it *unwinds*, which needs valid unwind data
