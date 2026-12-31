@@ -328,9 +328,13 @@ every way out.
   arguments inside a throwaway `AssignmentExpression`.
 - A `with` block (18.12.1) is solved over the arguments, in a session of the call with no
   objects, by the code that solves the constraints of an object. A name is a random variable
-  where it is written as an argument or as an element of one (`lower/RandNames.cpp`), and every
-  other name is state, and the behavior is undefined where it is an argument after all
-  (`docs/lrm/995.md`).
+  where it is written as an argument or as an element of one (`lower/RandNames.cpp`). A name
+  that differs from an argument only in integral or string indexes, as `a[i]` beside `a[0]`, is
+  compared with it as the call runs: where the index values are equal it names that argument's
+  variable of the model, and elsewhere the value it has before the solve. Where a top-level
+  constraint uses such a name where no random variable is supported, the block is translated
+  again with the name as state in that constraint. Every other name is state, and the behavior is
+  undefined where it is an argument after all (`docs/lrm/995.md`).
   Where two arguments are one by name, as `(b, b[1])`, they are one variable. An argument's old
   value is not read. Whether an argument can be set is asked of the backend, which walks its
   place as a store does but changes nothing (`RandOp::Writable`). A call that cannot be met, or
