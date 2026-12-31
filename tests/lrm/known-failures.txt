@@ -8,6 +8,79 @@
 #
 # It is tracked by an issue, "#<number>", or by an entry of docs/TODO.md, "TODO: <entry>".
 
+refused "constraint_array_operations/index_64_bits" #1404 a random index in a constraint
+refused "constraint_array_operations/index_bit_of_element" #1420 a random bit select
+refused "constraint_array_operations/index_block_off" #1404 a random index in a constraint
+refused "constraint_array_operations/index_computed" #1404 a random index in a constraint
+refused "constraint_array_operations/index_conditional" #1404 a random index in a constraint
+refused "constraint_array_operations/index_declared_range" #1404 a random index in a constraint
+refused "constraint_array_operations/index_dollar" #1404 a random index in a constraint
+refused "constraint_array_operations/index_dollar_random_size" #1404 a random index in a constraint
+refused "constraint_array_operations/index_dollar_state_queue" #1404 a random index in a constraint
+refused "constraint_array_operations/index_element_of_row" #1404 a random index in a constraint
+refused "constraint_array_operations/index_false_guard" #1404 a random index in a constraint
+refused "constraint_array_operations/index_foreach_copy_row" #1404 a random index in a constraint
+refused "constraint_array_operations/index_foreach_inverse" #1404 a random index in a constraint
+refused "constraint_array_operations/index_foreach_lookup" #1404 a random index in a constraint
+refused "constraint_array_operations/index_guarded" #1404 a random index in a constraint
+refused "constraint_array_operations/index_guarded_object" #1404 a random index in a constraint
+refused "constraint_array_operations/index_guarded_row" #1404 a random index in a constraint
+refused "constraint_array_operations/index_inactive" #1404 a random index in a constraint
+refused "constraint_array_operations/index_inactive_element" #1517 `rand_mode()` on an element
+refused "constraint_array_operations/index_inactive_outside" #1404 a random index in a constraint
+refused "constraint_array_operations/index_inline_argument_array" #1404 a random index in a constraint
+refused "constraint_array_operations/index_inline_argument_index" #1404 a random index in a constraint
+refused "constraint_array_operations/index_inline_check" #1404 a random index in a constraint
+refused "constraint_array_operations/index_inline_control" #1404 a random index in a constraint
+refused "constraint_array_operations/index_inline_foreach" #1404 a random index in a constraint
+refused "constraint_array_operations/index_inline_guard" #1404 a random index in a constraint
+refused "constraint_array_operations/index_inline_random_size" #1404 a random index in a constraint
+refused "constraint_array_operations/index_inline_reduction" #1404 a random index in a constraint
+refused "constraint_array_operations/index_inline_row" #1404 a random index in a constraint
+refused "constraint_array_operations/index_inside" #1404 a random index in a constraint
+refused "constraint_array_operations/index_iterator_row" #1404 a random index in a constraint
+refused "constraint_array_operations/index_negated_guard" #1404 a random index in a constraint
+refused "constraint_array_operations/index_not_guarded" #1404 a random index in a constraint
+refused "constraint_array_operations/index_object_member" #1407 a rand variable through a handle
+refused "constraint_array_operations/index_object_queue" #1404 a random index in a constraint
+refused "constraint_array_operations/index_of_index" #1404 a random index in a constraint
+refused "constraint_array_operations/index_of_random_index" #1404 a random index in a constraint
+refused "constraint_array_operations/index_own_array" #1404 a random index in a constraint
+refused "constraint_array_operations/index_part_select" #1404 a random index in a constraint
+refused "constraint_array_operations/index_queue" #1404 a random index in a constraint
+refused "constraint_array_operations/index_random_array" #1404 a random index in a constraint
+refused "constraint_array_operations/index_random_object_queue" #1407 a rand variable through a handle
+refused "constraint_array_operations/index_random_row" #1404 a random index in a constraint
+refused "constraint_array_operations/index_random_size" #1404 a random index in a constraint
+refused "constraint_array_operations/index_row" #1404 a random index in a constraint
+refused "constraint_array_operations/index_row_lengths" #1404 a random index in a constraint
+refused "constraint_array_operations/index_row_random_size" #182 a dynamic array inside another array
+refused "constraint_array_operations/index_row_size" #1404 a random index in a constraint
+refused "constraint_array_operations/index_scope_argument_array" #1404 a random index in a constraint
+refused "constraint_array_operations/index_scope_guard" #1404 a random index in a constraint
+refused "constraint_array_operations/index_scope_random_array" #1404 a random index in a constraint
+refused "constraint_array_operations/index_scope_random_size" #1404 a random index in a constraint
+refused "constraint_array_operations/index_scope_row" #1404 a random index in a constraint
+refused "constraint_array_operations/index_scope_unique" #1426 a random index in `unique`
+refused "constraint_array_operations/index_signed_element" #1404 a random index in a constraint
+refused "constraint_array_operations/index_size_infeasible" #1404 a random index in a constraint
+refused "constraint_array_operations/index_state_array" #1404 a random index in a constraint
+refused "constraint_array_operations/index_state_error_beside_choice" #1404 a random index in a constraint
+refused "constraint_array_operations/index_state_queue_changes" #1404 a random index in a constraint
+refused "constraint_array_operations/index_struct_field" #1404 a random index in a constraint
+refused "constraint_array_operations/index_sum_width" #1404 a random index in a constraint
+refused "constraint_array_operations/index_two_dimensions" #1404 a random index in a constraint
+refused "constraint_array_operations/index_uniform" #1404 a random index in a constraint
+refused "constraint_array_operations/index_unique_element" #1426 a random index in `unique`
+refused "constraint_array_operations/index_unique_own_array" #1426 a random index in `unique`
+refused "constraint_array_operations/index_unique_random_rows" #182 a queue inside another array
+refused "constraint_array_operations/index_unique_row" #1426 a random index in `unique`
+refused "constraint_array_operations/index_unique_same_element" #1426 two items with random indexes in `unique`
+refused "constraint_array_operations/index_unique_state_element" #1426 a random index in `unique`
+refused "constraint_array_operations/index_unique_state_rows" #1426 a random index in `unique`
+refused "constraint_array_operations/index_unreadable" #1404 a random index in a constraint
+refused "constraint_array_operations/index_with_item" #1404 a random index in a constraint
+refused "constraint_array_operations/index_x_element" #1404 a random index in a constraint
 bug "constraint_blocks/index_error_discarded" #1404 an index with `||` is computed as a statement computes it
 bug "loops/foreach_selected_array" #418 illegal code accepted
 bug "disable/concurrent_outermost" #414 a pending assertion instance is not cleared
