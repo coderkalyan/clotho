@@ -1374,9 +1374,9 @@ void* alloc_pool_chunk(size_t bytes) {
 constexpr uint64_t kEventBytes = (sizeof(rt_event) + RT_GC_ALIGN - 1) / RT_GC_ALIGN * RT_GC_ALIGN;
 constexpr rt_gc_map kEventMap   = { kEventBytes, 0, 0, nullptr, nullptr, nullptr, 0, 0, nullptr };
 
-// The descriptor: the map pointer, then the bytes that separate it from the word
-// an object's vptr names (rt_gc_map_vptr_offset). Filled by rt_run_init.
-alignas(void*) uint8_t g_event_desc[128];
+// The descriptor: the map pointer, the display that separates it from the word an object's
+// vptr names (rt_gc_map_vptr_offset), and that word. Filled by rt_run_init.
+alignas(void*) uint8_t g_event_desc[sizeof(void*) * (2 + RT_CLASS_DISPLAY_LENGTH)];
 const void*            g_event_vptr = nullptr;
 
 // The address of the head of the design's chain of events a collection triggers; null before

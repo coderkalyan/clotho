@@ -284,30 +284,22 @@ void BodyEmitter::lower_inst(Index i) {
             llvm::Value* obj =
               b_.CreateSelect(isnull, null_object_global(), b_.CreateIntToPtr(handle, raw_ptr_ty()));
             llvm::Value*  vptr = b_.CreateLoad(raw_ptr_ty(), obj);
-            const int64_t off  = static_cast<int64_t>(4 * class_depth(dest)) - 4 * kMaxClassDepth;
-            llvm::Value* ent = b_.CreateLoad(b_.getInt32Ty(), b_.CreateGEP(b_.getInt8Ty(), vptr, b_.getInt64(off)));
-            llvm::Value* ok  = b_.CreateICmpEQ(ent, b_.getInt32(cd->type_id));
+            const int64_t off  = desc_field_vptr_offset(kDescDisplay) + static_cast<int64_t>(8 * class_depth(dest));
+            llvm::Value*  ent  = b_.CreateLoad(raw_ptr_ty(), b_.CreateGEP(b_.getInt8Ty(), vptr, b_.getInt64(off)));
+            llvm::Value*  ok   = b_.CreateICmpEQ(ent, design_.class_identity(cd->type_id));
             set_value(i, two_val(b_.CreateOr(ok, isnull)));
             return;
         }
         case Inst::Tag::ClassImplements: {
             // LRM 8.26.5. Branch-free via a zeroed sentinel object; null is handled separately.
-            const Ref                     iface = p.op_type.type;
-            const std::optional<uint32_t> id    = mod_.iface_type_id(iface);
-            if (!id.has_value()) {
-                internal_error("internal: interface class without an id");
-            }
             llvm::Value* handle = must_of(p.op_type.op);
             llvm::Value* isnull = b_.CreateICmpEQ(handle, b_.getInt64(0));
             llvm::Value* obj =
               b_.CreateSelect(isnull, null_object_global(), b_.CreateIntToPtr(handle, raw_ptr_ty()));
-            llvm::Value* vptr = b_.CreateLoad(raw_ptr_ty(), obj);
-            const int64_t off = desc_field_vptr_offset(/*field=*/1) +
-                                static_cast<int64_t>(*id / 64) * 8;
-            llvm::Value* word =
-              b_.CreateLoad(b_.getInt64Ty(), b_.CreateGEP(b_.getInt8Ty(), vptr, b_.getInt64(off)));
-            llvm::Value* bit = b_.CreateAnd(word, b_.getInt64(uint64_t{ 1 } << (*id % 64)));
-            llvm::Value* ok  = b_.CreateICmpNE(bit, b_.getInt64(0));
+            llvm::Value* vptr    = b_.CreateLoad(raw_ptr_ty(), obj);
+            llvm::Constant* iface   = design_.class_identity(mod_.iface_class(p.op_type.type)->type_id);
+            llvm::Value*    found   = b_.CreateCall(RUNTIME_FN(rt_implements), { load_ifaces(vptr), iface });
+            llvm::Value*    ok      = b_.CreateICmpNE(found, b_.getInt32(0));
             set_value(i, two_val(b_.CreateOr(ok, isnull)));
             return;
         }

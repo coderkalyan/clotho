@@ -124,6 +124,7 @@ void DesignEmitter::run() {
     }
     build_feedback();
     env_ = &root_env_;
+    declare_class_identities();
     BodyEmitter(*this).make_vtable_entries();
     reserve_export_records();
     lower_subroutines();

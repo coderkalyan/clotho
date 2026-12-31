@@ -265,8 +265,8 @@ void BodyEmitter::make_vtable_entries() {
         for (const FunctionId fid : cd.slots) {
             make(fid);
         }
-        for (const FunctionId fid : cd.iface_slots) {
-            make(fid);
+        for (const IfaceTable& t : cd.ifaces) {
+            std::ranges::for_each(t.methods, make);
         }
     }
     env_ = real_env;
@@ -891,14 +891,18 @@ llvm::Value* BodyEmitter::load_vtable_callee(const VirtualCallInfo& vci, Index a
       raw_ptr_ty(),
       vci.iface_index == kAnyClass ? body : b_.CreateStructGEP(design_.members_ty(vci.class_ref), body, 0));
     if (vci.via_iface()) {
-        // LRM 8.26. The interface method table sits at a constant negative offset from the vptr.
-        const int64_t off = desc_field_vptr_offset(/*field=*/0) +
-                            static_cast<int64_t>(vci.iface_index) * 8;
-        llvm::Value* entry = b_.CreateGEP(b_.getInt8Ty(), vptr, b_.getInt64(off));
-        return b_.CreateLoad(raw_ptr_ty(), entry);
+        // The receiver implements the interface, since its handle has that type (LRM 8.26.5).
+        llvm::Constant* iface   = design_.iface_table_identity(mod_.iface_class(vci.class_ref)->table_id);
+        llvm::Value*    methods = b_.CreateCall(RUNTIME_FN(rt_iface_methods), { load_ifaces(vptr), iface });
+        return b_.CreateLoad(raw_ptr_ty(), b_.CreateConstInBoundsGEP1_32(raw_ptr_ty(), methods, vci.iface_index));
     }
     llvm::Value* slot = b_.CreateGEP(raw_ptr_ty(), vptr, { b_.getInt32(vci.slot) });
     return b_.CreateLoad(raw_ptr_ty(), slot);
+}
+
+llvm::Value* BodyEmitter::load_ifaces(llvm::Value* vptr) {
+    return b_.CreateLoad(raw_ptr_ty(),
+                         b_.CreateGEP(b_.getInt8Ty(), vptr, b_.getInt64(desc_field_vptr_offset(kDescIfaces))));
 }
 
 llvm::Value* BodyEmitter::load_iface_method(llvm::Value* record, uint32_t method) {

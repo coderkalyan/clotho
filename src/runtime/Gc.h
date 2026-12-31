@@ -143,7 +143,7 @@ void rt_gc_note_state_store(void* addr, uint64_t bytes);
 
 // -- Per-class trace map ------------------------------------------------------
 //
-// One constant per class, emitted as `clotho.classgc.<Ref>` and reached from any
+// One constant per class, emitted as `clotho.classgc.<class>` and reached from any
 // handle in two loads: the vptr at handle[0], then this pointer at a design-wide
 // constant negative offset from it (rt_gc_map_vptr_offset(), asserted against the
 // backend's own computation at rt_gc_init).
@@ -364,6 +364,10 @@ void rt_gc_shutdown(void);
 // The constant negative offset from a vptr to the rt_gc_map pointer that sits
 // immediately below the ancestor display.
 int32_t rt_gc_map_vptr_offset(void);
+
+// How many ancestors a class descriptor lists (ir::kMaxClassDepth). rt_gc_init compares the
+// offset that follows from it with the backend's.
+#define RT_CLASS_DISPLAY_LENGTH 16u
 
 // -- Allocation ---------------------------------------------------------------
 

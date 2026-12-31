@@ -3915,10 +3915,10 @@ ir::Index Lowerer::emit_randops_dispatch(const slang::ast::ClassType& clt,
     const std::array<ir::Operand, 3> args{ self, op, arg };
     if (clt.isInterface) {
         // Through an interface handle the reserved slot is unreachable by index
-        // (it is numbered per hierarchy), so the design-wide interface index of
-        // the same reserved NAME carries the dispatch.
+        // (it is numbered per hierarchy), so the position of the same reserved
+        // name in the interface carries the dispatch.
         return ir::as_value(
-          b.call_virtual(iface_rand_sig(ref, /*ops=*/true), 0, ref, args, l, iface_slot(kRandOpsSlot)));
+          b.call_virtual(iface_rand_sig(ref, /*ops=*/true), 0, ref, args, l, iface_method_index(clt, kRandOpsSlot)));
     }
     return ir::as_value(b.call_virtual(rand_slot_sig(clt, randops_fn_), rand_slot_of(clt, kRandOpsSlot), ref, args, l));
 }
@@ -3937,7 +3937,7 @@ ir::Index Lowerer::emit_randomize_dispatch(const slang::ast::ClassType& clt,
     const std::array<ir::Operand, 3> args{ self, record, b.constant(module_.pool.put_int(u64, step), l) };
     if (clt.isInterface) {
         return ir::as_value(
-          b.call_virtual(iface_rand_sig(ref, /*ops=*/false), 0, ref, args, l, iface_slot(kRandomizeSlot)));
+          b.call_virtual(iface_rand_sig(ref, /*ops=*/false), 0, ref, args, l, iface_method_index(clt, kRandomizeSlot)));
     }
     return ir::as_value(
       b.call_virtual(rand_slot_sig(clt, randomize_fn_), rand_slot_of(clt, kRandomizeSlot), ref, args, l));

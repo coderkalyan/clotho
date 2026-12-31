@@ -138,8 +138,7 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
     // type, since the vtable pointer lives at body field 0 of every class -- and
     // stops there: no property chain, no ancestor display id, no vtable, no
     // copy thunk and no randomization body, all of which describe an object that
-    // cannot exist. Its own id space is the descriptor bitmap's
-    // (docs/design/classes.md).
+    // cannot exist.
     if (clt.isInterface) {
         const uint32_t fid = module_.pool.reserve_struct_fields();
         ir::Type       t;
@@ -152,7 +151,11 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
         const ir::Ref ref = module_.pool.put(ir::Item{ t });
         bind_class_type(clt, ref);
         module_.pool.set_struct_fields(fid, {});
-        module_.set_iface_type_id(ref, iface_id(clt));
+        module_.add_iface_class({ .ref        = ref,
+                                  .type_id    = class_type_id(clt),
+                                  .name       = unit_path(clt, nullptr),
+                                  .table_id   = iface_table_id(clt),
+                                  .table_name = clt.getLexicalPath() });
         return ref;
     }
     // An abstract class (`virtual class`) is lowered normally (it can be a
@@ -192,7 +195,7 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
         // Without this re-check, this frame would go on to mint a SECOND Ref for
         // the same class, and compute_vtable's own early-return (keyed on the
         // AST pointer, not the Ref) would treat it as already numbered and skip
-        // set_class_desc -- leaving a structurally valid but never-registered Ref
+        // add_class_desc -- leaving a structurally valid but never-registered Ref
         // that crashes the backend the first time codegen needs its descriptor.
         if (const auto cached = class_type_cache_.find(&clt); cached != class_type_cache_.end()) {
             // The frame that registered `clt` reserved its randomization and copy bodies in
@@ -515,29 +518,46 @@ uint32_t Lowerer::class_decl_id(const slang::ast::ClassType& clt) {
     return it->second;
 }
 
-// Design-wide bit of an interface class in every implementing class's
-// descriptor bitmap (LRM 8.26.5), minted on first sight. Dense from 0.
-uint32_t Lowerer::iface_id(const slang::ast::ClassType& clt) {
-    const auto it = iface_ids_->ids.find(&clt);
-    if (it != iface_ids_->ids.end()) {
-        return it->second;
+// The names of the methods callable through a handle of `iface`: its own, then those it
+// inherits. LRM 8.26.6.1: prototypes of one name are one method. The two randomization entry
+// points come first, since `randomize()` is legal through an interface handle (LRM 8.26.9).
+// The order depends on nothing outside the interface and its parents, so an unrelated
+// interface renumbers no method.
+const std::vector<std::string_view>& Lowerer::iface_methods(const slang::ast::ClassType& iface) {
+    assert(iface.isInterface);
+    const auto [it, fresh] = class_ids_->iface_methods.try_emplace(&iface);
+    if (fresh) {
+        std::vector<std::string_view>& names = it->second;
+        names                                = { kRandomizeSlot, kRandOpsSlot };
+        const auto declared                  = [&](const slang::ast::ClassType& from) {
+            for (const auto& p : from.membersOfType<slang::ast::MethodPrototypeSymbol>()) {
+                if (p.flags.has(slang::ast::MethodFlags::Pure) && std::ranges::find(names, p.name) == names.end()) {
+                    names.push_back(p.name);
+                }
+            }
+        };
+        declared(iface);
+        for (const slang::ast::ClassType* parent : iface_closure(iface)) {
+            declared(*parent);
+        }
     }
-    const auto id = static_cast<uint32_t>(iface_ids_->ids.size());
-    iface_ids_->ids.emplace(&clt, id);
-    return id;
+    return it->second;
 }
 
-// Design-wide index of an interface METHOD NAME in every implementing class's
-// interface-method table, minted on first sight. Name keying is LRM 8.26.6.1;
-// see IfaceIds.
-uint32_t Lowerer::iface_slot(std::string_view name) {
-    const auto it = iface_ids_->slots.find(name);
-    if (it != iface_ids_->slots.end()) {
-        return it->second;
+// IfaceClass::table_id of `iface`.
+uint32_t Lowerer::iface_table_id(const slang::ast::ClassType& iface) {
+    const auto id = static_cast<uint32_t>(class_ids_->iface_tables.size());
+    return class_ids_->iface_tables.try_emplace({ class_decl_id(iface), iface_methods(iface) }, id).first->second;
+}
+
+uint32_t Lowerer::iface_method_index(const slang::ast::ClassType& iface, std::string_view name) {
+    const std::vector<std::string_view>& names = iface_methods(iface);
+    const auto                           it    = std::ranges::find(names, name);
+    if (it == names.end()) {
+        internal_error("internal: interface class '" + std::string(iface.name) + "' has no method '" +
+                       std::string(name) + "'");
     }
-    const auto idx = static_cast<uint32_t>(iface_ids_->slots.size());
-    iface_ids_->slots.emplace(name, idx);
-    return idx;
+    return static_cast<uint32_t>(it - names.begin());
 }
 
 // Every interface class `clt` implements, transitively (LRM 8.26).
@@ -671,8 +691,8 @@ void Lowerer::compute_vtable(const slang::ast::ClassType& clt, ir::Ref class_ref
     }
     class_vslot_[&clt] = slots;
     // If anything from here throws (a LowerError from rand_body_id, the
-    // pure-stub loop below, or build_iface_table) before
-    // set_class_desc runs, this entry must not survive: ensure_vtable's
+    // pure-stub loop below, or build_iface_tables) before
+    // add_class_desc runs, this entry must not survive: ensure_vtable's
     // reentrancy check above treats class_vslot_ membership as "descriptor
     // fully registered", so a half-registered class left behind here would be
     // permanently unreachable by any later retry -- exactly what the backend
@@ -756,107 +776,45 @@ void Lowerer::compute_vtable(const slang::ast::ClassType& clt, ir::Ref class_ref
         }
         table[s] = pure_stub_id(*proto);
     }
-    auto [iface_slots, iface_ids] = build_iface_table(clt, slots, table);
-    module_.set_class_desc(class_ref,
-                           std::move(table),
-                           class_type_id(clt),
-                           class_decl_id(clt),
-                           std::move(iface_slots),
-                           std::move(iface_ids),
-                           clt.isAbstract);
+    std::vector<ir::IfaceTable> ifaces = build_iface_tables(clt, slots, table);
+    module_.add_class_desc({ .class_ref   = class_ref,
+                             .slots       = std::move(table),
+                             .type_id     = class_type_id(clt),
+                             .name        = unit_path(clt, nullptr),
+                             .decl_id     = class_decl_id(clt),
+                             .ifaces      = std::move(ifaces),
+                             .is_abstract = clt.isAbstract });
     vslot_guard.committed = true;
 }
 
-// The interface-dispatch half of a class's descriptor (LRM 8.26): the bodies it
-// supplies for the interface methods it implements, indexed by the DESIGN-WIDE
-// method name index, and the ids of every interface it implements.
+// The interface-dispatch half of a class's descriptor (LRM 8.26): the bodies it supplies for
+// the methods of each interface it implements.
 //
-// Both are empty for a class that implements nothing, which is also why nothing
-// is emitted for a design with no interface class at all. A class that does
-// implement one gets a table whose holes -- indices whose name belongs only to
-// interfaces this class does not implement -- point at a shared never-executed
-// body, so a dispatch bug is a located fatal rather than a jump to address 0.
-//
-// `slots` / `table` are this class's own name-keyed vtable numbering and its
-// filled entries: an interface method's implementation is by construction the
-// same body that occupies the ordinary slot of that name, whether the class
-// declares it, inherits it from a base (LRM 8.26.2), or re-declares it as a
-// pure prototype in a partially-implemented virtual class (LRM 8.26.7).
-std::pair<std::vector<ir::FunctionId>, std::vector<uint32_t>> Lowerer::build_iface_table(
-  const slang::ast::ClassType&       clt,
-  const VtableSlots&                 slots,
-  const std::vector<ir::FunctionId>& table) {
-    const std::vector<const slang::ast::ClassType*> ifaces = iface_closure(clt);
-    if (ifaces.empty()) {
-        return {};
-    }
-    std::vector<uint32_t> ids;
-    ids.reserve(ifaces.size());
-    // name index -> the body, collected first because the table's extent is the
-    // highest index this class needs and the indices are minted as we walk.
-    std::vector<std::pair<uint32_t, ir::FunctionId>> entries;
-    for (const slang::ast::ClassType* iface : ifaces) {
-        ids.push_back(iface_id(*iface));
-        for (const auto& p : iface->membersOfType<slang::ast::MethodPrototypeSymbol>()) {
-            if (!p.flags.has(slang::ast::MethodFlags::Pure)) {
-                continue;
-            }
-            const auto it = slots.find(p.name);
+// `slots` / `table` are this class's own name-keyed vtable numbering and its filled entries: an
+// interface method's implementation is by construction the same body that occupies the ordinary
+// slot of that name, whether the class declares it, inherits it from a base (LRM 8.26.2), or
+// re-declares it as a pure prototype in a partially-implemented virtual class (LRM 8.26.7).
+std::vector<ir::IfaceTable> Lowerer::build_iface_tables(const slang::ast::ClassType&       clt,
+                                                        const VtableSlots&                 slots,
+                                                        const std::vector<ir::FunctionId>& table) {
+    std::vector<ir::IfaceTable> out;
+    for (const slang::ast::ClassType* iface : iface_closure(clt)) {
+        lower_class_type(*iface); // Registers it, also if no handle has its type.
+        ir::IfaceTable t{ .iface = class_type_id(*iface), .table_id = iface_table_id(*iface), .methods = {} };
+        for (const std::string_view name : iface_methods(*iface)) {
+            const auto it = slots.find(name);
             if (it == slots.end()) {
                 // slang requires an implementation for every prototype reachable
                 // through `implements` (diag::IfaceMethodNoImpl), and a virtual
                 // class that re-declares one keeps a prototype of that name, so
                 // the name is in this class's own numbering either way.
-                internal_error("internal: implemented interface method '" + std::string(p.name) +
-                               "' has no vtable slot");
+                internal_error("internal: implemented interface method '" + std::string(name) + "' has no vtable slot");
             }
-            entries.emplace_back(iface_slot(p.name), table[it->second]);
+            t.methods.push_back(table[it->second]);
         }
+        out.push_back(std::move(t));
     }
-    // `randomize()` is legal through an interface-class handle (LRM 8.26.9), and
-    // the two reserved randomization slots are numbered per hierarchy, so an
-    // interface handle cannot reach them by slot. Give them design-wide indices
-    // too; every consumer already looks them up by name, so this costs nothing
-    // but two entries.
-    entries.emplace_back(iface_slot(kRandomizeSlot), table[slots.at(kRandomizeSlot)]);
-    entries.emplace_back(iface_slot(kRandOpsSlot), table[slots.at(kRandOpsSlot)]);
-    uint32_t extent = 0;
-    for (const auto& [idx, fid] : entries) {
-        extent = std::max(extent, idx + 1);
-    }
-    std::vector<ir::FunctionId> iface_slots(extent, iface_unreachable_id());
-    for (const auto& [idx, fid] : entries) {
-        iface_slots[idx] = fid;
-    }
-    return { std::move(iface_slots), std::move(ids) };
-}
-
-// The shared never-executed body an interface-method table hole points at (see
-// build_iface_table). Reaching it means a dispatch resolved to a class that does
-// not implement the interface, which the assignment rules make impossible -- so
-// it is a clotho bug, and it says so with a location rather than faulting.
-ir::FunctionId Lowerer::iface_unreachable_id() {
-    // Cached on the MODULE, not this Lowerer: several Lowerers share one module
-    // (one per top plus the globals one), and the backend also pads short tables
-    // with this body, so there must be exactly one.
-    if (module_.iface_unreachable.has_value()) {
-        return *module_.iface_unreachable;
-    }
-    const ir::FunctionId id   = module_.reserve_function(module_.pool.void_type);
-    module_.iface_unreachable = id;
-    hir::Builder b(module_, this);
-    b.severity(static_cast<uint32_t>(ir::Severity::Fatal),
-               "",
-               "internal: interface method dispatched on a class that does not implement it",
-               {},
-               ir::SourceLoc{});
-    b.finish("", 1, ir::SourceLoc{});
-    b.ret_void(ir::SourceLoc{});
-    module_.set_function(id,
-                        ir::Function{ .name        = "$iface.unreachable",
-                                      .return_type = module_.pool.void_type,
-                                      .ir          = b.finish() });
-    return id;
+    return out;
 }
 
 // The FunctionId of the never-executed stub for a pure virtual prototype (its

@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -99,4 +100,48 @@ TEST_CASE("executable: simulates as run does") {
 
 TEST_CASE("executable: simulates as run does, optimized and bounds-checked") {
     check_tier("-O --sanitize=bounds");
+}
+
+// An ELF linker takes what follows `@@` in a symbol for its version, and symbols are named after
+// what the design declares.
+TEST_CASE("executable: names that differ after an @ stay apart") {
+    const fs::path dir = fs::temp_directory_path() / clotho::test::detail::unique_stem();
+    fs::create_directories(dir);
+    const fs::path design = dir / "names.sv";
+    std::ofstream(design) << R"(
+class R; endclass
+interface class I #(string S = ""); pure virtual function int f(); endclass
+class C #(string S = "", int V = 0) extends R implements I #(S);
+  virtual function int f(); return V; endfunction
+endclass
+module top;
+  R r;
+  C #("a@@b", 5) c;
+  C #("a@@c", 5) d;
+  C #("@") e = new; // Escaped, its symbol has the name of the next one's.
+  C #("%40") f = new;
+  I #("a@@b") i;
+  task \t@@a ; #1 $display("a"); endtask
+  task \t@@b ; #1 $display("b"); endtask
+  initial begin
+    int other, same;
+    c = new; r = c; i = c;
+    other = $cast(d, r);
+    same = $cast(c, r);
+    $display("%0d %0d %0d", other, same, i.f());
+    if (e == null || f == null) $display("null");
+    \t@@a ();
+    \t@@b ();
+  end
+endmodule
+)";
+    const fs::path exe = dir / "names.exe";
+    const Output   built =
+      run(std::format("\"{}\" build -o \"{}\" \"{}\"", CLOTHO_EXE, exe.string(), design.string()), dir);
+    REQUIRE_MESSAGE(built.code == 0, built.err);
+    const Output executed = run(std::format("\"{}\"", exe.string()), dir);
+    CHECK(executed.code == 0);
+    CHECK(executed.out == "0 1 5\na\nb\n");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
 }

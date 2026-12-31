@@ -447,6 +447,32 @@ static bool reload_modules(BuiltDesign& built, llvm::LLVMContext* shared,
     return true;
 }
 
+// ELF linkers take what follows `@` in a symbol's name for a version, so they would make one
+// symbol of two whose names differ only there. An escaped identifier or the value of a string
+// parameter can bring one in.
+static void escape_symbol_versions(llvm::Module& module) {
+    std::vector<std::pair<llvm::GlobalValue*, std::string>> renamed;
+    for (llvm::GlobalValue& value : module.global_values()) {
+        const llvm::StringRef name = value.getName();
+        if (name.find_first_of("@%") == llvm::StringRef::npos) {
+            continue;
+        }
+        std::string escaped;
+        for (const char c : name) {
+            escaped += c == '@' ? "%40" : c == '%' ? "%25" : std::string(1, c);
+        }
+        renamed.emplace_back(&value, std::move(escaped));
+    }
+    // All are free first: one name can be the escaped form of another.
+    for (const auto& [value, name] : renamed) {
+        value->setName("");
+    }
+    for (const auto& [value, name] : renamed) {
+        value->setName(name);
+        assert(value->getName() == name && "different names have different escaped names");
+    }
+}
+
 llvm::Expected<llvm::SmallVector<char, 0>> compile_object(llvm::Module& module, const CodegenSpec& spec) {
     assert(selected_codegen == spec && "select_codegen was called for this spec");
     if (!optimize_module(module, spec.o3)) {
@@ -454,6 +480,9 @@ llvm::Expected<llvm::SmallVector<char, 0>> compile_object(llvm::Module& module, 
     }
     if (llvm::verifyModule(module, &llvm::errs())) {
         return llvm::createStringError(llvm::inconvertibleErrorCode(), "failed verification after optimize");
+    }
+    if (spec.link == CodegenSpec::Link::Executable && llvm::Triple(spec.triple).isOSBinFormatELF()) {
+        escape_symbol_versions(module);
     }
     auto tm = target_machine(spec);
     if (!tm) {

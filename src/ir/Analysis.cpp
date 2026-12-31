@@ -2486,11 +2486,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
     // sweep cannot follow its actuals into one body: every function a dispatch can run may
     // be entered with x and z in any 4-state input, inout or ref formal.
     std::vector<bool> dispatch_target(nfn, false);
-    m.for_each_dispatched([&](FunctionId f) {
-        if (f != m.iface_unreachable) {
-            dispatch_target[static_cast<uint32_t>(f)] = true;
-        }
-    });
+    m.for_each_dispatched([&](FunctionId f) { dispatch_target[static_cast<uint32_t>(f)] = true; });
     for (uint32_t f = 0; f < nfn; ++f) {
         if (!dispatch_target[f]) {
             continue;

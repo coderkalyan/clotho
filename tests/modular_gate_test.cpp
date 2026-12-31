@@ -334,6 +334,64 @@ TEST_CASE("a rich design: what an edit adds to the design's numbering changes no
     }
 }
 
+TEST_CASE("an unrelated class or interface class does not change code that casts and dispatches") {
+    // The module makes no object of a package class: a method table names package functions, whose
+    // symbols are numbered in the package. The fork makes one of a class the compiler adds.
+    const auto design = [](std::string_view first, std::string_view before = "") {
+        return std::string(before) + "package pk; " + std::string(first) + R"(
+  interface class Coded; pure virtual function int code(); endclass
+  class Base; endclass
+  class Packet extends Base implements Coded;
+    virtual function int code(); return 7; endfunction
+  endclass
+  function automatic Base make(); Packet p = new; return p; endfunction
+endpackage
+module user(input logic clk);
+  pk::Base b;
+  pk::Packet p;
+  pk::Coded c;
+  always @(posedge clk) begin
+    b = pk::make();
+    if ($cast(p, b) && $cast(c, b)) $display("%0d %0d", c.code(), p != null);
+  end
+  task automatic later(int v); fork #1 $display("%0d", v); join_none endtask
+  initial later(3);
+endmodule
+module top;
+  logic clk = 0;
+  user u(.clk);
+  initial #1 clk = 1;
+endmodule
+)";
+    };
+    const std::string base = design("");
+    SUBCASE("a class") {
+        only_unit_changed(base, design("class Other; int x; endclass Other other = new;"), "", 0);
+    }
+    SUBCASE("an interface class and a class that implements it") {
+        only_unit_changed(base,
+                          design("interface class Sized; pure virtual function int size(); pure virtual function int "
+                                 "area(); endclass class Box implements Sized; virtual function int size(); return 1; "
+                                 "endfunction virtual function int area(); return 2; endfunction endclass "
+                                 "Sized sized; Box box = new;"),
+                          "",
+                          0);
+    }
+    SUBCASE("classes of the same names in another package") {
+        only_unit_changed(
+          base,
+          design("import other::*;",
+                 "package other; interface class Coded; endclass class Packet implements Coded; endclass "
+                 "Coded coded; Packet packet = new; endpackage "),
+          "",
+          0);
+    }
+    SUBCASE("a fork that captures a variable") {
+        only_unit_changed(
+          base, design("task automatic wait_for(byte v); fork #1 $display(v); join_none endtask"), "", 0);
+    }
+}
+
 // A port's storage is its parent's, and every writer of it services the edges some
 // binding of the port waits on (modular-compilation.md, "The boundary"): those bits
 // are a joined summary entry of the writer's key. So

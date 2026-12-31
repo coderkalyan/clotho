@@ -32,10 +32,7 @@ namespace {
 // paid by every design to disambiguate the designs that need it.
 //
 // A shared name, and a class the pool has no name for at all, take the Ref:
-// `class C#19`, or `class#19` when there is no name. That is the backend's own name
-// for the class (`clotho.classdesc.<ref>`, ir/llvm/GcEmit.cpp, class_desc_global), so where the dump
-// has to fall back on a number it is the number that cross-references the backend
-// output the reader is here to diagnose.
+// `class C#19`, or `class#19` when there is no name.
 void render_class_label(const InternPool& pool, Ref type, std::ostream& os) {
     const InternPool::ClassLabel label = pool.class_label(type);
     os << "class";
@@ -1158,7 +1155,7 @@ void print_module(const Module& m, std::ostream& os, const LocResolver& resolve)
 
     // What a virtual call dispatches to.
     for (const ClassDesc& cd : m.class_descs()) {
-        if (cd.slots.empty() && cd.iface_slots.empty()) {
+        if (cd.slots.empty()) {
             continue;
         }
         os << "vtable ";
@@ -1166,9 +1163,9 @@ void print_module(const Module& m, std::ostream& os, const LocResolver& resolve)
         for (const FunctionId f : cd.slots) {
             os << " fn" << static_cast<uint32_t>(f);
         }
-        if (!cd.iface_slots.empty()) {
-            os << ", iface";
-            for (const FunctionId f : cd.iface_slots) {
+        for (const IfaceTable& t : cd.ifaces) {
+            os << ", iface" << t.iface;
+            for (const FunctionId f : t.methods) {
                 os << " fn" << static_cast<uint32_t>(f);
             }
         }

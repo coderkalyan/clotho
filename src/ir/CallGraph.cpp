@@ -16,7 +16,7 @@ namespace clotho::ir {
 namespace {
 
 // The bodies a virtual call can dispatch to. Slot numbers are per inheritance hierarchy and
-// interface method indices are per method name, so the receiver's static class selects the
+// interface method indices are per interface, so the receiver's static class selects the
 // descriptors that count. No object is of an abstract class (LRM 8.21), so its table is
 // never dispatched through.
 class Dispatch {
@@ -34,11 +34,11 @@ public:
             // LRM 8.13. A class is dispatched to through itself and every base.
             for (Ref k = desc.class_ref; k != Ref::Invalid; k = std::get<Type>(mod.pool.get(k)).element) {
                 if (const std::optional<uint32_t> id = type_id(k)) {
-                    subclasses_[*id].push_back(&desc);
+                    classes_[*id].push_back(&desc.slots);
                 }
             }
-            for (const uint32_t id : desc.iface_ids) {
-                implementers_[id].push_back(&desc);
+            for (const IfaceTable& t : desc.ifaces) {
+                ifaces_[t.table_id].push_back(&t.methods);
             }
         }
     }
@@ -52,13 +52,11 @@ public:
         if (vci.iface_index == kAnyClass) {
             return uint64_t{ 1 } << 61 | vci.slot;
         }
-        const bool                    iface = vci.via_iface();
-        const std::optional<uint32_t> id    = iface ? mod_.iface_type_id(vci.class_ref) : type_id(vci.class_ref);
+        const std::optional<uint32_t> id = receiver(vci);
         if (!id) {
-            assert(mod_.incomplete() && "an interface dispatch names an interface class");
             return std::nullopt;
         }
-        return uint64_t{ iface } << 63 | uint64_t{ *id } << 32 | (iface ? vci.iface_index : vci.slot);
+        return uint64_t{ vci.via_iface() } << 63 | uint64_t{ *id } << 32 | position(vci);
     }
 
     // Appends each body once.
@@ -86,22 +84,33 @@ private:
             }
             return;
         }
-        const bool iface = vci.via_iface();
-        // LRM 8.26.
-        const std::optional<uint32_t> id  = iface ? mod_.iface_type_id(vci.class_ref) : type_id(vci.class_ref);
-        const auto&                   map = iface ? implementers_ : subclasses_;
+        const std::optional<uint32_t> id = receiver(vci);
         if (!id) {
             return;
         }
-        if (const auto it = map.find(*id); it != map.end()) {
-            for (const ClassDesc* desc : it->second) {
-                const std::vector<FunctionId>& table = iface ? desc->iface_slots : desc->slots;
-                const uint32_t                 slot  = iface ? vci.iface_index : vci.slot;
-                if (slot < table.size()) {
-                    out.push_back(table[slot]);
+        const Tables& tables = vci.via_iface() ? ifaces_ : classes_;
+        if (const auto it = tables.find(*id); it != tables.end()) {
+            const uint32_t slot = position(vci);
+            for (const std::vector<FunctionId>* table : it->second) {
+                if (slot < table->size()) {
+                    out.push_back((*table)[slot]);
                 }
             }
         }
+    }
+
+    // The key of the receiver's static class in classes_, or in ifaces_.
+    std::optional<uint32_t> receiver(const VirtualCallInfo& vci) const {
+        if (!vci.via_iface()) {
+            return type_id(vci.class_ref);
+        }
+        const Module::IfaceClass* const iface = mod_.iface_class(vci.class_ref);
+        return iface == nullptr ? std::nullopt : std::optional{ iface->table_id };
+    }
+
+    // Of the body in the tables of the receiver's static class.
+    static uint32_t position(const VirtualCallInfo& vci) {
+        return vci.via_iface() ? vci.iface_index : vci.slot;
     }
 
     std::optional<uint32_t> type_id(Ref class_ref) const {
@@ -110,10 +119,13 @@ private:
         return it == type_ids_.end() ? std::nullopt : std::optional{ it->second };
     }
 
-    const Module&                                                         mod_;
-    ankerl::unordered_dense::map<uint32_t, uint32_t>                      type_ids_;
-    ankerl::unordered_dense::map<uint32_t, std::vector<const ClassDesc*>> subclasses_;
-    ankerl::unordered_dense::map<uint32_t, std::vector<const ClassDesc*>> implementers_;
+    const Module&                                    mod_;
+    ankerl::unordered_dense::map<uint32_t, uint32_t> type_ids_;
+    // The method tables of the classes a receiver can be of, by the type id of its static class
+    // or, for an interface class, IfaceClass::table_id.
+    using Tables = ankerl::unordered_dense::map<uint32_t, std::vector<const std::vector<FunctionId>*>>;
+    Tables classes_;
+    Tables ifaces_;
 };
 
 } // namespace

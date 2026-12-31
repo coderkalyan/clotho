@@ -1699,6 +1699,9 @@ private:
     // one of its instances.
     llvm::Value* load_iface_method(llvm::Value* record, uint32_t method);
 
+    // The rt_iface_entry array of the class whose vtable is at `vptr`.
+    llvm::Value* load_ifaces(llvm::Value* vptr);
+
     void lower_virtual_call_inst(Index i);
 
     void lower_call_common(Index i, FunctionId id, llvm::Value* callee, llvm::Value* record, ExtraSlice actuals);

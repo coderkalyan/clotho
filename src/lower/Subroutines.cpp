@@ -299,7 +299,7 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
 // 9.3.2 asks for -- and the place is HandleDeref + MemberSelect 0. It is the shape
 // lower_process_class already uses for the PCB handle.
 //
-// Nothing here is keyed on a slang type: set_class_desc takes a bare Ref, and the
+// Nothing here is keyed on a slang type: add_class_desc takes a bare Ref, and the
 // id is minted straight off the counter without joining the symbol map. A box has
 // no methods, is never a base and is never `$cast` to, so its slot table is empty.
 ir::Ref Lowerer::box_class_type(ir::Ref inner) {
@@ -341,7 +341,12 @@ ir::Ref Lowerer::box_class_impl(ir::Ref inner, bool notified, bool container) {
         notified_box_refs_.insert(static_cast<uint32_t>(ref));
     }
     module_.pool.set_struct_fields(fid, std::move(fields));
-    module_.set_class_desc(ref, std::vector<ir::FunctionId>{}, class_ids_->next++, class_ids_->next_decl++);
+    module_.add_class_desc({ .class_ref = ref,
+                             .slots     = {},
+                             .type_id   = class_ids_->next++,
+                             .name      = {},
+                             .decl_id   = class_ids_->next_decl++,
+                             .ifaces    = {} });
     interned.emplace(inner, ref);
     return ref;
 }
@@ -2259,13 +2264,13 @@ std::optional<ir::Operand> Lowerer::lower_user_call(const CallExpression& call, 
     // base method. The receiver's static class type selects the vtable layout.
     //
     // Through an INTERFACE-class handle (LRM 8.26) the same call dispatches on
-    // the design-wide index of the method's name instead of a vtable slot: slot
+    // the method's position in that interface instead of a vtable slot: slot
     // numbers are per single-inheritance hierarchy, so two unrelated implementers
     // of one interface do not agree on one (docs/design/classes.md).
     ir::Operand c;
     if (is_virtual) {
         const ir::Ref        recv  = virtual_recv_class(call);
-        const uint32_t       iface = iface_dispatch_index(sub);
+        const uint32_t       iface = iface_dispatch_index(recv, sub);
         const uint32_t       slot  = iface == ir::kNoIface ? virtual_slot_of(sub) : 0;
         const ir::FunctionId sig   = virtual_sig_id(sub);
         c                          = b.call_virtual(sig, slot, recv, args, l, iface);
@@ -2324,7 +2329,7 @@ void Lowerer::lower_task_call(const CallExpression&    call,
     }
     if (is_virtual) {
         const ir::Ref  recv  = virtual_recv_class(call);
-        const uint32_t iface = iface_dispatch_index(sub);
+        const uint32_t iface = iface_dispatch_index(recv, sub);
         const uint32_t slot  = iface == ir::kNoIface ? virtual_slot_of(sub) : 0;
         b.task_call_virtual(virtual_sig_id(sub), slot, recv, args, l, iface);
     } else if (method) {
@@ -2351,21 +2356,19 @@ ir::Ref Lowerer::virtual_recv_class(const CallExpression& call) {
     return default_scope_.this_object ? default_scope_.this_object->cls : fn_ctx_->this_class;
 }
 
-// The design-wide interface-method index a dispatch bound through an
-// interface-class handle uses (LRM 8.26), or kNoIface for an ordinary virtual
-// call.
+// The position in the handle's interface class of the method a call through such a
+// handle dispatches to (LRM 8.26), or kNoIface for an ordinary virtual call.
 //
 // slang hands a call through an interface handle the PROTOTYPE's fabricated stub
 // subroutine -- bodyless, flagged Pure|Virtual, parented by the interface class
 // (SubroutineSymbols.cpp:1177, Lookup.cpp:1988-1992) -- so the declaring class
-// is what distinguishes the two dispatch kinds. A method inherited from a parent
-// interface resolves to that parent's prototype, which yields the same name
-// index, as LRM 8.26.6.1 requires.
-uint32_t Lowerer::iface_dispatch_index(const slang::ast::SubroutineSymbol& sub) {
+// is what distinguishes the two dispatch kinds. It is a parent of the receiver's
+// interface `recv` if the method is inherited, and the position is that in `recv`.
+uint32_t Lowerer::iface_dispatch_index(ir::Ref recv, const slang::ast::SubroutineSymbol& sub) {
     if (!declaring_class(sub).isInterface) {
         return ir::kNoIface;
     }
-    return iface_slot(sub.name);
+    return iface_method_index(*class_of_ref(recv), sub.name);
 }
 
 // Resolve the `this` object handle for a possible method call (LRM 8.11). An
