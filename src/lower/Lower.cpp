@@ -466,10 +466,6 @@ LowerResult lower_design(slang::ast::Compilation&                            com
     // (Lowerer::recover). A refusal reached from each class that inherits a constraint, or
     // from each top that uses a package class, is one error.
     ankerl::unordered_dense::set<const Symbol*> reported_decls;
-    // Design-wide interface-class registry (LRM 8.26), shared for the same reason:
-    // one interface must get one bitmap bit and one interface method name one table
-    // index across the whole design, whichever top's Lowerer sees it first.
-    IfaceIds iface_ids;
     // Design-wide virtual interface registry, shared by every Lowerer below.
     VifDefs vif_defs;
     if (diag_engine != nullptr) {
@@ -881,7 +877,6 @@ LowerResult lower_design(slang::ast::Compilation&                            com
         globals.set_class_ids(&class_ids);
         globals.set_object_streams(&object_streams);
         globals.set_reported_decls(&reported_decls);
-        globals.set_iface_ids(&iface_ids);
         globals.set_vif_defs(&vif_defs);
         globals.set_pca_targets(&pca_targets);
         globals.set_waited_props(&waited_props);
@@ -905,7 +900,6 @@ LowerResult lower_design(slang::ast::Compilation&                            com
             lw.set_class_ids(&class_ids);
             lw.set_object_streams(&object_streams);
             lw.set_reported_decls(&reported_decls);
-            lw.set_iface_ids(&iface_ids);
             lw.set_vif_defs(&vif_defs);
             lw.set_pca_targets(&pca_targets);
             lw.set_events_merge(events_merge);
@@ -979,13 +973,6 @@ LowerResult lower_design(slang::ast::Compilation&                            com
                   { .scope = inst.scope, .type = static_cast<uint32_t>(type - vif_defs.wanted.begin()) });
             }
         }
-        // Interface classes (LRM 8.26): the two design-wide extents every
-        // descriptor's interface regions are sized to. Only complete now, after
-        // every top -- one top can declare an interface a class under the next one
-        // implements -- and both stay zero for a design that declares none, which is
-        // what keeps such a design's descriptors bit-identical (see docs/design/classes.md).
-        module->iface_count      = static_cast<uint32_t>(iface_ids.ids.size());
-        module->iface_slot_count = static_cast<uint32_t>(iface_ids.slots.size());
     } catch (const LowerError& e) {
         // A structural failure (an instance, generate block or instance array),
         // which the member walk deliberately does not recover from because

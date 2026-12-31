@@ -234,9 +234,8 @@ Each makes lowered IR depend on something outside the unit:
   splits that specialization.
 - Whole-top facts (see inbound facts above, plus which blocks are `disable`
   targets, joined per specialization by `join_disable_targets` for the top
-  being lowered only) and design-wide registries: class and interface-class
-  ids and slot numbering, the virtual interface registry, the time-precision
-  GCD baked into every delay and `$time`.
+  being lowered only) and design-wide registries: the virtual interface registry,
+  the time-precision GCD baked into every delay and `$time`.
 - Flatten asserts against a unit holding either instantiated twice: a class
   declared in a module body (slang gives twin instances one class type where
   today each lowers its own), and an `export "DPI-C"` in a module body (one C

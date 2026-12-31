@@ -100,7 +100,7 @@ configuration does not.
   visits).
 - Objects do not move; no forwarding word exists. Moving is addable because an
   object's address is held only where the collector scans.
-- Trace map per class (`clotho.classgc.<Ref>`): `{nhandles, nleaves,
+- Trace map per class (`clotho.classgc.<class>`): `{nhandles, nleaves,
   finalizer, handle_offsets[], leaves[]}`, at a design-wide constant negative
   offset from the vptr (one load from any handle). `leaves` reuses
   `rt_elem_leaf`, so tracing through a managed property and finalizing it are

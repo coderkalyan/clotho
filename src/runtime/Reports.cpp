@@ -739,6 +739,30 @@ extern "C" void rt_schedule_check(rt_wheel* wheel, const rt_loc* site, uint32_t 
                                              time_text(rt_wheel_now(wheel))) } });
 }
 
+// ---- Interface classes (LRM 8.26) ----
+
+extern "C" int32_t rt_implements(const rt_iface_entry* entries, const void* type) {
+    for (; entries->type != nullptr; ++entries) {
+        if (entries->type == type) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+extern "C" const void* const* rt_iface_methods(const rt_iface_entry* entries, const void* table) {
+    // A handle refers to an object whose class implements the interface (LRM 8.26.5).
+    for (; entries->type != nullptr; ++entries) {
+        if (entries->table == table) {
+            return entries->methods;
+        }
+    }
+    std::fflush(stdout);
+    std::fputs("internal error: the class of an object does not implement the interface of its handle\n", stderr);
+    std::fflush(stderr);
+    fatal_exit();
+}
+
 // ---- Null class-handle dereference (LRM 8.4) ----
 
 extern "C" void rt_null_handle(const rt_null_site* site, uint64_t now) {

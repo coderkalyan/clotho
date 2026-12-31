@@ -126,106 +126,134 @@ bool Emitter::key_shape(Ref type, std::vector<uint32_t>& out, size_t& last_skip)
     return false;
 }
 
-// LRM 8.26. The object header points at vtable slot 0; display, trace map, interface
-// bitmap, and interface method table sit at constant negative offsets from the vptr.
+// The object header points at vtable slot 0; the display, the trace map and the interface
+// tables (LRM 8.26) sit at constant negative offsets from the vptr.
 llvm::StructType* Emitter::class_desc_ty(size_t slots) {
-    auto* display = llvm::ArrayType::get(b_.getInt32Ty(), kMaxClassDepth);
+    static_assert(RT_CLASS_DISPLAY_LENGTH == kMaxClassDepth);
+    auto* display = llvm::ArrayType::get(raw_ptr_ty(), kMaxClassDepth);
     auto* vtable  = llvm::ArrayType::get(raw_ptr_ty(), slots);
-    if (mod_.iface_count == 0) {
-        return llvm::StructType::get(ctx_, { raw_ptr_ty(), display, vtable });
-    }
-    auto* islots = llvm::ArrayType::get(raw_ptr_ty(), mod_.iface_slot_count);
-    auto* impl   = llvm::ArrayType::get(b_.getInt64Ty(), iface_bitmap_words());
-    return llvm::StructType::get(ctx_, { islots, impl, raw_ptr_ty(), display, vtable });
-}
-
-uint32_t Emitter::iface_bitmap_words() const {
-    return (mod_.iface_count + 63) / 64;
-}
-
-unsigned Emitter::desc_map_field() const {
-    return mod_.iface_count == 0 ? 0 : 2;
-}
-
-unsigned Emitter::desc_vtable_field() const {
-    return mod_.iface_count == 0 ? 2 : 4;
+    return llvm::StructType::get(ctx_, { raw_ptr_ty(), raw_ptr_ty(), display, vtable });
 }
 
 int64_t Emitter::desc_field_vptr_offset(unsigned field) {
     auto*       ty = class_desc_ty(/*slots=*/1);
     const auto* sl = env_->llmod.getDataLayout().getStructLayout(ty);
-    return static_cast<int64_t>(sl->getElementOffset(field)) -
-           static_cast<int64_t>(sl->getElementOffset(desc_vtable_field()));
+    return static_cast<int64_t>(sl->getElementOffset(field)) - static_cast<int64_t>(sl->getElementOffset(kDescVtable));
 }
 
 // Validated by rt_gc_init.
 int32_t Emitter::gc_map_vptr_offset() {
-    const int64_t off = desc_field_vptr_offset(desc_map_field());
+    const int64_t off = desc_field_vptr_offset(kDescMap);
     assert(off < 0 && "the map pointer sits below the vptr");
     return static_cast<int32_t>(off);
 }
 
+void DesignEmitter::declare_class_identities() {
+    const auto declare = [&](auto& table, uint32_t id, const std::string& name) {
+        llvm::GlobalVariable*& symbol = table[id];
+        if (symbol == nullptr) {
+            // Only its address counts, so it must not be merged with another constant.
+            symbol = new llvm::GlobalVariable(root_env_.llmod,
+                                              b_.getInt8Ty(),
+                                              /*isConstant=*/true,
+                                              llvm::GlobalValue::InternalLinkage,
+                                              b_.getInt8(0),
+                                              name);
+        }
+    };
+    for (const ClassDesc& cd : mod_.class_descs()) {
+        if (cd.name.empty()) {
+            class_identities_.emplace(cd.type_id, nullptr);
+        } else {
+            declare(class_identities_, cd.type_id, "clotho.class." + cd.name);
+        }
+    }
+    for (const Module::IfaceClass& i : mod_.iface_classes()) {
+        declare(class_identities_, i.type_id, "clotho.class." + i.name);
+        declare(iface_table_ids_, i.table_id, "clotho.iface." + i.table_name);
+    }
+}
+
+llvm::Constant* DesignEmitter::class_identity(uint32_t type_id) {
+    llvm::GlobalVariable* const symbol = class_identities_.at(type_id);
+    return symbol == nullptr ? llvm::Constant::getNullValue(raw_ptr_ty()) : sym(symbol);
+}
+
+llvm::Constant* DesignEmitter::iface_table_identity(uint32_t table_id) {
+    return sym(iface_table_ids_.at(table_id));
+}
+
+llvm::StructType* Emitter::iface_entry_ty() {
+    return rt_mirror_literal<rt_iface_entry>();
+}
+
+// An rt_iface_entry array.
+llvm::Constant* DesignEmitter::iface_tables(const ClassDesc& cd, const std::string& name) {
+    if (cd.ifaces.empty()) {
+        return no_ifaces_global();
+    }
+    auto* const                  entry_ty = iface_entry_ty();
+    std::vector<llvm::Constant*> entries;
+    for (const IfaceTable& t : cd.ifaces) {
+        std::vector<llvm::Constant*> methods;
+        for (const FunctionId f : t.methods) {
+            methods.push_back(vtable_entry(f));
+        }
+        auto* const ty    = llvm::ArrayType::get(raw_ptr_ty(), methods.size());
+        auto* const table = new llvm::GlobalVariable(env_->llmod,
+                                                     ty,
+                                                     /*isConstant=*/true,
+                                                     llvm::GlobalValue::PrivateLinkage,
+                                                     llvm::ConstantArray::get(ty, methods),
+                                                     name + ".iface");
+        entries.push_back(
+          llvm::ConstantStruct::get(entry_ty, { class_identity(t.iface), iface_table_identity(t.table_id), table }));
+    }
+    entries.push_back(llvm::ConstantAggregateZero::get(entry_ty));
+    auto* const ty = llvm::ArrayType::get(entry_ty, entries.size());
+    return new llvm::GlobalVariable(env_->llmod,
+                                    ty,
+                                    /*isConstant=*/true,
+                                    llvm::GlobalValue::PrivateLinkage,
+                                    llvm::ConstantArray::get(ty, entries),
+                                    name + ".ifaces");
+}
+
 llvm::GlobalVariable* DesignEmitter::class_desc_global(Ref class_ref) {
-    const std::string nm = "clotho.classdesc." + std::to_string(static_cast<uint32_t>(class_ref));
-    if (auto* g = env_->llmod.getNamedGlobal(nm)) {
-        return g;
+    if (const auto it = env_->class_descs.find(static_cast<uint32_t>(class_ref)); it != env_->class_descs.end()) {
+        return it->second;
     }
     const ClassDesc* cd = mod_.class_desc(class_ref);
     if (cd == nullptr) {
         internal_error("internal: class without a descriptor");
     }
+    const std::string            nm = "clotho.classdesc." + cd->name;
     std::vector<llvm::Constant*> entries;
     entries.reserve(cd->slots.size());
     for (const FunctionId fid : cd->slots) {
         entries.push_back(vtable_entry(fid));
     }
-    std::vector<llvm::Constant*> disp(kMaxClassDepth, b_.getInt32(0));
+    auto* const                  null = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
+    std::vector<llvm::Constant*> disp(kMaxClassDepth, null);
     uint32_t depth = class_depth(class_ref);
     for (Ref k = class_ref; k != Ref::Invalid; k = std::get<Type>(mod_.pool.get(k)).element) {
         const ClassDesc* anc = mod_.class_desc(k);
         if (anc == nullptr) {
             internal_error("internal: class without a descriptor");
         }
-        disp[depth--] = b_.getInt32(anc->type_id);
+        disp[depth--] = class_identity(anc->type_id);
     }
-    auto*                        ty = class_desc_ty(entries.size());
-    std::vector<llvm::Constant*> init_fields;
-    if (mod_.iface_count != 0) {
-        // LRM 8.26. Padded to the design-wide extent so offsets are constant.
-        std::vector<llvm::Constant*> islots;
-        islots.reserve(mod_.iface_slot_count);
-        for (uint32_t i = 0; i < mod_.iface_slot_count; ++i) {
-            if (i < cd->iface_slots.size()) {
-                islots.push_back(vtable_entry(cd->iface_slots[i]));
-            } else if (mod_.iface_unreachable.has_value()) {
-                islots.push_back(vtable_entry(*mod_.iface_unreachable));
-            } else {
-                // LRM 8.4.
-                islots.push_back(llvm::Constant::getNullValue(raw_ptr_ty()));
-            }
-        }
-        init_fields.push_back(
-          llvm::ConstantArray::get(llvm::ArrayType::get(raw_ptr_ty(), mod_.iface_slot_count), islots));
-        std::vector<uint64_t> words(iface_bitmap_words(), 0);
-        for (const uint32_t id : cd->iface_ids) {
-            words[id / 64] |= uint64_t{ 1 } << (id % 64);
-        }
-        std::vector<llvm::Constant*> bits;
-        bits.reserve(words.size());
-        for (const uint64_t w : words) {
-            bits.push_back(b_.getInt64(w));
-        }
-        init_fields.push_back(
-          llvm::ConstantArray::get(llvm::ArrayType::get(b_.getInt64Ty(), words.size()), bits));
-    }
-    init_fields.push_back(class_gc_map_global(class_ref));
-    init_fields.push_back(
-      llvm::ConstantArray::get(llvm::ArrayType::get(b_.getInt32Ty(), kMaxClassDepth), disp));
-    init_fields.push_back(
-      llvm::ConstantArray::get(llvm::ArrayType::get(raw_ptr_ty(), entries.size()), entries));
-    auto* init = llvm::ConstantStruct::get(ty, init_fields);
-    return new llvm::GlobalVariable(
-      env_->llmod, ty, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init, nm);
+    auto* const ty   = class_desc_ty(entries.size());
+    auto* const init = llvm::ConstantStruct::get(
+      ty,
+      { iface_tables(*cd, nm),
+        class_gc_map_global(class_ref),
+        llvm::ConstantArray::get(llvm::ArrayType::get(raw_ptr_ty(), kMaxClassDepth), disp),
+        llvm::ConstantArray::get(llvm::ArrayType::get(raw_ptr_ty(), entries.size()), entries) });
+    auto* const g =
+      new llvm::GlobalVariable(env_->llmod, ty, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init, nm);
+    env_->class_descs.emplace(static_cast<uint32_t>(class_ref), g);
+    return g;
 }
 
 uint32_t Emitter::class_depth(Ref class_ref) const {
@@ -240,41 +268,40 @@ uint32_t Emitter::class_depth(Ref class_ref) const {
 llvm::Constant* DesignEmitter::class_vptr(Ref class_ref) {
     llvm::GlobalVariable* g = class_desc_global(class_ref);
     return llvm::ConstantExpr::getGetElementPtr(
-      g->getValueType(), g,
-      std::array<llvm::Constant*, 3>{ b_.getInt32(0), b_.getInt32(desc_vtable_field()), b_.getInt32(0) });
+      g->getValueType(), g, std::array<llvm::Constant*, 3>{ b_.getInt32(0), b_.getInt32(kDescVtable), b_.getInt32(0) });
 }
 
-// Zeroed sentinel descriptor so `$cast` on a null handle stays branch-free.
+llvm::Constant* Emitter::no_ifaces_global() {
+    if (env_->no_ifaces == nullptr) {
+        auto* const ty  = iface_entry_ty();
+        env_->no_ifaces = new llvm::GlobalVariable(env_->llmod,
+                                                   ty,
+                                                   /*isConstant=*/true,
+                                                   llvm::GlobalValue::PrivateLinkage,
+                                                   llvm::ConstantAggregateZero::get(ty),
+                                                   "clotho.noifaces");
+    }
+    return env_->no_ifaces;
+}
+
+// An object of no class that implements nothing, so `$cast` on a null handle stays branch-free.
 llvm::Constant* Emitter::null_object_global() {
-    if (auto* g = env_->llmod.getNamedGlobal("clotho.nullobj")) {
-        return g;
+    if (env_->null_object == nullptr) {
+        auto* const desc_ty = class_desc_ty(/*slots=*/0);
+        auto* const init =
+          llvm::ConstantStruct::get(desc_ty,
+                                    { no_ifaces_global(),
+                                      llvm::Constant::getNullValue(desc_ty->getElementType(kDescMap)),
+                                      llvm::Constant::getNullValue(desc_ty->getElementType(kDescDisplay)),
+                                      llvm::Constant::getNullValue(desc_ty->getElementType(kDescVtable)) });
+        auto* const desc = new llvm::GlobalVariable(
+          env_->llmod, desc_ty, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init, "clotho.nulldesc");
+        auto* const past = llvm::ConstantExpr::getGetElementPtr(
+          desc_ty, desc, std::array<llvm::Constant*, 3>{ b_.getInt32(0), b_.getInt32(kDescVtable), b_.getInt32(0) });
+        env_->null_object = new llvm::GlobalVariable(
+          env_->llmod, raw_ptr_ty(), /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, past, "clotho.nullobj");
     }
-    llvm::Constant* past = nullptr;
-    if (mod_.iface_count == 0) {
-        auto* disp_ty = llvm::ArrayType::get(b_.getInt32Ty(), kMaxClassDepth);
-        auto* disp    = new llvm::GlobalVariable(env_->llmod,
-                                                 disp_ty,
-                                                 /*isConstant=*/true,
-                                                 llvm::GlobalValue::PrivateLinkage,
-                                                 llvm::ConstantAggregateZero::get(disp_ty),
-                                                 "clotho.nulldisplay");
-        past          = llvm::ConstantExpr::getGetElementPtr(
-          disp_ty, disp, std::array<llvm::Constant*, 2>{ b_.getInt32(0), b_.getInt32(kMaxClassDepth) });
-    } else {
-        auto* desc_ty = class_desc_ty(/*slots=*/0);
-        auto* desc    = new llvm::GlobalVariable(env_->llmod,
-                                                 desc_ty,
-                                                 /*isConstant=*/true,
-                                                 llvm::GlobalValue::PrivateLinkage,
-                                                 llvm::ConstantAggregateZero::get(desc_ty),
-                                                 "clotho.nulldesc");
-        past          = llvm::ConstantExpr::getGetElementPtr(
-          desc_ty,
-          desc,
-          std::array<llvm::Constant*, 3>{ b_.getInt32(0), b_.getInt32(desc_vtable_field()), b_.getInt32(0) });
-    }
-    return new llvm::GlobalVariable(
-      env_->llmod, raw_ptr_ty(), /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, past, "clotho.nullobj");
+    return env_->null_object;
 }
 
 // Offsets are from the handle (object body base).
@@ -312,9 +339,9 @@ std::vector<llvm::Constant*> DesignEmitter::class_elem_leaves(Ref class_ref) {
 // Runs during collection: must not allocate and must not store a class handle.
 llvm::Constant* BodyEmitter::class_finalizer_fn(Ref class_ref) {
     const Type& t = std::get<Type>(mod_.pool.get(class_ref));
-    const std::string nm = "clotho.classfini." + std::to_string(static_cast<uint32_t>(class_ref));
-    if (auto* g = env_->llmod.getFunction(nm)) {
-        return g;
+    if (const auto it = env_->class_finalizers.find(static_cast<uint32_t>(class_ref));
+        it != env_->class_finalizers.end()) {
+        return it->second;
     }
     const auto flds = mod_.pool.struct_fields(t.fields_id);
     const bool managed =
@@ -324,7 +351,10 @@ llvm::Constant* BodyEmitter::class_finalizer_fn(Ref class_ref) {
         return llvm::Constant::getNullValue(raw_ptr_ty());
     }
     auto* fnty = llvm::FunctionType::get(b_.getVoidTy(), { raw_ptr_ty() }, false);
-    auto* fn   = llvm::Function::Create(fnty, llvm::Function::InternalLinkage, nm, env_->llmod);
+    auto* fn   = llvm::Function::Create(
+      fnty, llvm::Function::InternalLinkage, "clotho.classfini." + mod_.class_desc(class_ref)->name, env_->llmod);
+    env_->class_finalizers.emplace(static_cast<uint32_t>(class_ref), fn);
+    design_.module_helpers_.insert(fn);
     fn->addParamAttr(0, llvm::Attribute::NoAlias);
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn));
     llvm::StructType* root_ty = design_.members_ty(class_ref);
@@ -344,10 +374,10 @@ llvm::Constant* BodyEmitter::class_finalizer_fn(Ref class_ref) {
 }
 
 llvm::Constant* DesignEmitter::class_gc_map_global(Ref class_ref) {
-    const std::string nm = "clotho.classgc." + std::to_string(static_cast<uint32_t>(class_ref));
-    if (auto* g = env_->llmod.getNamedGlobal(nm)) {
-        return g;
+    if (const auto it = env_->class_maps.find(static_cast<uint32_t>(class_ref)); it != env_->class_maps.end()) {
+        return it->second;
     }
+    const std::string                  nm       = "clotho.classgc." + mod_.class_desc(class_ref)->name;
     const std::vector<uint32_t>        offsets = class_handle_offsets(class_ref);
     const std::vector<llvm::Constant*> leaves  = class_elem_leaves(class_ref);
     llvm::Constant* leaf_arr = llvm::Constant::getNullValue(raw_ptr_ty());
@@ -387,8 +417,10 @@ llvm::Constant* DesignEmitter::class_gc_map_global(Ref class_ref) {
                                              b_.getInt32(weak_referent),
                                              b_.getInt32(weak_notify),
                                              weak_shared });
-    return new llvm::GlobalVariable(env_->llmod, gc_map_ty(), /*isConstant=*/true,
-                                    llvm::GlobalValue::PrivateLinkage, init, nm);
+    auto* const map  = new llvm::GlobalVariable(
+      env_->llmod, gc_map_ty(), /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init, nm);
+    env_->class_maps.emplace(static_cast<uint32_t>(class_ref), map);
+    return map;
 }
 
 // Rounded up to the heap granule; shared by ClassNew and rt_gc_map::size.

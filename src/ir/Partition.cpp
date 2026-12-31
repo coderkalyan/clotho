@@ -778,8 +778,10 @@ private:
             for (FunctionId& f : copy.slots) {
                 f = static_cast<FunctionId>(glue.map(HandleFamily::Function, static_cast<uint32_t>(f)));
             }
-            for (FunctionId& f : copy.iface_slots) {
-                f = static_cast<FunctionId>(glue.map(HandleFamily::Function, static_cast<uint32_t>(f)));
+            for (IfaceTable& t : copy.ifaces) {
+                for (FunctionId& f : t.methods) {
+                    f = static_cast<FunctionId>(glue.map(HandleFamily::Function, static_cast<uint32_t>(f)));
+                }
             }
             d_.units[glue_].class_descs.push_back(std::move(copy));
         }
@@ -832,13 +834,7 @@ private:
         d_.top_name         = m_.top_name;
         d_.tick_fs          = m_.tick_fs;
         d_.timeformat_units = m_.timeformat_units;
-        d_.iface_count      = m_.iface_count;
-        d_.iface_slot_count = m_.iface_slot_count;
-        if (m_.iface_unreachable) {
-            const Slot& s        = fn_[static_cast<uint32_t>(*m_.iface_unreachable)];
-            d_.iface_unreachable = UnitFunctionRef{ .unit = UnitId{ s.unit }, .fn = static_cast<FunctionId>(s.local) };
-        }
-        d_.iface_type_ids.assign(m_.iface_type_ids().begin(), m_.iface_type_ids().end());
+        d_.iface_classes.assign(m_.iface_classes().begin(), m_.iface_classes().end());
         d_.process_classes.assign(m_.process_classes().begin(), m_.process_classes().end());
         d_.change_notifies.assign(m_.change_notifies().begin(), m_.change_notifies().end());
         d_.weak_classes.assign(m_.weak_classes().begin(), m_.weak_classes().end());
@@ -970,9 +966,6 @@ private:
         }
         for (Root& r : d_.roots) {
             r.unit = to(r.unit);
-        }
-        if (d_.iface_unreachable) {
-            d_.iface_unreachable->unit = to(d_.iface_unreachable->unit);
         }
         std::vector<Design::VifUnit> vif;
         for (const Design::VifUnit& u : d_.vif_units) {

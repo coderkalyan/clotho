@@ -145,6 +145,18 @@ private:
 
     llvm::GlobalVariable* class_desc_global(Ref class_ref);
 
+    llvm::Constant* iface_tables(const ClassDesc& cd, const std::string& name);
+
+    // The symbol whose address identifies a class or an interface class at run time. It is
+    // named by the class's path, so code that has it does not depend on which other classes
+    // the design declares. A class that two tops intern as two Refs has one.
+    // Null for a class the compiler makes.
+    llvm::Constant* class_identity(uint32_t type_id);
+    // The same for IfaceClass::table_id.
+    llvm::Constant* iface_table_identity(uint32_t table_id);
+
+    void declare_class_identities();
+
     llvm::Constant* class_vptr(Ref class_ref);
 
     // -- Per-class trace map --
@@ -586,6 +598,9 @@ private:
     // The root thunk of each vtable entry that belongs to an instance, by FunctionId
     // (vtable_entry).
     ankerl::unordered_dense::map<uint32_t, llvm::Function*> vtable_thunks_;
+    // class_identity, by ClassDesc::type_id, and iface_table_identity.
+    ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> class_identities_;
+    ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> iface_table_ids_;
     // For each of Module::vif_methods, which of its RecordPart::IfaceMethod fields holds it.
     std::vector<uint32_t>                                   method_fields_;
     StateTypes                                              state_tys_;

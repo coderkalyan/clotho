@@ -554,13 +554,12 @@ private:
             }
 
             for (const ClassDesc& cd : u.class_descs) {
-                m_.set_class_desc(cd.class_ref,
-                                  map_functions(mapper, cd.slots),
-                                  cd.type_id,
-                                  cd.decl_id,
-                                  map_functions(mapper, cd.iface_slots),
-                                  cd.iface_ids,
-                                  cd.is_abstract);
+                ClassDesc copy = cd;
+                copy.slots     = map_functions(mapper, cd.slots);
+                for (IfaceTable& t : copy.ifaces) {
+                    t.methods = map_functions(mapper, t.methods);
+                }
+                m_.add_class_desc(std::move(copy));
             }
 
             for (const DpiExport& e : u.dpi_exports) {
@@ -751,15 +750,8 @@ private:
         m_.top_name         = d_.top_name;
         m_.tick_fs          = d_.tick_fs;
         m_.timeformat_units = d_.timeformat_units;
-        m_.iface_count      = d_.iface_count;
-        m_.iface_slot_count = d_.iface_slot_count;
-        if (d_.iface_unreachable) {
-            const auto& of = instances_of_[static_cast<uint32_t>(d_.iface_unreachable->unit)];
-            assert(of.size() == 1 && "the unreachable interface-method body lives in a static unit");
-            m_.iface_unreachable = insts_[of.front()].functions[static_cast<uint32_t>(d_.iface_unreachable->fn)];
-        }
-        for (const auto& [ref, id] : d_.iface_type_ids) {
-            m_.set_iface_type_id(ref, id);
+        for (const Module::IfaceClass& i : d_.iface_classes) {
+            m_.add_iface_class(i);
         }
         for (const Ref r : d_.process_classes) {
             m_.set_process_class(r);

@@ -871,6 +871,16 @@ struct DpiExport {
 // own class. Exceeding it is a loud frontend failure.
 inline constexpr uint32_t kMaxClassDepth = 16;
 
+// The bodies a class supplies for the methods of one interface class (LRM 8.26).
+struct IfaceTable {
+    // IfaceClass::type_id and table_id of the interface.
+    uint32_t iface;
+    uint32_t table_id;
+    // Indexed by the position of a method in the interface alone, inherited methods included,
+    // which every class that implements it shares (VirtualCallInfo::iface_index).
+    std::vector<FunctionId> methods;
+};
+
 // A class's runtime descriptor: its virtual-dispatch table (LRM 8.20) plus the
 // type identity a dynamic `$cast` tests (LRM 8.16). Every class has one, so an
 // object body always carries a descriptor pointer at field 0.
@@ -879,27 +889,20 @@ struct ClassDesc {
     // slots[k] is the FunctionId of the override occupying vtable slot k for this
     // concrete class.
     std::vector<FunctionId> slots;
-    // Design-wide unique id of this class, never 0. Ids are unique and nothing
-    // more -- no order, no density -- so minting one needs no knowledge of any
-    // class but this one. See docs/design/classes.md.
+    // Design-wide unique id of this class or interface class. Generated code does not contain it, since the
+    // number depends on what else the design declares; it has the address of a symbol
+    // instead (DesignEmitter::class_identity). See docs/design/classes.md.
     uint32_t type_id;
+    // The class's path, which names its symbols. Empty for a class the compiler makes, which
+    // nothing is cast to.
+    std::string name;
     // Design-wide id of the declaration the class comes from. Classes with different type ids
     // share it if they are specializations of one generic class, or one class declared in
     // several instances of a module or interface.
     uint32_t decl_id;
-    // Interface classes (LRM 8.26). `iface_slots[i]` is the body this class
-    // supplies for the interface method whose design-wide NAME index is i; a hole
-    // (a name declared only by interfaces this class does not implement) holds
-    // Module::iface_unreachable, which no legal dispatch reaches. Shorter than
-    // Module::iface_slot_count when the class needs no high index -- the backend
-    // pads, because the offset of an entry must be one design-wide constant.
-    // Empty for a class that implements no interface class: such a class can never
-    // be the object behind an interface handle, so its table is never read.
-    std::vector<FunctionId> iface_slots;
-    // Ids of every interface class this class implements, transitively AND through
-    // its base chain (LRM 8.26.2: a subclass implicitly implements everything its
-    // superclass implements). One bit each in the descriptor's bitmap.
-    std::vector<uint32_t> iface_ids;
+    // One table per interface class this class implements, transitively and through its base
+    // chain (LRM 8.26.2: a subclass implements everything its superclass implements).
+    std::vector<IfaceTable> ifaces;
     // An abstract (virtual or interface) class, of which there is no object (LRM 8.21): its
     // tables are never dispatched through.
     bool is_abstract = false;
@@ -1149,25 +1152,6 @@ public:
     // across all design timescales (LRM Table 20-3). Seeds the runtime's
     // $timeformat default at startup.
     int32_t timeformat_units = 0;
-    // Interface classes (LRM 8.26, docs/design/classes.md). All three are
-    // zero / unset in a design that declares no interface class, and then no
-    // descriptor grows a byte: the two counts are what gate the interface regions
-    // of class_desc_ty, so the emitted layout is bit-identical to what a design
-    // without the feature has always had.
-    //
-    // `iface_count` is the number of distinct interface classes, i.e. the number of
-    // bits (rounded up to whole words) in every descriptor's implemented-interface
-    // bitmap. `iface_slot_count` is the number of distinct interface method NAMES,
-    // i.e. the number of entries in every implementing class's interface-method
-    // table. Both must be design-wide for a dispatch or an implements test to reach
-    // its datum at a constant offset from a handle whose class it does not know.
-    uint32_t iface_count      = 0;
-    uint32_t iface_slot_count = 0;
-    // The never-executed body a hole in an interface-method table points at
-    // (ClassDesc::iface_slots). Built at most once, by whichever Lowerer first
-    // registers a class that implements an interface class.
-    std::optional<FunctionId> iface_unreachable;
-
     // Allot the next design-unique InstanceScope id (frontend, at node creation).
     uint32_t alloc_scope_id() {
         return next_scope_id_++;
@@ -1318,44 +1302,42 @@ public:
         return tops_;
     }
 
-    // Register a class's runtime descriptor. Every class has one: the slots drive
-    // virtual dispatch (LRM 8.20) and `type_id` plus the base chain give the
-    // ancestor display a dynamic `$cast` tests (LRM 8.16). `iface_slots` and
-    // `iface_ids` are empty unless the class implements an interface class (LRM
-    // 8.26).
-    void set_class_desc(Ref                     class_ref,
-                        std::vector<FunctionId> slots,
-                        uint32_t                type_id,
-                        uint32_t                decl_id,
-                        std::vector<FunctionId> iface_slots = {},
-                        std::vector<uint32_t>   iface_ids   = {},
-                        bool                    is_abstract = false) {
-        class_descs_.push_back(
-          { class_ref, std::move(slots), type_id, decl_id, std::move(iface_slots), std::move(iface_ids), is_abstract });
+    // Register a class's runtime descriptor. Every class has one.
+    void add_class_desc(ClassDesc desc) {
+        class_descs_.push_back(std::move(desc));
     }
 
-    // Record an interface class's bitmap bit (LRM 8.26). Keyed on the interned Ref
-    // because that is what a `$cast` site carries; two tops interning one interface
-    // as two nominal Refs register the same id twice, which is exactly what keeps
-    // the test sound across that duplication (see class_desc).
-    void set_iface_type_id(Ref iface_ref, uint32_t id) {
-        iface_type_ids_.push_back({ iface_ref, id });
+    // An interface class (LRM 8.26), of which there is no object and so no ClassDesc. The other
+    // fields are as there.
+    struct IfaceClass {
+        Ref         ref;
+        uint32_t    type_id;
+        std::string name;
+        // What a call through a handle looks for in the object's class: the declaration and the
+        // names of the methods, in order. Interfaces that share both have equal tables in a class,
+        // which has one method of a name (LRM 8.26.6.1). The type id does not do, because a class
+        // declared in an interface has a copy, with an id of its own, in the type of a virtual
+        // interface, whose handles refer to objects of the instance's class (LRM 25.9).
+        uint32_t table_id;
+        // The path of the declaration, without instances or arguments, which names the symbol of
+        // `table_id`.
+        std::string table_name;
+    };
+
+    void add_iface_class(IfaceClass iface) {
+        iface_classes_.push_back(std::move(iface));
     }
 
-    // The bitmap bit of an interface class type, or nullopt when the Ref is not one.
-    std::optional<uint32_t> iface_type_id(Ref iface_ref) const {
-        for (const auto& [ref, id] : iface_type_ids_) {
-            if (ref == iface_ref) {
-                return id;
-            }
-        }
-        return std::nullopt;
+    // Null if `ref` is not an interface class.
+    const IfaceClass* iface_class(Ref ref) const {
+        const auto it = std::ranges::find(iface_classes_, ref, &IfaceClass::ref);
+        return it == iface_classes_.end() ? nullptr : &*it;
     }
 
     // Record that `class_ref` is the built-in `process` class (LRM 9.7). Its object
     // names a native control block, which the object's finalizer releases
     // (docs/design/processes.md). Keyed on the interned Ref, like
-    // set_iface_type_id, so each Lowerer that interns `std::process` registers its own.
+    // add_iface_class, so each Lowerer that interns `std::process` registers its own.
     void set_process_class(Ref class_ref) {
         process_classes_.push_back(class_ref);
     }
@@ -1413,7 +1395,9 @@ public:
     void for_each_dispatched(F&& visit) const {
         for (const ClassDesc& cd : class_descs_) {
             std::ranges::for_each(cd.slots, visit);
-            std::ranges::for_each(cd.iface_slots, visit);
+            for (const IfaceTable& t : cd.ifaces) {
+                std::ranges::for_each(t.methods, visit);
+            }
         }
         for (const std::vector<FunctionId>& targets : vif_methods) {
             std::ranges::for_each(targets, visit);
@@ -1474,9 +1458,9 @@ public:
         return nullptr;
     }
 
-    // Every interface class bitmap bit, in registration order.
-    [[nodiscard]] std::span<const std::pair<Ref, uint32_t>> iface_type_ids() const {
-        return iface_type_ids_;
+    // In registration order.
+    [[nodiscard]] std::span<const IfaceClass> iface_classes() const {
+        return iface_classes_;
     }
 
     // Every Ref registered as the built-in `process` class, in registration order.
@@ -1515,9 +1499,7 @@ private:
     std::vector<InstanceScope> tops_;
     // Class descriptors, one per lowered class.
     std::vector<ClassDesc> class_descs_;
-    // Interned interface class Ref -> bitmap bit (LRM 8.26). One entry per Ref, so
-    // an interface reached through two Lowerers appears twice with one id.
-    std::vector<std::pair<Ref, uint32_t>> iface_type_ids_;
+    std::vector<IfaceClass> iface_classes_;
     // Interned Refs of the built-in `process` class (LRM 9.7), one per Lowerer that
     // lowered it.
     std::vector<Ref> process_classes_;

@@ -59,12 +59,16 @@ independent class. `obj.param` folds to the specialization's constant.
 
 The descriptor an object points to holds its class's identity and its method
 table. The identity is a *display* (Cohen's encoding): an array giving, for each
-depth of the inheritance chain, the type id of the ancestor at that depth.
-"Is this object a `C`?" becomes one load and one compare, `display[depth(C)] ==
-id(C)`, with both constants known at the cast site. The common alternative,
-numbering classes so that each class's descendants form an interval, needs the
-whole class forest before any id can be assigned. A display needs only the
-class's own chain, so ids are assigned as classes are first met. The display is
+depth of the inheritance chain, the ancestor at that depth. "Is this object a
+`C`?" becomes one load and one compare, `display[depth(C)] == &C`, where `&C` is
+the address of a symbol named by the class's path. Generated code has no class
+number, because a number depends on which other classes the design declares: code
+that contained one would have to be compiled again after an unrelated class is
+added. (Some paths do depend on more than the class. That of a class declared in a
+module contains the instance, slang numbers the anonymous types in the arguments of
+a specialization, and two classes with one path, from two compilation units, are told
+apart by a number in the symbol.) The common alternative, numbering classes so that each class's descendants
+form an interval, also needs the whole class forest first. The display is
 currently a fixed 16 entries, which limits inheritance depth; that is a gap
 tracked in [#54](https://github.com/clotho-sim/clotho/issues/54), not a design
 choice.
@@ -101,21 +105,25 @@ it does not change the object's layout, and interfaces can extend each other int
 a diamond, so they do not fit the single-inheritance display.
 
 A handle of interface type is still a 64-bit word pointing at an ordinary object.
-In a design that declares any interface class, each class descriptor gains two
-more pieces of data:
+Each class descriptor points at a list of the interfaces the class implements,
+including those inherited through its base classes. An entry has three addresses:
 
-- **A bitmap of the interfaces the class implements**, including those inherited
-  through its base classes. Interfaces get dense ids, so "does this object
-  implement `I`?" is one load and one bitwise AND. `$cast` to an interface type
-  uses it.
-- **An interface method table**, indexed by a design-wide number for each
-  interface method *name*. LRM 8.26.6.1 says one implementation satisfies every
-  same-named prototype, so the name is the right key. A call through an interface
-  handle loads its callee from this table at a constant offset, which costs the
-  same as an ordinary virtual call.
+- **The interface's identity**, a symbol named by its path, as for a class.
+  `$cast` to an interface type searches the list for it.
+- **The identity of its declaration and list of methods.** A class declared in an
+  interface has a copy in the type of a virtual interface, and a handle read through one
+  refers to an object of the instance's class. A call therefore looks for what the copies
+  share. The declaration alone would not do: the parent of an interface class can depend
+  on a parameter, so two specializations can have different methods.
+- **The method table** of the class for that interface: the bodies in the order of
+  the interface's own methods, then those it inherits. LRM 8.26.6.1 says one
+  implementation satisfies every same-named prototype, so a name has one entry. A
+  call through an interface handle searches the list and loads its callee from the
+  table at a constant offset.
 
-Neither table exists in a design with no interface class, so the generated code
-for such a design is unchanged.
+The search makes these two operations slower than an ordinary cast or virtual
+call, but a class implements few interfaces. In exchange, a descriptor and a call
+do not depend on the other interfaces of the design.
 
 Slang leaves some of the work to Clotho here. Its list of implemented interfaces
 for a class does not include those implemented by the class's bases, so Clotho
@@ -218,8 +226,8 @@ The rest follows from that:
 - **A class is registered only once its base is complete.** If anything fails
   between registering a class and building its descriptor, the registration is
   undone, or a later reference finds a class with no descriptor.
-- **Interface method numbers are a second numbering space** beside the ordinary
-  method slots. Any whole-design computation keyed on slot numbers must loop over
+- **Interface method positions are a second numbering space** beside the ordinary
+  method slots, one for each interface. Any whole-design computation keyed on slot numbers must loop over
   both, or it silently skips methods reached through interfaces.
 - **Ids and slot numbers are assigned in the order the compiler meets classes,**
   never by iterating a hash table, so that the generated code is deterministic.
@@ -236,7 +244,6 @@ The rest follows from that:
 - **Two-word interface handles** (object plus interface table, as in Go): every
   place a handle is a single word (assignment, `==`, arguments, container
   elements, the collector) would need a second case.
-- **A sorted table of implemented interfaces per class**: dispatch would become a
-  search.
-- **A runtime helper for "implements"**: a call per cast, and no way to reach the
-  interface's methods.
+- **Design-wide numbers for interfaces and their methods**: a call would be one load
+  at a constant offset, but every class's descriptor would have room for every
+  interface method of the design, and a new interface would change all of them.

@@ -293,10 +293,7 @@ public:
     std::string                           top_name;
     uint64_t                              tick_fs          = 1;
     int32_t                               timeformat_units = 0;
-    uint32_t                              iface_count      = 0;
-    uint32_t                              iface_slot_count = 0;
-    std::optional<UnitFunctionRef>        iface_unreachable;
-    std::vector<std::pair<Ref, uint32_t>> iface_type_ids;
+    std::vector<Module::IfaceClass>       iface_classes;
     std::vector<Ref>                      process_classes;
     std::vector<ChangeNotify>             change_notifies;
     std::vector<WeakClass>                weak_classes;

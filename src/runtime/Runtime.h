@@ -15,6 +15,22 @@
 
 extern "C" {
 
+// -- Interface classes (LRM 8.26) --
+
+// One interface class that a class implements. A class descriptor points at an array of these,
+// which an entry with a null `type` ends.
+typedef struct rt_iface_entry {
+    const void*        type;    // The address that identifies the interface class.
+    const void*        table;   // The address that identifies its declaration and list of methods.
+    const void* const* methods; // The bodies of its methods, in the interface's own order.
+} rt_iface_entry;
+
+// Whether interface class `type` is in `entries`.
+int32_t rt_implements(const rt_iface_entry* entries, const void* type);
+
+// The methods of the entry of `entries` with `table`, which there is.
+const void* const* rt_iface_methods(const rt_iface_entry* entries, const void* table);
+
 // -- $display / $write --
 //
 // One value argument of a display task. Each plane is a little-endian word array

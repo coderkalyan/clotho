@@ -96,6 +96,12 @@ struct ModuleEnv {
     // The constant images that out-of-range aggregate reads and resets copy from, by
     // agg_storage_ty.
     ankerl::unordered_dense::map<llvm::Type*, llvm::GlobalVariable*> agg_protos;
+    // The descriptor, trace map and finalizer of each class, by its Ref.
+    ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> class_descs;
+    ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> class_maps;
+    ankerl::unordered_dense::map<uint32_t, llvm::Function*>       class_finalizers;
+    llvm::GlobalVariable*                                         null_object = nullptr;
+    llvm::GlobalVariable*                                         no_ifaces   = nullptr;
 };
 
 // One rt_key_field of a table under construction (KeyTables.cpp).
@@ -301,12 +307,19 @@ protected:
 
     llvm::StructType* class_desc_ty(size_t slots);
 
-    uint32_t iface_bitmap_words() const;
-
-    unsigned desc_map_field() const;
-    unsigned desc_vtable_field() const;
+    // The fields of class_desc_ty.
+    static constexpr unsigned kDescIfaces  = 0;
+    static constexpr unsigned kDescMap     = 1;
+    static constexpr unsigned kDescDisplay = 2;
+    static constexpr unsigned kDescVtable  = 3;
 
     int64_t desc_field_vptr_offset(unsigned field);
+
+    // rt_iface_entry.
+    llvm::StructType* iface_entry_ty();
+
+    // An rt_iface_entry array with only the entry that ends it.
+    llvm::Constant* no_ifaces_global();
 
     int32_t gc_map_vptr_offset();
 

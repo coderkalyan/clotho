@@ -670,7 +670,7 @@ TEST_CASE("the type printer names a class with no recorded name by its Ref") {
     // unreachable from SystemVerilog even though the type graph models it and the
     // printer must survive it. And a class interned straight into the pool registers
     // no name, which is the other case the label has to cover: it falls back on the
-    // Ref, the same number the backend names the class by (`clotho.classdesc.<ref>`).
+    // Ref.
     // The type has to be built in the MODULE's pool: print_module resolves a
     // signal's Ref against `m.pool`, so a Ref minted anywhere else names a
     // different item.

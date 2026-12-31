@@ -842,7 +842,7 @@ TEST_CASE("class vtable: a virtual call reached before its class is numbered") {
 // ensure_vtable's reentrancy contract. The outer, still-in-flight call used to be
 // unaware of this: it minted a SECOND Ref for the same class and registered it as
 // "done" via compute_vtable's idempotency guard (keyed on the AST node, not the
-// Ref), without ever calling set_class_desc on it. That second Ref was
+// Ref), without ever calling add_class_desc on it. That second Ref was
 // structurally valid but permanently undescribed -- exactly what crashed a real
 // UVM sequence testbench with "internal: class without a descriptor"
 // (uvm_sequence.svh:47), reachable from nothing more than `class C extends
@@ -859,7 +859,7 @@ void check_every_class_desc_complete(const ir::Module& m) {
     };
     // Every class-typed signal's OWN class -- and its whole ancestor chain -- must
     // be registered: this is what catches the orphaned Ref itself, which (having
-    // never reached set_class_desc) never appears as anyone's registered
+    // never reached add_class_desc) never appears as anyone's registered
     // ClassDesc::class_ref and so is invisible to a check that only walks
     // ALREADY-registered classes.
     for (const ir::SignalInfo& s : m.signals()) {

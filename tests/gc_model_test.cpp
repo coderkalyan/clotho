@@ -89,7 +89,7 @@ struct Shape {
     rt_gc_map   map{};
     uint32_t    offsets[kFieldsMax]{};
     const void* vptr = nullptr;
-    alignas(void*) uint8_t desc[128]{};
+    alignas(void*) uint8_t desc[sizeof(void*) * (2 + RT_CLASS_DISPLAY_LENGTH)]{};
 
     uint64_t referent_offset() const {
         return kFieldsOffset + 8ull * nhandles;

@@ -1458,16 +1458,18 @@ using InferredClockMap =
 class Lowerer;
 
 // Design-wide class type ids (LRM 8.16). One id per slang ClassType, minted on
-// demand: a `$cast` compares ids, so the same class reached through two Lowerers
+// demand: a class has one symbol per id, which is what a `$cast` compares, so the same class reached through two
+// Lowerers
 // -- which intern it as two nominal Refs (see class_type_cache_) -- must still
 // answer with one id. Nothing orders or packs the ids, so minting one needs no
 // view of the design beyond the class itself.
 struct ClassIds {
     ankerl::unordered_dense::map<const slang::ast::ClassType*, uint32_t> ids;
-    // 0 is reserved: it is the display padding past a class's own depth and the
-    // reading a null handle's stand-in object gives, both of which must match no
-    // class at all.
-    uint32_t next = 1;
+    uint32_t                                                             next = 0;
+    // IfaceClass::table_id, by declaration (class_decl_id) and methods (iface_methods).
+    std::map<std::pair<uint32_t, std::vector<std::string_view>>, uint32_t> iface_tables;
+    // The methods a handle of an interface class can call, in the order of ir::IfaceTable::methods.
+    ankerl::unordered_dense::map<const slang::ast::ClassType*, std::vector<std::string_view>> iface_methods;
     // The ids of the declarations classes come from, by syntax or, for a built-in class, symbol.
     ankerl::unordered_dense::map<const void*, uint32_t> decls;
     uint32_t                                            next_decl = 0;
@@ -1523,31 +1525,6 @@ struct ObjectStreams {
     std::map<const slang::ast::ClassType*, ir::FunctionId> access;
     ir::Ref                                                copies = ir::Ref::Invalid; // the type of ObjectCopies::table
     std::optional<ir::FunctionId>                          find;                      // Lowerer::find_object
-};
-
-// Design-wide interface-class registry (LRM 8.26). Two numbering spaces, both
-// minted on demand and for the same reason ClassIds is: an entry is a bit or an
-// index and nothing more, so minting one needs no view of the design and no
-// whole-program numbering pass.
-//
-//  * `ids` -- one dense id per interface ClassType. It is the bit this interface
-//    occupies in every implementing class's descriptor bitmap, which is what a
-//    `$cast` to an interface type tests. Dense from 0 (unlike a class type id,
-//    which reserves 0 for "no class") because a bitmap has no padding entry.
-//  * `slots` -- one dense index per interface method NAME. Name keying is LRM
-//    8.26.6.1: one implementation satisfies every same-named prototype of every
-//    interface a class implements, and two prototypes of one name with different
-//    signatures make the class illegal. Two UNRELATED classes may still hold
-//    different signatures at one index; that is safe because a call site takes its
-//    signature from the interface's own prototype and the receiver is guaranteed
-//    to implement that interface.
-//
-// Shared by every Lowerer, like ClassIds: one interface has one id and one method
-// name has one index across the design, even where two tops intern the interface
-// as two nominal Refs.
-struct IfaceIds {
-    ankerl::unordered_dense::map<const slang::ast::ClassType*, uint32_t> ids;
-    ankerl::unordered_dense::map<std::string_view, uint32_t>             slots;
 };
 
 // The root instance whose hierarchy contains `scope` (a subroutine's, or the scope
@@ -1949,13 +1926,6 @@ public:
     // Point this Lowerer at the design-wide record of refused declarations (recover).
     void set_reported_decls(ankerl::unordered_dense::set<const Symbol*>* decls) {
         reported_decls_ = decls;
-    }
-
-    // Point this Lowerer at the design-wide interface-class registry (LRM 8.26).
-    // Shared for the same reason ClassIds is: one interface must get one bit and
-    // one interface method name one index, whichever Lowerer sees it first.
-    void set_iface_ids(IfaceIds* ids) {
-        iface_ids_ = ids;
     }
 
     // Point this Lowerer at the design-wide unit ownership record (UnitOwners).
@@ -2525,9 +2495,11 @@ private:
 
     uint32_t class_decl_id(const slang::ast::ClassType& clt);
 
-    uint32_t iface_id(const slang::ast::ClassType& clt);
+    const std::vector<std::string_view>& iface_methods(const slang::ast::ClassType& iface);
 
-    uint32_t iface_slot(std::string_view name);
+    uint32_t iface_method_index(const slang::ast::ClassType& iface, std::string_view name);
+
+    uint32_t iface_table_id(const slang::ast::ClassType& iface);
 
     std::vector<const slang::ast::ClassType*> iface_closure(const slang::ast::ClassType& clt);
 
@@ -2541,12 +2513,9 @@ private:
 
     void compute_vtable(const slang::ast::ClassType& clt, ir::Ref class_ref);
 
-    std::pair<std::vector<ir::FunctionId>, std::vector<uint32_t>> build_iface_table(
-      const slang::ast::ClassType&       clt,
-      const VtableSlots&                 slots,
-      const std::vector<ir::FunctionId>& table);
-
-    ir::FunctionId iface_unreachable_id();
+    std::vector<ir::IfaceTable> build_iface_tables(const slang::ast::ClassType&       clt,
+                                                   const VtableSlots&                 slots,
+                                                   const std::vector<ir::FunctionId>& table);
 
     ir::FunctionId pure_stub_id(const slang::ast::MethodPrototypeSymbol& proto);
 
@@ -8375,7 +8344,7 @@ private:
 
     ir::Ref virtual_recv_class(const CallExpression& call);
 
-    uint32_t iface_dispatch_index(const slang::ast::SubroutineSymbol& sub);
+    uint32_t iface_dispatch_index(ir::Ref recv, const slang::ast::SubroutineSymbol& sub);
 
     std::optional<ir::Index> resolve_method_this(const CallExpression&   call,
                                                  const SubroutineSymbol& sub,
@@ -9180,10 +9149,6 @@ private:
     ClassIds* class_ids_ = &own_class_ids_;
     ObjectStreams  own_object_streams_;
     ObjectStreams* object_streams_ = &own_object_streams_;
-    // Interface classes (LRM 8.26). Owned so a standalone Lowerer works;
-    // lower_compilation shares one registry across every top, like ClassIds.
-    IfaceIds  own_iface_ids_;
-    IfaceIds* iface_ids_ = &own_iface_ids_;
     // Unit ownership (UnitOwners). Owned so a standalone Lowerer works;
     // lower_compilation shares one across every Lowerer.
     UnitOwners  own_owners_;

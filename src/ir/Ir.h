@@ -717,10 +717,10 @@ struct VirtualCallInfo {
     FunctionId func;
     // Vtable slot index of the virtual method (stable across the whole hierarchy).
     uint32_t slot;
-    // Design-wide interface-method index when this call dispatches through an
-    // interface-class HANDLE (LRM 8.26): `slot` is then meaningless, because slot
-    // numbers are per single-inheritance hierarchy and two unrelated implementers
-    // of one interface do not agree on one. kNoIface for an ordinary virtual call.
+    // The position of the method in the interface class `class_ref` when this call dispatches
+    // through an interface-class HANDLE (LRM 8.26, IfaceTable::methods): `slot` is then
+    // meaningless, because slot numbers are per single-inheritance hierarchy and two unrelated
+    // implementers of one interface do not agree on one. kNoIface for an ordinary virtual call.
     // See docs/design/classes.md.
     uint32_t iface_index;
     // Static class type of the receiver: gives the object-body layout (the vtable

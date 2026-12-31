@@ -332,7 +332,7 @@ TEST_CASE("attempt: a check in an arm that is not taken is not made") {
     Body           t;
     const uint32_t fields = t.m.pool.intern_struct_fields({ { "x", t.i32, 0 } });
     const Ref      cls    = t.m.pool.put(Type{ .kind = Type::Kind::Class, .fields_id = fields });
-    t.m.set_class_desc(cls, {}, /*type_id=*/1, /*decl_id=*/1, {}, {}, false);
+    t.m.add_class_desc({ .class_ref = cls, .slots = {}, .type_id = 1, .name = "c", .decl_id = 1, .ifaces = {} });
     const Signal h = t.var(cls), y = t.var(), after = t.var();
     const auto   yes = [&](bool v) { return t.b.constant(t.m.pool.put_int(t.m.pool.bit_type, v), kLoc); };
     const auto   x   = [&] {
@@ -427,7 +427,8 @@ TEST_CASE("attempt: a null class handle is a null fault, also on a virtual call"
         f.ir = fb.finish();
         t.m.set_function(method, std::move(f));
     }
-    t.m.set_class_desc(cls, { method }, /*type_id=*/1, /*decl_id=*/1, {}, {}, false);
+    t.m.add_class_desc(
+      { .class_ref = cls, .slots = { method }, .type_id = 1, .name = "c", .decl_id = 1, .ifaces = {} });
     const Signal h = t.var(cls), y = t.var(), after = t.var();
     const auto   x    = [&] { return t.b.member_select(t.b.handle_deref(t.get(h), cls, kLoc), 0, cls, kLoc); };
     const auto   call = [&] {
@@ -791,7 +792,7 @@ int run_attempt_callee() {
     Body           t;
     const uint32_t fields = t.m.pool.intern_struct_fields({ { "x", t.i32, 0 } });
     const Ref      cls    = t.m.pool.put(Type{ .kind = Type::Kind::Class, .fields_id = fields });
-    t.m.set_class_desc(cls, {}, /*type_id=*/1, /*decl_id=*/1, {}, {}, false);
+    t.m.add_class_desc({ .class_ref = cls, .slots = {}, .type_id = 1, .name = "c", .decl_id = 1, .ifaces = {} });
     const Signal     h = t.var(cls), y = t.var();
     const FunctionId f = t.m.reserve_function(t.m.pool.void_type);
     {

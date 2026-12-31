@@ -110,14 +110,6 @@ constexpr uint8_t kMetaWasOld = 0x10;
 constexpr uint8_t kMetaFlags =
   RT_GC_META_MARK | RT_GC_META_LOGGED | RT_GC_META_PINNED | RT_GC_META_FINALIZE | kMetaWasOld;
 
-// The ancestor-display length the backend emits into class_desc_ty, from
-// src/ir/Module.h:602 (`inline constexpr uint32_t kMaxClassDepth = 16`). The map
-// pointer the backend prepends therefore sits one pointer plus this many i32
-// display entries below the vptr. rt_gc_init cross-checks the result against the
-// backend's own DataLayout computation, so a divergence fails loudly rather than
-// reading garbage.
-constexpr uint32_t kMaxClassDepth = 16;
-
 // Objects above a block get a mapping of their own (Gc.h). Published there rather than
 // here because the INLINED allocation fast path has to skip large objects, so the
 // backend needs the same number.
@@ -3347,9 +3339,12 @@ void check_backend_mirror(const rt_gc_config* cfg) {
     // (1) The trace-map offset. A descriptor-layout change must fail here rather than
     // mark garbage (Gc.h:80-86).
     if (cfg->map_vptr_offset != rt_gc_map_vptr_offset()) {
-        std::snprintf(note, sizeof(note),
-                      "the backend computed %d; this runtime computes %d from kMaxClassDepth=%u",
-                      cfg->map_vptr_offset, rt_gc_map_vptr_offset(), kMaxClassDepth);
+        std::snprintf(note,
+                      sizeof(note),
+                      "the backend computed %d; this runtime computes %d from a display of %u",
+                      cfg->map_vptr_offset,
+                      rt_gc_map_vptr_offset(),
+                      RT_CLASS_DISPLAY_LENGTH);
         gc_fatal("the GC trace-map offset disagrees with the class descriptor layout", note);
     }
     // (2) The poll byte generated code loads at every safepoint. Polling the wrong field
@@ -3859,11 +3854,7 @@ bool buffers_park(void* p, uint64_t bytes) {
 // -- Configuration and lifecycle ---------------------------------------------
 
 extern "C" int32_t rt_gc_map_vptr_offset(void) {
-    // The backend prepends a `ptr` field to class_desc_ty, so the map pointer sits
-    // immediately below the ancestor display: one pointer plus kMaxClassDepth i32
-    // display entries below the vptr. -(8 + 4*16) = -72 on a 64-bit host, which is
-    // the value rt_gc_init cross-checks against the backend's own computation.
-    return -static_cast<int32_t>(sizeof(void*) + 4 * kMaxClassDepth);
+    return -static_cast<int32_t>(sizeof(void*) * (1 + RT_CLASS_DISPLAY_LENGTH));
 }
 
 extern "C" void rt_gc_init(const rt_gc_config* cfg) {
