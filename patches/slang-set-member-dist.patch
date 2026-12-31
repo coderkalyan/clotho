@@ -1,0 +1,222 @@
+diff --git a/include/slang/ast/expressions/MiscExpressions.h b/include/slang/ast/expressions/MiscExpressions.h
+index e59270ad9..9eec317c5 100644
+--- a/include/slang/ast/expressions/MiscExpressions.h
++++ b/include/slang/ast/expressions/MiscExpressions.h
+@@ -8,6 +8,7 @@
+ #pragma once
+ 
+ #include "slang/ast/Expression.h"
++#include "slang/ast/expressions/OperatorExpressions.h"
+ #include "slang/ast/HierarchicalReference.h"
+ #include "slang/ast/TimingControl.h"
+ #include "slang/ast/expressions/AssertionExpr.h"
+@@ -413,9 +414,16 @@ public:
+     };
+ 
+     DistExpression(const Type& type, const Expression& left, std::span<DistItem> items,
+-                   std::optional<DistWeight> defaultWeight, SourceRange sourceRange) :
++                   std::optional<DistWeight> defaultWeight, SourceRange sourceRange,
++                   std::span<const SetMember> members = {}) :
+         Expression(ExpressionKind::Dist, type, sourceRange), left_(&left), items_(items),
+-        defaultWeight_(defaultWeight) {}
++        defaultWeight_(defaultWeight), members_(members) {}
++
++    /// @returns in a constraint, what each of items() is compared with, as
++    /// InsideExpression::members() gives it, and after them, where there is a `default` and
++    /// left() is integral, the values that it can cover: those of the self-determined type of
++    /// left(), a range. Empty outside a constraint.
++    std::span<const SetMember> members() const { return members_; }
+ 
+     /// @returns the left-hand side of the distribution operator.
+     const Expression& left() const { return *left_; }
+@@ -455,6 +463,7 @@ private:
+     const Expression* left_;
+     std::span<DistItem> items_;
+     std::optional<DistWeight> defaultWeight_;
++    std::span<const SetMember> members_;
+ };
+ 
+ /// Represents a tagged union member setter expression.
+diff --git a/include/slang/ast/expressions/OperatorExpressions.h b/include/slang/ast/expressions/OperatorExpressions.h
+index 6dfe96cb5..2886b56d6 100644
+--- a/include/slang/ast/expressions/OperatorExpressions.h
++++ b/include/slang/ast/expressions/OperatorExpressions.h
+@@ -257,6 +257,21 @@ public:
+ 
+     static bool isKind(ExpressionKind kind) { return kind == ExpressionKind::Inside; }
+ 
++    /// The `default` of a `dist`: where its weight is written, and the type in which the
++    /// value is compared with the items.
++    struct DistDefault {
++        SourceRange range;
++        const Type* comparedIn;
++    };
++
++    /// Binds what each of `members` is compared with, against `value`, as members() gives it;
++    /// also for the items of a `dist`, which are members of a set alike. With `distDefault`
++    /// and an integral value, a range of the values of the value's own type follows them.
++    static std::span<const SetMember> bindMembers(
++        Compilation& compilation, const syntax::ExpressionSyntax& value,
++        std::span<const syntax::ExpressionSyntax* const> members, SourceRange opRange,
++        const ASTContext& context, std::optional<DistDefault> distDefault = {});
++
+     template<typename TVisitor>
+     void visitExprs(TVisitor&& visitor) const {
+         left().visit(visitor);
+@@ -265,10 +280,6 @@ public:
+     }
+ 
+ private:
+-    static std::span<const SetMember> bindMembers(
+-        Compilation& compilation, const syntax::InsideExpressionSyntax& syntax,
+-        const ASTContext& context);
+-
+     const Expression* left_;
+     std::span<const Expression* const> rangeList_;
+     std::span<const SetMember> members_;
+diff --git a/scripts/diagnostics.txt b/scripts/diagnostics.txt
+index f814e5c17..4d053145d 100644
+--- a/scripts/diagnostics.txt
++++ b/scripts/diagnostics.txt
+@@ -802,6 +802,7 @@ warning comparison-mismatch ComparisonMismatch "comparison between operands of d
+ warning sign-compare SignCompare "comparison of differently signed types ({} and {})"
+ warning case-type CaseTypeMismatch "comparison of different types in '{}' statement ({} and {})"
+ warning case-outside-range CaseOutsideRange "'{}' item with {} bits can never match the {} bit case expression"
++warning default-below-value DefaultBelowValue "'default' covers only values of the {}-bit type of the left operand, so values beyond it that no other item matches are not in the set"
+ warning dollar-below-value DollarBelowValue "'$' is the lowest or highest value of the {}-bit type of the left operand, so values beyond it are not in the set"
+ warning bitwise-rel-precedence BitwiseRelPrecedence "'{}' has lower precedence than '{}'; '{}' will be evaluated first"
+ note NotePrecedenceBitwiseFirst "place parentheses around the '{}' expression to evaluate it first"
+@@ -1298,7 +1299,7 @@ error CommandLineError "{}"
+ // Following are groups of diagnostics, to make it easy to control them from the command line.
+ // The default group is the set of warnings that are enabled by default.
+ 
+-group default = { dollar-below-value default-arg-earlier-formal real-underflow real-overflow vector-overflow int-overflow unconnected-input-port
++group default = { default-below-value dollar-below-value default-arg-earlier-formal real-underflow real-overflow vector-overflow int-overflow unconnected-input-port
+                   unconnected-output-port unconnected-inout-port null-port
+                   unconnected-unnamed-port redef-macro unknown-pragma unknown-warning-option
+                   extra-pragma-args expected-diag-arg unknown-diag-arg pragma-diag-level explicit-static
+diff --git a/source/ast/expressions/MiscExpressions.cpp b/source/ast/expressions/MiscExpressions.cpp
+index 29afb3506..a42900b1e 100644
+--- a/source/ast/expressions/MiscExpressions.cpp
++++ b/source/ast/expressions/MiscExpressions.cpp
+@@ -1605,8 +1605,17 @@ Expression& DistExpression::fromSyntax(Compilation& comp, const ExpressionOrDist
+         items.emplace_back(di);
+     }
+ 
++    std::span<const SetMember> members;
++    if (!bad && context.flags.has(ASTFlags::InConstraint)) {
++        std::optional<InsideExpression::DistDefault> rest;
++        if (defaultWeight)
++            rest = { defaultWeight->expr->sourceRange, pred.type };
++        members = InsideExpression::bindMembers(comp, *syntax.expr, expressions,
++                                                syntax.distribution->dist.range(), context, rest);
++    }
++
+     auto result = comp.emplace<DistExpression>(comp.getVoidType(), pred, items.copy(comp),
+-                                               defaultWeight, syntax.sourceRange());
++                                               defaultWeight, syntax.sourceRange(), members);
+     if (bad)
+         return badExpr(comp, result);
+ 
+diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
+index 01c53df22..cc57e7722 100644
+--- a/source/ast/expressions/OperatorExpressions.cpp
++++ b/source/ast/expressions/OperatorExpressions.cpp
+@@ -1810,12 +1810,14 @@ static Expression& dollarBound(const Expression& value, const Type& other, bool
+ // value is bound again for each comparison, so a set nested in the value or a
+ // member is bound once per comparison: its binding cost is exponential in the nesting.
+ std::span<const SetMember> InsideExpression::bindMembers(
+-    Compilation& compilation, const InsideExpressionSyntax& syntax, const ASTContext& context) {
++    Compilation& compilation, const ExpressionSyntax& valueSyntax,
++    std::span<const ExpressionSyntax* const> items, SourceRange opRange, const ASTContext& context,
++    std::optional<DistDefault> distDefault) {
+     const auto create = [&](const ExpressionSyntax& s) -> Expression& {
+         return Expression::create(compilation, s, context, ASTFlags::AllowUnboundedLiteral);
+     };
+     SmallVector<SetMember> members;
+-    for (const ExpressionSyntax* item : syntax.ranges->valueRanges) {
++    for (const ExpressionSyntax* item : items) {
+         SetMember member;
+         bool whole = true;
+         const auto compare = [&](Expression& l, Expression& r,
+@@ -1824,24 +1826,24 @@ std::span<const SetMember> InsideExpression::bindMembers(
+                 whole = false;
+                 return std::nullopt;
+             }
+-            return &BinaryExpression::fromComponents(l, r, op, syntax.inside.range(),
++            return &BinaryExpression::fromComponents(l, r, op, opRange,
+                                                      item->sourceRange(), context);
+         };
+ 
+         if (item->kind != SyntaxKind::ValueRangeExpression) {
+             member.kind = SetMember::Kind::Value;
+-            member.equality = compare(create(*syntax.expr), create(*item), BinaryOperator::Equality);
++            member.equality = compare(create(valueSyntax), create(*item), BinaryOperator::Equality);
+         }
+         else {
+             const auto& range = item->as<ValueRangeExpressionSyntax>();
+             if (range.op.kind == TokenKind::PlusDivMinus || range.op.kind == TokenKind::PlusModMinus) {
+                 member.kind = SetMember::Kind::Tolerance;
+-                member.equality = compare(create(*syntax.expr), create(*range.left),
++                member.equality = compare(create(valueSyntax), create(*range.left),
+                                           BinaryOperator::Equality);
+             }
+             else {
+                 member.kind = SetMember::Kind::Range;
+-                const Expression& value = create(*syntax.expr);
++                const Expression& value = create(valueSyntax);
+                 // A bound, or null for a `$` that has no value: one beside a value that is not
+                 // integral.
+                 const auto bound = [&](bool upper) -> Expression* {
+@@ -1860,11 +1862,11 @@ std::span<const SetMember> InsideExpression::bindMembers(
+                 const bool sameType = low && high && value.type->isMatching(*low->type) &&
+                                       value.type->isMatching(*high->type);
+                 if (low) {
+-                    member.low = compare(create(*syntax.expr), *low,
++                    member.low = compare(create(valueSyntax), *low,
+                                          BinaryOperator::GreaterThanEqual);
+                 }
+                 if (high) {
+-                    member.high = compare(create(*syntax.expr), *high,
++                    member.high = compare(create(valueSyntax), *high,
+                                           BinaryOperator::LessThanEqual);
+                 }
+                 if (low && high && !sameType) {
+@@ -1879,6 +1881,27 @@ std::span<const SetMember> InsideExpression::bindMembers(
+         }
+         members.push_back(member);
+     }
++    // What `default` covers (IEEE 1800-2023 18.5.3): the range from the lowest to the highest
++    // value of the value's own type, as `[$:$]` stands for them beside a bound of the type in
++    // which the value is compared with the items.
++    if (distDefault && create(valueSyntax).type->isIntegral()) {
++        const auto compare = [&](bool upper) -> std::optional<const Expression*> {
++            Expression& value = create(valueSyntax);
++            const auto warning = upper ? std::optional<DiagCode>(diag::DefaultBelowValue)
++                                       : std::nullopt;
++            Expression& end = dollarBound(value, *distDefault->comparedIn, upper,
++                                          distDefault->range, context, warning);
++            return &BinaryExpression::fromComponents(
++                value, end,
++                upper ? BinaryOperator::LessThanEqual : BinaryOperator::GreaterThanEqual, opRange,
++                distDefault->range, context);
++        };
++        SetMember rest;
++        rest.kind = SetMember::Kind::Range;
++        rest.low = compare(false);
++        rest.high = compare(true);
++        members.push_back(rest);
++    }
+     return members.copy(compilation);
+ }
+ 
+@@ -1897,7 +1920,8 @@ Expression& InsideExpression::fromSyntax(Compilation& compilation,
+ 
+     std::span<const SetMember> members;
+     if (!bad && context.flags.has(ASTFlags::InConstraint))
+-        members = bindMembers(compilation, syntax, context);
++        members = bindMembers(compilation, *syntax.expr, expressions, syntax.inside.range(),
++                              context);
+ 
+     auto boundSpan = bound.copy(compilation);
+     auto result = compilation.emplace<InsideExpression>(compilation.getLogicType(), *boundSpan[0],

@@ -159,6 +159,8 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   set is one node whose members are alternatives. Each member holds when its comparisons
   with the value all hold, each comparison in the types of its own operands (LRM 11.4.13).
   Members that are constant bounds on one value make one `inside` of the solver.
+  A `dist` is not part of those nodes: each is a constraint of its own of the model, under the
+  conditions of the `if`s and `->`s around it, which libcrv reads as nested `if`s (18.5.3).
 - Each constraint block of a class is a block of its model (libcrv's
   `constraint_mode` groups), and each part gives the flags of the blocks in force
   (`rt_crv_block`, from the object's mode bits; all in force without
@@ -223,7 +225,9 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   The solve leaves out every block that reads an array whose size it still has to choose, and
   keeps a size only when all blocks that use it take part and it shares none with a size that
   waits. A loop over an array whose size is still to be chosen does not run, since all it reads
-  waits. The generated code then describes the parts again, iterating and indexing the arrays at
+  waits. A loop also waits for every size read to find its array, as that of `a` in
+  `foreach (h[a.size()-1].q[i])`: what it holds is left out until those are chosen, and its
+  array is then found again. The generated code then describes the parts again, iterating and indexing the arrays at
   their chosen sizes (`rt_crv_size`), until a solve takes every block. The runtime keeps the sizes
   from one solve to the next. libcrv keeps what else a later solve needs, in a `crv::Call`, one
   for each object in a call: each part has a key that stands for the same part in every solve,
@@ -344,7 +348,7 @@ every way out.
 ## Refusal surface
 
 A constraint form that the solver does not support is refused at its construct by
-`unsupported`: `dist`, `soft`, `disable soft`,
+`unsupported`: `soft`, `disable soft`,
 `solve … before`, `unique` over an array or a slice, a tolerance
 range with a random operand that takes real arithmetic, `inside` over an array, a queue or a string, a real value in a constraint such as
 `if (r)` with a real `r`, array reductions, random indexes, a `rand` array or sub-array read
