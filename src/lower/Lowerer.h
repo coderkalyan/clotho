@@ -4802,7 +4802,7 @@ private:
     // highest value of `ty`, and a tolerance range `[a +/- b]` / `[a +%- b]`
     // expanded to its low and high bounds, swapped if need be. `a` is the low bound or A as
     // bound for this comparison: vr.left(), or in a constraint the operand of the comparison
-    // that the value and A make (InsideExpression::memberComparisons).
+    // that the value and A make (SetMember::equality).
     struct InsideBounds {
         ir::Index lo;
         ir::Index hi;
