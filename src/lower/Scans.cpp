@@ -1100,7 +1100,7 @@ void WaitPropScan::handle(const slang::ast::TimedStatement& t) {
 // order reproducible rather than hash-dependent.
 //
 // A package member is deliberately NOT descended into: the caller enumerates
-// packages itself (lower_globals), so that a package's classes are initialized once
+// packages itself (init_globals), so that a package's classes are initialized once
 // on the globals Lowerer rather than once per top that imports it.
 void RngReceiverScan::handle(const ClassType& cls) {
     in_class.push_back(&cls);

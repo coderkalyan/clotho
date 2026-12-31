@@ -1411,7 +1411,7 @@ bool Lowerer::has_pending_bodies() const {
 
 // Build every body reserved but not yet built, until none is left: a body reaches
 // classes of its own, whose vtables reserve more. Runs at a phase boundary -- the
-// end of lower_globals, the end of each top -- which is the whole point, because
+// end of each top, and finalize_globals -- which is the whole point, because
 // that is where the state a body reads is complete.
 //
 // The shared globals Lowerer owns package/$unit bodies (function_id delegates

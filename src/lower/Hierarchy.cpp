@@ -149,7 +149,7 @@ void Lowerer::lower_instance(const InstanceSymbol& inst,
             const Symbol* conn = pc->getIfaceConn().first;
             if (conn != nullptr && conn->kind == SymbolKind::Instance) {
                 // Resolved to the instance's scope after Collect, once every
-                // interface instance is registered (lower_top).
+                // interface instance is registered (emit_top).
                 iface_ports_.push_back(PendingIfacePort{
                   .scope = self->id, .port = std::string(pc->port.name), .body = &conn->as<InstanceSymbol>().body });
             }
@@ -826,15 +826,12 @@ void Lowerer::add_vif_signals(const VifRead& read, std::vector<ir::WaitEvent>& o
     }
 }
 
-// Lower one top instance and its whole hierarchy. Declaration initializers become
-// run-once PreInit processes owned by the instance that declares them: lower_instance
-// closes the open one at every child boundary, so the processes keep the order of the
-// elaboration walk, and at the end of the instance; this function closes the top's
-// head (what Collect and Classify appended) and its last (what follows the walk).
-// Each top gets its own Lowerer, so a multi-top design is covered too.
-void Lowerer::lower_top(const InstanceSymbol& top, std::string_view prefix) {
+// Register the signals, the scope tree and the interface instances of one top and its
+// whole hierarchy. Each top gets its own Lowerer, which emit_top then lowers the bodies on.
+void Lowerer::collect_top(const InstanceSymbol& top, std::string_view prefix) {
     top_elided_    = prefix.empty();
     top_inst_      = &top;
+    top_prefix_    = prefix;
     reads_scanned_ = false;
     lower_instance(top, prefix, Pass::Collect, nullptr, top.name);
     // Every inout port is met: the net type of each net they collapse is final
@@ -843,15 +840,6 @@ void Lowerer::lower_top(const InstanceSymbol& top, std::string_view prefix) {
     finalize_sim_nets();
     describe_interconnect_ports();
     process_owner_ = ir::Owner{ .kind = ir::Owner::Kind::Scope, .index = top_scope_.id };
-    for (const PendingIfacePort& p : iface_ports_) {
-        for (const VifInstance& rec : vif_defs_->insts) {
-            if (rec.body == p.body) {
-                owners_->attribution.iface_ports.push_back({ .scope = p.scope, .port = p.port, .target = rec.scope });
-                break;
-            }
-        }
-    }
-    iface_ports_.clear();
     // Every instance is collected: a target named from outside its instance is
     // now known, and no instance has been emitted yet.
     join_disable_targets();
@@ -865,6 +853,25 @@ void Lowerer::lower_top(const InstanceSymbol& top, std::string_view prefix) {
     // both the monitors that read it and the tasks that write it lower
     // there, in an order neither can depend on.
     alloc_assert_control();
+}
+
+// Lower the bodies of the top that collect_top registered. Declaration initializers become
+// run-once PreInit processes owned by the instance that declares them: lower_instance
+// closes the open one at every child boundary, so the processes keep the order of the
+// elaboration walk, and at the end of the instance; this function closes the top's
+// head (what Collect and Classify appended) and its last (what follows the walk).
+void Lowerer::emit_top() {
+    const InstanceSymbol&  top    = *top_inst_;
+    const std::string_view prefix = top_prefix_;
+    for (const PendingIfacePort& p : iface_ports_) {
+        for (const VifInstance& rec : vif_defs_->insts) {
+            if (rec.body == p.body) {
+                owners_->attribution.iface_ports.push_back({ .scope = p.scope, .port = p.port, .target = rec.scope });
+                break;
+            }
+        }
+    }
+    iface_ports_.clear();
     // Classify reuses the scope tree Collect built (Emit has not yet moved
     // it out); it only reads node pointers to walk children in order.
     lower_instance(top, prefix, Pass::Classify, &top_scope_, top.name);
@@ -896,11 +903,11 @@ void Lowerer::lower_top(const InstanceSymbol& top, std::string_view prefix) {
     drain_pending_bodies();
     // The drain above pulls the shared globals Lowerer's queue too. Its
     // vtable-forced package/$unit class-method bodies wait for THIS boundary
-    // on purpose (see lower_globals): only now has Collect registered the
+    // on purpose (see init_globals): only now has Collect registered the
     // interface instances this top elaborates, so a virtual-interface member
     // access inside a class task resolves instead of warning never-bound. A
     // body drained here may append function-static initializers to the
-    // globals PreInit builder, which lower_globals already finalized; flush
+    // globals PreInit builder, which init_globals already finalized; flush
     // them into a process of their own, still ahead of this top's initializers.
     if (globals_ != nullptr && globals_ != this) {
         globals_->finalize_preinit(ir::Process::no_scope);
@@ -913,7 +920,7 @@ void Lowerer::lower_top(const InstanceSymbol& top, std::string_view prefix) {
 }
 
 void Lowerer::finish_top() {
-    // What the bodies lowered since lower_top left to flush.
+    // What the bodies lowered since emit_top left to flush.
     if (globals_ != nullptr && globals_ != this) {
         globals_->finalize_preinit(ir::Process::no_scope);
     }
@@ -927,28 +934,10 @@ void Lowerer::finish_top() {
 // scope declares (LRM 6.8): a package/$unit variable has no instance
 // multiplicity, so it gets exactly one signal, shared by every top instance
 // that references it. Must run once, on a Lowerer of its own, before any
-// top's own Lowerer starts (see lower_compilation) so `sigmap()` can seed
-// every top's map with these symbols; its own declaration initializers land
-// in this Lowerer's PreInit process, so a package variable initializes
-// exactly once regardless of how many tops import it.
-void Lowerer::lower_globals(const Compilation& comp, const RootSymbol& root) {
-    // Three phases, in this order, because each one lowers code that may read
-    // whatever the previous one produced. Registration only needs types, so it
-    // cannot observe a half-built anything; an initializer can call a function
-    // that reads any global, so every global has to exist first; and a class
-    // static's initializer may read any of those, so classes follow the
-    // variables. Doing these per-variable, as one loop, is what left
-    // `uvm_object::m_set_local_rsrc` unregistered when a variable declared
-    // above it pulled its class's vtable in.
-    //
-    // A VTABLE-FORCED method body (function_id under defer_bodies_) is NOT
-    // drained here, on purpose: a package/$unit class task may wait on or
-    // assign through a virtual interface member, and the interface instances a
-    // handle can name are registered by each top's Collect pass, which has not
-    // run yet. The first top's drain_pending_bodies pulls this Lowerer's queue
-    // (and lower_compilation drains any remainder), so those bodies build once
-    // the registry is complete. Initializer EXPRESSIONS still lower right
-    // here -- only bodies they merely reserved wait.
+// top's own Lowerer starts (see lower_design) so `sigmap()` can seed
+// every top's map with these symbols. Registration only needs types, so it
+// cannot observe a half-built anything.
+void Lowerer::register_globals(const Compilation& comp, const RootSymbol& root) {
     // Every package and compilation unit is a static unit of its own.
     for (const PackageSymbol* pkg : comp.getPackages()) {
         own_static(*pkg, std::string(pkg->name));
@@ -967,6 +956,25 @@ void Lowerer::lower_globals(const Compilation& comp, const RootSymbol& root) {
     // Before any initializer or body lowers, so a write of a forced package
     // variable is gated wherever it is.
     alloc_unscoped_pca_states();
+}
+
+// Lower the declaration initializers of what register_globals registered, and of the
+// static properties of package and `$unit` classes, into this Lowerer's PreInit process,
+// so a package variable initializes exactly once regardless of how many tops import it.
+void Lowerer::init_globals(const Compilation& comp, const RootSymbol& root) {
+    // The variables, then the class statics, because each lowers code that may read what
+    // came before: an initializer can call a function that reads any global, so every
+    // global has to be registered first, and a class static's initializer may read any of
+    // those.
+    //
+    // A VTABLE-FORCED method body (function_id under defer_bodies_) is NOT
+    // drained here, on purpose: a package/$unit class task may wait on or
+    // assign through a virtual interface member, and the interface instances a
+    // handle can name are registered by each top's Collect pass, which has not
+    // run yet. The first top's drain_pending_bodies pulls this Lowerer's queue
+    // (and finalize_globals drains any remainder), so those bodies build once
+    // the registry is complete. Initializer EXPRESSIONS still lower right
+    // here -- only bodies they merely reserved wait.
     for (const PackageSymbol* pkg : comp.getPackages()) {
         init_global_scope_signals(*pkg);
     }
@@ -996,7 +1004,7 @@ void Lowerer::lower_globals(const Compilation& comp, const RootSymbol& root) {
 // has lowered: build any package/$unit class-method body still queued (a
 // design with no top instance, or a body the last top's own drain queued) --
 // every top's interface instances are registered by now, which is what those
-// bodies were deferred FOR (see lower_globals) -- then flush the
+// bodies were deferred FOR (see init_globals) -- then flush the
 // function-static initializers they may have appended into a PreInit process
 // of their own.
 void Lowerer::finalize_globals() {
@@ -1090,7 +1098,7 @@ void Lowerer::init_static_props_of(const std::vector<const ClassType*>& classes)
 }
 
 // Seed this Lowerer's symbol->signal map with globally-shared entries
-// (package / $unit variables) collected by lower_globals, so references to
+// (package / $unit variables) collected by register_globals, so references to
 // them resolve through the ordinary signal_of path with no special casing.
 void Lowerer::seed_signals(const ankerl::unordered_dense::map<const ValueSymbol*, ir::Signal>& seed) {
     for (const auto& [sym, sig] : seed) {
