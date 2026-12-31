@@ -1212,7 +1212,6 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
         CHECK(d.rendered.find(":7:") != std::string::npos);
     };
     refused("soft x == 1;", "soft constraints are not supported", "E0405");
-    refused("x dist {1 := 1, 2 := 2};", "dist constraints are not supported", "E0405");
     refused("solve x before y; x < y;", "solve ... before is not supported", "E0405");
     refused("disable soft x;", "disable soft is not supported", "E0405");
     refused("x == 1 -> soft y == 2;", "soft constraints are not supported", "E0405");
@@ -2934,3 +2933,43 @@ TEST_CASE("std::randomize with a block sets only what a write reaches") {
     CHECK(occurrences(run.err, "std::randomize() returns 0: an argument cannot be set") == 5);
 }
 #endif
+
+// `$` and `default` stop at the values of the type that the left operand has by itself. Where
+// an item makes the comparison wider and the operand can go past its type, that is warned
+// about, also where it is an operation inside another that goes past it (18.5.3).
+TEST_CASE("a set in a constraint warns where its values stop short of its left operand") {
+    constexpr std::string_view kDollar  = "[-Wdollar-below-value]";
+    constexpr std::string_view kDefault = "[-Wdefault-below-value]";
+    const auto                 warnings = [](std::string_view constraint) {
+        const LowerResult r = lower_text(std::string(R"(
+            module m;
+                typedef enum bit [3:0] {A, B, C} e_t;
+                class C_;
+                    rand bit [1:0] a, b;
+                    rand bit s;
+                    rand e_t e;
+                    constraint c { )") + std::string(constraint) +
+                                         R"( }
+                endclass
+                initial begin automatic C_ c = new; void'(c.randomize()); end
+            endmodule
+        )");
+        REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+        return r.diagnostic_text();
+    };
+    for (const std::string_view wider :
+         { "(a + b) inside {[4:$]};", "((a + b) | 2'b0) inside {[4:$]};", "(s ? a + b : a) inside {[4:$]};" }) {
+        CAPTURE(wider);
+        CHECK(occurrences(warnings(wider), kDollar) == 1);
+    }
+    CHECK(occurrences(warnings("((a + b) | 2'b0) dist {0 := 1, default :/ 1};"), kDefault) == 1);
+    for (const std::string_view exact : { "a inside {[1:$]};",
+                                          "(a & b) dist {0 := 1, default :/ 1};",
+                                          "e inside {[B:$]};",
+                                          "e dist {[B:$] := 1, default :/ 1};" }) {
+        CAPTURE(exact);
+        const std::string text = warnings(exact);
+        CHECK_MESSAGE(text.find("below-value") == std::string::npos, text);
+        CHECK_MESSAGE(text.find("-Wcomparison-mismatch") == std::string::npos, text);
+    }
+}

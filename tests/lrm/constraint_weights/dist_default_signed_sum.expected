@@ -1,0 +1,2 @@
+beside an unsigned item: 10 pairs, (-1,-1) 0, (1,-1) 0, (1,1) 1
+beside a signed item: 12 pairs, (-1,-1) 1, (1,-1) 1, (1,1) 0
