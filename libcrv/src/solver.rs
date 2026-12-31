@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
 
-use crate::budget::{Budget, DRAW_LIMIT};
+use crate::budget::{self, Budget, CALL_LIMIT, DRAW_LIMIT, FREE_WORK};
 use crate::join::{Joined, join};
 use crate::model::{BinaryOperator, BlockId, ConstraintId, Expr, Model, Node};
 use crate::order;
@@ -52,6 +52,11 @@ pub struct Solution<'a> {
     /// What became of each soft constraint in force whose guard is not false, the
     /// strongest first.
     pub soft: &'a [SoftResult],
+    /// Whether the call as a whole was too hard: the groups of variables drawn took
+    /// so much work that later ones have lost weights of distributions, orderings or
+    /// soft constraints without a search for what they ask. `approximate` is then
+    /// set.
+    pub past_limit: bool,
 }
 
 /// What became of a soft constraint in a call.
@@ -169,6 +174,7 @@ pub struct Solver {
     approximate: Vec<PartConstraint>,
     weights: Vec<PartConstraint>,
     soft: Vec<SoftResult>,
+    past_limit: bool,
     /// The values and flags of a joined model, and its solution.
     values: Vec<Value>,
     enabled: Vec<bool>,
@@ -346,9 +352,11 @@ impl Solver {
     /// The limits count work, never time, and no call fails for them. They bound the
     /// search for exact solutions, after which an approximate one takes as long as it
     /// takes. Each set of random variables that constraints connect has a limit of its
-    /// own for exact draws, so a call does not reach it for having many of them. Once
-    /// one has reached it, the sets after it share the limits: among many hard ones,
-    /// each gets fewer exact tries and fewer approximate results to choose from.
+    /// own for exact draws. Once one has reached it, the sets after it share the
+    /// limits: among many hard ones, each gets fewer exact tries and fewer approximate
+    /// results to choose from. The work of the sets of a call also adds up, and past a
+    /// limit of it, the later ones get no search for what they may lose
+    /// ([`Solution::past_limit`]).
     ///
     /// Panics if a part is not as described at [`Part`].
     pub fn solve(
@@ -404,6 +412,7 @@ impl Solver {
                 &mut self.solution,
             );
             sort_by_strength(model, &mut choices.outcomes, |&(id, _)| id);
+            self.past_limit = choices.past_limit;
             return self.outcome(found, &choices.outcomes);
         }
         let joined = join(&self.models, parts);
@@ -434,6 +443,7 @@ impl Solver {
         choices.chosen.split(&joined.variables);
         choices.dropped.split(&joined.variables);
         sort_by_strength(&joined.model, &mut choices.outcomes, |&(id, _)| id);
+        self.past_limit = choices.past_limit;
         self.outcome(found, &choices.outcomes)
     }
 
@@ -458,6 +468,7 @@ impl Solver {
             approximate: approximate.then_some(self.approximate.as_slice()),
             weights: &self.weights,
             soft: &self.soft,
+            past_limit: self.past_limit,
         }
     }
 
@@ -654,6 +665,11 @@ fn solve_model(
         // Each component sets its own.
         choosing: Budget::default(),
         completing: Budget::default(),
+        cut: false,
+        first_only: false,
+        spent: 0,
+        guided_seen: 0,
+        lost: false,
         choices,
         heights: &heights,
         capped: false,
@@ -668,11 +684,11 @@ fn solve_model(
             .sum::<usize>() as u64,
     };
     for (component, prepared) in layout.components.iter().zip(prepared) {
-        // Each component has the whole limit, so that a call does not run out of work
-        // for having many of them. What narrowing it took is part of it; splitting has
-        // a limit of its own.
+        // Each component has the whole draw limit. What narrowing it took is part of
+        // it; splitting has a limit of its own.
         drawing.work = Budget::new(DRAW_LIMIT);
         drawing.renew_capped();
+        drawing.cut = drawing.choices.excess > budget::scaled(CALL_LIMIT);
         let chosen = drawing.choices.chosen.mark();
         // With what is carried there may be no solution that narrowing does not show,
         // so the searches are capped, and a failure is no proof: what is carried is
@@ -701,6 +717,9 @@ fn solve_model(
             }
         }
         drawing.capped = false;
+        let work = drawing.take_work();
+        let excess = work.saturating_sub(budget::scaled(FREE_WORK));
+        drawing.choices.excess = drawing.choices.excess.saturating_add(excess);
         if drawn.is_err() {
             return Ok(None);
         }
@@ -712,6 +731,7 @@ fn solve_model(
         component.verify(model, request, kept, drawing.scratch, drawing.solution);
         keep(model, component, drawing.choices, chosen);
     }
+    drawing.choices.past_limit |= drawing.lost;
     let mut approximate = drawing.approximate;
     let dropped = &drawing.choices.dropped;
     if !dropped.is_empty() {
@@ -732,6 +752,7 @@ fn draw<C: Choose>(
     match prepared {
         Prepared::Ready(open) => {
             drawing.work.spend(open.work);
+            drawing.count(open.split);
             drawing.choices.outcomes.extend_from_slice(&open.outcomes);
             drawing.component(component, request, &open)
         }

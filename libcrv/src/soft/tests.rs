@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use crate::budget::with_limits_divided;
+use crate::call::CallPart;
 use crate::model::{BlockId, DistItem, Expr, Model, ModelBuilder, Variable};
 use crate::reference::{SplitMix64, preferences, weighted};
 use crate::request::{Cause, Link, Part, Request, Value};
@@ -499,8 +500,9 @@ fn disable_soft_does_not_look_at_the_guard() {
 }
 
 /// The limits on capped searches and tries are each component's own. Each group here
-/// needs the capped search, and the divided limits are enough for any one of them, so
-/// that none loses a constraint.
+/// needs the capped search, and they are too many to share the limits, so that none
+/// loses a constraint only if each has its own. Their work together stays under the
+/// limit of the call.
 #[test]
 fn many_components_keep_their_soft_constraints() {
     let groups = 128;
@@ -517,11 +519,9 @@ fn many_components_keep_their_soft_constraints() {
         m.soft(block, &[], below, &[2, group]);
     }
     let model = m.finish();
-    with_limits_divided(7, || {
-        let (_, soft) = call(&model, &vec![Value::Random; 3 * groups as usize]);
-        let lost = soft.iter().filter(|&&(_, outcome)| outcome != Kept).count();
-        assert_eq!(lost, 0);
-    });
+    let (_, soft) = call(&model, &vec![Value::Random; 3 * groups as usize]);
+    let lost = soft.iter().filter(|&&(_, outcome)| outcome != Kept).count();
+    assert_eq!(lost, 0);
 }
 
 /// A problem over narrow variables with soft constraints of random strength,
@@ -924,4 +924,509 @@ fn a_draw_that_fails_after_the_choice_is_marked() {
             assert_eq!(weights, if weighed { vec![3] } else { vec![] });
         }
     }
+}
+
+/// What a group that is over the limit of its own work has to lose.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Lost {
+    Soft,
+    /// As `Soft`, where only the try of that constraint needs a search: with two more
+    /// that contradict each other, the draw with all of them fails without one.
+    SoftTry,
+    Weights,
+    Ordering,
+}
+
+/// A group that takes much more work than is free and then loses `lost`: a `p` that a
+/// hash of it has to come to a value of an excluded one, as a `soft` constraint, or
+/// behind a bit `a` whose weights or ordering ask for it.
+fn hard_group(m: &mut ModelBuilder, block: BlockId, lost: Lost, priority: u32) {
+    let p = m.variable(width(32));
+    let mut h = p.expr();
+    for factor in [0x2b5a_5a5b, 0x1d34_d34d] {
+        let factor = m.constant(width(32), factor);
+        h = m.multiply(h, factor);
+        let shift = m.constant(width(32), 16);
+        let high = m.shift_right(h, shift);
+        h = m.xor(h, high);
+    }
+    // Only a `p` of 2^31 or more hashes to this.
+    let folded = 0xffff_ffffu32.wrapping_mul(0x2b5a_5a5b);
+    let folded = (folded ^ (folded >> 16)).wrapping_mul(0x1d34_d34d);
+    let equal = is(m, h, u64::from(folded ^ (folded >> 16)));
+    let limit = m.constant(width(32), 1 << 31);
+    let below = m.less(p.expr(), limit);
+    if matches!(lost, Lost::Soft | Lost::SoftTry) {
+        m.constraint(block, below);
+        m.soft(block, &[], equal, &[priority, 2]);
+        if lost == Lost::SoftTry {
+            for (value, weaker) in [(3, 1), (4, 0)] {
+                let other = is(m, p.expr(), value);
+                m.soft(block, &[], other, &[priority, weaker]);
+            }
+        }
+        return;
+    }
+    // Fifteen of the sixteen values that an ordering chooses `a` from cannot be had.
+    let a = m.variable(width(if lost == Lost::Ordering { 4 } else { 1 }));
+    let zero = is(m, a.expr(), 0);
+    let asked = m.not(zero);
+    for condition in [equal, below] {
+        let implies = m.implies(asked, condition);
+        m.constraint(block, implies);
+    }
+    if lost == Lost::Ordering {
+        m.solve_before(block, &[a], &[p]);
+        return;
+    }
+    weights(m, block, a.expr(), [(1, 1000), (0, 1)]);
+}
+
+/// `a dist { ... }` with one value for each item.
+fn weights(m: &mut ModelBuilder, block: BlockId, a: Expr, items: [(u64, u64); 2]) {
+    let items = items.map(|(value, weight)| {
+        let value = m.constant(m.width(a), value);
+        let weight = m.constant(width(32), weight);
+        m.value_item(a, value, weight)
+    });
+    m.dist(block, &[], a, &items);
+}
+
+/// `count` groups that each take much work, as `lost` says.
+fn hard_model(count: u32, lost: Lost) -> Model {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    for group in 0..count {
+        hard_group(&mut m, block, lost, group);
+    }
+    m.finish()
+}
+
+/// `count` groups that give up their weights after little work: four different values
+/// of two bits, of which the weights ask for combinations that are rarely there.
+fn cheap_model(count: u32) -> Model {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    for _ in 0..count {
+        let group = [(); 4].map(|()| m.variable(width(2)).expr());
+        for (at, &v) in group.iter().enumerate() {
+            for &other in &group[..at] {
+                let differ = m.not_equal(v, other);
+                m.constraint(block, differ);
+            }
+        }
+        for (at, &v) in group.iter().enumerate() {
+            let values: &[(u64, u64)] = if at == 3 {
+                &[(0, 1_000_000), (1, 1_000_000), (2, 1_000_000), (3, 1)]
+            } else {
+                &[(0, 1), (1, 1), (2, 1)]
+            };
+            let items: Vec<DistItem> = (values.iter())
+                .map(|&(value, weight)| {
+                    let value = m.constant(width(2), value);
+                    let weight = m.constant(width(32), weight);
+                    m.value_item(v, value, weight)
+                })
+                .collect();
+            m.dist(block, &[], v, &items);
+        }
+    }
+    m.finish()
+}
+
+/// What a solve of two parts gives: the values of the second, what became of its soft
+/// constraints by priority, strongest first, and whether the call was past its limit.
+fn behind(
+    first: &Model,
+    second: &Model,
+    values: &[Value],
+    seed: u64,
+) -> (Vec<u64>, Vec<(usize, SoftOutcome)>, bool) {
+    let mut solver = Solver::new();
+    let before = vec![Value::Random; first.variables().len()];
+    let enabled = [first, second].map(|model| vec![true; model.blocks()]);
+    let [first, second] = [first, second].map(|model| solver.add(model.clone()));
+    let parts = [
+        (first, &before[..], &enabled[0]),
+        (second, values, &enabled[1]),
+    ];
+    // The second part's soft constraints are the stronger ones.
+    let places = [[0], [1]];
+    let parts: Vec<Part> = (parts.into_iter().zip(&places))
+        .map(|((model, values, enabled), place)| Part {
+            model,
+            values,
+            enabled,
+            links: &[],
+            priority: place,
+            member: None,
+            borrowed: &[],
+        })
+        .collect();
+    let mut source = SplitMix64(seed);
+    let mut random = move || source.next();
+    let solved = solver.solve(&parts, &mut random).expect("no error");
+    let solution = solved.expect("a solution");
+    let soft = (solution.soft.iter())
+        .filter(|each| each.constraint.part == 1)
+        .map(|each| (each.constraint.constraint.index(), each.outcome))
+        .collect();
+    let own = solution.values[before.len()..].to_vec();
+    (own, soft, solution.past_limit)
+}
+
+/// `soft z == 5; soft z == 6;`
+fn overridden() -> Model {
+    model(8, |m, [z], block| {
+        for (value, priority) in [(5, 0), (6, 1)] {
+            let holds = is(m, z, value);
+            m.soft(block, &[], holds, &[priority]);
+        }
+    })
+}
+
+/// `x <= y; soft x == 1; soft x == 2; soft y == 9;`
+fn overridden_beside_another() -> Model {
+    model(8, |m, [x, y], block| {
+        let ordered = m.less_equal(x, y);
+        m.constraint(block, ordered);
+        for (v, value, priority) in [(x, 1, 0), (x, 2, 1), (y, 9, 2)] {
+            let holds = is(m, v, value);
+            m.soft(block, &[], holds, &[priority]);
+        }
+    })
+}
+
+/// Over the limit, what narrowing and a short draw decide is still decided as
+/// 18.5.13.1 says, one constraint after another in the order of their strength.
+#[test]
+fn past_the_limit_soft_constraints_are_still_decided_one_by_one() {
+    let first = hard_model(40, Lost::Soft);
+    with_limits_divided(100, || {
+        let (values, soft, past) = behind(&first, &overridden(), &[Value::Random], 1);
+        assert!(past);
+        assert_eq!(values, [6]);
+        assert_eq!(soft, [(1, Kept), (0, Conflict)]);
+        let two = [Value::Random; 2];
+        let (values, soft, _) = behind(&first, &overridden_beside_another(), &two, 1);
+        assert_eq!(values[1], 9);
+        assert_eq!(values[0], 2);
+        // The constraints are the hard one and then the soft ones.
+        assert_eq!(soft, [(3, Kept), (2, Kept), (1, Conflict)]);
+    });
+}
+
+/// The bit `z ^ z >> 3 == 0x5a` over 8 bits, which one of 256 values has.
+fn one_in_256(m: &mut ModelBuilder, z: Expr) -> Expr {
+    let three = m.constant(width(8), 3);
+    let high = m.shift_right(z, three);
+    let hash = m.xor(z, high);
+    is(m, hash, 0x5a)
+}
+
+/// Groups that give up after little work take nothing from the groups after them,
+/// however many there are.
+#[test]
+fn cheap_groups_never_lead_to_the_limit() {
+    let first = cheap_model(100);
+    let rare = model(8, |m, [z], block| {
+        let holds = one_in_256(m, z);
+        m.soft(block, &[], holds, &[0]);
+    });
+    let weighted = model(8, |m, [y], block| {
+        let a = m.variable(width(1)).expr();
+        let holds = one_in_256(m, y);
+        let implies = m.implies(a, holds);
+        m.constraint(block, implies);
+        weights(m, block, a, [(0, 1), (1, 3)]);
+    });
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let y = m.variable(width(8));
+    let a = m.variable(width(1));
+    let holds = one_in_256(&mut m, y.expr());
+    let implies = m.implies(a.expr(), holds);
+    m.constraint(block, implies);
+    m.solve_before(block, &[a], &[y]);
+    let ordered = m.finish();
+    let (mut weighed, mut chosen) = (0, 0);
+    for seed in 0..40 {
+        let (values, soft, past) = behind(&first, &overridden(), &[Value::Random], seed);
+        assert!(!past);
+        assert_eq!((values, soft[0]), (vec![6], (1, Kept)));
+        let (_, soft, _) = behind(&first, &rare, &[Value::Random], seed);
+        assert_eq!(soft, [(0, Kept)]);
+        let two = [Value::Random; 2];
+        weighed += behind(&first, &weighted, &two, seed).0[1];
+        chosen += behind(&first, &ordered, &two, seed).0[1];
+    }
+    assert!(weighed > 20, "{weighed} of 40 weighted draws");
+    assert!(chosen > 8, "{chosen} of 40 ordered draws");
+}
+
+/// Over the limit, hard groups lose their soft constraint or their weights, which the
+/// result says, or their ordering, and ordinary ones behind them keep both. A few hard
+/// groups are under the limit.
+#[test]
+fn groups_past_the_limit_of_the_call_get_no_search() {
+    let ordinary = model(8, |m, [z], block| {
+        let ten = m.constant(width(8), 10);
+        let small = m.less(z, ten);
+        m.constraint(block, small);
+        let five = is(m, z, 5);
+        m.soft(block, &[], five, &[0]);
+        let d = m.variable(width(1)).expr();
+        weights(m, block, d, [(0, 1), (1, 3)]);
+    });
+    for lost in [Lost::Soft, Lost::SoftTry, Lost::Weights, Lost::Ordering] {
+        for (hard, past) in [(2, false), (200, true)] {
+            let first = hard_model(hard, lost);
+            with_limits_divided(100, || {
+                let (values, _, said) = behind(&first, &ordinary, &[Value::Random; 2], 1);
+                assert_eq!(said, past, "{lost:?}, {hard} hard");
+                assert_eq!(values[0], 5);
+            });
+        }
+    }
+}
+
+/// Soft constraints that are refuted only by a search count toward the limit like
+/// those that are not decided.
+#[test]
+fn refutations_that_take_work_count_toward_the_limit() {
+    let h = |mut x: u64| {
+        for factor in [0x5a5b, 0x334d] {
+            x = (x * factor) & 0xffff;
+            x ^= x >> 8;
+        }
+        x
+    };
+    let image: std::collections::BTreeSet<u64> = (0..1 << 12).map(h).collect();
+    let missing = (0..1 << 16).find(|value| !image.contains(value));
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    for group in 0..200 {
+        let x = m.variable(width(16)).expr();
+        let limit = m.constant(width(16), 1 << 12);
+        let below = m.less(x, limit);
+        m.constraint(block, below);
+        let mut hash = x;
+        for factor in [0x5a5b, 0x334d] {
+            let factor = m.constant(width(16), factor);
+            hash = m.multiply(hash, factor);
+            let eight = m.constant(width(16), 8);
+            let high = m.shift_right(hash, eight);
+            hash = m.xor(hash, high);
+        }
+        let equal = is(&mut m, hash, missing.expect("a hash of nothing"));
+        m.soft(block, &[], equal, &[group]);
+    }
+    let first = m.finish();
+    with_limits_divided(100, || {
+        let (_, _, past) = behind(&first, &overridden(), &[Value::Random], 1);
+        assert!(past);
+    });
+}
+
+/// The stronger constraint of each of many groups that need a search for the weaker
+/// one is kept, however far over the limit its group is.
+#[test]
+fn every_group_keeps_what_needs_no_search() {
+    let groups = 128;
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    for group in 0..groups {
+        let [x, y, z] = [(); 3].map(|()| m.variable(width(32)).expr());
+        let product = m.multiply(x, y);
+        let sum = m.add(product, z);
+        let wanted = is(&mut m, sum, u64::from(1003 * (group + 1)));
+        m.soft(block, &[], wanted, &[1, group]);
+        let small = m.constant(width(32), 16);
+        let below = m.less(z, small);
+        m.soft(block, &[], below, &[2, group]);
+    }
+    let model = m.finish();
+    with_limits_divided(20, || {
+        let (values, _) = call(&model, &vec![Value::Random; 3 * groups as usize]);
+        assert!(values.chunks(3).all(|group| group[2] < 16));
+    });
+}
+
+/// Random problems behind groups that leave the call over its limit: every value is
+/// legal, no constraint that is kept is false, which the solver checks, and where
+/// none is left undecided the outcomes are those of 18.5.13.
+#[test]
+fn past_the_limit_random_problems_give_nothing_wrong() {
+    let first = hard_model(40, Lost::Soft);
+    let (mut same, mut all) = (0, 0);
+    for seed in 0..600 {
+        let (model, values, text) = random_problem(seed);
+        let enabled = vec![true; model.blocks()];
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        let Ok(reference) = preferences(&model, request) else {
+            continue;
+        };
+        if reference.solutions.is_empty() {
+            continue;
+        }
+        let expected: Vec<(usize, SoftOutcome)> = (reference.outcomes.iter())
+            .map(|&(id, outcome)| (id.index(), outcome))
+            .collect();
+        with_limits_divided(100, || {
+            let (drawn, soft, _) = behind(&first, &model, &values, seed);
+            all += 1;
+            if soft.iter().any(|&(_, outcome)| outcome == Undecided) {
+                return;
+            }
+            same += 1;
+            assert_eq!(soft, expected, "{text}");
+            // The weights of a kept `dist` may be lost, not the constraints.
+            assert!(
+                reference.solutions.contains(&drawn),
+                "{text}: {drawn:?} of {:?}",
+                reference.solutions
+            );
+        });
+    }
+    assert!(same * 10 > all * 9, "{same} of {all}");
+}
+
+/// The work of all solves of a call counts: each of the two solves is under the limit
+/// by itself. The second says that the call lost something in the first.
+#[test]
+fn the_limit_of_a_call_counts_the_work_of_all_its_solves() {
+    let mut m = ModelBuilder::new();
+    let blocks = [(); 2].map(|()| m.block());
+    for (group, block) in (0..).zip(blocks.repeat(12)) {
+        hard_group(&mut m, block, Lost::Soft, group);
+    }
+    let model = m.finish();
+    let values = vec![Value::Random; model.variables().len()];
+    let mut solver = Solver::new();
+    let id = solver.add(model);
+    let mut call = crate::call::Call::new();
+    let mut source = SplitMix64(1);
+    let mut random = move || source.next();
+    with_limits_divided(100, || {
+        let mut solve = |enabled: [bool; 2]| {
+            let part = CallPart {
+                part: Part {
+                    model: id,
+                    values: &values,
+                    enabled: &enabled,
+                    links: &[],
+                    priority: &[],
+                    member: None,
+                    borrowed: &[],
+                },
+                key: 0,
+                sizes: &[],
+            };
+            let solved = call.solve(&mut solver, &[part], &mut random);
+            let solution = solved.unwrap().unwrap();
+            (solution.past_limit, solution.approximate.is_some())
+        };
+        assert!(!solve([true, false]).0);
+        assert!(solve([false, true]).0);
+        // Nothing is left to lose, and the call still says what it has lost.
+        assert_eq!(solve([false, false]), (true, true));
+    });
+}
+
+/// A hash of a 12-bit `z`, which no narrowing inverts, equals that of 77: too rare
+/// for a few tries.
+fn searched(m: &mut ModelBuilder, z: Expr) -> Expr {
+    let mut h = z;
+    for (factor, shift) in [(0x5a5, 3), (0x34d, 5)] {
+        let factor = m.constant(width(12), factor);
+        h = m.multiply(h, factor);
+        let shift = m.constant(width(12), shift);
+        let high = m.shift_right(h, shift);
+        h = m.xor(h, high);
+    }
+    let first = (77 * 0x5a5) & 0xfff;
+    let second = ((first ^ (first >> 3)) * 0x34d) & 0xfff;
+    is(m, h, second ^ (second >> 5))
+}
+
+/// A soft constraint that a size solve has kept can be undecided in a later solve
+/// over the limit of the call, which discards it from that solve.
+#[test]
+fn a_later_solve_over_the_limit_discards_what_a_size_solve_kept() {
+    let mut m = ModelBuilder::new();
+    let [own, hard] = [(); 2].map(|()| m.block());
+    // Drawn before the others, being declared first.
+    for group in 0..40 {
+        hard_group(&mut m, hard, Lost::Soft, group);
+    }
+    let z = m.variable(width(12)).expr();
+    let holds = searched(&mut m, z);
+    m.soft(own, &[], holds, &[40]);
+    // The variable after the groups' and `z`.
+    let n = 41;
+    let size = m.variable(width(8)).expr();
+    let four = is(&mut m, size, 4);
+    m.constraint(own, four);
+    let model = m.finish();
+    assert_eq!(model.variables().len(), n + 1);
+    let mut values = vec![Value::Random; model.variables().len()];
+    let mut solver = Solver::new();
+    let id = solver.add(model);
+    let mut call = crate::call::Call::new();
+    let mut source = SplitMix64(1);
+    let mut random = move || source.next();
+    with_limits_divided(10, || {
+        let mut solve = |enabled: [bool; 2], sizes: &[usize]| {
+            let part = CallPart {
+                part: Part {
+                    model: id,
+                    values: &values,
+                    enabled: &enabled[..],
+                    links: &[],
+                    priority: &[],
+                    member: None,
+                    borrowed: &[],
+                },
+                key: 0,
+                sizes,
+            };
+            let solved = call.solve(&mut solver, &[part], &mut random);
+            let solution = solved.unwrap().unwrap();
+            values[n] = Value::Known(4);
+            let soft = solution.soft.first().map(|soft| soft.outcome);
+            (soft, solution.past_limit)
+        };
+        assert_eq!(solve([true, false], &[n]), (Some(Kept), false));
+        // Takes the call over its limit.
+        solve([false, true], &[]);
+        assert_eq!(solve([true, false], &[]), (Some(Undecided), true));
+    });
+}
+
+/// A group adds only its work above what is free to that of the call, so that many
+/// easy groups do not take it over its limit: these have a little more than is free of
+/// the divided limits. The group behind them loses its soft constraint, which the
+/// result would give as past the limit if the call were.
+#[test]
+fn easy_groups_never_lead_to_the_limit() {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    for group in 0..4000 {
+        let z = m.variable(width(8)).expr();
+        let ten = m.constant(width(8), 10);
+        let small = m.less(z, ten);
+        m.constraint(block, small);
+        let five = is(&mut m, z, 5);
+        m.soft(block, &[], five, &[group]);
+    }
+    let first = m.finish();
+    let second = hard_model(1, Lost::Soft);
+    with_limits_divided(1000, || {
+        let values = vec![Value::Random; second.variables().len()];
+        let (_, soft, past) = behind(&first, &second, &values, 1);
+        assert_eq!((soft, past), (vec![(1, Undecided)], false));
+    });
 }

@@ -74,7 +74,8 @@ enum crv_soft_outcome
    */
   CRV_SOFT_OUTCOME_DISABLED,
   /**
-   * Discarded without proof: within the limits there was no solution with it.
+   * Discarded without proof: no solution with it was found within the limits, which
+   * past the limit of the call (crv_result.past_limit) allow no search.
    */
   CRV_SOFT_OUTCOME_UNDECIDED,
 };
@@ -764,6 +765,13 @@ struct crv_result {
    * circle.
    */
   uint32_t block;
+  /**
+   * If solved, true if the call as a whole was too hard: the groups of
+   * variables drawn took so much work that later ones have lost weights of
+   * distributions, orderings or soft constraints without a search for what they
+   * ask. The result is then approximate.
+   */
+  bool past_limit;
 };
 
 #ifdef __cplusplus
