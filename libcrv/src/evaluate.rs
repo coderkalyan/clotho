@@ -51,10 +51,8 @@ pub(crate) fn evaluate_state(
             Value::Known(_) => {}
         }
     }
-    // An error wins over a random operand (Figure 18-3).
-    if let Some(cause) = cause {
-        return Value::Error(cause);
-    }
+    // A division or remainder by a known 0 is an error of its own, whatever the dividend
+    // lacks.
     let by_zero = matches!(
         node,
         Node::Binary {
@@ -66,9 +64,16 @@ pub(crate) fn evaluate_state(
             ..
         } if known(*right).1 == Some(0)
     );
+    if by_zero {
+        cause = cause.max(Some(Cause::Invalid));
+    }
+    // An error wins over a random operand (Figure 18-3).
+    if let Some(cause) = cause {
+        return Value::Error(cause);
+    }
     // If all operands that count are known, the operator is undefined for them, which
     // is an error too (11.4.3, 18.5.12).
-    if random && !by_zero {
+    if random {
         Value::Random
     } else if matches!(node, Node::Table { missing: true, .. }) {
         Value::Error(Cause::Missing)
