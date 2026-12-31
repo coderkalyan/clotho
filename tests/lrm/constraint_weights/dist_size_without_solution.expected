@@ -1,0 +1,4 @@
+failures: ok
+wrong results of successful calls: 0
+changes by failed calls: 0
+post_randomize: ok
