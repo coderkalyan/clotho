@@ -1,0 +1,31 @@
+--- a/source/ast/expressions/OperatorExpressions.cpp
++++ b/source/ast/expressions/OperatorExpressions.cpp
+@@ -1864,7 +1864,27 @@ std::span<const SetMember> InsideExpression::bindMembers(
+ 
+         if (item->kind != SyntaxKind::ValueRangeExpression) {
+             member.kind = SetMember::Kind::Value;
+-            member.equality = compare(*syntax.expr, *item, BinaryOperator::Equality);
++            // An array member is compared element by element (LRM 11.4.13), all in the
++            // types of the one comparison here, whose right side stands for an element.
++            Expression& array = create(*item);
++            const Type* leaf = array.type;
++            while (leaf->isUnpackedArray())
++                leaf = leaf->getArrayElementType();
++
++            if (array.bad() || leaf == array.type || !leaf->isNumeric()) {
++                member.equality = compare(*syntax.expr, *item, BinaryOperator::Equality);
++            }
++            else if (Expression& value = create(*syntax.expr);
++                     !value.bad() && value.type->isNumeric()) {
++                auto& element = *compilation.emplace<EmptyArgumentExpression>(*leaf,
++                                                                              item->sourceRange());
++                member.equality = &BinaryExpression::fromComponents(
++                    value, element, BinaryOperator::Equality, syntax.inside.range(),
++                    item->sourceRange(), context);
++            }
++            else {
++                whole = false;
++            }
+         }
+         else {
+             const auto& range = item->as<ValueRangeExpressionSyntax>();
