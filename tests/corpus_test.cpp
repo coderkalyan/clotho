@@ -248,20 +248,8 @@ Outcome run_in(const fs::path& dir, const std::string& command, const fs::path& 
 #else
     o.status = WIFEXITED(raw) ? WEXITSTATUS(raw) : -1;
 #endif
-    o.stdout_text = clotho::test::detail::read_file(out);
+    o.stdout_text = clotho::test::detail::unix_lines(clotho::test::detail::read_file(out));
     o.stderr_text = clotho::test::detail::read_file(err);
-#if defined(_WIN32)
-    // A redirected stdout is in text mode on Windows, which writes each \n as \r\n;
-    // the expected output is Icarus's on Linux.
-    std::string unix;
-    unix.reserve(o.stdout_text.size());
-    for (size_t i = 0; i < o.stdout_text.size(); ++i) {
-        if (!(o.stdout_text[i] == '\r' && i + 1 < o.stdout_text.size() && o.stdout_text[i + 1] == '\n')) {
-            unix += o.stdout_text[i];
-        }
-    }
-    o.stdout_text = std::move(unix);
-#endif
     return o;
 }
 
