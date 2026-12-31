@@ -101,10 +101,7 @@ impl Call {
         }
         let mut choices = Choices::default();
         let (mut constraints, mut values) = (0, 0);
-        // The position of the first value of each part.
-        let mut starts = Vec::with_capacity(parts.len());
         for part in parts {
-            starts.push(values);
             self.store
                 .part(part.key, constraints, values, &mut choices.carried);
             let chosen = self.sizes.range((part.key, 0)..=(part.key, usize::MAX));
@@ -135,10 +132,9 @@ impl Call {
                 .extend(part.sizes.iter().map(|&variable| (part.key, variable)));
         }
         // The key and number of the variable at a position among the values.
-        let at = |position: usize| {
-            // Of parts without values, which start where the next does, the last.
-            let part = starts.partition_point(|&start| start <= position) - 1;
-            (parts[part].key, position - starts[part])
+        let at = |position| {
+            let (part, variable) = solver.variable_of(position);
+            (parts[part].key, variable)
         };
         for &(id, _) in &choices.dropped.dists {
             self.dropped.insert(key(id));
