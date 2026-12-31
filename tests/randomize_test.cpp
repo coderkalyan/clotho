@@ -2908,6 +2908,18 @@ TEST_CASE("a soft constraint is refused in a class that chooses an array size") 
         CHECK(d.message.find("clotho#1501") != std::string::npos);
         CHECK(d.message.find(":6:") != std::string::npos);
         CHECK(d.rendered.find(":3:") != std::string::npos);
+        // So is one of std::randomize, which chooses the size of its own argument.
+        const LowerResult scope = lower_text(std::string("module t;\n"
+                                                         "  initial begin\n"
+                                                         "    int q[$], x;\n"
+                                                         "    void'(std::randomize(q, x) with { q.size() < 3; ") +
+                                             std::string(item) +
+                                             " });\n"
+                                             "  end\n"
+                                             "endmodule\n");
+        CHECK(
+          clotho::test::check_error(scope, ErrorReason::Unsupported, "soft constraints are not supported where").code ==
+          "E0405");
     }
 }
 
