@@ -62,7 +62,12 @@ std::vector<crv::Part>  g_solved; // the parts as the solver takes them
 // The lists of the parts that take the members of an earlier list, one part's after another,
 // and by the arguments of rt_crv_share the list whose members they are.
 std::vector<crv::Borrowed>                                                                 g_borrows;
-ankerl::unordered_dense::map<std::pair<uint64_t, uint64_t>, std::pair<uint32_t, uint32_t>> g_shared; // {part, list}
+ankerl::unordered_dense::map<std::tuple<uint64_t, uint64_t, uint64_t>, std::pair<uint32_t, uint32_t>>
+  g_shared; // {part, list}, by start, end and the number of the values
+// The sequences of values that rt_crv_share_value has given, each numbered from 1: by the number
+// of the sequence before its last value, and that value. 0 is the empty one.
+ankerl::unordered_dense::map<std::pair<uint64_t, uint64_t>, uint64_t> g_share_sequences;
+uint64_t g_share_sequence = 0; // of the values since the last rt_crv_share
 // What rt_crv_member said of the part that is being described.
 std::optional<std::pair<uint32_t, uint32_t>> g_member;
 
@@ -944,6 +949,8 @@ extern "C" void rt_crv_begin(uint32_t first) {
     g_member.reset();
     g_borrows.clear();
     g_shared.clear();
+    g_share_sequences.clear();
+    g_share_sequence = 0;
     g_needs.clear();
     g_sets.clear();
     g_waits.clear();
@@ -1030,9 +1037,14 @@ extern "C" void rt_crv_member(uint64_t part, uint32_t list) {
     g_member = std::pair{ static_cast<uint32_t>(part), list };
 }
 
+extern "C" void rt_crv_share_value(uint64_t value) {
+    const auto [at, _] = g_share_sequences.try_emplace({ g_share_sequence, value }, g_share_sequences.size() + 1);
+    g_share_sequence   = at->second;
+}
+
 extern "C" uint64_t rt_crv_share(uint64_t start, uint64_t end, uint32_t list) {
     const auto next        = static_cast<uint32_t>(g_parts.size());
-    const auto [at, first] = g_shared.try_emplace({ start, end }, next, list);
+    const auto [at, first] = g_shared.try_emplace({ start, end, std::exchange(g_share_sequence, 0) }, next, list);
     // A part does not borrow from itself.
     if (first || at->second.first == next) {
         return 0;
