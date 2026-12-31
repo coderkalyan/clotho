@@ -1,0 +1,5 @@
+calls: ok
+no condition true: ok
+first condition true: ok
+second condition true: ok
+both conditions true: ok

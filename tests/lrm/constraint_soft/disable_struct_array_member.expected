@@ -1,0 +1,4 @@
+calls: ok
+p[1].f: ok
+p[0].f: ok
+member g: ok
