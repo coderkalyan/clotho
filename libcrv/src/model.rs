@@ -372,31 +372,32 @@ impl Node {
     }
 }
 
-/// One item of a distribution (18.5.3). `left` is the expression that the weights are
-/// on, converted to the type in which this item compares it, as `inside` converts it.
+/// One item of a distribution (18.5.3). The caller says what the item matches, a
+/// Boolean that compares the expression as `inside` would: values of an item can be
+/// compared in a type of their own. Beside it, an item has what it is weighed by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DistItem {
-    /// `value := weight` or `value :/ weight`: matched where `left` equals `value`.
+    /// `value := weight` or `value :/ weight`.
     Value {
-        /// The expression, as compared.
-        left: Expr,
-        /// What it is compared with, of the width of `left`.
+        /// Whether the expression matches the value.
+        matches: Expr,
+        /// The value. One that is random is drawn before an item is chosen.
         value: Expr,
         /// The weight, of any width, read as unsigned.
         weight: Expr,
     },
-    /// `[low:high] := weight` or `:/ weight`: matched where `left` is from `low` to
-    /// `high`, which may be none.
+    /// `[low:high] := weight` or `:/ weight`.
     Range {
-        /// The expression, as compared.
-        left: Expr,
-        /// The smallest value, of the width of `left`.
+        /// Whether the expression matches the range.
+        matches: Expr,
+        /// The first value of the range, of the type that `:=` counts its values in.
         low: Expr,
-        /// The largest value, of the width of `left`.
+        /// The last value, of the width of `low`. Below `low`, the range has no
+        /// value and the item is never chosen.
         high: Expr,
         /// The weight, of any width, read as unsigned.
         weight: Expr,
-        /// Whether the three are compared as signed numbers.
+        /// Whether `low` and `high` are signed numbers.
         signed: bool,
         /// Whether `weight` is that of each value of the range (`:=`), and not of all
         /// of them together (`:/`).
@@ -404,6 +405,9 @@ pub enum DistItem {
     },
     /// `default :/ weight`: the values that no other item matches.
     Default {
+        /// Whether the expression has a value that the item can cover: a comparison
+        /// can widen the expression past the values of its own type.
+        within: Expr,
         /// The weight of all these values together, read as unsigned.
         weight: Expr,
     },
@@ -420,6 +424,8 @@ pub(crate) struct Distribution {
     pub(crate) items: Box<[DistItem]>,
     /// Whether the expression matches each item, the default's included.
     pub(crate) matches: Box<[Expr]>,
+    /// Whether each item that is a range has a value.
+    pub(crate) some: Box<[Option<Expr>]>,
 }
 
 impl Distribution {
@@ -438,9 +444,10 @@ impl Distribution {
         self.guard.into_iter().chain(self.numbers())
     }
 
-    /// The weights and bounds of the items.
+    /// The weights and bounds of the items, and whether their ranges have values.
     pub(crate) fn numbers(&self) -> impl Iterator<Item = Expr> {
-        self.items.iter().flat_map(DistItem::numbers)
+        let items = self.items.iter().flat_map(DistItem::numbers);
+        items.chain(self.some.iter().copied().flatten())
     }
 }
 
@@ -450,7 +457,7 @@ impl DistItem {
         match *self {
             DistItem::Value { weight, .. }
             | DistItem::Range { weight, .. }
-            | DistItem::Default { weight } => weight,
+            | DistItem::Default { weight, .. } => weight,
         }
     }
 
@@ -468,30 +475,31 @@ impl DistItem {
     pub(crate) fn map(&self, map: impl Fn(Expr) -> Expr) -> DistItem {
         match *self {
             DistItem::Value {
-                left,
+                matches,
                 value,
                 weight,
             } => DistItem::Value {
-                left: map(left),
+                matches: map(matches),
                 value: map(value),
                 weight: map(weight),
             },
             DistItem::Range {
-                left,
+                matches,
                 low,
                 high,
                 weight,
                 signed,
                 each,
             } => DistItem::Range {
-                left: map(left),
+                matches: map(matches),
                 low: map(low),
                 high: map(high),
                 weight: map(weight),
                 signed,
                 each,
             },
-            DistItem::Default { weight } => DistItem::Default {
+            DistItem::Default { within, weight } => DistItem::Default {
+                within: map(within),
                 weight: map(weight),
             },
         }
@@ -1107,9 +1115,16 @@ impl ModelBuilder {
     /// chosen by the product of their weights, and the result is then
     /// [approximate](crate::Solution::approximate).
     ///
+    /// What the items are matched by and what they are weighed by are given apart:
+    /// every random variable that `matches` reads, beside those of `expr`, has to be
+    /// read by the item's value or bounds too, which is what has it drawn before an
+    /// item is chosen. The `low` and `high` of a range are of the type in which
+    /// `low <= high` is compared, as signed numbers if `signed`: a range for which
+    /// that does not hold matches nothing and has no weight.
+    ///
     /// Panics if the builder does not have the block, there is no item or more than
-    /// one default, a guard is not a Boolean, or what an item compares differs in
-    /// width.
+    /// one default, a guard or what an item matches is not a Boolean, or the bounds
+    /// of a range differ in width.
     #[track_caller]
     pub fn dist(
         &mut self,
@@ -1125,34 +1140,56 @@ impl ModelBuilder {
             items.iter().filter(defaults).count() <= 1,
             "`dist`: there is more than one default"
         );
-        // What each item is matched by; none for the default.
-        let matched: Vec<Option<Expr>> = (items.iter().enumerate())
-            .map(|(position, item)| match *item {
-                DistItem::Value { left, value, .. } => {
-                    self.require("dist", position, value, self.width(left));
-                    Some(self.equal(left, value))
+        // What each item matches; none for the default.
+        let mut listed: Vec<Option<Expr>> = Vec::with_capacity(items.len());
+        // For each range, whether it has a value.
+        let mut some: Vec<Option<Expr>> = vec![None; items.len()];
+        for (position, item) in items.iter().enumerate() {
+            listed.push(match *item {
+                DistItem::Value { matches, value, .. } => {
+                    self.require("dist", position, matches, Width::BOOLEAN);
+                    // An error in the value is one of the item, also where what the
+                    // item matches does not read it.
+                    let defined = self.defined(value);
+                    Some(self.and(matches, defined))
                 }
                 DistItem::Range {
-                    left,
+                    matches,
                     low,
                     high,
                     signed,
                     ..
                 } => {
-                    let width = self.width(left);
-                    self.require("dist", position, low, width);
-                    self.require("dist", position, high, width);
-                    Some(self.in_range(left, low, high, signed))
+                    self.require("dist", position, high, self.width(low));
+                    self.require("dist", position, matches, Width::BOOLEAN);
+                    // A range whose bounds are reversed has no value (11.4.13),
+                    // whatever the caller says it matches. This reads both bounds, so
+                    // that an error in one is one of the item.
+                    let ordered = match signed {
+                        true => self.less_equal_signed(low, high),
+                        false => self.less_equal(low, high),
+                    };
+                    some[position] = Some(ordered);
+                    Some(self.and(matches, ordered))
                 }
-                DistItem::Default { .. } => None,
-            })
-            .collect();
-        let unlisted = matched.contains(&None).then(|| {
-            let listed = self.any_of(matched.iter().flatten().copied());
-            let listed = listed.unwrap_or_else(|| self.constant(Width::BOOLEAN, 0));
-            self.logical_not(listed)
+                DistItem::Default { within, .. } => {
+                    self.require("dist", position, within, Width::BOOLEAN);
+                    None
+                }
+            });
+        }
+        // What the default matches.
+        let otherwise = items.iter().find_map(|item| match *item {
+            DistItem::Default { within, .. } => Some(within),
+            _ => None,
         });
-        let matched: Box<[Expr]> = (matched.into_iter())
+        let unlisted = otherwise.map(|within| {
+            let others = self.any_of(listed.iter().flatten().copied());
+            let others = others.unwrap_or_else(|| self.constant(Width::BOOLEAN, 0));
+            let other = self.logical_not(others);
+            self.and(within, other)
+        });
+        let matched: Box<[Expr]> = (listed.into_iter())
             .map(|matches| matches.or(unlisted).expect("there is a default"))
             .collect();
         let weighed: Vec<Expr> = (items.iter().zip(&matched))
@@ -1178,7 +1215,7 @@ impl ModelBuilder {
         let member = self.any_of(weighed);
         let member = member.expect("an item");
         // Also where no item reads the expression.
-        let defined = self.equal(expr, expr);
+        let defined = self.defined(expr);
         let mut member = self.and(member, defined);
         if let Some(guard) = guard {
             member = self.implies(guard, member);
@@ -1189,6 +1226,7 @@ impl ModelBuilder {
             expr,
             items: items.into(),
             matches: matched,
+            some: some.into(),
         }));
         constraint
     }
@@ -1302,7 +1340,7 @@ impl ModelBuilder {
         condition: Expr,
         priority: &[u32],
     ) {
-        let written = guard.map(|guard| (guard, self.equal(guard, guard)));
+        let written = guard.map(|guard| (guard, self.defined(guard)));
         self.model.constraints[constraint.0].soft = Some(Box::new(Soft {
             priority: priority.into(),
             kind: SoftKind::Prefer {
@@ -1353,7 +1391,7 @@ impl ModelBuilder {
         let defined = match guard {
             Some(guard) => {
                 self.require("disable_soft", 0, guard, Width::BOOLEAN);
-                self.equal(guard, guard)
+                self.defined(guard)
             }
             None => self.constant(Width::BOOLEAN, 1),
         };
@@ -1443,6 +1481,12 @@ impl ModelBuilder {
     #[track_caller]
     pub fn and(&mut self, left: Expr, right: Expr) -> Expr {
         self.apply(BinaryOperator::And, left, right)
+    }
+
+    /// 1 where `value` has a value: the comparison of `value` with itself, which an
+    /// error or an undefined value in it goes through.
+    fn defined(&mut self, value: Expr) -> Expr {
+        self.equal(value, value)
     }
 
     /// The bitwise or.

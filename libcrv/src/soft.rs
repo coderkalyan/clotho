@@ -113,7 +113,8 @@ pub(crate) fn draw<C: Choose>(
     outcomes.extend_from_slice(&selection.dropped);
     for &(id, outcome) in &selection.dropped {
         if outcome == SoftOutcome::Undecided {
-            drawing.approximate.get_or_insert_default().push(id);
+            let approximate = drawing.approximate.get_or_insert_default();
+            approximate.constraints.push(id);
         }
     }
     let preferring = !kept.is_empty();
@@ -144,7 +145,9 @@ pub(crate) fn draw<C: Choose>(
                 drawing.solution[number(model, variable)] = value;
             }
             let approximate = drawing.approximate.get_or_insert_default();
-            approximate.extend_from_slice(&kept);
+            approximate.constraints.extend_from_slice(&kept);
+            let soft = kept.iter().filter(|&&id| model.dist(id).is_some());
+            approximate.weights.extend(open.dists.iter().chain(soft));
             Ok(())
         }
         (drawn, _) => drawn,

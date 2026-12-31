@@ -22,7 +22,7 @@ use crate::set::Range;
 use crate::width::Width;
 
 /// The number of the format, which changes whenever the meaning of the bytes does.
-const FORMAT: u32 = 4;
+const FORMAT: u32 = 5;
 
 // What the first byte of an expression says it is. Its width is the second.
 const VARIABLE: u8 = 0;
@@ -267,22 +267,23 @@ fn put_dist(out: &mut Vec<u8>, dist: &Distribution) {
     put_length(out, dist.items.len());
     for item in &dist.items {
         match *item {
-            DistItem::Default { weight } => {
+            DistItem::Default { within, weight } => {
                 out.push(0);
+                put_expr(out, within);
                 put_expr(out, weight);
             }
             DistItem::Value {
-                left,
+                matches,
                 value,
                 weight,
             } => {
                 out.push(1);
-                for expr in [left, value, weight] {
+                for expr in [matches, value, weight] {
                     put_expr(out, expr);
                 }
             }
             DistItem::Range {
-                left,
+                matches,
                 low,
                 high,
                 weight,
@@ -290,7 +291,7 @@ fn put_dist(out: &mut Vec<u8>, dist: &Distribution) {
                 each,
             } => {
                 out.push(2 + u8::from(each) + 2 * u8::from(signed));
-                for expr in [left, low, high, weight] {
+                for expr in [matches, low, high, weight] {
                     put_expr(out, expr);
                 }
             }
@@ -387,19 +388,21 @@ impl Reader<'_> {
     fn item(&mut self, builder: &ModelBuilder) -> DistItem {
         let kind = self.u8();
         if kind == 0 {
-            let weight = self.operand(builder);
-            return DistItem::Default { weight };
+            return DistItem::Default {
+                within: self.operand(builder),
+                weight: self.operand(builder),
+            };
         }
         if kind == 1 {
             return DistItem::Value {
-                left: self.operand(builder),
+                matches: self.operand(builder),
                 value: self.operand(builder),
                 weight: self.operand(builder),
             };
         }
         require(kind <= 5);
         DistItem::Range {
-            left: self.operand(builder),
+            matches: self.operand(builder),
             low: self.operand(builder),
             high: self.operand(builder),
             weight: self.operand(builder),

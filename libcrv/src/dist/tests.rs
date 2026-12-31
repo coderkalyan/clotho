@@ -37,11 +37,7 @@ impl Items<'_> {
     fn value(mut self, value: u64, weight: u64) -> Self {
         let value = self.number(value);
         let weight = self.weight(weight);
-        self.items.push(DistItem::Value {
-            left: self.expr,
-            value,
-            weight,
-        });
+        self.items.push(self.m.value_item(self.expr, value, weight));
         self
     }
 
@@ -49,20 +45,16 @@ impl Items<'_> {
     fn range(mut self, low: u64, high: u64, weight: u64, divided: bool) -> Self {
         let weight = self.weight(weight);
         let (low, high) = (self.number(low), self.number(high));
-        self.items.push(DistItem::Range {
-            left: self.expr,
-            low,
-            high,
-            weight,
-            signed: false,
-            each: !divided,
-        });
+        let item = self
+            .m
+            .range_item(self.expr, [low, high], weight, false, !divided);
+        self.items.push(item);
         self
     }
 
     fn otherwise(mut self, weight: u64) -> Self {
         let weight = self.weight(weight);
-        self.items.push(DistItem::Default { weight });
+        self.items.push(self.m.default_item(weight));
         self
     }
 
@@ -346,16 +338,251 @@ fn a_range_of_all_values_of_64_bits_has_its_size() {
     assert!((420..580).contains(&high), "{high}");
 }
 
-/// `[low:high] := 1` with bounds from state variables, or a signed range.
-fn bounded(m: &mut ModelBuilder, x: Expr, low: Expr, high: Expr, signed: bool) -> DistItem {
+/// What an item matches and what `:=` counts are given apart, and a default covers
+/// only the values that it is said to: `[0:3] := 1` that matches 2 and 3 alone, beside
+/// a default of weight 4 for the values below 6.
+#[test]
+fn an_item_matches_what_the_caller_says() {
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(3)).expr();
+    let [zero, two, three, six] = [0, 2, 3, 6].map(|v| m.constant(width(3), v));
+    let [one, four] = [1, 4].map(|w| m.constant(width(32), w));
+    let range = DistItem::Range {
+        matches: m.in_range(x, two, three, false),
+        low: zero,
+        high: three,
+        weight: one,
+        signed: false,
+        each: true,
+    };
+    let other = DistItem::Default {
+        within: m.less(x, six),
+        weight: four,
+    };
+    let block = m.block();
+    m.dist(block, &[], x, &[range, other]);
+    let expected = [2, 3].map(|v| (vec![v], 0.25));
+    let mut expected = expected.to_vec();
+    expected.extend([0, 1, 4, 5].map(|v| (vec![v], 0.125)));
+    assert_distribution("apart", m.finish(), &[Value::Random], &expected, 20_000);
+}
+
+/// A bound that only `:=` counts with is one of the constraint as much as what the
+/// item matches.
+#[test]
+fn an_error_in_a_bound_that_nothing_compares_is_one_of_the_constraint() {
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(3)).expr();
+    let high = m.variable(width(3)).expr();
+    let range = DistItem::Range {
+        matches: m.constant(width(1), 1),
+        low: m.constant(width(3), 0),
+        high,
+        weight: m.constant(width(32), 1),
+        signed: false,
+        each: true,
+    };
+    let block = m.block();
+    m.dist(block, &[], x, &[range]);
+    let values = [Value::Random, Value::Error(Cause::Invalid)];
+    assert!(matches!(
+        call(m.finish(), &values),
+        Err(SolveError::InvalidConstraint { .. })
+    ));
+}
+
+/// The values of `x` of 3 bits, each with its probability.
+fn odds(odds: &[(u64, f64)]) -> Vec<(Vec<u64>, f64)> {
+    odds.iter().map(|&(x, p)| (vec![x], p)).collect()
+}
+
+/// An item of `range` with the weight 1 for each value and the given match.
+fn counted(m: &mut ModelBuilder, matches: Expr, [low, high]: [u64; 2]) -> DistItem {
+    let [low, high] = [low, high].map(|v| m.constant(width(3), v));
     DistItem::Range {
-        left: x,
+        matches,
         low,
         high,
         weight: m.constant(width(32), 1),
-        signed,
+        signed: false,
         each: true,
     }
+}
+
+/// `[5:2]` has no value, whatever the caller says it matches: alone there is no
+/// solution, and beside a default the default covers all values.
+#[test]
+fn a_reversed_range_has_no_value() {
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(3)).expr();
+    let always = m.constant(width(1), 1);
+    let range = counted(&mut m, always, [5, 2]);
+    let block = m.block();
+    m.dist(block, &[], x, &[range]);
+    assert_distribution("alone", m.finish(), &[Value::Random], &[], 1);
+
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(3)).expr();
+    let always = m.constant(width(1), 1);
+    let range = counted(&mut m, always, [5, 2]);
+    let weight = m.constant(width(32), 1);
+    let other = m.default_item(weight);
+    let block = m.block();
+    m.dist(block, &[], x, &[range, other]);
+    let expected: Vec<_> = (0..8).map(|x| (x, 0.125)).collect();
+    assert_distribution(
+        "default",
+        m.finish(),
+        &[Value::Random],
+        &odds(&expected),
+        20_000,
+    );
+}
+
+/// `[1:-2] :/ 5`, a signed range, has no value either: `x dist {[1:-2] :/ 5, 3 := 1,
+/// default :/ 1}` is 3 in half of the calls.
+#[test]
+fn a_reversed_signed_range_has_no_value() {
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(3)).expr();
+    let [low, high, three] = [1, 6, 3].map(|v| m.constant(width(3), v));
+    let [one, five] = [1, 5].map(|w| m.constant(width(32), w));
+    let range = DistItem::Range {
+        matches: m.constant(width(1), 1),
+        low,
+        high,
+        weight: five,
+        signed: true,
+        each: false,
+    };
+    let value = m.value_item(x, three, one);
+    let other = m.default_item(one);
+    let block = m.block();
+    m.dist(block, &[], x, &[range, value, other]);
+    let mut expected: Vec<_> = [0, 1, 2, 4, 5, 6, 7].map(|x| (x, 1. / 14.)).to_vec();
+    expected.push((3, 0.5));
+    let values = [Value::Random];
+    assert_distribution("signed", m.finish(), &values, &odds(&expected), 20_000);
+}
+
+/// `hi inside {3, 6}; x dist {[5:hi] := 1, 0 := 1}`: with `hi` 3 the range is empty
+/// and `x` is 0, with `hi` 6 it is 5, 6 or 0.
+#[test]
+fn a_random_bound_can_leave_a_range_empty() {
+    let mut m = ModelBuilder::new();
+    let [x, hi] = [(); 2].map(|()| m.variable(width(3)).expr());
+    let either = m.inside(hi, &[3..=3, 6..=6]);
+    require(&mut m, either);
+    let [zero, five] = [0, 5].map(|v| m.constant(width(3), v));
+    let one = m.constant(width(32), 1);
+    // The range as the caller would compare it, but for `hi` 3, where it says more
+    // than a range that is empty has.
+    let [from, to] = [m.less_equal(five, x), m.less_equal(x, hi)];
+    let three = m.constant(width(3), 3);
+    let reversed = m.equal(hi, three);
+    let below = m.or(to, reversed);
+    let range = DistItem::Range {
+        matches: m.and(from, below),
+        low: five,
+        high: hi,
+        weight: one,
+        signed: false,
+        each: true,
+    };
+    let value = m.value_item(x, zero, one);
+    let block = m.block();
+    m.dist(block, &[], x, &[range, value]);
+    // The solutions without weighing have `hi` 3 once and 6 three times.
+    let expected = table(&[
+        (&[0, 3], 0.25),
+        (&[0, 6], 0.25),
+        (&[5, 6], 0.25),
+        (&[6, 6], 0.25),
+    ]);
+    let values = [Value::Random; 2];
+    assert_distribution("bound", m.finish(), &values, &expected, 20_000);
+}
+
+/// What an item matches need not read a random variable: an item that always or
+/// never holds, also a lone default, soft or not.
+#[test]
+fn a_match_that_reads_no_random_variable_is_followed() {
+    let all: Vec<_> = (0..8).map(|x| (x, 0.125)).collect();
+    let uniform = |name: &str, m: ModelBuilder, values: &[Value]| {
+        let expected = all.iter().map(|&(x, p)| {
+            let mut drawn = vec![x];
+            drawn.extend(values[1..].iter().map(|value| match *value {
+                Value::Known(value) => value,
+                _ => 0,
+            }));
+            (drawn, p)
+        });
+        assert_distribution(
+            name,
+            m.finish(),
+            values,
+            &expected.collect::<Vec<_>>(),
+            8000,
+        );
+    };
+
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(3)).expr();
+    let always = m.constant(width(1), 1);
+    let range = counted(&mut m, always, [0, 7]);
+    let block = m.block();
+    m.dist(block, &[], x, &[range]);
+    uniform("range", m, &[Value::Random]);
+
+    for soft in [false, true] {
+        let mut m = ModelBuilder::new();
+        let x = m.variable(width(3)).expr();
+        let weight = m.constant(width(32), 1);
+        let other = m.default_item(weight);
+        let block = m.block();
+        match soft {
+            false => m.dist(block, &[], x, &[other]),
+            true => m.soft_dist(block, &[], x, &[other], &[0]),
+        };
+        uniform("default", m, &[Value::Random]);
+    }
+
+    // Beside `2 := 1`, an item that never matches and one that a state says holds for
+    // every value or for none.
+    for state in [0, 1] {
+        let mut m = ModelBuilder::new();
+        let x = m.variable(width(3)).expr();
+        let on = m.variable(width(1)).expr();
+        let [two, four] = [2, 4].map(|v| m.constant(width(3), v));
+        let weight = m.constant(width(32), 1);
+        let never = DistItem::Value {
+            matches: m.constant(width(1), 0),
+            value: four,
+            weight,
+        };
+        let held = DistItem::Value {
+            matches: on,
+            value: four,
+            weight,
+        };
+        let two = m.value_item(x, two, weight);
+        let block = m.block();
+        m.dist(block, &[], x, &[never, two, held]);
+        let expected: Vec<_> = match state {
+            0 => vec![(vec![2, 0], 1.)],
+            _ => (0..8)
+                .map(|x| (vec![x, 1], if x == 2 { 9. / 16. } else { 1. / 16. }))
+                .collect(),
+        };
+        let values = [Value::Random, Value::Known(state)];
+        assert_distribution("beside", m.finish(), &values, &expected, 8000);
+    }
+}
+
+/// `[low:high] := 1` with bounds from state variables, or a signed range.
+fn bounded(m: &mut ModelBuilder, x: Expr, low: Expr, high: Expr, signed: bool) -> DistItem {
+    let weight = m.constant(width(32), 1);
+    m.range_item(x, [low, high], weight, signed, true)
 }
 
 #[test]
@@ -367,14 +594,7 @@ fn signed_ranges_and_state_bounds() {
     let five = m.constant(width(4), 5);
     let weight = m.constant(width(32), 4);
     let block = m.block();
-    let items = [
-        signed,
-        DistItem::Value {
-            left: x,
-            value: five,
-            weight,
-        },
-    ];
+    let items = [signed, m.value_item(x, five, weight)];
     m.dist(block, &[], x, &items);
     let expected = [(14, 0.125), (15, 0.125), (0, 0.125), (1, 0.125), (5, 0.5)];
     let expected: Vec<_> = expected.iter().map(|&(v, p)| (vec![v], p)).collect();
@@ -386,14 +606,7 @@ fn signed_ranges_and_state_bounds() {
     let block = m.block();
     let nine = m.constant(width(8), 9);
     let weight = m.constant(width(32), 4);
-    let items = [
-        range,
-        DistItem::Value {
-            left: x,
-            value: nine,
-            weight,
-        },
-    ];
+    let items = [range, m.value_item(x, nine, weight)];
     m.dist(block, &[], x, &items);
     let model = m.finish();
     let call = |low, high| [Value::Random, Value::Known(low), Value::Known(high)];
@@ -416,11 +629,7 @@ fn weights_come_from_the_values_of_the_call() {
     let items: Vec<DistItem> = (0..2)
         .map(|v| {
             let value = m.constant(width(8), v);
-            DistItem::Value {
-                left: x,
-                value,
-                weight: weights[v as usize],
-            }
+            m.value_item(x, value, weights[v as usize])
         })
         .collect();
     let block = m.block();
@@ -540,6 +749,25 @@ fn call(model: Model, values: &[Value]) -> Result<bool, SolveError> {
     Ok(solver.solve(request, &mut random)?.is_some())
 }
 
+/// The distributions whose weights a call of the model, with every constraint in
+/// force, names as only roughly followed.
+fn weights(model: Model, values: &[Value]) -> Vec<usize> {
+    let enabled = vec![true; model.blocks()];
+    let request = Request {
+        values,
+        enabled: &enabled,
+    };
+    let mut source = SplitMix64(3);
+    let mut random = move || source.next();
+    let mut solver = One::new(model);
+    let drawn = solver.solve(request, &mut random);
+    let drawn = drawn.expect("no error").expect("a solution");
+    let weights = drawn.weights.iter();
+    let mut weights: Vec<usize> = weights.map(|each| each.constraint.index()).collect();
+    weights.sort_unstable();
+    weights
+}
+
 /// Whether a call of the model, with every constraint in force, gives values that are
 /// marked approximate.
 fn approximate(model: Model, values: &[Value]) -> bool {
@@ -618,6 +846,7 @@ fn a_distribution_that_another_reads_keeps_its_weights() {
     let mut expected = table(&[(&[1, 0], 0.45), (&[1, 1], 0.45)]);
     expected.extend((0..4).map(|len| (vec![0, len], 0.025)));
     assert!(!approximate(model.clone(), &values));
+    assert!(weights(model.clone(), &values).is_empty());
     assert_distribution("kind", model, &values, &expected, 20_000);
 }
 
@@ -634,6 +863,7 @@ fn distributions_that_read_each_other_are_approximate() {
     let model = m.finish();
     let values = [Value::Random; 2];
     assert!(approximate(model.clone(), &values));
+    assert!(!weights(model.clone(), &values).is_empty());
     let enabled = vec![true; model.blocks()];
     let request = Request {
         values: &values,
@@ -651,11 +881,8 @@ fn a_distribution_on_a_state_only_tests_membership() {
     let x = m.variable(width(3)).expr();
     let y = m.variable(width(3)).expr();
     let five = m.constant(width(3), 5);
-    let single = DistItem::Value {
-        left: x,
-        value: y,
-        weight: m.constant(width(32), 9),
-    };
+    let weight = m.constant(width(32), 9);
+    let single = m.value_item(x, y, weight);
     let mut range = bounded(&mut m, x, y, five, false);
     if let DistItem::Range { each, .. } = &mut range {
         *each = false;
@@ -676,11 +903,7 @@ fn an_error_in_any_item_is_one_of_the_constraint() {
     let [w, c] = [8, 1].map(|bits| m.variable(width(bits)).expr());
     let mut items = dist(&mut m, x).value(7, 1).items;
     let eight = m.constant(width(8), 8);
-    items.push(DistItem::Value {
-        left: x,
-        value: eight,
-        weight: w,
-    });
+    items.push(m.value_item(x, eight, w));
     let block = m.block();
     m.dist(block, &[c], x, &items);
     let model = m.finish();
@@ -750,19 +973,8 @@ fn parts_and_bytes_keep_distributions() {
     let [low, high, five] = [254, 1, 5].map(|value| m.constant(width(8), value));
     let [one, four] = [1, 4].map(|weight| m.constant(width(32), weight));
     let items = [
-        DistItem::Range {
-            left: y,
-            low,
-            high,
-            weight: one,
-            signed: true,
-            each: true,
-        },
-        DistItem::Value {
-            left: y,
-            value: five,
-            weight: four,
-        },
+        m.range_item(y, [low, high], one, true, true),
+        m.value_item(y, five, four),
     ];
     let block = m.block();
     m.dist(block, &[], y, &items);
@@ -779,11 +991,7 @@ fn a_random_weight_is_as_likely_as_without_the_distribution() {
     let mut m = ModelBuilder::new();
     let [x, w] = [(); 2].map(|()| m.variable(width(2)).expr());
     let [zero, one] = [0, 1].map(|v| m.constant(width(2), v));
-    let item = |value, weight| DistItem::Value {
-        left: x,
-        value,
-        weight,
-    };
+    let mut item = |value, weight| m.value_item(x, value, weight);
     let items = [item(zero, w), item(one, one)];
     let block = m.block();
     m.dist(block, &[], x, &items);
@@ -822,11 +1030,7 @@ fn a_random_value_of_an_item_is_drawn_first() {
     let mut m = ModelBuilder::new();
     let [x, y] = [(); 2].map(|()| m.variable(width(2)).expr());
     let three = m.constant(width(2), 3);
-    let items = [(y, 1), (three, 3)].map(|(value, weight)| DistItem::Value {
-        left: x,
-        value,
-        weight: m.constant(width(32), weight),
-    });
+    let items = [(y, 1), (three, 3)].map(|(value, weight)| item_at(&mut m, x, value, weight));
     let block = m.block();
     m.dist(block, &[], x, &items);
     let mut expected = table(&[(&[3, 3], 1. / 7.)]);
@@ -846,11 +1050,7 @@ fn a_random_weight_is_defined() {
     let [x, w] = [(); 2].map(|()| m.variable(width(2)).expr());
     let [one, two] = [1, 2].map(|v| m.constant(width(2), v));
     let quotient = m.divide_unsigned(two, w);
-    let items = [(one, quotient), (two, one)].map(|(value, weight)| DistItem::Value {
-        left: x,
-        value,
-        weight,
-    });
+    let items = [(one, quotient), (two, one)].map(|(value, weight)| m.value_item(x, value, weight));
     let block = m.block();
     m.dist(block, &[], x, &items);
     // 2 / w is 2 for w == 1, 1 for w == 2 and 0 for w == 3, which leaves x == 2.
@@ -975,20 +1175,13 @@ fn random_problem(seed: u64) -> (Model, Vec<Value>, String) {
         let (high, over) = selected(&mut m, &mut below, high);
         let (weight, among) = selected(&mut m, &mut below, weight);
         text += &format!("{under}{over}{among}");
-        items.push(DistItem::Range {
-            left: expr,
-            low,
-            high,
-            weight,
-            signed: false,
-            each: !divided,
-        });
+        items.push(m.range_item(expr, [low, high], weight, false, !divided));
         text += &format!("; [{first}:{last}] {weighs} divided {divided}");
     }
     if below(3) == 0 {
         let weight = below(4);
         let (weight, weighs) = number(&mut m, &mut below, weight);
-        items.push(DistItem::Default { weight });
+        items.push(m.default_item(weight));
         text += &format!("; default {weighs}");
     }
     let guard = (below(6) == 0).then(|| {
@@ -1018,11 +1211,7 @@ fn random_problem(seed: u64) -> (Model, Vec<Value>, String) {
                 let (weight, weighs) = number(&mut m, &mut below, weight);
                 let (weight, among) = selected(&mut m, &mut below, weight);
                 text += &format!("; second {at} {weighs}{among}");
-                DistItem::Value {
-                    left: v,
-                    value,
-                    weight,
-                }
+                m.value_item(v, value, weight)
             })
             .collect();
         m.dist(block, &[], v, &items);
@@ -1265,11 +1454,8 @@ fn a_random_weight_on_a_wide_variable_is_drawn() {
         });
         let items = [(5, Some(w)), (100, None), (70_000, None)].map(|(value, weight)| {
             let value = m.constant(width(32), value);
-            DistItem::Value {
-                left: x,
-                value,
-                weight: weight.unwrap_or_else(|| m.constant(width(4), 1)),
-            }
+            let weight = weight.unwrap_or_else(|| m.constant(width(4), 1));
+            m.value_item(x, value, weight)
         });
         let block = m.block();
         m.dist(block, condition.as_slice(), x, &items);
@@ -1280,11 +1466,8 @@ fn a_random_weight_on_a_wide_variable_is_drawn() {
 
 /// An item for `value` with the constant weight `weight`.
 fn item_at(m: &mut ModelBuilder, expr: Expr, value: Expr, weight: u64) -> DistItem {
-    DistItem::Value {
-        left: expr,
-        value,
-        weight: m.constant(width(32), weight),
-    }
+    let weight = m.constant(width(32), weight);
+    m.value_item(expr, value, weight)
 }
 
 /// An item that is a variable does not make any of its values more likely: they are
@@ -1339,11 +1522,7 @@ fn a_chain_of_distributions_is_chosen_in_order() {
     let a = [(); LENGTH].map(|()| m.variable(width(2)).expr());
     for i in (1..LENGTH).rev() {
         let items = dist(&mut m, a[i]).range(0, 3, 4, true).items;
-        let before = DistItem::Value {
-            left: a[i],
-            value: a[i - 1],
-            weight: m.constant(width(32), 9),
-        };
+        let before = item_at(&mut m, a[i], a[i - 1], 9);
         let block = m.block();
         m.dist(block, &[], a[i], &[before, items[0]]);
     }
@@ -1371,10 +1550,9 @@ fn reach_reports_what_only_a_distribution_reads() {
         let [x, a] = [(); 2].map(|()| m.variable(width(8)).expr());
         let five = m.constant(width(8), 5);
         let zero = m.constant(width(8), 0);
-        let item = |m: &mut ModelBuilder, value, weight| DistItem::Value {
-            left: x,
-            value,
-            weight: m.constant(width(32), weight),
+        let item = |m: &mut ModelBuilder, value, weight| {
+            let weight = m.constant(width(32), weight);
+            m.value_item(x, value, weight)
         };
         let items = match on_mode {
             false => [item(&mut m, a, 0), item(&mut m, five, 1)],
@@ -1455,28 +1633,17 @@ fn an_error_is_seen_beside_what_decides_the_boolean() {
     type Build = fn(&mut ModelBuilder, Expr, Expr) -> (Expr, Vec<DistItem>);
     let bound: Build = |m, x, error| {
         let (low, weight) = (m.constant(width(8), 5), m.constant(width(8), 1));
-        let item = DistItem::Range {
-            left: x,
-            low,
-            high: error,
-            weight,
-            signed: false,
-            each: true,
-        };
+        let item = m.range_item(x, [low, error], weight, false, true);
         (x, vec![item])
     };
     let weight: Build = |m, x, error| {
         let value = m.constant(width(8), 5);
-        let item = DistItem::Value {
-            left: x,
-            value,
-            weight: error,
-        };
+        let item = m.value_item(x, value, error);
         (x, vec![item])
     };
     let unread: Build = |m, _, error| {
         let weight = m.constant(width(8), 1);
-        (error, vec![DistItem::Default { weight }])
+        (error, vec![m.default_item(weight)])
     };
     for (name, build) in [("bound", bound), ("weight", weight), ("unread", unread)] {
         let mut m = ModelBuilder::new();
@@ -1523,16 +1690,11 @@ fn connected_distributions_of_different_stages_are_approximate() {
     let zero = m.constant(width(1), 0);
     let one = m.constant(width(1), 1);
     let items = [
-        DistItem::Value {
-            left: y,
-            value: zero,
-            weight: m.constant(width(4), 1),
+        {
+            let weight = m.constant(width(4), 1);
+            m.value_item(y, zero, weight)
         },
-        DistItem::Value {
-            left: y,
-            value: one,
-            weight: w,
-        },
+        m.value_item(y, one, w),
     ];
     let block = m.block();
     m.dist(block, &[], y, &items);
@@ -1551,33 +1713,17 @@ fn an_arm_that_is_not_selected_orders_nothing() {
     let narrow = m.zero_extend(p, width(4));
     let weight = m.select(sel, narrow, q);
     let [one, three] = [1, 3].map(|v| m.constant(width(2), v));
-    let items = [
-        DistItem::Value {
-            left: x,
-            value: one,
-            weight,
-        },
-        DistItem::Value {
-            left: x,
-            value: three,
-            weight: m.constant(width(4), 1),
-        },
-    ];
+    let items = [m.value_item(x, one, weight), {
+        let weight = m.constant(width(4), 1);
+        m.value_item(x, three, weight)
+    }];
     let block = m.block();
     m.dist(block, &[], x, &items);
     let zero = m.constant(width(2), 0);
-    let items = [
-        DistItem::Value {
-            left: p,
-            value: zero,
-            weight: x,
-        },
-        DistItem::Value {
-            left: p,
-            value: one,
-            weight: m.constant(width(2), 1),
-        },
-    ];
+    let items = [m.value_item(p, zero, x), {
+        let weight = m.constant(width(2), 1);
+        m.value_item(p, one, weight)
+    }];
     m.dist(block, &[], p, &items);
     // `p` is 0 as often as `x` among `x` and 1.
     let expected = table(&[
@@ -1612,11 +1758,8 @@ fn guards_count_as_nested_ifs_do() {
         } else {
             [divides, chosen]
         };
-        let items = [DistItem::Value {
-            left: x,
-            value: m.constant(width(4), 1),
-            weight: m.constant(width(4), 1),
-        }];
+        let [value, weight] = [1, 1].map(|v| m.constant(width(4), v));
+        let items = [m.value_item(x, value, weight)];
         let block = m.block();
         m.dist(block, &guards, x, &items);
         let mut solver = One::new(m.finish());
@@ -1659,14 +1802,7 @@ fn weights_dropped_at_the_work_limit_mark_the_call() {
         for pair in a.windows(2) {
             let nine = m.constant(width(32), 9);
             let one = m.constant(width(32), 1);
-            let items = [
-                DistItem::Value {
-                    left: pair[1],
-                    value: pair[0],
-                    weight: nine,
-                },
-                DistItem::Default { weight: one },
-            ];
+            let items = [m.value_item(pair[1], pair[0], nine), m.default_item(one)];
             let block = m.block();
             m.dist(block, &[], pair[1], &items);
         }
@@ -1675,5 +1811,6 @@ fn weights_dropped_at_the_work_limit_mark_the_call() {
     let (short, values) = chain(20);
     assert!(!approximate(short, &values));
     let (long, values) = chain(500);
+    assert!(!weights(long.clone(), &values).is_empty());
     assert!(approximate(long, &values));
 }

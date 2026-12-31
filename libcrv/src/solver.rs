@@ -14,7 +14,7 @@ use crate::random::{Choose, RandomSource, Uniform};
 use crate::request::{ModelId, Part, Request, Value};
 use crate::settle::{Unsettled, evaluate_states};
 use crate::soft::{self, SoftOutcome, sort_by_strength};
-use crate::steps::{Choices, Drawing, Stop, Trials};
+use crate::steps::{Approximate, Choices, Drawing, Stop, Trials};
 
 /// A constraint of one part of a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,18 +33,20 @@ pub struct Solution<'a> {
     pub values: &'a [u64],
     /// `None` if the solutions have the probabilities of 18.5: all equally likely
     /// without a `dist`. Otherwise the values are legal, but only roughly as likely
-    /// as that, for one or more of these reasons, and these are the constraints
-    /// concerned:
-    ///
-    /// - The exact draws ran out of work for some variables. Their values can be far
-    ///   from equally likely, as for long chains of comparisons, and have no
-    ///   particular distribution where only the final search finds one. For each
-    ///   group of them, the constraints that the most tries missed come first.
-    /// - Distributions whose variables constraints connect had their items chosen by
-    ///   the product of their weights.
-    /// - No items with a solution were found within the limits, so that the weights
-    ///   of the distributions named are not followed.
+    /// as that, and these are the constraints concerned, none where only
+    /// [`weights`](Self::weights) says why: the exact draws ran out of work for some
+    /// variables, whose values can be far from equally likely, as for long chains of
+    /// comparisons, and have no particular distribution where only the final search
+    /// finds one. For each group of them, the constraints that the most tries missed
+    /// come first. So are the soft constraints that could not be decided, or were
+    /// kept where the draw with them failed.
     pub approximate: Option<&'a [PartConstraint]>,
+    /// The distributions whose weights are only roughly followed, or not at all, so
+    /// that the result is approximate: constraints connect their variables, and
+    /// their items were chosen by the product of their weights; no items with a
+    /// solution were found within the limits; or what an earlier solve of the call
+    /// chose for them was given up.
+    pub weights: &'a [PartConstraint],
     /// What became of each soft constraint in force whose guard is not false, the
     /// strongest first.
     pub soft: &'a [SoftResult],
@@ -147,6 +149,7 @@ pub struct Solver {
     /// following.
     solution: Vec<u64>,
     approximate: Vec<PartConstraint>,
+    weights: Vec<PartConstraint>,
     soft: Vec<SoftResult>,
     /// The values and flags of a joined model, and its solution.
     values: Vec<Value>,
@@ -412,11 +415,20 @@ impl Solver {
         self.outcome(found, &choices.outcomes)
     }
 
+    /// Adds a distribution to those whose weights the last [`run`](Self::run) has
+    /// followed only roughly.
+    pub(crate) fn roughly_weighed(&mut self, dist: PartConstraint) {
+        if !self.weights.contains(&dist) {
+            self.weights.push(dist);
+        }
+    }
+
     /// The values that [`run`](Self::run) left.
     pub(crate) fn solution(&self, approximate: bool) -> Solution<'_> {
         Solution {
             values: &self.solution,
             approximate: approximate.then_some(self.approximate.as_slice()),
+            weights: &self.weights,
             soft: &self.soft,
         }
     }
@@ -430,7 +442,7 @@ impl Solver {
     /// model of the parts.
     fn outcome(
         &mut self,
-        found: Result<Option<Approximate>, ConstraintId>,
+        found: Result<Option<Option<Approximate>>, ConstraintId>,
         outcomes: &[(ConstraintId, SoftOutcome)],
     ) -> Result<Option<bool>, SolveError> {
         let starts = &self.starts;
@@ -442,16 +454,22 @@ impl Solver {
             }));
         match found {
             Ok(None) => Ok(None),
-            Ok(Some(constraints)) => {
-                let approximate = constraints.is_some();
-                // A constraint can be on two groups.
-                let mut named = BTreeSet::new();
-                let each = constraints.into_iter().flatten();
-                self.approximate.clear();
-                self.approximate.extend(
-                    each.filter(|constraint| named.insert(constraint.index()))
-                        .map(|constraint| in_parts(constraint, starts)),
-                );
+            Ok(Some(found)) => {
+                let approximate = found.is_some();
+                let found = found.unwrap_or_default();
+                for (list, constraints) in [
+                    (&mut self.approximate, found.constraints),
+                    (&mut self.weights, found.weights),
+                ] {
+                    // A constraint can be on two groups.
+                    let mut named = BTreeSet::new();
+                    list.clear();
+                    list.extend(
+                        (constraints.into_iter())
+                            .filter(|constraint| named.insert(constraint.index()))
+                            .map(|constraint| in_parts(constraint, starts)),
+                    );
+                }
                 Ok(Some(approximate))
             }
             Err(constraint) => {
@@ -514,9 +532,6 @@ fn in_parts(constraint: ConstraintId, starts: &[usize]) -> PartConstraint {
     PartConstraint { part, constraint }
 }
 
-/// The constraints of the groups that the fallback has drawn, if it has drawn any.
-type Approximate = Option<Vec<ConstraintId>>;
-
 /// Writes into `solution` a value for every variable of `model`, requiring what
 /// `choices` carries and adding what it chooses. What is carried for a component that
 /// has no solution with it is given up. `None`: there is no solution. The error is the
@@ -528,7 +543,7 @@ fn solve_model(
     choices: &mut Choices,
     scratch: &mut Scratch,
     solution: &mut Vec<u64>,
-) -> Result<Option<Approximate>, ConstraintId> {
+) -> Result<Option<Option<Approximate>>, ConstraintId> {
     let layout = Layout::new(model, request);
     let prepared: Vec<Prepared> = (layout.components.iter())
         .map(|component| {
@@ -627,9 +642,8 @@ fn solve_model(
     let mut approximate = drawing.approximate;
     let dropped = std::mem::take(&mut drawing.choices.dropped);
     if !dropped.is_empty() {
-        approximate
-            .get_or_insert_default()
-            .extend(dropped.iter().copied());
+        let approximate = approximate.get_or_insert_default();
+        approximate.weights.extend(dropped.iter().copied());
     }
     drawing.choices.dropped = dropped;
     Ok(Some(approximate))

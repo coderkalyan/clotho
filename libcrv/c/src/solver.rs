@@ -171,10 +171,16 @@ pub struct CrvResult {
     /// If solved, false if the solutions have the probabilities of 18.5: all equally
     /// likely without a `dist`. True if the values are legal but only roughly as
     /// likely as that: the exact draws ran out of work for some variables, which can
-    /// be far from it, as for long chains of comparisons; or distributions that
-    /// constraints connect had their items chosen by the product of their weights;
-    /// or no items with a solution were found within the limits.
+    /// be far from it, as for long chains of comparisons, or `weights` says why.
     pub approximate: bool,
+    /// The distributions whose weights are only roughly followed, or not at all:
+    /// constraints connect their variables, and their items were chosen by the
+    /// product of their weights; no items with a solution were found within the
+    /// limits; or what an earlier solve of the call chose for them was given up.
+    /// Valid until the next call on the solver; null for none.
+    pub weights: *const CrvConstraint,
+    /// The number of elements of `weights`.
+    pub weight_count: usize,
     /// For an approximate solution, the constraints on such variables: for each group
     /// of variables, those that the most tries missed first. Valid until the next
     /// call on the solver; null for no constraints.
@@ -198,6 +204,8 @@ impl CrvResult {
             values: ptr::null(),
             value_count: 0,
             approximate: false,
+            weights: ptr::null(),
+            weight_count: 0,
             constraints: ptr::null(),
             constraint_count: 0,
             soft: ptr::null(),
@@ -206,13 +214,14 @@ impl CrvResult {
     }
 
     /// The result of a call that ended as `solved`, which keeps the constraints that
-    /// it names in `named`.
+    /// it names in `named` and those of its weights in `weighed`.
     fn from(
         solved: Result<Option<Solution>, SolveError>,
         named: &mut Vec<CrvConstraint>,
+        weighed: &mut Vec<CrvConstraint>,
         soft: &mut Vec<CrvSoft>,
     ) -> CrvResult {
-        let mut name = |constraints: &[PartConstraint]| {
+        let name = |named: &mut Vec<CrvConstraint>, constraints: &[PartConstraint]| {
             named.clear();
             named.extend(constraints.iter().map(|each| CrvConstraint {
                 // A call has fewer than 2^32 parts, and a model fewer constraints, as
@@ -246,11 +255,14 @@ impl CrvResult {
                 };
                 let soft_count = soft.len();
                 let (constraints, constraint_count) =
-                    name(solution.approximate.unwrap_or_default());
+                    name(named, solution.approximate.unwrap_or_default());
+                let (weights, weight_count) = name(weighed, solution.weights);
                 CrvResult {
                     values: solution.values.as_ptr(),
                     value_count: solution.values.len(),
                     approximate: solution.approximate.is_some(),
+                    weights,
+                    weight_count,
                     constraints,
                     constraint_count,
                     soft: first_soft,
@@ -282,6 +294,7 @@ pub struct CrvSolver {
     shapes: Vec<Shape>,
     /// The constraints that the last result names.
     constraints: Vec<CrvConstraint>,
+    weights: Vec<CrvConstraint>,
     soft: Vec<CrvSoft>,
     /// The priorities of all parts, one after the other.
     priorities: Vec<u32>,
@@ -318,6 +331,7 @@ pub extern "C" fn crv_solver_new() -> *mut CrvSolver {
         sizes: Vec::new(),
         shapes: Vec::new(),
         constraints: Vec::new(),
+        weights: Vec::new(),
         soft: Vec::new(),
         priorities: Vec::new(),
         panic: None,
@@ -560,6 +574,7 @@ impl CrvSolver {
         CrvResult::from(
             self.solver.solve(&parts, random),
             &mut self.constraints,
+            &mut self.weights,
             &mut self.soft,
         )
     }
@@ -600,7 +615,12 @@ impl CrvSolver {
             })
             .collect();
         let solved = call.solve(&mut self.solver, &parts, random);
-        CrvResult::from(solved, &mut self.constraints, &mut self.soft)
+        CrvResult::from(
+            solved,
+            &mut self.constraints,
+            &mut self.weights,
+            &mut self.soft,
+        )
     }
 }
 

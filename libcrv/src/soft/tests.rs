@@ -284,11 +284,8 @@ fn a_soft_dist_is_kept_while_an_item_can_match() {
         let items: Vec<DistItem> = [(0, 3), (5, 1)]
             .map(|(value, weight)| {
                 let value = m.constant(width(4), value);
-                DistItem::Value {
-                    left: x,
-                    value,
-                    weight: m.constant(width(4), weight),
-                }
+                let weight = m.constant(width(4), weight);
+                m.value_item(x, value, weight)
             })
             .into();
         m.soft_dist(block, &[], x, &items, &[0]);
@@ -319,11 +316,8 @@ fn bytes_keep_soft_constraints() {
         let one = is(m, x, 1);
         m.soft(block, &[on], one, &[3, 1, 4]);
         let two = m.constant(width(8), 2);
-        let items = [DistItem::Value {
-            left: x,
-            value: two,
-            weight: m.constant(width(8), 1),
-        }];
+        let weight = m.constant(width(8), 1);
+        let items = [m.value_item(x, two, weight)];
         m.soft_dist(block, &[on], x, &items, &[1]);
         let operands = [variable(m, x), variable(m, g)];
         m.disable_soft(block, &[], &operands, &[9]);
@@ -394,10 +388,9 @@ fn soft_cases_of_18_5_13() {
         let items: Vec<DistItem> = [5, 8]
             .into_iter()
             .zip(weights)
-            .map(|(value, weight)| DistItem::Value {
-                left: x,
-                value: m.constant(width(4), value),
-                weight: m.constant(width(4), weight),
+            .map(|(value, weight)| {
+                let [value, weight] = [value, weight].map(|v| m.constant(width(4), v));
+                m.value_item(x, value, weight)
             })
             .collect();
         m.soft_dist(block, &[], x, &items, &[priority]);
@@ -599,11 +592,8 @@ fn random_problem(seed: u64) -> (Model, Vec<Value>, String) {
                     let value = m.constant(word, below(4));
                     let weight = below(3);
                     text += &format!(" item {value:?} {weight}");
-                    DistItem::Value {
-                        left: v,
-                        value,
-                        weight: m.constant(word, weight),
-                    }
+                    let weight = m.constant(word, weight);
+                    m.value_item(v, value, weight)
                 })
                 .collect();
             text += &format!(" on {v:?}");
@@ -832,8 +822,14 @@ fn accepts_agrees_with_a_call_without_random_variables() {
 /// `soft y == 0` over `soft y * y == 3`: the second makes the call choose which to
 /// keep. Returns, for each of `calls` calls with the limits divided by `divisor` and
 /// random numbers from `seed`, the values, the outcomes and the constraints that the
-/// call names as approximate.
-fn hashed(divisor: u64, seed: u64, calls: u32) -> Vec<(Call, Vec<usize>)> {
+/// call names as approximate. With `weighed`, `x dist { default :/ 1 }` follows them,
+/// and the distributions that the call names as not weighed are returned too.
+fn hashed(
+    divisor: u64,
+    seed: u64,
+    calls: u32,
+    weighed: bool,
+) -> Vec<(Call, Vec<usize>, Vec<usize>)> {
     let hash = |p: u64| {
         let h = (p * 0x5a5) & 0xfff;
         let h = ((h ^ (h >> 3)) * 0x34d) & 0xfff;
@@ -858,6 +854,11 @@ fn hashed(divisor: u64, seed: u64, calls: u32) -> Vec<(Call, Vec<usize>)> {
     let square = m.multiply(y, y);
     let three = is(&mut m, square, 3);
     m.soft(block, &[], three, &[1]);
+    if weighed {
+        let one = m.constant(width(8), 1);
+        let other = m.default_item(one);
+        m.dist(block, &[], x, &[other]);
+    }
     let model = m.finish();
     let mut found = Vec::new();
     with_limits_divided(divisor, || {
@@ -879,7 +880,9 @@ fn hashed(divisor: u64, seed: u64, calls: u32) -> Vec<(Call, Vec<usize>)> {
             let soft = soft.map(|each| (each.constraint.constraint.index(), each.outcome));
             let named = solution.approximate.into_iter().flatten();
             let named = named.map(|each| each.constraint.index()).collect();
-            found.push(((solution.values.to_vec(), soft.collect()), named));
+            let weights = solution.weights.iter();
+            let weights = weights.map(|each| each.constraint.index()).collect();
+            found.push(((solution.values.to_vec(), soft.collect()), named, weights));
         }
     });
     found
@@ -890,7 +893,7 @@ fn hashed(divisor: u64, seed: u64, calls: u32) -> Vec<(Call, Vec<usize>)> {
 #[test]
 fn a_soft_constraint_discarded_at_a_limit_is_marked() {
     let mut undecided = 0;
-    for ((values, soft), named) in hashed(300, 3, 30) {
+    for ((values, soft), named, _) in hashed(300, 3, 30, false) {
         let (_, outcome) = soft[0];
         if outcome != Kept {
             assert_eq!(outcome, Undecided, "{values:?}");
@@ -907,9 +910,13 @@ fn a_soft_constraint_discarded_at_a_limit_is_marked() {
 /// the calls.
 #[test]
 fn a_draw_that_fails_after_the_choice_is_marked() {
-    for ((values, soft), named) in hashed(20, 2, 3) {
-        assert_eq!(soft, [(0, Kept), (1, Kept), (2, Conflict)], "{values:?}");
-        assert_eq!(values, [77, 0]);
-        assert_eq!(named, [0]);
+    for weighed in [false, true] {
+        for ((values, soft), named, weights) in hashed(20, 2, 3, weighed) {
+            assert_eq!(soft, [(0, Kept), (1, Kept), (2, Conflict)], "{values:?}");
+            assert_eq!(values, [77, 0]);
+            assert_eq!(named, [0]);
+            // The solution of the try has not weighed the distribution.
+            assert_eq!(weights, if weighed { vec![3] } else { vec![] });
+        }
     }
 }

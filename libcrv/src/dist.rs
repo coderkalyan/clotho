@@ -21,8 +21,7 @@
 use std::collections::BTreeSet;
 
 use crate::budget::Budget;
-use crate::evaluate;
-use crate::model::{BinaryOperator, ConstraintId, DistItem, Distribution, Expr, Model, Node};
+use crate::model::{ConstraintId, DistItem, Distribution, Expr, Model, Node};
 use crate::narrow::{DisjointSets, Narrowed};
 use crate::plan::weight::Weight;
 use crate::request::Value;
@@ -60,6 +59,16 @@ pub(crate) struct Stage {
 /// constant weight is in no constraint, so that settling has not come to it.
 pub(crate) fn random(model: &Model, states: &[Value], expr: Expr) -> bool {
     !matches!(model.node(expr), Node::Constant(_)) && states[expr.index()] == Value::Random
+}
+
+/// Whether a match that reads no random variable holds; `None` for one that does,
+/// which narrowing decides.
+pub(crate) fn settled(model: &Model, states: &[Value], matches: Expr) -> Option<bool> {
+    match (model.node(matches), states[matches.index()]) {
+        (&Node::Constant(value), _) | (_, Value::Known(value)) => Some(value == 1),
+        (_, Value::Random) => None,
+        (_, Value::Error(_)) => Some(false),
+    }
 }
 
 /// The random expressions that `roots` are computed from, those of them that are
@@ -378,8 +387,13 @@ pub(crate) fn require_some_item(
         if applies != Some(true) {
             continue;
         }
+        let fixed = |&matches: &Expr| settled(model, states, matches);
+        // An item that holds whatever is drawn leaves every value possible.
+        if dist.matches.iter().any(|each| fixed(each) == Some(true)) {
+            continue;
+        }
         let mut ranges = Vec::new();
-        for &matches in &dist.matches {
+        for &matches in dist.matches.iter().filter(|&each| fixed(each).is_none()) {
             // What the item is computed from, on its own: an item costs what it
             // reads, and not what is beside it.
             let mut item = narrowed.cut(model, [matches, dist.expr]);
@@ -407,30 +421,23 @@ pub(crate) fn weighted(
         if weight == 0 {
             return None;
         }
+        // A range whose bounds are reversed has no value.
+        if dist.some[at].is_some_and(|some| value(some) == 0) {
+            return None;
+        }
         let mut total = Weight::ONE.times(weight);
         if let DistItem::Range {
             low,
             high,
-            signed,
-            each,
+            each: true,
             ..
         } = *item
         {
-            let mask = model.width(low).max_value();
-            let less = match signed {
-                true => BinaryOperator::LessSigned,
-                false => BinaryOperator::Less,
-            };
-            let bound = |expr: Expr| (model.width(expr), Some(value(expr)));
-            if evaluate::binary(less, bound(high), bound(low)) == Some(1) {
-                return None;
-            }
             // A weight per value counts every value of the range, also those that
             // other constraints leave out.
-            if each {
-                let size = u128::from(value(high).wrapping_sub(value(low)) & mask) + 1;
-                total = total.times(size);
-            }
+            let mask = model.width(low).max_value();
+            let size = u128::from(value(high).wrapping_sub(value(low)) & mask) + 1;
+            total = total.times(size);
         }
         Some((at, total))
     });
