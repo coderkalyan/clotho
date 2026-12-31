@@ -1064,6 +1064,77 @@ fn a_part_that_is_no_member_is_refused() {
     assert!(refused(member));
 }
 
+/// `x inside {s}` with `x` the first variable of the owner and `s` its `members`.
+fn contains(random: usize, width: Width) -> Spec {
+    owner(random, width, |b, x| {
+        let present = b.constant(Width::BOOLEAN, 1);
+        b.list(ListOperation::Contains, Width::BOOLEAN, present, &x[..1])
+            .expr()
+    })
+}
+
+/// Members with known values are one set, which a solve draws from exactly, as it
+/// does from a list of constants.
+#[test]
+fn members_with_known_values_are_drawn_from_exactly() {
+    let width = Width::new(32).unwrap();
+    let known: Vec<u64> = (0..300).map(|at| at * 0x00c0_ffed + 5).collect();
+    let mut specs = vec![contains(1, width)];
+    for &value in &known {
+        let mut member = element(Member { part: 0, list: 0 }, width, None);
+        member.values = vec![Value::Known(value)];
+        specs.push(member);
+    }
+    let call = Call::new(specs);
+    let (mut solver, ids) = call.solver();
+    let mut generator = SplitMix64(7);
+    let mut random = move || generator.next();
+    for _ in 0..50 {
+        let solution = solver.solve(&call.parts(&ids), &mut random).unwrap();
+        let solution = solution.expect("solutions");
+        assert!(solution.approximate.is_none());
+        assert!(known.contains(&solution.values[0]), "{:?}", solution.values);
+    }
+}
+
+/// `soft x inside {s}` with `s` state: `disable soft s` covers it, since the
+/// constraint reads `s`, whose value is not to take its place before that is asked.
+#[test]
+fn disable_soft_sees_a_member_with_a_known_value() {
+    let width = Width::new(2).unwrap();
+    let mut builder = ModelBuilder::new();
+    let x = builder.variable(width);
+    let s = builder.variable(width);
+    let present = builder.constant(Width::BOOLEAN, 1);
+    let inside = builder.list(
+        ListOperation::Contains,
+        Width::BOOLEAN,
+        present,
+        &[x.expr()],
+    );
+    let block = builder.block();
+    builder.soft(block, &[], inside.expr(), &[0]);
+    builder.disable_soft(block, &[], &[s], &[1]);
+    let owner = Spec {
+        model: builder.finish(),
+        values: vec![Value::Random, Value::Known(2)],
+        enabled: vec![true],
+        links: Vec::new(),
+        member: None,
+    };
+    let member = element(Member { part: 0, list: 0 }, width, Some((0, 1)));
+    let call = Call::new(vec![owner, member]);
+    let (mut solver, ids) = call.solver();
+    let mut generator = SplitMix64(3);
+    let mut random = move || generator.next();
+    let mut seen = BTreeSet::new();
+    for _ in 0..80 {
+        let solution = solver.solve(&call.parts(&ids), &mut random).unwrap();
+        seen.insert(solution.expect("solutions").values[0]);
+    }
+    assert_eq!(seen.into_iter().collect::<Vec<_>>(), [0, 1, 2, 3]);
+}
+
 /// A `soft`, a `disable soft` and a `dist` act on a constraint over a list as on any
 /// other: they see the members' variables.
 #[test]
