@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::budget::with_limits_divided;
+use crate::budget::{DRAW_LIMIT, with_limits_divided};
 use crate::model::{BlockId, DistItem, Expr, Model, ModelBuilder, Variable};
 use crate::reference::{One, SplitMix64, assert_distribution, heights, preferences, weighted};
 use crate::request::{Link, Part, Request, Value};
@@ -350,6 +350,47 @@ fn a_tuple_that_settles_a_later_input_is_approximate() {
     m.solve_before(block, &[x], &[g]);
     let (_, approximate) = share(m.finish(), &[Value::Random; 2], 200, |_| true);
     assert!(approximate);
+}
+
+/// `g + h == 0; (h < 3) -> (h == 2); solve x before g; if (g < 3) x dist {2 := 1,
+/// 0 := 2}`: `g` is below 3 in every solution, which narrowing does not show, so the
+/// weights act.
+#[test]
+fn a_later_input_that_only_a_search_shows_to_be_fixed_is_weighed() {
+    let model = || {
+        let mut m = ModelBuilder::new();
+        let [(x, xe), (g, ge), (_, he)] = variables(&mut m, 2);
+        let block = m.block();
+        let sum = m.add(ge, he);
+        let zero = is(&mut m, sum, 0);
+        m.constraint(block, zero);
+        let three = m.constant(width(2), 3);
+        let below = m.less(he, three);
+        let preferred = is(&mut m, he, 2);
+        let two = m.implies(below, preferred);
+        m.constraint(block, two);
+        let guard = m.less(ge, three);
+        let items: Vec<DistItem> = [(2, 1), (0, 2)]
+            .map(|(value, weight)| {
+                let (value, weight) = (m.constant(width(2), value), m.constant(width(8), weight));
+                m.value_item(xe, value, weight)
+            })
+            .into();
+        m.dist(block, &[guard], xe, &items);
+        m.solve_before(block, &[x], &[g]);
+        m.finish()
+    };
+    let values = [Value::Random; 3];
+    let (found, approximate) = share(model(), &values, 8000, |v| v[0] == 0);
+    assert!(
+        near(found, 2.0 / 3.0) && !approximate,
+        "{found} {approximate}"
+    );
+    // Without the limits to search in, the call says that the odds are rough.
+    with_limits_divided(DRAW_LIMIT, || {
+        let (_, approximate) = share(model(), &values, 200, |_| true);
+        assert!(approximate);
+    });
 }
 
 /// `x > y; solve x before y`: `x` is uniform over the values that some `y` goes
@@ -778,9 +819,32 @@ fn distributions_of_one_step_are_compared_with_each_other() {
     }
 }
 
+/// Up to two nested conditions, each on a variable of `exprs`.
+fn conditions(
+    m: &mut ModelBuilder,
+    exprs: &[Expr],
+    below: &mut dyn FnMut(u64) -> u64,
+    text: &mut String,
+    what: &str,
+) -> Vec<Expr> {
+    (0..below(3))
+        .map(|_| {
+            let g = below(exprs.len() as u64) as usize;
+            let c = below(5);
+            *text += &format!("; {what} v{g} {c}");
+            if c == 4 {
+                return m.truncate(exprs[g], width(1));
+            }
+            let c = m.constant(m.width(exprs[g]), c);
+            m.less(exprs[g], c)
+        })
+        .collect()
+}
+
 /// Orderings, constraints, distributions and state values over a few narrow
-/// variables: with soft constraints, or, if `heavy`, without them and with random
-/// weights and conditions in half of the distributions.
+/// variables, distributions and soft constraints under nested conditions: with soft
+/// constraints, or, if `heavy`, without them and with random weights in half of the
+/// distributions. Some have a `disable soft`.
 fn random_problem(seed: u64, heavy: bool) -> (Model, Vec<Value>, Vec<bool>, String) {
     let mut random = SplitMix64(seed * 7 + 1);
     let mut below = move |n: u64| random.below(n);
@@ -840,11 +904,7 @@ fn random_problem(seed: u64, heavy: bool) -> (Model, Vec<Value>, Vec<bool>, Stri
     }
     for _ in 0..below(3) {
         let v = pick(&mut below);
-        let guard = (below(if heavy { 2 } else { 4 }) == 0).then(|| {
-            let g = pick(&mut below);
-            text += &format!("; if v{g}");
-            m.truncate(exprs[g], width(1))
-        });
+        let guard = conditions(&mut m, &exprs, &mut below, &mut text, "if");
         let items: Vec<DistItem> = (0..1 + below(3))
             .map(|_| {
                 let value = below(4);
@@ -865,12 +925,19 @@ fn random_problem(seed: u64, heavy: bool) -> (Model, Vec<Value>, Vec<bool>, Stri
             })
             .collect();
         text += &format!("; dist on v{v}");
-        m.dist(blocks[1], guard.as_slice(), exprs[v], &items);
+        m.dist(blocks[1], &guard, exprs[v], &items);
     }
     for priority in 0..below(if heavy { 1 } else { 3 }) {
         text += &format!("; soft {priority}");
         let holds = comparison(&mut m, &mut below, &mut text);
-        m.soft(blocks[2], &[], holds, &[priority as u32]);
+        let guard = conditions(&mut m, &exprs, &mut below, &mut text, "softif");
+        m.soft(blocks[2], &guard, holds, &[priority as u32]);
+    }
+    if below(4) == 0 {
+        let v = pick(&mut below);
+        let guard = conditions(&mut m, &exprs, &mut below, &mut text, "offif");
+        text += &format!("; disable soft v{v}");
+        m.disable_soft(blocks[2], &guard, &[variables[v]], &[9]);
     }
     let enabled: Vec<bool> = (0..3).map(|_| below(8) != 0).collect();
     text += &format!("; enabled {enabled:?}");

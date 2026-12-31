@@ -124,6 +124,25 @@ enum Completion {
     Unknown,
 }
 
+/// Whether an input of a distribution has one value in all solutions.
+#[derive(Clone, Copy, PartialEq)]
+enum Answer {
+    One,
+    Several,
+    /// Neither was shown within the limits.
+    Unknown,
+}
+
+/// What [`Drawing::held_back`] has found about the inputs that it asks about: the value
+/// that each has in a first solution, and what is known of it.
+struct SeveralValues {
+    /// The inputs asked about, ascending, and what they are computed from.
+    inputs: Vec<Expr>,
+    cone: Vec<Expr>,
+    first: Vec<Option<u64>>,
+    answers: Vec<Option<Answer>>,
+}
+
 /// A distribution that applies, with the items that it can choose and their weights.
 type Weighed = (ConstraintId, SmallVec<[(usize, Weight); 8]>);
 
@@ -609,10 +628,9 @@ impl<C: Choose> Drawing<'_, C> {
     /// it holds one. Without one it draws with each distribution as membership only,
     /// or, with orderings, fails, for the cluster to be drawn without them.
     ///
-    /// The distributions of a step are chosen before its tuple is drawn. One whose
-    /// condition, weights or bounds wait for a later step weighs nothing: they are
-    /// not settled in the step that chooses its expression (18.5.9). Where the tuple
-    /// turns out to settle them, the call is approximate.
+    /// The distributions of a step are chosen before its tuple is drawn, but for
+    /// those that a later step [holds back](Self::held_back). Where the tuple turns
+    /// out to settle what such a one reads, the call is approximate.
     fn in_steps(
         &mut self,
         component: &Component,
@@ -648,15 +666,18 @@ impl<C: Choose> Drawing<'_, C> {
                 let (mut dists, mut cone) =
                     (Cow::Borrowed(&stage.dists), Cow::Borrowed(&stage.cone));
                 if !later.is_empty() {
-                    let states = &self.scratch.states;
-                    let waits = |id: &ConstraintId| {
-                        let dist = model.dist(*id).expect("a distribution");
-                        dist::waits(model, dist, states, &narrowed, &later)
-                    };
-                    if stage.dists.iter().any(waits) {
-                        let (wait, now): (Vec<_>, Vec<_>) =
-                            stage.dists.iter().partition(|&id| waits(id));
-                        cone = Cow::Owned(dist::cone(model, &now, states));
+                    let wait = self.held_back(
+                        component,
+                        cluster,
+                        &stage.dists,
+                        &narrowed,
+                        &later,
+                        splitting,
+                    );
+                    if !wait.is_empty() {
+                        let mut now = stage.dists.clone();
+                        now.retain(|id| !wait.contains(id));
+                        cone = Cow::Owned(dist::cone(model, &now, &self.scratch.states));
                         dists = Cow::Owned(now);
                         waiting.extend(wait);
                     }
@@ -779,6 +800,143 @@ impl<C: Choose> Drawing<'_, C> {
             }
             Attempt::Refuted | Attempt::Undecided => Err(Stop::Undecided),
         }
+    }
+
+    /// Those of `dists`, chosen in a step that has the variables `later` after it,
+    /// that weigh nothing: a condition, weight or bound of theirs reads one of `later`
+    /// and can still take several values in `narrowed`, so the step does not settle it
+    /// (18.5.9). Narrowing does not show every value that is fixed, so searches ask
+    /// for a second value. Where they neither find one nor prove that there is none,
+    /// the distribution is left out and the call is approximate.
+    fn held_back(
+        &mut self,
+        component: &Component,
+        cluster: &Cluster,
+        dists: &[ConstraintId],
+        narrowed: &Narrowed,
+        later: &[Expr],
+        splitting: &mut Budget,
+    ) -> Vec<ConstraintId> {
+        let model = self.model;
+        let states = &self.scratch.states;
+        let dist = |id: ConstraintId| model.dist(id).expect("a distribution");
+        let mut waiting: Vec<ConstraintId> = dists.to_vec();
+        waiting.retain(|&id| dist::waits(model, dist(id), states, narrowed, later));
+        if waiting.is_empty() {
+            return waiting;
+        }
+        let open = |id: ConstraintId| {
+            dist(id).inputs().filter(|&input| {
+                dist::random(model, states, input) && narrowed.decided(input).is_none()
+            })
+        };
+        let mut inputs: Vec<Expr> = waiting.iter().flat_map(|&id| open(id)).collect();
+        inputs.sort_unstable_by_key(|expr| expr.index());
+        inputs.dedup();
+        let cone = dist::random_below(model, inputs.iter().copied(), states);
+        let found: Vec<SmallVec<[usize; 4]>> = (waiting.iter())
+            .map(|&id| {
+                let position = |input: Expr| {
+                    let found = inputs.binary_search_by_key(&input.index(), |v| v.index());
+                    found.expect("an open input")
+                };
+                open(id).map(position).collect()
+            })
+            .collect();
+        // The searches write into the solution.
+        let values = self.values(&cluster.variables);
+        let mut several = SeveralValues {
+            first: Vec::new(),
+            answers: vec![None; inputs.len()],
+            inputs,
+            cone,
+        };
+        // Without a solution to start from, every one of them waits.
+        match self.completes(component, narrowed, &cluster.variables, splitting) {
+            Completion::Drawn | Completion::Found => {
+                self.evaluate_below(&several.cone);
+                several.first = several
+                    .inputs
+                    .iter()
+                    .map(|&input| self.value(input))
+                    .collect();
+            }
+            Completion::Never => {
+                self.restore(&cluster.variables, &values);
+                return waiting;
+            }
+            Completion::Unknown => {
+                self.restore(&cluster.variables, &values);
+                self.roughly_weighed(waiting.iter().copied());
+                return waiting;
+            }
+        }
+        let mut kept = Vec::new();
+        for (&id, own) in waiting.iter().zip(&found) {
+            let mut unknown = false;
+            let mut varies = own
+                .iter()
+                .any(|&at| several.answers[at] == Some(Answer::Several));
+            for &at in own {
+                if varies {
+                    break;
+                }
+                if several.answers[at].is_none() {
+                    self.ask(component, cluster, narrowed, at, &mut several, splitting);
+                }
+                varies = several.answers[at] == Some(Answer::Several);
+                unknown |= several.answers[at] == Some(Answer::Unknown);
+            }
+            if !varies && unknown {
+                self.roughly_weighed([id]);
+            }
+            if varies || unknown {
+                kept.push(id);
+            }
+        }
+        self.restore(&cluster.variables, &values);
+        kept
+    }
+
+    /// Answers whether input `at` can take another value than the first solution
+    /// gave it, and with a second solution the same for every other input that
+    /// differs there.
+    fn ask(
+        &mut self,
+        component: &Component,
+        cluster: &Cluster,
+        narrowed: &Narrowed,
+        at: usize,
+        several: &mut SeveralValues,
+        splitting: &mut Budget,
+    ) {
+        let input = several.inputs[at];
+        let mut other = narrowed.domain(input).clone();
+        match several.first[at] {
+            Some(value) => other.values = other.values.without(value),
+            None => other.may_be_undefined = false,
+        }
+        let mut next = narrowed.clone();
+        self.work.spend(next.len() as u64);
+        if self.require(&mut next, &[(input, other)]).is_none() {
+            several.answers[at] = Some(Answer::One);
+            return;
+        }
+        several.answers[at] = Some(
+            match self.completes(component, &next, &cluster.variables, splitting) {
+                Completion::Never => Answer::One,
+                Completion::Unknown => Answer::Unknown,
+                Completion::Drawn | Completion::Found => {
+                    self.evaluate_below(&several.cone);
+                    for (other, &input) in several.inputs.iter().enumerate() {
+                        if self.value(input) != several.first[other] {
+                            several.answers[other] = Some(Answer::Several);
+                        }
+                    }
+                    Answer::Several
+                }
+            },
+        );
     }
 
     /// Adds to what is chosen the values that the draw of a step has fixed for its
@@ -1137,25 +1295,10 @@ impl<C: Choose> Drawing<'_, C> {
         dists: &[ConstraintId],
         narrowed: &mut Narrowed,
     ) -> bool {
+        self.evaluate_below(cone);
         let model = self.model;
         let states = &self.scratch.states;
-        let buffer = &mut self.scratch.buffer;
-        for &expr in cone {
-            if let Node::Variable(_) = model.node(expr) {
-                buffer[expr.index()] = Some(self.solution[number(model, expr)]);
-                continue;
-            }
-            let operand = |operand: Expr| {
-                let value = match states[operand.index()] {
-                    Value::Known(value) => Some(value),
-                    Value::Error(_) => None,
-                    Value::Random => buffer[operand.index()],
-                };
-                (model.width(operand), value)
-            };
-            let (node, width) = (model.node(expr), model.width(expr));
-            buffer[expr.index()] = evaluate(node, width, self.solution, operand);
-        }
+        let buffer = &self.scratch.buffer;
         let dists = dists.iter().filter_map(|&id| model.dist(id));
         // The weights and bounds of a distribution that does not apply are not read, so
         // what they are computed from is left to be drawn.
@@ -1175,6 +1318,30 @@ impl<C: Choose> Drawing<'_, C> {
             })
             .collect();
         self.require(narrowed, &required).is_some()
+    }
+
+    /// Writes what each expression of `cone`, which holds its random operands before
+    /// it, comes to in the solution where [`value`](Self::value) reads it.
+    fn evaluate_below(&mut self, cone: &[Expr]) {
+        let model = self.model;
+        let states = &self.scratch.states;
+        let buffer = &mut self.scratch.buffer;
+        for &expr in cone {
+            if let Node::Variable(_) = model.node(expr) {
+                buffer[expr.index()] = Some(self.solution[number(model, expr)]);
+                continue;
+            }
+            let operand = |operand: Expr| {
+                let value = match states[operand.index()] {
+                    Value::Known(value) => Some(value),
+                    Value::Error(_) => None,
+                    Value::Random => buffer[operand.index()],
+                };
+                (model.width(operand), value)
+            };
+            let (node, width) = (model.node(expr), model.width(expr));
+            buffer[expr.index()] = evaluate(node, width, self.solution, operand);
+        }
     }
 
     /// Requires each expression of `required` to have its values. `None`: narrowing

@@ -106,7 +106,11 @@ pub(crate) fn settled(model: &Model, states: &[Value], matches: Expr) -> Option<
 /// The random expressions that `roots` are computed from, those of them that are
 /// random included, ascending. The arm of `?:` that a known condition does not select
 /// is not read (11.4.11).
-fn random_below(model: &Model, roots: impl Iterator<Item = Expr>, states: &[Value]) -> Vec<Expr> {
+pub(crate) fn random_below(
+    model: &Model,
+    roots: impl Iterator<Item = Expr>,
+    states: &[Value],
+) -> Vec<Expr> {
     let random = |expr: &Expr| random(model, states, *expr);
     let known = |expr: Expr| match states[expr.index()] {
         Value::Known(value) => Some(value),
