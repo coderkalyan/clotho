@@ -579,6 +579,109 @@ fn a_match_that_reads_no_random_variable_is_followed() {
     }
 }
 
+/// A state guard inside a random one: false, it removes the distribution with its
+/// errors (18.5.12); true, the distribution weighs under the random one.
+#[test]
+fn a_state_guard_inside_a_random_one() {
+    let build = || {
+        let mut m = ModelBuilder::new();
+        let [x, g] = [(); 2].map(|()| m.variable(width(1)).expr());
+        let [on, w] = [(); 2].map(|()| m.variable(width(1)).expr());
+        let one = m.constant(width(1), 1);
+        let item = m.value_item(x, one, w);
+        let either = m.inside(g, std::slice::from_ref(&(0..=1)));
+        require(&mut m, either);
+        let block = m.block();
+        m.dist(block, &[g, on], x, &[item]);
+        m.finish()
+    };
+    let values = |on, w| [Value::Random, Value::Random, Value::Known(on), w];
+    assert_eq!(
+        call(build(), &values(0, Value::Error(Cause::Invalid))),
+        Ok(true)
+    );
+    // Three solutions of `x` and `g` without weighing, and `x` is 1 where `g` is.
+    let expected = table(&[
+        (&[0, 0, 1, 1], 1. / 3.),
+        (&[1, 0, 1, 1], 1. / 3.),
+        (&[1, 1, 1, 1], 1. / 3.),
+    ]);
+    let on = values(1, Value::Known(1));
+    assert_distribution("on", build(), &on, &expected, 6000);
+}
+
+/// `if (k == 0) ; else if (k == 1) x dist { 1 := 1 };` where `k` is then fixed: narrowing
+/// decides the guards of the distribution.
+#[test]
+fn guards_that_narrowing_decides() {
+    let mut m = ModelBuilder::new();
+    let [k, x, want] = [(); 3].map(|()| m.variable(width(2)).expr());
+    let same = m.equal(k, want);
+    require(&mut m, same);
+    let zero = m.constant(width(2), 0);
+    let one = m.constant(width(2), 1);
+    let first = m.equal(k, zero);
+    let second = m.equal(k, one);
+    let other = m.logical_not(first);
+    let items = dist(&mut m, x).value(1, 1).value(2, 3).items;
+    let block = m.block();
+    m.dist(block, &[other, second], x, &items);
+    let values = [Value::Random, Value::Random, Value::Known(1)];
+    let expected = table(&[(&[1, 1, 1], 0.25), (&[1, 2, 1], 0.75)]);
+    assert_distribution("decided", m.finish(), &values, &expected, 4000);
+}
+
+/// The weights of a distribution whose random condition is 0 are not read (18.5.6):
+/// they do not have `y` chosen before the distributions that apply.
+#[test]
+fn weights_of_a_distribution_that_does_not_apply() {
+    let mut m = ModelBuilder::new();
+    let [x, y] = [(); 2].map(|()| m.variable(width(2)).expr());
+    let zero = m.constant(width(2), 0);
+    let one = m.constant(width(2), 1);
+    let positive = m.not_equal(y, zero);
+    require(&mut m, positive);
+    let at_most = m.less_equal(x, y);
+    require(&mut m, at_most);
+    let first = m.equal(y, one);
+    let other = m.logical_not(first);
+    // `x == 0` for each `y`, `x == 1` for `y == 3` alone.
+    let three = m.constant(width(2), 3);
+    let is_one = m.equal(x, one);
+    let at_three = m.equal(y, three);
+    let only = m.implies(is_one, at_three);
+    require(&mut m, only);
+    let below = m.inside(x, std::slice::from_ref(&(0..=1)));
+    require(&mut m, below);
+    let weighed_by_y = vec![m.value_item(x, zero, y)];
+    let items = dist(&mut m, x).value(0, 1).value(1, 3).items;
+    let block = m.block();
+    m.dist(block, &[first], x, &weighed_by_y);
+    m.dist(block, &[other], x, &items);
+    // One solution with `y == 1` of four: the other three are 3 to 1 for `x == 1`.
+    let expected = table(&[
+        (&[0, 1], 0.25),
+        (&[1, 3], 0.5625),
+        (&[0, 2], 0.09375),
+        (&[0, 3], 0.09375),
+    ]);
+    let values = [Value::Random; 2];
+    assert_distribution("unread", m.finish(), &values, &expected, 8000);
+}
+
+/// A model read from its bytes keeps each guard of a distribution.
+#[test]
+fn bytes_keep_the_guards_of_a_distribution() {
+    let mut m = ModelBuilder::new();
+    let [x, g, on] = [(); 3].map(|()| m.variable(width(1)).expr());
+    let items = dist(&mut m, x).value(1, 1).items;
+    let block = m.block();
+    m.dist(block, &[g, on], x, &items);
+    let model = m.finish();
+    let bytes = model.to_bytes();
+    assert_eq!(Model::from_bytes(&bytes).to_bytes(), bytes);
+}
+
 /// `[low:high] := 1` with bounds from state variables, or a signed range.
 fn bounded(m: &mut ModelBuilder, x: Expr, low: Expr, high: Expr, signed: bool) -> DistItem {
     let weight = m.constant(width(32), 1);
@@ -1813,4 +1916,51 @@ fn weights_dropped_at_the_work_limit_mark_the_call() {
     let (long, values) = chain(500);
     assert!(!weights(long.clone(), &values).is_empty());
     assert!(approximate(long, &values));
+}
+
+/// Distributions on separate fields of one variable are chosen independently, which
+/// is exact, and nothing is said; a constraint that connects the fields makes their
+/// weights rough, and so do fields that overlap.
+#[test]
+fn distributions_on_separate_fields_are_exact() {
+    let build = |shift: u64, high_items: [u64; 2], connected: bool| {
+        let mut m = ModelBuilder::new();
+        let x = m.variable(width(8)).expr();
+        let low = m.truncate(x, width(4));
+        let by = m.constant(width(8), shift);
+        let shifted = m.shift_right(x, by);
+        let high = m.truncate(shifted, width(4));
+        if connected {
+            let other = m.not_equal(low, high);
+            require(&mut m, other);
+        }
+        dist(&mut m, low).value(1, 1).value(2, 3).require();
+        let [first, second] = high_items;
+        dist(&mut m, high)
+            .value(first, 1)
+            .value(second, 1)
+            .require();
+        m.finish()
+    };
+    let values = [Value::Random];
+    assert_eq!(
+        weights(build(4, [4, 5], false), &values),
+        Vec::<usize>::new()
+    );
+    assert_eq!(weights(build(4, [4, 5], true), &values).len(), 2);
+    // `x[5:2]` overlaps `x[3:0]` in two bits.
+    assert_eq!(weights(build(2, [4, 8], false), &values).len(), 2);
+    let expected = [
+        (vec![0x41], 0.125),
+        (vec![0x51], 0.125),
+        (vec![0x42], 0.375),
+        (vec![0x52], 0.375),
+    ];
+    assert_distribution(
+        "fields",
+        build(4, [4, 5], false),
+        &values,
+        &expected,
+        20_000,
+    );
 }

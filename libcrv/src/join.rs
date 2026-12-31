@@ -327,8 +327,8 @@ impl ModelBuilder {
             let Some(soft) = model.soft(id) else {
                 match model.dist(id) {
                     Some(dist) => {
-                        let guard = dist.guard.map(there);
-                        self.dist(block, guard.as_slice(), there(dist.expr), &items(dist))
+                        let guard = dist.guard.map(|guard| guard.map(there));
+                        self.dist_within(block, guard, there(dist.expr), &items(dist))
                     }
                     None => self.constraint(block, there(expr)),
                 };
@@ -339,18 +339,19 @@ impl ModelBuilder {
                 SoftKind::Prefer {
                     guard, condition, ..
                 } => {
-                    let guard = guard.map(there);
-                    let guards = guard.as_slice();
+                    let guard = guard.map(|guard| guard.map(there));
                     match model.dist(id) {
                         Some(dist) => {
-                            self.soft_dist(block, guards, there(dist.expr), &items(dist), &priority)
+                            let expr = there(dist.expr);
+                            self.soft_dist_within(block, guard, expr, &items(dist), &priority)
                         }
-                        None => self.soft(block, guards, there(*condition), &priority),
+                        None => self.soft_within(block, guard, there(*condition), &priority),
                     }
                 }
                 SoftKind::Disable { guard, operands } => {
                     let operands: Vec<Expr> = operands.iter().map(|&each| there(each)).collect();
-                    self.disable(block, guard.map(there), &operands, &priority)
+                    let guard = guard.map(|guard| guard.map(there));
+                    self.disable(block, guard, &operands, &priority)
                 }
             };
         }
@@ -377,7 +378,7 @@ impl ModelBuilder {
                 for &operand in operands {
                     naming.entry(operand).or_default().push(disables.len());
                 }
-                disables.push((&soft.priority, *guard));
+                disables.push((&soft.priority, guard.map(|guard| guard.live)));
             }
         }
         if disables.is_empty() {

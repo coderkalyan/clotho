@@ -322,13 +322,13 @@ impl Component {
                 continue;
             }
             match carried {
-                Carried::Off => wanted.extend(dist.guard.map(|guard| (guard, 0))),
+                Carried::Off => wanted.extend(dist.condition().map(|condition| (condition, 0))),
                 Carried::Item {
                     item,
                     guard,
                     numbers,
                 } => {
-                    wanted.extend(dist.guard.zip(*guard));
+                    wanted.extend(dist.condition().zip(*guard));
                     let mut all = dist.numbers().enumerate();
                     for &(position, value) in numbers {
                         let found = all.find(|&(at, _)| at == position);
