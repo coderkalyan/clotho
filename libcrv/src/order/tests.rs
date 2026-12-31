@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use crate::budget::with_limits_divided;
 use crate::model::{BlockId, DistItem, Expr, Model, ModelBuilder, Variable};
 use crate::reference::{One, SplitMix64, assert_distribution, heights, preferences, weighted};
-use crate::request::{Request, Value};
-use crate::solver::SolveError;
+use crate::request::{Link, Part, Request, Value};
+use crate::solver::{SolveError, Solver};
 use crate::width::Width;
 
 fn width(bits: u32) -> Width {
@@ -681,6 +681,101 @@ fn what_completes_a_step_is_not_the_draw_of_the_next() {
     }
     let most = counts.values().max().expect("a result");
     assert!(*most < 10, "one pair in {most} of 200 calls");
+}
+
+/// `solve u before v` with `u -> v == 0`, in a part for each element of an array of
+/// two that another part has: the orderings count between the elements that the parts
+/// name, so that each element is 1 in half of the calls, not in one of 5.
+#[test]
+fn an_ordering_in_a_part_counts_for_the_variables_it_links() {
+    let mut owner = ModelBuilder::new();
+    let _: [(Variable, Expr); 2] = variables(&mut owner, 1);
+    let mut element = ModelBuilder::new();
+    let [(u, ue)] = variables(&mut element, 1);
+    let [(v, ve)] = variables(&mut element, 2);
+    let block = element.block();
+    let zero = is(&mut element, ve, 0);
+    let implies = element.implies(ue, zero);
+    element.constraint(block, implies);
+    element.solve_before(block, &[u], &[v]);
+    let mut solver = Solver::new();
+    let [owner, element] = [owner, element].map(|m| solver.add(m.finish()));
+    let link = |other| Link {
+        variable: 0,
+        part: 0,
+        other,
+    };
+    let [first, second] = [[link(0)], [link(1)]];
+    let part = |model, values, enabled, links| Part {
+        model,
+        values,
+        enabled,
+        links,
+        priority: &[],
+        member: None,
+    };
+    let random = [Value::Random; 2];
+    // The last part names the first element once more.
+    let parts = [
+        part(owner, &random, &[], &[]),
+        part(element, &random, &[true], &first),
+        part(element, &random, &[true], &second),
+        part(element, &random, &[true], &first),
+    ];
+    let mut source = SplitMix64(1);
+    let mut next = move || source.next();
+    let mut ones = [0u32; 2];
+    for _ in 0..4000 {
+        let solution = solver.solve(&parts, &mut next).unwrap().unwrap();
+        assert_eq!(solution.approximate, None);
+        let values = solution.values;
+        assert_eq!(values[2], values[0]);
+        assert_eq!(values[4], values[1]);
+        for (count, &value) in ones.iter_mut().zip(values) {
+            *count += u32::from(value == 1);
+        }
+    }
+    // The first element has two of these parts, so two `v` that are 0 with a 1: the
+    // ordering keeps it at a half all the same.
+    for ones in ones {
+        assert!(near(f64::from(ones) / 4000.0, 0.5), "{ones}");
+    }
+}
+
+/// `x == y; x dist {0 := 3, 1 := 1}; y dist {0 := 1, 1 := 3}`: with `solve x before y`
+/// the two are of different steps, so that the weights of `x` are met and the call is
+/// exact; with `z` solved before both they are of one step, chosen one after the
+/// other for the weight of `y` that reads `w`, and the call says that the odds are
+/// rough.
+#[test]
+fn distributions_of_one_step_are_compared_with_each_other() {
+    for apart in [true, false] {
+        let mut m = ModelBuilder::new();
+        let [(x, xe), (y, ye), (z, ze)] = variables(&mut m, 1);
+        let [(_, we)] = variables(&mut m, 4);
+        let block = m.block();
+        let same = m.equal(xe, ye);
+        m.constraint(block, same);
+        let nine = is(&mut m, we, 9);
+        m.constraint(block, nine);
+        dist(&mut m, block, xe, &[(0, 3), (1, 1)]);
+        let [zero, one] = [0, 1].map(|value| m.constant(width(1), value));
+        let weight = m.constant(width(4), 1);
+        let items = [m.value_item(ye, zero, weight), m.value_item(ye, one, we)];
+        m.dist(block, &[], ye, &items);
+        if apart {
+            m.solve_before(block, &[x], &[y]);
+        } else {
+            let either = m.implies(ze, xe);
+            m.constraint(block, either);
+            m.solve_before(block, &[z], &[x, y]);
+        }
+        let (found, approximate) = share(m.finish(), &[Value::Random; 4], 4000, |v| v[0] == 0);
+        assert_eq!(approximate, !apart);
+        if apart {
+            assert!(near(found, 0.75), "{found}");
+        }
+    }
 }
 
 /// Orderings, constraints, distributions and state values over a few narrow

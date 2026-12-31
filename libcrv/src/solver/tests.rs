@@ -3,38 +3,82 @@
 //! [`Solver::solve`] against the enumeration of [`reference`](crate::reference), the
 //! distribution of its results, and [`Uniform`].
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use super::*;
 use crate::budget::{SPLIT_LIMIT, with_limits_divided};
 use crate::model::{Expr, Model, ModelBuilder};
 use crate::plan::split::tests::values_below;
-use crate::prepare::{GroupPlan, Layout, Scratch};
+use crate::prepare::GroupPlan;
 use crate::random::{Choose, Uniform};
 use crate::reference::{Answer, One, Problem, SplitMix64, answer, require};
 use crate::request::Cause;
 use crate::request::{Request, Value};
 use crate::width::Width;
 
-/// What drawing comes to is checked against what has to hold, so that a mistake in
-/// drawing cannot give an illegal value.
-#[test]
-#[should_panic(expected = "a drawn value breaks constraint 0")]
-fn an_illegal_value_is_not_returned() {
+thread_local! {
+    /// The variable and the value that a test has a draw leave in the solution, as a
+    /// mistake in drawing would.
+    pub(super) static WRONG: Cell<Option<(usize, u64)>> = const { Cell::new(None) };
+}
+
+/// Solves the model of one variable that `build` makes, with a draw that leaves
+/// `value` in it.
+fn solve_wrongly(value: u64, build: impl FnOnce(&mut ModelBuilder) -> Expr) {
     let mut m = ModelBuilder::new();
-    let x = m.variable(Width::new(4).expect("a width")).expr();
-    let two = m.constant(Width::new(4).expect("a width"), 2);
-    let below = m.less(x, two);
-    require(&mut m, below);
+    build(&mut m);
     let model = m.finish();
+    let enabled = vec![true; model.blocks()];
+    let mut solver = One::new(model);
     let request = Request {
         values: &[Value::Random],
-        enabled: &[true],
+        enabled: &enabled,
     };
-    let layout = Layout::new(&model, request);
-    let mut scratch = Scratch::default();
-    scratch.states.resize(model.nodes().len(), Value::Random);
-    layout.components[0].verify(&model, request, &[], &mut scratch, &[3]);
+    WRONG.set(Some((0, value)));
+    let _ = solver.solve(request, &mut seeded(1));
+}
+
+fn four() -> Width {
+    Width::new(4).expect("a width")
+}
+
+/// What a call draws is checked against what has to hold before it is returned, so
+/// that a mistake in drawing cannot give an illegal value: a hard constraint,
+#[test]
+#[should_panic(expected = "a drawn value breaks constraint 0")]
+fn a_value_that_breaks_a_constraint_is_not_returned() {
+    solve_wrongly(3, |m| {
+        let x = m.variable(four()).expr();
+        let two = m.constant(four(), 2);
+        let below = m.less(x, two);
+        require(m, below);
+        x
+    });
+}
+
+/// the declared values,
+#[test]
+#[should_panic(expected = "a drawn value is not one that is declared")]
+fn a_value_that_is_not_declared_is_not_returned() {
+    solve_wrongly(7, |m| {
+        let declared = std::slice::from_ref(&(1..=2));
+        m.variable_in(four(), declared).expr()
+    });
+}
+
+/// and a soft constraint that the call reports as kept.
+#[test]
+#[should_panic(expected = "a drawn value breaks soft constraint 0")]
+fn a_value_that_breaks_a_kept_soft_constraint_is_not_returned() {
+    solve_wrongly(2, |m| {
+        let x = m.variable(four()).expr();
+        let one = m.constant(four(), 1);
+        let holds = m.equal(x, one);
+        let block = m.block();
+        m.soft(block, &[], holds, &[0]);
+        x
+    });
 }
 
 /// A random source with a fixed seed.
