@@ -1814,7 +1814,6 @@ refused "random_generation_and_stability/scope_alias_array_sum" #1460 a whole ar
 refused "random_generation_and_stability/scope_alias_array_unique" #1460 a whole array that holds an argument
 refused "random_generation_and_stability/scope_alias_function_argument" TODO: Constraint blocks: a function call
 bug "constraint_soft/disable_argument" #1506 legal code rejected
-refused "constraint_soft/disable_array_operand" TODO: Constraint blocks: inside over an array
 refused "constraint_soft/disable_array_order" TODO: Constraint blocks
 refused "constraint_soft/disable_condition_only" TODO: Constraint blocks
 refused "constraint_soft/disable_row" TODO: Constraint blocks
@@ -1841,12 +1840,3 @@ refused "constraint_soft/soft_randc_condition" TODO: Random variables in constra
 refused "constraint_soft/soft_set_array_elements" #1501
 refused "constraint_soft/soft_solve_before" TODO: Constraint blocks
 refused "constraint_soft/soft_solve_before_priority" TODO: Constraint blocks
-bug "constraint_soft/missing_element" #1454 a soft constraint on a missing element fails the call
-bug "constraint_soft/missing_element_dist" #1454 a soft constraint on a missing element fails the call
-bug "constraint_soft/missing_element_inline" #1454 a soft constraint on a missing element fails the call
-bug "constraint_soft/missing_element_loop" #1454 a soft constraint on a missing element fails the call
-bug "constraint_soft/missing_element_scope" #1454 a soft constraint on a missing element fails the call
-bug "constraint_soft/missing_random_element" #1454 a soft constraint on a missing element fails the call
-bug "constraint_soft/null_handle" #1454 a soft constraint on a missing element fails the call
-bug "constraint_soft/null_handle_implication" #1454 a soft constraint on a missing element fails the call
-bug "constraint_soft/null_handle_loop" #1454 a soft constraint on a missing element fails the call

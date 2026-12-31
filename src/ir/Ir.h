@@ -1339,6 +1339,7 @@ enum class RandOp : uint32_t {
     CrvBlock,  // (word, bits): the enable flags of 64 blocks of the part being described
     CrvSize,   // (key, current, loop) -> the size the array has in this solve
     CrvDep,    // (variable, key, CrvDepKind): what the variable has to do with the array's size
+    CrvMissing, // (variable): where it has no value, it is that of something that does not exist
     // A call with inline constraints (LRM 18.7). RandCtl.
     UseRng,    // (session, generator's lvalue): the called object's, which the call draws from
     CrvForget, // (session): the object in turn has no solve, so no results

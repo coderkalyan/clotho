@@ -743,6 +743,9 @@ void BodyEmitter::lower_rand(Index i) {
         case RandOp::CrvForget:
             call(RUNTIME_FN(rt_crv_forget), { word(0) });
             return;
+        case RandOp::CrvMissing:
+            call(RUNTIME_FN(rt_crv_missing), { u32(0) });
+            return;
         case RandOp::NotCompiled: {
             const auto model = ir_->extra_data<CrvModelInfo>(info.model);
             call(RUNTIME_FN(rt_rand_not_compiled),

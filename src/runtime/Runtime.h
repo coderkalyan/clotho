@@ -1395,6 +1395,9 @@ uint64_t rt_crv_value(uint64_t found);
 uint64_t rt_crv_size(uint32_t key, uint64_t current, uint32_t loop);
 // Drops the results of the object in turn, which has no solve in this call.
 void rt_crv_forget(uint64_t session);
+// `variable` of the part being described, where no value has been given for it, is one of an
+// array element or object that does not exist.
+void rt_crv_missing(uint32_t variable);
 // The $randomize that a call with inline constraints reached on an object of class `cls`, the
 // static class of the call, was not compiled for such a call. An internal error: stops the run.
 [[noreturn]] void rt_rand_not_compiled(const char* cls);
