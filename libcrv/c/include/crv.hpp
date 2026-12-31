@@ -158,6 +158,9 @@ struct SolveResult {
   std::span<const Soft> soft;
   // For a circular order, a block of that part with an ordering on the circle.
   BlockId block;
+  // If solved, whether the call as a whole was too hard, so that later groups of
+  // variables have lost weights, orderings or soft constraints (crv_result).
+  bool past_limit;
 };
 
 // The bytes of a model, or why the builder cannot be used.
@@ -209,7 +212,7 @@ inline SolveResult solve_result(const crv_result &result) {
     soft = {result.soft, result.soft_count};
   }
   return {status(result.status), result.part, {result.constraint}, solution,
-          result.approximate, weights, constraints, soft, {result.block}};
+          result.approximate, weights, constraints, soft, {result.block}, result.past_limit};
 }
 
 // A function object or function pointer `random` as the library calls it. `noexcept`:

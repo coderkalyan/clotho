@@ -14,7 +14,7 @@ use std::borrow::Cow;
 
 use smallvec::SmallVec;
 
-use crate::budget::{Budget, DRAW_LIMIT, SEARCH_LIMIT, SPLIT_LIMIT};
+use crate::budget::{Budget, DRAW_LIMIT, FIRST_TRIES, SEARCH_LIMIT, SPLIT_LIMIT};
 use crate::dist::{self, Cluster};
 use crate::evaluate::evaluate;
 use crate::fallback::{self, Budgets, Fallback, Sets, Stuck};
@@ -60,6 +60,14 @@ pub(crate) struct Choices {
     /// The variables that an earlier solve has chosen as sizes. Orderings count them
     /// as random.
     pub(crate) chosen_sizes: Vec<usize>,
+    /// The work of the components of the call above what [each](crate::budget::FREE_WORK)
+    /// has free, those of earlier solves included.
+    pub(crate) excess: u64,
+    /// Set once a component has lost something for being over the limit of the
+    /// call.
+    pub(crate) past_limit: bool,
+    /// The soft constraints left undecided in a component over that limit.
+    pub(crate) cut_softs: Vec<ConstraintId>,
 }
 
 /// The tries with items chosen independently after which the distributions of a stage
@@ -181,6 +189,21 @@ pub(crate) struct Drawing<'a, C> {
     /// and can end without a proof.
     pub(crate) capped: bool,
     pub(crate) trials: Trials,
+    /// Set while the component drawn is over the [limit](crate::budget::CALL_LIMIT) of the
+    /// call: its [optional](Self::optional) draws get no search.
+    pub(crate) cut: bool,
+    /// Set during such a draw: a group whose [`FIRST_TRIES`] miss is not drawn.
+    pub(crate) first_only: bool,
+    /// The units of the component's budgets that are done with. What a budget has
+    /// spent is added here when it is replaced, so that [`take_work`](Self::take_work)
+    /// counts the work of the budgets. A final search without a cap spends from none.
+    /// It wraps while what [`charge`](Self::charge) has taken off is still to be
+    /// added.
+    pub(crate) spent: u64,
+    /// What the shared guided draws had spent when they were last counted.
+    pub(crate) guided_seen: u64,
+    /// Set once a component has lost something for being cut.
+    pub(crate) lost: bool,
 }
 
 /// What makes a result approximate.
@@ -198,6 +221,8 @@ pub(crate) struct Trials {
     work: Budget,
     shared: Option<Box<Budgets>>,
     stuck: Option<Box<fallback::Scratch>>,
+    /// As [`Drawing::spent`].
+    spent: u64,
 }
 
 impl Default for Trials {
@@ -206,6 +231,7 @@ impl Default for Trials {
             work: Budget::new(DRAW_LIMIT),
             shared: None,
             stuck: None,
+            spent: 0,
         }
     }
 }
@@ -217,6 +243,7 @@ pub(crate) struct Mark {
     chosen: (usize, usize),
     outcomes: usize,
     waiting: u64,
+    lost: bool,
 }
 
 impl<C: Choose> Drawing<'_, C> {
@@ -239,28 +266,101 @@ impl<C: Choose> Drawing<'_, C> {
             Attempt::Refuted => return Err(Stop::NoSolution),
             Attempt::Undecided => return Err(Stop::Undecided),
         }
-        self.choosing = Budget::new(DRAW_LIMIT);
+        self.new_choosing(Budget::new(DRAW_LIMIT));
         // What splitting the groups of items that are tried takes.
         let mut splitting = Budget::new(SPLIT_LIMIT);
-        for cluster in &open.clusters {
-            self.cluster(component, cluster, &mut splitting)?;
-        }
-        Ok(())
+        let drawn = (open.clusters.iter())
+            .try_for_each(|cluster| self.cluster(component, cluster, &mut splitting));
+        self.count(splitting.used());
+        drawn
+    }
+
+    pub(crate) fn count(&mut self, units: u64) {
+        self.spent = self.spent.wrapping_add(units);
+    }
+
+    fn new_work(&mut self, work: Budget) {
+        self.count(self.work.used());
+        self.work = work;
+    }
+
+    fn new_choosing(&mut self, choosing: Budget) {
+        self.count(self.choosing.used());
+        self.choosing = choosing;
+    }
+
+    /// Counts what the guided draws have spent since they were last counted.
+    fn count_guided(&mut self) {
+        let used = self
+            .shared
+            .as_ref()
+            .map_or(0, |shared| shared.guided.used());
+        self.count(used - self.guided_seen);
+        self.guided_seen = used;
+    }
+
+    /// The work of the component drawn, whose budgets this replaces.
+    pub(crate) fn take_work(&mut self) -> u64 {
+        self.renew_capped();
+        self.new_work(Budget::default());
+        self.new_choosing(Budget::default());
+        self.count_guided();
+        std::mem::take(&mut self.spent)
+    }
+
+    /// Runs a draw with weights, orderings or soft constraints, which the component
+    /// may lose: over the limit of the call, each group of it gets [`FIRST_TRIES`]
+    /// tries and no search.
+    pub(crate) fn optional<T>(&mut self, draw: impl FnOnce(&mut Self) -> T) -> T {
+        let was = self.first_only;
+        self.first_only |= self.cut;
+        let result = draw(self);
+        self.first_only = was;
+        result
+    }
+
+    /// Whether a draw may split groups that hit too rarely, which is a search of its
+    /// own that a short draw does without.
+    pub(crate) fn may_split(&self) -> bool {
+        !self.first_only
+    }
+
+    /// [`Ready::of`] with the effort of the draw.
+    fn ready_of(
+        &mut self,
+        narrowed: &Narrowed,
+        variables: &[Expr],
+        splitting: &mut Budget,
+    ) -> Option<Ready> {
+        let mut none = Budget::new(0);
+        let splitting = if self.may_split() {
+            splitting
+        } else {
+            &mut none
+        };
+        Ready::of(self.model, narrowed, variables, splitting, self.scratch)
     }
 
     /// Gives the component to be drawn next limits of its own on capped searches and
     /// tries: whether these find a solution decides what it keeps, which the other
-    /// components must not.
+    /// components should not, short of the limit of the call.
     pub(crate) fn renew_capped(&mut self) {
+        let trials = std::mem::take(&mut self.trials);
+        self.count(trials.spent.wrapping_add(trials.work.used()));
+        if let Some(shared) = &trials.shared {
+            self.count(shared.guided.used() + shared.search.used());
+        }
+        self.count(self.completing.used());
         self.trials = Trials {
             // The scratch has an element for every expression of the model and no
             // limits.
-            stuck: self.trials.stuck.take(),
+            stuck: trials.stuck,
             ..Trials::default()
         };
         self.completing = Budget::new(SEARCH_LIMIT);
         if let Some(shared) = &mut self.shared {
-            shared.search = Budget::new(SEARCH_LIMIT);
+            let search = std::mem::replace(&mut shared.search, Budget::new(SEARCH_LIMIT));
+            self.spent = self.spent.wrapping_add(search.used());
         }
     }
 
@@ -271,6 +371,7 @@ impl<C: Choose> Drawing<'_, C> {
             chosen: self.choices.chosen.mark(),
             outcomes: self.choices.outcomes.len(),
             waiting: self.waiting,
+            lost: self.lost,
         }
     }
 
@@ -288,6 +389,7 @@ impl<C: Choose> Drawing<'_, C> {
         self.choices.chosen.back(mark.chosen);
         self.choices.outcomes.truncate(mark.outcomes);
         self.waiting = mark.waiting;
+        self.lost = mark.lost;
     }
 
     /// [`component`](Self::component) for one with soft constraints, which counts
@@ -300,6 +402,7 @@ impl<C: Choose> Drawing<'_, C> {
         capped: bool,
     ) -> Result<(), Stop> {
         self.work.spend(open.work);
+        self.count(open.split);
         let can_miss = open.of_groups.iter().filter(|&&(_, miss)| miss).count();
         self.waiting += can_miss as u64;
         let was = self.capped;
@@ -335,11 +438,18 @@ impl<C: Choose> Drawing<'_, C> {
             capped: true,
             completing: Budget::new(SEARCH_LIMIT),
             trials: Trials::default(),
+            cut: self.cut,
+            first_only: false,
+            spent: trials.spent,
+            guided_seen: 0,
+            lost: false,
         }
     }
 
     pub(crate) fn into_trials(self) -> Trials {
+        let spent = self.spent.wrapping_add(self.choosing.used());
         Trials {
+            spent: spent.wrapping_add(self.completing.used()),
             work: self.work,
             shared: self.shared,
             stuck: self.stuck,
@@ -371,9 +481,13 @@ impl<C: Choose> Drawing<'_, C> {
         for (plan, &(first, can_miss)) in open.groups.iter().zip(&open.of_groups) {
             let shares = self.waiting.max(1);
             self.waiting = self.waiting.saturating_sub(u64::from(can_miss));
-            let shared = self.shared.is_some();
-            if let Some(shared) = &self.shared {
-                self.work = shared.exact.part(shares);
+            // A first draw has the group's own tries, few, and nothing shared.
+            let shared = self.shared.is_some() && !self.first_only;
+            if shared && let Some(shared) = &self.shared {
+                let part = shared.exact.part(shares);
+                self.new_work(part);
+            } else if self.first_only {
+                self.new_work(Budget::new(DRAW_LIMIT));
             }
             let drawn = match plan {
                 GroupPlan::Plain(plan) => self.planned(plan),
@@ -384,6 +498,9 @@ impl<C: Choose> Drawing<'_, C> {
             }
             if drawn {
                 continue;
+            }
+            if self.first_only {
+                return Attempt::Undecided;
             }
             let model = self.model;
             let budgets = self.shared.get_or_insert_default();
@@ -432,8 +549,7 @@ impl<C: Choose> Drawing<'_, C> {
         capped: bool,
     ) -> Attempt {
         self.spend(narrowed.len() as u64);
-        let ready = Ready::of(self.model, narrowed, variables, splitting, self.scratch);
-        match ready {
+        match self.ready_of(narrowed, variables, splitting) {
             Some(ready) => self.groups(component, &ready, |_| narrowed.clone(), capped),
             None => Attempt::Refuted,
         }
@@ -461,21 +577,25 @@ impl<C: Choose> Drawing<'_, C> {
         // no time.
         let capped = std::mem::replace(&mut self.capped, true);
         let mut own = splitting.clone();
-        let drawn = self.in_steps(component, cluster, true, &mut own);
+        let drawn = self.optional(|d| d.in_steps(component, cluster, true, &mut own));
         self.capped = capped;
         if drawn.is_ok() {
             *splitting = own;
             return Ok(());
         }
         self.back(mark);
-        self.work = Budget::new(DRAW_LIMIT);
-        self.choosing = Budget::new(DRAW_LIMIT);
-        // Else the draws take what the ordered ones have left of the shared limits.
-        self.shared = None;
+        self.count(own.used() - splitting.used());
+        self.new_work(Budget::new(DRAW_LIMIT));
+        self.new_choosing(Budget::new(DRAW_LIMIT));
         self.renew_capped();
+        // Else the draws take what the ordered ones have left of the shared limits.
+        self.count_guided();
+        self.shared = None;
+        self.guided_seen = 0;
         let constraints = component.constraints().iter().map(|&(id, _)| id);
         let approximate = self.approximate.get_or_insert_default();
         approximate.constraints.extend(constraints);
+        self.lost |= self.cut;
         let plain = cluster.unordered(self.model, &self.scratch.states);
         self.in_steps(component, &plain, false, splitting)
     }
@@ -605,7 +725,9 @@ impl<C: Choose> Drawing<'_, C> {
                         self.record_items(applying, &picked);
                     }
                     Items::Refuted if !fixed => return Err(Stop::NoSolution),
-                    Items::Refuted | Items::Undecided => {
+                    ended @ (Items::Refuted | Items::Undecided) => {
+                        // A proof loses nothing for the limit.
+                        self.lost |= self.cut && matches!(ended, Items::Undecided);
                         // Nothing of this stage is chosen.
                         self.choices.chosen.dists.truncate(chosen);
                         return self.last(component, cluster, ordered, held, splitting);
@@ -716,7 +838,7 @@ impl<C: Choose> Drawing<'_, C> {
         let model = self.model;
         let part = narrowed.checks_of(model, variables);
         self.spend(part.len() as u64);
-        let ready = Ready::of(model, &part, variables, splitting, self.scratch);
+        let ready = self.ready_of(&part, variables, splitting);
         let ready = ready.ok_or(Stop::NoSolution)?;
         for rejected in 0.. {
             // Many rejections can mean that no tuple has a solution, which one proof
@@ -752,7 +874,8 @@ impl<C: Choose> Drawing<'_, C> {
                     Completion::Unknown => return Ok(Found::Tuple),
                 }
             }
-            if self.work.is_spent() {
+            // The tuples that a short draw may miss, or that the work allows.
+            if self.out_of_tries(rejected + 1) {
                 break;
             }
         }
@@ -770,7 +893,7 @@ impl<C: Choose> Drawing<'_, C> {
         splitting: &mut Budget,
     ) -> Completion {
         let model = self.model;
-        let Some(ready) = Ready::of(model, narrowed, variables, splitting, self.scratch) else {
+        let Some(ready) = self.ready_of(narrowed, variables, splitting) else {
             return Completion::Never;
         };
         for &(number, value) in &ready.decided {
@@ -780,6 +903,10 @@ impl<C: Choose> Drawing<'_, C> {
         let mut sets = None;
         for (plan, &(first, _)) in ready.groups.iter().zip(&ready.of_groups) {
             if self.tries(plan) {
+                continue;
+            }
+            if self.first_only {
+                found = Completion::Unknown;
                 continue;
             }
             let scratch =
@@ -849,6 +976,9 @@ impl<C: Choose> Drawing<'_, C> {
         variables: &[Expr],
         narrowed: &Narrowed,
     ) -> Result<Found, Stop> {
+        if self.first_only {
+            return Err(Stop::Undecided);
+        }
         let model = self.model;
         for &variable in &cluster.variables {
             if let Some(Some(value)) = narrowed.decided(variable) {
@@ -971,6 +1101,8 @@ impl<C: Choose> Drawing<'_, C> {
     fn charge(&mut self, work: &Budget) {
         self.spend(work.used());
         self.work.spend(work.used());
+        // It is in two budgets of the component and counts once.
+        self.spent = self.spent.wrapping_sub(work.used());
         if let Some(shared) = &mut self.shared {
             shared.exact.spend(work.used());
         }
@@ -1128,7 +1260,9 @@ impl<C: Choose> Drawing<'_, C> {
                 Picked::NoneLeft if picked.is_empty() => return Items::Refuted,
                 Picked::NoneLeft => return Items::Undecided,
             }
-            match self.attempt(component, &cluster.variables, &next, splitting, true) {
+            let attempt =
+                self.optional(|d| d.attempt(component, &cluster.variables, &next, splitting, true));
+            match attempt {
                 Attempt::Drawn => {
                     if product {
                         let ids = dists.iter().map(|&(id, _)| id);
@@ -1253,14 +1387,16 @@ impl<C: Choose> Drawing<'_, C> {
 
     /// The draw of one group in one step, with its plan. `false`: the work ran out.
     fn planned(&mut self, plan: &Plan) -> bool {
+        let mut tries = 0;
         loop {
             let found = plan.attempt(self.model, &mut self.scratch.buffer, &mut self.choose);
             self.work.spend(plan.cost());
             if found.is_ok() {
                 break;
             }
+            tries += 1;
             // Only after a miss, so a try that cannot miss is always made.
-            if self.work.is_spent() {
+            if self.out_of_tries(tries) {
                 return false;
             }
         }
@@ -1268,8 +1404,14 @@ impl<C: Choose> Drawing<'_, C> {
         true
     }
 
+    /// Whether the draw of a group whose tries have missed `tries` times ends.
+    fn out_of_tries(&self, tries: u32) -> bool {
+        self.work.is_spent() || (self.first_only && tries >= FIRST_TRIES)
+    }
+
     /// The draw of one group with its split.
     fn split_draw(&mut self, split: &Split) -> bool {
+        let mut tries = 0;
         loop {
             let found = split.attempt(
                 self.model,
@@ -1281,7 +1423,8 @@ impl<C: Choose> Drawing<'_, C> {
             if found.is_ok() {
                 return true;
             }
-            if self.work.is_spent() {
+            tries += 1;
+            if self.out_of_tries(tries) {
                 return false;
             }
         }
