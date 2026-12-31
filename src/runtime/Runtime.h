@@ -1342,8 +1342,16 @@ struct rt_crv_model {
 // of its `foreach`, or is RT_CRV_ROOT; `parent` is the number of the part whose `foreach` that
 // is, unused for a root part.
 //
-// rt_crv_holds: whether `model`, one without random variables, is satisfied by the values given
-// since the last part, which it drops. It reports nothing.
+// rt_crv_member: the part described next is a member of list `list` of the model of part
+// `part`, as one element of an array that a constraint of that part reads as a whole.
+//
+// rt_crv_share: called before the rt_crv_part of the part with `list`. 1 if the list takes the
+// members of the list of an earlier part that was shared with the same `start` and `end` in
+// this solve; else 0,
+// and its members are to be described.
+//
+// rt_crv_held: whether part `part` and those after it, which have no random variables, are
+// satisfied; it drops them. It reports nothing.
 //
 // rt_crv_size: with `loop`, the length of a foreach over the array, which is 0 where the solve
 // has yet to choose the size: what the loop reads waits for it.
@@ -1371,7 +1379,9 @@ void     rt_crv_ref(uint32_t variable,
                     uint64_t value);
 uint64_t rt_crv_part(const struct rt_crv_model* model, uint64_t iteration, uint64_t parent);
 void     rt_crv_dep(uint32_t variable, uint32_t key, uint32_t kind);
-uint64_t rt_crv_holds(const struct rt_crv_model* model);
+void     rt_crv_member(uint64_t part, uint32_t list);
+uint64_t rt_crv_share(uint64_t start, uint64_t end, uint32_t list);
+uint64_t rt_crv_held(uint64_t part);
 uint64_t rt_crv_solve(uint64_t session, uint64_t* rng);
 uint64_t rt_crv_result(uint64_t session, uint64_t object, uint32_t key, uint64_t element, uint32_t size);
 uint64_t rt_crv_value(uint64_t found);
