@@ -312,6 +312,8 @@ struct WaitEvent {
     // naming which member -- and this says which instance is actually waited on.
     // kNoWaitHandle otherwise. Mutually exclusive with `handle`.
     Index inst = kNoWaitHandle;
+    // With `inst`: the member in Module::vif_slots.
+    uint32_t slot = kNoVifSlot;
 
     bool operator==(const WaitEvent&) const = default;
 };
@@ -1070,6 +1072,21 @@ struct VifScope {
     uint32_t type  = 0;
 };
 
+// A member that a virtual interface handle access means (LRM 25.9): a signal or a part of a
+// clocking block of one type of interface.
+struct VifSlot {
+    // The member's name, which is the name of the port when the member is one.
+    std::string member;
+    // The signal that is the member in one instance. The instance that defines it is another
+    // one when the member is a port bound to a signal of the parent (LRM 23.3.3).
+    struct Target {
+        uint32_t scope = 0; // InstanceScope::id of the interface instance
+        Signal   signal{};
+    };
+    // One for each instance of the type.
+    std::vector<Target> targets;
+};
+
 // The state of a variable that a `force` or procedural `assign` statement targets (LRM 10.6):
 // hidden 2-state i32 signals, each 0 while the variable is free of that kind of statement and
 // otherwise the id of the one that holds it. A blocking or nonblocking assignment updates the
@@ -1142,6 +1159,8 @@ public:
     // through a handle (VirtualCallInfo::via_handle) runs the one whose instance the handle
     // names.
     std::vector<std::vector<FunctionId>> vif_methods;
+    // The members that accesses through a handle name (IfaceMember::slot, WaitEdge::slot).
+    std::vector<VifSlot> vif_slots;
     // Per flat signal, 1 when it is the storage a child's port is bound to
     // (Import::Kind::Port: a bound value port, an inout): code of the child's unit
     // reaches it through a binding in every instance, so it takes one shape and
