@@ -240,8 +240,8 @@ struct DesignFacts {
     // write through the formal is a write to the signal.
     std::vector<bool> ref_arg;
 
-    // Reachable through a virtual interface handle: a signal of an instance of
-    // an instance some `virtual` handle can name (Module::vif_members).
+    // Reachable through a virtual interface handle: a signal of a set of `alike` that has
+    // a signal of an instance some `virtual` handle can name (Module::vif_members).
     // An access through a handle is emitted once against a base chosen at run
     // time, so every instance the handle can name presents the same layout, and a
     // write through one may land in any of them: the value sweep folds such a
@@ -249,8 +249,8 @@ struct DesignFacts {
     std::vector<bool> vif_reachable;
 
     // LRM 25.9, 10.4.2. Some handle nonblocking-writes the signal, and LRM 25.9:
-    // some handle waits on it, per Edge. Both are spread to the member's signal
-    // in every instance the same handles can name, which share one state layout.
+    // some handle waits on it, per Edge. The first is spread over alike(), the second over
+    // Module::vif_members.
     std::vector<bool>                vif_nba;
     std::vector<std::array<bool, 3>> vif_wait;
 
@@ -259,6 +259,17 @@ struct DesignFacts {
     // once and run by every instance (docs/design/modular-compilation.md), so
     // mark_never_z gives each set one answer.
     std::vector<std::vector<Signal>> unit_twins;
+
+    // `unit_twins` and Module::vif_members closed over both (alike()). Empty in a design
+    // without virtual interfaces, where that closure is `unit_twins`.
+    std::vector<std::vector<Signal>> with_handles;
+
+    // The signals that one lowering of code, or one access through a handle, reaches in
+    // different instances, so that they are stored and treated alike. A signal is in at
+    // most one set.
+    std::span<const std::vector<Signal>> alike() const {
+        return with_handles.empty() ? unit_twins : with_handles;
+    }
 
     // By signal and Edge, whether the edge releases a nonblocking update (`<= @(...)`, LRM 9.4.5) or
     // triggers an event (`->> @(...)`, LRM 15.5.1). An event object has none. The instances of a
@@ -317,37 +328,27 @@ struct DesignFacts {
 // touched, so the result depends only on `m`.
 [[nodiscard]] DesignFacts analyze(const Module& m, AnalyzeOptions options = {});
 
-// Joins the marks (by signal) of each member of an interface into that member of every instance
-// the same handles can name (Module::vif_members): a handle picks its instance at run time.
-template<class Mark, class Join>
-void spread_over_vif_members(const Module& m, std::vector<Mark>& marks, Join join) {
-    for (const std::vector<Signal>& member : m.vif_members) {
-        Mark all{};
-        for (const Signal s : member) {
-            all = join(std::move(all), marks[static_cast<uint32_t>(s)]);
-        }
-        for (const Signal s : member) {
-            marks[static_cast<uint32_t>(s)] = all;
-        }
-    }
+// Whether signal `i` is the storage a child's port is bound to. The child's code is the same
+// whatever binds it, so such storage is laid out as its type says and takes one shape. Events
+// and unpacked arrays are left out: their ports hold no layout.
+inline bool port_shared(const Module& m, uint32_t i) {
+    const SignalInfo& s = m.signals()[i];
+    return i < m.port_bound.size() && m.port_bound[i] != 0 && !s.is_event &&
+           std::get<Type>(m.pool.get(s.type)).kind != Type::Kind::UnpackedArray;
 }
 
-// Instances that can run one code (`unit_twins`), or that one handle can name, agree on `marks`.
+// Joins the marks (by signal) of the signals of each set of DesignFacts::alike().
 template<class Mark, class Join>
-void join_instances_of_code(const Module&                        m,
-                            std::span<const std::vector<Signal>> unit_twins,
-                            std::vector<Mark>&                   marks,
-                            Join                                 join) {
-    for (const std::vector<Signal>& twins : unit_twins) {
+void spread_alike(std::span<const std::vector<Signal>> alike, std::vector<Mark>& marks, Join join) {
+    for (const std::vector<Signal>& set : alike) {
         Mark all{};
-        for (const Signal s : twins) {
+        for (const Signal s : set) {
             all = join(std::move(all), marks[static_cast<uint32_t>(s)]);
         }
-        for (const Signal s : twins) {
+        for (const Signal s : set) {
             marks[static_cast<uint32_t>(s)] = all;
         }
     }
-    spread_over_vif_members(m, marks, join);
 }
 
 } // namespace clotho::ir

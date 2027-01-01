@@ -5,6 +5,8 @@
 #include <numeric>
 #include <utility>
 
+#include "ir/FindRoot.h"
+
 namespace clotho::ir {
 
 FieldLayout PortLayout::fields() const {
@@ -161,13 +163,7 @@ void PortPlan::join_wake_bits(const Module& mod, const InstanceTree& tree, std::
 
     std::vector<uint32_t> root(layouts_.size());
     std::iota(root.begin(), root.end(), 0u);
-    const auto find = [&](uint32_t p) {
-        while (root[p] != p) {
-            root[p] = root[root[p]];
-            p       = root[p];
-        }
-        return p;
-    };
+    const auto find = [&](uint32_t p) { return find_root(root, p); };
     // Of each unit, the layout that import k names in the first instance seen.
     ankerl::unordered_dense::map<uint32_t, std::vector<uint32_t>> first;
     for (uint32_t a = 0; a < tree.size(); ++a) {
