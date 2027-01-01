@@ -64,9 +64,10 @@ public:
     }
 
     // The one way lowering writes a whole value: `from` to `dst`, at `time`. A value has the type
-    // of `dst`. While a `force` or a procedural `assign` owns the variable, an `=` or a `<=` of a
-    // value and a write with intra-assignment timing are dropped (LRM 10.6), unless `by` says the
-    // write is one of theirs: that one is never tested.
+    // of `dst`, and is converted here to the domain of the storage. While a `force` or a
+    // procedural `assign` owns the variable, an `=` or a `<=` of a value and a write with
+    // intra-assignment timing are dropped (LRM 10.6), unless `by` says the write is one of theirs:
+    // that one is never tested.
     ir::Index write(ir::Place                        dst,
                     ir::WriteFrom                    from,
                     ir::SourceLoc                    loc,
@@ -113,6 +114,9 @@ private:
     // The type of `place` if it holds a struct, a fixed-size array or a container, else
     // Ref::Invalid.
     [[nodiscard]] ir::Ref whole_type(ir::Index place) const;
+
+    // `value` in the domain of the storage `dst` names.
+    ir::Index in_storage_domain(ir::Place dst, ir::Index value, ir::SourceLoc loc);
 
     // The signal instruction at the root of the place instruction `k` writes, when
     // that is a net whose drivers write other storage (ir::Module::net_driver_storage)

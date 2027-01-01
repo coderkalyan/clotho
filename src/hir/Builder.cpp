@@ -698,11 +698,32 @@ ir::Index Builder::write(ir::Place                        dst,
                          ir::SourceLoc                    loc,
                          ir::WriteTime                    time,
                          std::optional<ir::OverrideWrite> by) {
+    // A copy or move is of a place of the same type, and a struct, array or container value is
+    // written part by part.
+    if (from.take == ir::WriteFrom::Take::Value && whole_type(ir::place_as_value(dst)) == ir::Ref::Invalid) {
+        from.value = in_storage_domain(dst, from.value, loc);
+    }
     const ir::Index at = BasicBuilder::write(dst, from, loc, time);
     if (by) {
         mark_override(at, by->kind, by->state, by->shadow);
     }
     return at;
+}
+
+// A part of a wider container shares the container's domain (ir/Typing.cpp): a 2-state member of
+// a 4-state packed struct is stored in 4-state planes, so its value, which has the member's own
+// type (LRM 6.3.1), gains a zero x/z plane here. Only an integral value of the width of the
+// place is converted.
+ir::Index Builder::in_storage_domain(ir::Place dst, ir::Index value, ir::SourceLoc loc) {
+    const ir::ValueType to   = type_of(dst);
+    const ir::ValueType have = type_of(value);
+    if (to.is_string || to.is_real || have.is_string || have.is_real || to.width != have.width ||
+        to.four_state == have.four_state) {
+        return value;
+    }
+    const ir::Ref t = pool_.int_type(have.width, to.four_state);
+
+    return to.four_state ? to_four(value, t, loc) : to_two(value, t, loc);
 }
 
 const ir::ForceState* Builder::gate_of(size_t k, ir::Index& handle) const {

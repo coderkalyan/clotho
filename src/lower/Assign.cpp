@@ -11,33 +11,15 @@ ir::Index Lowerer::bit_like(ir::Index like, uint64_t value, hir::Builder& b, ir:
     return b.constant(module_.pool.put_int(make_int_type(1, b.type_of(like).four_state), value), l);
 }
 
-// The value `v` in the domain of the storage `lv` names. A part of a wider
-// container shares the container's domain (ir/Typing.cpp): a 2-state member of a
-// 4-state packed struct is stored in 4-state planes, so its value, already
-// converted to the member's own type (LRM 6.3.1), gains a zero x/z plane here.
-// Widths already agree; only an integral plane value is touched.
-ir::Index Lowerer::in_lvalue_domain(ir::Place lv, ir::Index v, hir::Builder& b, ir::SourceLoc l) {
-    const ir::ValueType to   = b.type_of(lv);
-    const ir::ValueType have = b.type_of(v);
-    if (to.is_string || to.is_real || have.is_string || have.is_real || to.width != have.width ||
-        to.four_state == have.four_state) {
-        return v;
-    }
-    const ir::Ref t = make_int_type(have.width, to.four_state);
-
-    return to.four_state ? b.to_four(v, t, l) : b.to_two(v, t, l);
-}
-
 // `when.timing` null -- every write but a nonblocking intra-assignment one -- is an
 // ordinary immediate / NBA assignment; non-null defers this write through its own
 // record (LRM 9.4.5).
 void Lowerer::assign_place(ir::Place lv, ir::Index value, hir::Builder& b, ir::SourceLoc l, WriteWhen when) {
-    const ir::Index v = in_lvalue_domain(lv, value, b, l);
     if (when.timing == nullptr) {
-        b.write(lv, v, l, when.at);
+        b.write(lv, value, l, when.at);
         return;
     }
-    defer_write(lv, v, *when.timing, b, l);
+    defer_write(lv, value, *when.timing, b, l);
 }
 
 void Lowerer::defer_write(ir::Place lv, ir::WriteFrom value, const IntraNbTiming& t, hir::Builder& b, ir::SourceLoc l) {
