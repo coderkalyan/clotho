@@ -75,7 +75,7 @@ void BodyEmitter::set_str(Index i, llvm::Value* handle) {
 
 // A waited-on string write must sit inside a str_chg_snapshot/str_chg_after bracket to avoid a missed notify.
 llvm::Value* BodyEmitter::lv_string_ptr(const Guarded& g, StringUse use) {
-    if (use == StringUse::Write && !silent_stores_ && !g.in_entry && (g.chg != nullptr || str_signal_waited(g)) &&
+    if (use == StringUse::Write && !silent_stores_ && !g.announced && (g.watch.chg != nullptr || str_signal_waited(g)) &&
         str_chg_open_.empty()) {
         internal_error("internal: write to a waited-on string outside a change-notify "
                        "bracket (LRM 9.4.2)");
@@ -342,7 +342,7 @@ void BodyEmitter::lower_inst(Index i) {
             if (lv.is_string) {
                 // A forwarded concat already built its result in the target.
                 // Only a Signal or Local target can be forwarded, so an assoc element never is.
-                if (!lv.in_entry && forwarded_string_store(i)) {
+                if (!lv.announced && forwarded_string_store(i)) {
                     return;
                 }
                 // LRM 9.4.2, 6.16. A waited-on string notifies only when characters differ.
@@ -357,7 +357,7 @@ void BodyEmitter::lower_inst(Index i) {
             // Placed before the store because a guarded store may branch away.
             // Nothing between the barrier and the store allocates.
             emit_gc_barrier_for(lv);
-            if (lv.in_entry) {
+            if (lv.announced) {
                 // The array's waiters were told when the entry was found. Invalid writes are no-ops (LRM 7.4.5, 7.8.6).
                 lv.when_valid(b_, [&](const LValue& v) { lower_store(v, value_of(p.binary.r)); });
                 return;
@@ -1585,6 +1585,7 @@ LValue BodyEmitter::signal_lvalue(Signal sig) {
         lv.is_agg    = true;
         lv.is_signal = true;
         lv.sig       = sig;
+        lv.watch.signal = sig;
     } else {
         lv.base        = storage_ptr(s);
         lv.root_ty     = s.storage_ty;
@@ -1596,6 +1597,7 @@ LValue BodyEmitter::signal_lvalue(Signal sig) {
         lv.width       = s.width;
         lv.is_signal   = true;
         lv.sig         = sig;
+        lv.watch.signal = sig;
         lv.is_string   = s.is_string;
     }
     if (design_.queries_->reaches_class_handle(s.ir_type)) {
@@ -1621,8 +1623,8 @@ LValue BodyEmitter::local_lvalue(uint32_t index) {
         lv.is_agg    = true;
         lv.is_signal = false;
         if (s.is_ref && design_.design_ref_wake_) {
-            lv.ref_wake_fn  = ref_ptr_[index].wake_fn;
-            lv.ref_wake_ctx = ref_ptr_[index].wake_ctx;
+            lv.watch.ref_wake_fn  = ref_ptr_[index].wake_fn;
+            lv.watch.ref_wake_ctx = ref_ptr_[index].wake_ctx;
         }
         set_gc_ref_place(lv, index);
         return lv;
@@ -1644,8 +1646,8 @@ LValue BodyEmitter::local_lvalue(uint32_t index) {
     lv.sig         = Signal{ 0 };
     lv.is_string   = s.is_string;
     if (s.is_ref && design_.design_ref_wake_) {
-        lv.ref_wake_fn  = ref_ptr_[index].wake_fn;
-        lv.ref_wake_ctx = ref_ptr_[index].wake_ctx;
+        lv.watch.ref_wake_fn  = ref_ptr_[index].wake_fn;
+        lv.watch.ref_wake_ctx = ref_ptr_[index].wake_ctx;
     }
     set_gc_ref_place(lv, index);
     return lv;

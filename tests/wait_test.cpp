@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <filesystem>
 #include <string>
 #include <string_view>
 
@@ -150,15 +151,13 @@ TEST_CASE("associative-array class property mutations wake their waiters") {
     CHECK(run_capture_finish(src) == "write 1\ndelete 2\n");
 }
 
-// A `ref` formal is a raw aliased pointer the callee mutates and never copies
-// back, so the notify rides the call's own after-write bracket and lands at the
-// RETURN. One fire per call rather than one per mutation inside it, which a level
-// wait absorbs.
+// A change made through a `ref` is visible at once (LRM 13.5.2), so the waiter resumes when the
+// queue is changed, not when the task returns.
 TEST_CASE("a queue class property mutated through a ref argument wakes its waiter") {
     constexpr std::string_view src = R"(
         module m;
             class C; int q[$]; endclass
-            function automatic void fill(ref int z[$]); z.push_back(1); endfunction
+            task automatic fill(ref int z[$]); z.push_back(1); #5; endtask
             C c;
             initial begin
                 c = new;
@@ -241,17 +240,14 @@ TEST_CASE("wait on a chandle class property is notifiable and sees no false chan
 // report_phase never executing. Each case asserts the resume TIME: neither
 // defect fails loudly, both hang.
 
-// A `ref` formal bound to a signal container is a raw aliased pointer the callee
-// mutates without a copy-back, so the notify can only land at the call's return
-// -- the same after-return bracket a waited-on container PROPERTY uses, now also
-// taken when the actual is a signal (or a signal-map element).
+// A change made through a `ref` to a whole container is visible at once (LRM 13.5.2).
 TEST_CASE("a signal container mutated through a ref formal wakes its waiter") {
     constexpr std::string_view src = R"(
         module m;
             int q[$];
             int a[int];
-            task automatic fill_q(ref int qq[$]);   qq.push_back(1); endtask
-            task automatic fill_a(ref int aa[int]); aa[5] = 9;       endtask
+            task automatic fill_q(ref int qq[$]);   qq.push_back(1); #1; endtask
+            task automatic fill_a(ref int aa[int]); aa[5] = 9;       #1; endtask
             initial begin
                 fork begin wait (q.size() != 0); $display("refq %0t", $time); end join_none
                 fork begin wait (a.size() != 0); $display("refa %0t", $time); end join_none
@@ -261,7 +257,7 @@ TEST_CASE("a signal container mutated through a ref formal wakes its waiter") {
             end
         endmodule
     )";
-    CHECK(run_capture_finish(src) == "refq 10\nrefa 20\n");
+    CHECK(run_capture_finish(src) == "refq 10\nrefa 21\n");
 }
 
 // -- Waits on fork-captured automatics (LRM 9.3.2 over 9.4.3) -----------------
@@ -281,13 +277,11 @@ TEST_CASE("a signal container mutated through a ref formal wakes its waiter") {
 // store-path machinery a waited class property uses, and the wait parks on it.
 // Each test asserts the rendezvous COMPLETES at the exact simulated time.
 
-// A write through a `ref` formal reaches the box by the aliased-pointer bracket,
-// so the notify lands at the call's return -- the same after-return arm a
-// signal / property actual takes.
+// A write through a `ref` formal is a write of the captured variable, visible at once (LRM 13.5.2).
 TEST_CASE("a captured automatic written through a ref formal wakes its waiter") {
     constexpr std::string_view src = R"(
         module m;
-            task automatic bump(ref int x); #5 x = 9; endtask
+            task automatic bump(ref int x); #5 x = 9; #1; endtask
             task automatic t;
                 int flag = 0;
                 fork begin bump(flag); end join_none
@@ -335,8 +329,66 @@ TEST_CASE("a write through a ref to a container element wakes its waiter at the 
     CHECK(out.find("n 5\n") != std::string::npos);
 }
 
-// LRM 9.4.2: passing an element by reference changes nothing else in the design, however long the
-// task holds the reference.
+// An element, entry or member is part of its variable (LRM 13.5.2: a write through the reference
+// is a write of it), also where an associative array or a class object lies between them. Only what
+// the write changes is an event (9.4.2): a neighbour's waiter stays, and so does a second write of
+// the same value.
+TEST_CASE("a write through a ref wakes what waits on the entry, element or member it changes") {
+    constexpr std::string_view src = R"(
+        module m;
+            typedef struct { int x; } S;
+            class C; int q[$]; int a[int]; S s[$]; endclass
+            C c = new;
+            int a[int];
+            int aq[int][$];
+            int n[5], other[4];
+            always @(a[1]) n[0]++;
+            always @(a[2]) other[0]++;
+            always @(aq[1][0]) n[1]++;
+            always @(aq[1][1]) other[1]++;
+            always @(c.q[0]) n[2]++;
+            always @(c.q[1]) other[2]++;
+            always @(c.a[1]) n[3]++;
+            always @(c.a[2]) other[3]++;
+            always @(c.s[0].x) n[4]++;
+            task automatic f(ref int r); #1 r = 5; #1 r = 5; #1 $display("%p %p", n, other); endtask
+            initial begin
+                S s;
+                a[1] = 1; a[2] = 1; aq[1] = '{1, 1}; c.q = '{1, 1}; c.a[1] = 1; c.a[2] = 1;
+                c.s = '{s};
+                #1 n = '{0, 0, 0, 0, 0}; other = '{0, 0, 0, 0};
+                f(a[1]);
+                f(aq[1][0]);
+                f(c.q[0]);
+                f(c.a[1]);
+                f(c.s[0].x);
+                $finish;
+            end
+        endmodule
+    )";
+    CHECK(run_capture_finish(src) == "'{1, 0, 0, 0, 0} '{0, 0, 0, 0}\n"
+                                     "'{1, 1, 0, 0, 0} '{0, 0, 0, 0}\n"
+                                     "'{1, 1, 1, 0, 0} '{0, 0, 0, 0}\n"
+                                     "'{1, 1, 1, 1, 0} '{0, 0, 0, 0}\n"
+                                     "'{1, 1, 1, 1, 1} '{0, 0, 0, 0}\n");
+}
+
+// LRM 9.4.2, 13.5.2: a whole array assigned through a `ref` changes its elements.
+TEST_CASE("a whole array assigned through a ref wakes a waiter on an element") {
+    constexpr std::string_view src = R"(
+        module m;
+            logic [7:0] x[2], a[2] = '{1, 2};
+            int w;
+            task automatic f(ref logic [7:0] r[2]); #1 r = a; #1 $display("%0d", w); endtask
+            always @(x[0]) w++;
+            initial begin #1 w = 0; f(x); $finish; end
+        endmodule
+    )";
+    CHECK(run_capture_finish(src) == "1\n");
+}
+
+// LRM 9.4.2, 13.5.2: passing an element by reference changes no other event control, and what the
+// caller writes meanwhile is seen, however long the task holds the reference.
 TEST_CASE("an event control sees changes while a task holds a ref to an element") {
     constexpr std::string_view src = R"(
         module m;
@@ -344,12 +396,43 @@ TEST_CASE("an event control sees changes while a task holds a ref to an element"
             int a[int];
             bit b;
             always @(b | 1'b0) $display("b %0t", $time);
+            always @(q[0]) $display("q %0t", $time);
             task automatic hold(ref int r); #10; endtask
             initial begin a[1] = 1; fork hold(q[0]); hold(a[1]); join end
-            initial begin #3 b = 1; #1 $display("done %0t", $time); $finish; end
+            initial begin #3 b = 1; #1 q[0] = 5; #1 $display("done %0t", $time); $finish; end
         endmodule
     )";
-    CHECK(run_capture_finish(src) == "b 3\ndone 4\n");
+    CHECK(run_capture_finish(src) == "b 3\nq 4\ndone 5\n");
+}
+
+// LRM 9.4.2, 21.4, 21.3.4.4: a memory load writes the words of the property of an object.
+TEST_CASE("a memory load into a class property wakes a waiter on an element") {
+    std::string src = R"(
+        module m;
+            class C; bit [7:0] a[2]; bit [7:0] f[2]; endclass
+            C c = new;
+            int fd, n, k;
+            always @(c.a[0]) n++;
+            always @(c.f[0]) k++;
+            initial begin
+                fd = $fopen("@STEM@.bin", "wb"); $fwrite(fd, "ab"); $fclose(fd);
+                fd = $fopen("@STEM@.hex", "w"); $fwrite(fd, "04 05\n"); $fclose(fd);
+                #1 $readmemh("@STEM@.hex", c.a);
+                fd = $fopen("@STEM@.bin", "rb"); void'($fread(c.f, fd)); $fclose(fd);
+                #1 $display("%0d %0d", n, k);
+                $finish;
+            end
+        endmodule
+    )";
+    // generic_string(): a Windows path's backslashes would read as escapes in the literal.
+    const std::string stem =
+      (std::filesystem::temp_directory_path() / test::detail::unique_stem()).generic_string();
+    for (size_t at; (at = src.find("@STEM@")) != std::string::npos;) {
+        src.replace(at, 6, stem);
+    }
+    CHECK(run_capture_finish(src) == "1 1\n");
+    std::remove((stem + ".bin").c_str());
+    std::remove((stem + ".hex").c_str());
 }
 
 // `wait` on a container member reached through a virtual interface (LRM 9.4.3, 25.9): the

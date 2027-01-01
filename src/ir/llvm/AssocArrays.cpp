@@ -251,7 +251,7 @@ void BodyEmitter::lower_assoc_traverse(Index i, Inst::Tag tag) {
     const Guarded      map    = place(p.op, Access::Read);
     llvm::Value* const handle = lv_handle_ptr(map, HandleUse::Read);
     const Guarded      key_lv = place(aa.arg, Access::Create);
-    assert(key_lv.valid() == nullptr && !key_lv.in_entry && key_lv.chg == nullptr && key_lv.ref_wake_fn == nullptr &&
+    assert(key_lv.valid() == nullptr && !key_lv.announced && key_lv.watch.chg == nullptr && key_lv.watch.ref_wake_fn == nullptr &&
            "a traversal's key operand is a compiler cell");
     // LRM 7.9.6, 7.9.7, 7.8.4, 7.8.6. An invalid probe returns 0 and leaves the argument unchanged.
     const bool probes        = tag == Inst::Tag::AssocNext || tag == Inst::Tag::AssocPrev;

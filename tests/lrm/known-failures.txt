@@ -39,7 +39,6 @@ bug "tasks_and_arguments/outdated_dynamic_delete" #118 the run stops when the co
 bug "tasks_and_arguments/outdated_dynamic_resize" #118 the run stops when the container changes
 bug "tasks_and_arguments/outdated_queue_assignment" #118 the run stops when the container changes
 bug "tasks_and_arguments/outdated_queue_pop" #118 the run stops when the container changes
-bug "tasks_and_arguments/ref_legal_actuals" #420 a write to a container element wakes its waiter when the call returns
 bug "tasks_and_arguments/ref_queue_element_kept" #118 the run stops when the container changes
 bug "tasks_and_arguments/static_output_retained" #175 the formals or result of a static subroutine are not static
 bug "tasks_and_arguments/static_task_in_automatic_module" #175 the formals or result of a static subroutine are not static
