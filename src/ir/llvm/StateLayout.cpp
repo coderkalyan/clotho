@@ -241,8 +241,7 @@ void DesignEmitter::build_slots() {
         if (!slot.init_z && slot.four_state && !pmask.empty()) {
             slot.undriven_mask.assign(pmask.begin(), pmask.end());
         }
-        uniform_[i] = i < mod_.port_bound.size() && mod_.port_bound[i] != 0 && !facts_.vif_reachable[i] &&
-                      !sigs[i].is_event && ty.kind != Type::Kind::UnpackedArray;
+        uniform_[i]  = port_shared(mod_, i) && !facts_.vif_reachable[i];
         slot.has_z   = lay.may_z;
         slot.slot_ty = agg_leaf_slot_ty(leaf_type(sigs[i].type));
         assert((slot.has_z || (!slot.init_z && slot.undriven_mask.empty())) && "a net at rest holds z (LRM 6.6)");

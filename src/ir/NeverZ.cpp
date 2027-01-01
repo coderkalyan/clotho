@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "ir/FindRoot.h"
 #include "ir/TypeModel.h"
 #include "ir/ZLeaves.h"
 
@@ -23,13 +24,9 @@ bool reached_by_shared_code(const Module& m, const DesignFacts& facts, uint32_t 
     if (s.force_agg) {
         return true;
     }
-    // A member some virtual interface names (LRM 25.9).
-    if (facts.vif_reachable[i]) {
-        return true;
-    }
-    // The storage a child's port is bound to: the child's code is the same whatever binds it.
-    const bool array = std::get<Type>(m.pool.get(s.type)).kind == Type::Kind::UnpackedArray;
-    return i < m.port_bound.size() && m.port_bound[i] != 0 && !s.is_event && !array;
+    // A member some virtual interface names (LRM 25.9), or the storage a child's port is
+    // bound to.
+    return facts.vif_reachable[i] || port_shared(m, i);
 }
 
 // The leaves (ZLeaves) in groups that must have one layout, so that each group gets one answer.
@@ -91,11 +88,7 @@ private:
     }
 
     uint32_t find(uint32_t i) {
-        while (parent_[i] != i) {
-            parent_[i] = parent_[parent_[i]];
-            i          = parent_[i];
-        }
-        return i;
+        return find_root(parent_, i);
     }
 
     // One more member, which stands for all storage this pass does not decide for.
