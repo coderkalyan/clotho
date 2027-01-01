@@ -1,0 +1,6 @@
+tick 1: pass=1 fail=0
+tick 2: pass=1 fail=0
+tick 3: pass=1 fail=0
+tick 4: pass=1 fail=0
+tick 5: pass=1 fail=0
+tick 6: pass=0 fail=1

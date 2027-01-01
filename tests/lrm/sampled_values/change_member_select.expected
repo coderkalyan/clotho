@@ -1,0 +1,6 @@
+tick 1: s.a rose=0 fell=0 changed=0 stable=1 | v[2:1] rose=0 fell=0 changed=0
+tick 2: s.a rose=0 fell=0 changed=1 stable=0 | v[2:1] rose=0 fell=0 changed=0
+tick 3: s.a rose=0 fell=0 changed=0 stable=1 | v[2:1] rose=1 fell=0 changed=1
+tick 4: s.a rose=1 fell=0 changed=1 stable=0 | v[2:1] rose=0 fell=0 changed=1
+tick 5: s.a rose=0 fell=1 changed=1 stable=0 | v[2:1] rose=0 fell=1 changed=1
+tick 6: s.a rose=0 fell=0 changed=0 stable=1 | v[2:1] rose=0 fell=0 changed=0

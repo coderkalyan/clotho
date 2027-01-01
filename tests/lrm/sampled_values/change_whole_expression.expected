@@ -1,0 +1,5 @@
+tick 1: rose(a||b)=0 fell(a||b)=0 changed(a^b)=0 changed(m[i])=0 rose(n==2)=0
+tick 2: rose(a||b)=1 fell(a||b)=0 changed(a^b)=1 changed(m[i])=0 rose(n==2)=0
+tick 3: rose(a||b)=0 fell(a||b)=0 changed(a^b)=0 changed(m[i])=1 rose(n==2)=1
+tick 4: rose(a||b)=0 fell(a||b)=0 changed(a^b)=0 changed(m[i])=0 rose(n==2)=0
+tick 5: rose(a||b)=0 fell(a||b)=1 changed(a^b)=1 changed(m[i])=0 rose(n==2)=0
