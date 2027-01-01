@@ -991,8 +991,20 @@ void BodyEmitter::emit_gc_state_barrier(const LValue& v, uint64_t bytes, GcWrite
     } else {
         assert(region.cards != StateRegion::none && "a signal that holds a handle is in a region with card bytes");
         const int64_t cards_off = static_cast<int64_t>(region.fields.offset(region.cards));
-        llvm::Value* ptr = nullptr;
-        if (by_ptr) {
+        const PortLayout* const pl        = design_.port_of(s);
+        llvm::Value*            bound     = pl != nullptr && pl->card != no_port_elem ? bound_port(s) : nullptr;
+        llvm::Value*            ptr       = nullptr;
+        if (bound != nullptr) {
+            // Bound storage: where it lies, and so its card, is the binding's. The record and
+            // the port are filled at start-up, so a loop of stores loads both once.
+            const auto filled = [&](llvm::Value* load) {
+                llvm::cast<llvm::LoadInst>(load)->setMetadata(llvm::LLVMContext::MD_invariant_load,
+                                                              llvm::MDNode::get(ctx_, {}));
+                return load;
+            };
+            ptr =
+              filled(b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(design_.port_ty(*pl), filled(bound), pl->card)));
+        } else if (by_ptr) {
             llvm::Value* state = b_.CreatePtrToInt(design_.sym(design_.state_global_), i64);
             llvm::Value* idx   = b_.CreateLShr(b_.CreateSub(addr_int, state), b_.getInt64(RT_GC_CARD_SHIFT));
             ptr                = b_.CreateGEP(b_.getInt8Ty(),

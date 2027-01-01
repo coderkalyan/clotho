@@ -938,7 +938,7 @@ void DesignEmitter::assign_id_fields() {
     }
 }
 
-std::vector<PortFacts> DesignEmitter::port_facts() const {
+std::vector<PortFacts> DesignEmitter::port_facts() {
     std::vector<PortFacts> facts(slots_.size());
     for (uint32_t si = 0; si < facts.size(); ++si) {
         PortFacts& f = facts[si];
@@ -951,6 +951,7 @@ std::vector<PortFacts> DesignEmitter::port_facts() const {
         f.sta     = sched_state_.sta_has[si];
         f.dumped  = signal_dumped(Signal{ si });
         f.uniform = uniform(Signal{ si });
+        f.card    = f.uniform && queries_->reaches_class_handle(slots_[si].ir_type);
         f.shadow  = slots_[si].sh_count;
         f.wake    = wake_mask(si);
     }

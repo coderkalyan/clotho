@@ -181,6 +181,14 @@ void DesignEmitter::fill_instance_records(const std::vector<llvm::Function*>& pr
             } else if (pl->vcd != no_port_elem && canon) {
                 put(pl->vcd, b_.getInt32(~0u));
             }
+            if (pl->card != no_port_elem && queries_->reaches_class_handle(s.ir_type)) {
+                const StateRegion& region = region_of(s.anchor);
+                const uint64_t     card =
+                  region.fields.offset(region.cards) + (region.fields.offset(s.field) >> kGcCardShift);
+                put(pl->card,
+                    llvm::ConstantExpr::getInBoundsGetElementPtr(
+                      b_.getInt8Ty(), sym(state_gvs_[s.anchor]), b_.getInt64(card)));
+            }
             if (pl->mask != no_port_elem) {
                 const uint32_t mask = wake_mask(si);
                 assert((mask & ~pl->need) == 0 && (pl->all & ~mask) == 0 &&
