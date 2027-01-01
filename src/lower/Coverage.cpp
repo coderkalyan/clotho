@@ -1626,7 +1626,7 @@ ir::Place Lowerer::materialize_cover_option(const CoverOptRef&      r,
     for (const auto& f : static_cast<const Scope&>(st).membersOfType<slang::ast::FieldSymbol>()) {
         const ir::Index val  = lower_cover_option_field(r, idx, h, f.name, f.getType(), b, l);
         const ir::Place slot = b.member_select(tmp, index++, ty, l);
-        assign_place(slot, val, b, l);
+        b.write(slot, val, l);
     }
     return tmp;
 }

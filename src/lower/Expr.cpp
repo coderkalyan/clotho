@@ -1702,7 +1702,7 @@ void Lowerer::emit_indexed_slice_copy(const RangeSelectExpression& rs,
                                       bool                         into_slice,
                                       hir::Builder&                b,
                                       ir::SourceLoc                l,
-                                      WriteWhen                    when) {
+                                      ir::WriteTime                when) {
     guard_indexed_array_slice(rs);
     const bool     simple   = rs.getSelectionKind() == RangeSelectionKind::Simple;
     const bool     dynarr   = is_dyn_array(rs.value());

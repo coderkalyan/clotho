@@ -2644,55 +2644,7 @@ private:
 
     static bool is_unpacked_container(const slang::ast::Type& t);
 
-    // Already-lowered nonblocking intra-assignment timing (LRM 9.4.5), threaded
-    // in a WriteWhen through every decomposition walker. A target that
-    // decomposes into N leaves -- `{a,b} <= #5 x`, a streaming or
-    // assignment-pattern lvalue, a whole unpacked struct or array -- then arms N
-    // deferred records against ONE sampled RHS and ONE evaluation of the delay /
-    // repeat count, which is what 9.4.5's "the right-hand expression shall be
-    // evaluated before the delay" requires of the decomposed form too.
-    //
-    // A plain pointer, not a leaf-emitter callback: every ordinary assignment in
-    // the design walks this same code, so the cost of the feature has to be one
-    // null test per leaf rather than an indirect call. Null is the ordinary path,
-    // and is what every caller but the nonblocking intra-assignment one passes.
-    struct IntraNbTiming {
-        // `<= #d` form: the scaled delay in wheel ticks.
-        ir::Index delay{};
-        // `<= @e` / `<= repeat(N) @e` form: the countdown, sampled now. Zero for a count
-        // that is not positive or unknown, which does not wait (LRM 9.4.5).
-        ir::Index count{};
-        // The (signal, edge) triggers the event form waits on, packed once into the
-        // builder's extra buffer so every leaf of a decomposing target shares one
-        // list. Several triggers means `@(a or b)`: the first to bring the countdown
-        // to zero matures the store.
-        ir::ExtraRun<ir::IntraTrigger> trigs{};
-        bool                           is_event = false;
-    };
-
-    // When the update of a write happens: at once or in the NBA region (LRM 10.4), or in
-    // the NBA region of a later time that an intra-assignment delay or event gives
-    // (`timing`, LRM 9.4.5; nonblocking only, else null). `{}` is now.
-    struct WriteWhen {
-        ir::WriteWhen        at;
-        const IntraNbTiming* timing;
-    };
-
-    ir::Index bit_like(ir::Index like, uint64_t value, hir::Builder& b, ir::SourceLoc l);
-    // Writes `value` to the single place `lv`, at the time `when` gives.
-    void assign_place(ir::Place lv, ir::Index value, hir::Builder& b, ir::SourceLoc l, WriteWhen when = {});
-    // The update of `lv` that `t` releases: `value` is a scalar or a string, or a copy or move of
-    // a container, sampled now (LRM 9.4.5).
-    void defer_write(ir::Place lv, ir::WriteFrom value, const IntraNbTiming& t, hir::Builder& b, ir::SourceLoc l);
-    // Writes a copy of the queue, dynamic array or associative array at `src` to `dst`. With
-    // `last_use`, `src` is such a temporary, and `when` is nonblocking.
-    void copy_container(ir::Place     dst,
-                        ir::Place     src,
-                        hir::Builder& b,
-                        ir::SourceLoc l,
-                        WriteWhen     when,
-                        bool          last_use = false);
-
+    ir::Index   bit_like(ir::Index like, uint64_t value, hir::Builder& b, ir::SourceLoc l);
     static bool struct_has_field_defaults(const slang::ast::Type& t);
 
     void emit_struct_field_defaults(ir::Place               lhs,
@@ -2770,13 +2722,13 @@ private:
 
     ir::Place hold_value(ir::Index v, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
 
-    void store_value(ir::Place lhs, ir::Index v, ir::Ref type, hir::Builder& b, ir::SourceLoc l, WriteWhen when);
+    void store_value(ir::Place lhs, ir::Index v, ir::Ref type, hir::Builder& b, ir::SourceLoc l, ir::WriteTime when);
 
     Checked<ir::Place> sample_value(const Expression& rhs, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
 
     Checked<ir::Index> lower_whole_assign(const AssignmentExpression& a,
                                           hir::Builder&               b,
-                                          WriteWhen                   when,
+                                          ir::WriteTime               when,
                                           bool                        value_used);
 
     ir::Operand lower_blocking_intra(const AssignmentExpression& a, hir::Builder& b);
@@ -2795,7 +2747,7 @@ private:
                         const Expression& rhs,
                         hir::Builder&     b,
                         ir::SourceLoc     l,
-                        WriteWhen         when = {});
+                        ir::WriteTime     when = {});
 
     // emit_agg_store for a caller that goes on to use what `lhs` holds, which also takes the
     // condition under which that is the value of `rhs`.
@@ -2805,7 +2757,7 @@ private:
                                           const Expression& rhs,
                                           hir::Builder&     b,
                                           ir::SourceLoc     l,
-                                          WriteWhen         when = {});
+                                          ir::WriteTime     when = {});
 
     const ConditionalExpression* as_agg_conditional(const Expression& rhs, ir::Ref type) const;
 
@@ -2816,7 +2768,7 @@ private:
                                             const ConditionalExpression& c,
                                             hir::Builder&                b,
                                             ir::SourceLoc                l,
-                                            WriteWhen                    when);
+                                            ir::WriteTime                when);
 
     [[nodiscard]] Fits emit_agg_cond_ambiguous(ir::Place                    lhs,
                                                ir::Ref                      type,
@@ -2824,7 +2776,7 @@ private:
                                                const ConditionalExpression& c,
                                                hir::Builder&                b,
                                                ir::SourceLoc                l,
-                                               WriteWhen                    when);
+                                               ir::WriteTime                when);
 
     void emit_agg_cond_elementwise(ir::Place               lhs,
                                    ir::Ref                 type,
@@ -2833,7 +2785,7 @@ private:
                                    ir::Place               tb,
                                    hir::Builder&           b,
                                    ir::SourceLoc           l,
-                                   WriteWhen               when);
+                                   ir::WriteTime           when);
 
     ir::Index agg_cond_elem_match(ir::Place a, ir::Place other, ir::Ref ety, hir::Builder& b, ir::SourceLoc l);
 
@@ -2842,7 +2794,7 @@ private:
                                const slang::ast::Type& sv_type,
                                hir::Builder&           b,
                                ir::SourceLoc           l,
-                               WriteWhen               when);
+                               ir::WriteTime           when);
 
     [[nodiscard]] Fits emit_handle_literal_init(ir::Place                          lhs,
                                                 ir::Ref                            type,
@@ -2863,7 +2815,7 @@ private:
                        ir::Ref       type,
                        hir::Builder& b,
                        ir::SourceLoc l,
-                       WriteWhen     when = {});
+                       ir::WriteTime when = {});
 
     [[nodiscard]] Fits emit_handle_member_copy(ir::Place         lhs,
                                                const Expression& rhs,
@@ -5772,13 +5724,13 @@ private:
 
     static bool intra_nb_target_supported(const Expression& e);
 
-    std::optional<IntraNbTiming> lower_intra_nb_event(const AssignmentExpression& a, hir::Builder& b);
+    ir::WriteTime lower_intra_nb_event(const AssignmentExpression& a, hir::Builder& b);
 
-    std::optional<IntraNbTiming> lower_intra_nb_timing(const AssignmentExpression& a, hir::Builder& b);
+    ir::WriteTime lower_intra_nb_timing(const AssignmentExpression& a, hir::Builder& b);
 
     bool intra_nb_delay_is_const_zero(const Expression& delay_expr);
 
-    IntraNbTiming lower_intra_nb_delay(const Expression& delay_expr, hir::Builder& b);
+    ir::WriteTime lower_intra_nb_delay(const Expression& delay_expr, hir::Builder& b);
 
     void check_nba_target(const Expression& lhs);
 
@@ -5813,7 +5765,7 @@ private:
                                                        hir::Builder&     b,
                                                        ir::SourceLoc     l);
 
-    ir::Place lower_dyn_array_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when);
+    ir::Place lower_dyn_array_assign(const AssignmentExpression& a, hir::Builder& b, ir::WriteTime when);
 
     // Assigns `rhs` to the queue, dynamic array or associative array `dst`, and returns the
     // condition under which it is written.
@@ -6003,14 +5955,14 @@ private:
                                            hir::Builder&     b,
                                            ir::SourceLoc     l);
 
-    ir::Place lower_queue_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when);
+    ir::Place lower_queue_assign(const AssignmentExpression& a, hir::Builder& b, ir::WriteTime when);
 
     void lower_container_nba(const Expression& rhs,
                              ir::Place         dst,
                              ir::Ref           ty,
                              hir::Builder&     b,
                              ir::SourceLoc     l,
-                             WriteWhen         when);
+                             ir::WriteTime     when);
 
     static bool is_plain_handle_place(const Expression& e);
 
@@ -6020,7 +5972,7 @@ private:
                                         hir::Builder&     b,
                                         ir::SourceLoc     l);
 
-    ir::Place lower_assoc_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when);
+    ir::Place lower_assoc_assign(const AssignmentExpression& a, hir::Builder& b, ir::WriteTime when);
 
     bool is_assoc_source_place(const Expression& e);
 
@@ -6115,14 +6067,14 @@ private:
                       ir::Index           value,
                       hir::Builder&       b,
                       ir::SourceLoc       l,
-                      WriteWhen           when = {});
+                      ir::WriteTime       when = {});
 
     void write_target_from(const AssignTarget&     target,
                            ir::Place               from,
                            const slang::ast::Type& type,
                            hir::Builder&           b,
                            ir::SourceLoc           l,
-                           WriteWhen               when     = {},
+                           ir::WriteTime           when     = {},
                            bool                    last_use = false);
 
     void write_pattern_from(const AssignTarget::Concat& pattern,
@@ -6130,7 +6082,7 @@ private:
                             const slang::ast::Type&     type,
                             hir::Builder&               b,
                             ir::SourceLoc               l,
-                            WriteWhen                   when);
+                            ir::WriteTime               when);
 
     void write_task_result(const AssignTarget& target, ir::Index value, hir::Builder& b, ir::SourceLoc l);
 
@@ -6157,7 +6109,7 @@ private:
                                             const Expression&    rhs_expr,
                                             hir::Builder&        b,
                                             ir::SourceLoc        l,
-                                            WriteWhen            when = {},
+                                            ir::WriteTime        when = {},
                                             const TimingControl* wait = nullptr);
 
     // -- Expressions --
@@ -6686,7 +6638,7 @@ private:
                           StreamSource&           src,
                           hir::Builder&           b,
                           ir::SourceLoc           l,
-                          WriteWhen               when = {});
+                          ir::WriteTime           when = {});
 
     // What the loops of measure_stream_item compute: an ItemSize.
     struct SizeCells {
@@ -6759,7 +6711,7 @@ private:
                       const StreamingConcatenationExpression& sc,
                       hir::Builder&                           b,
                       ir::SourceLoc                           l,
-                      WriteWhen                               when = {});
+                      ir::WriteTime                           when = {});
 
     void fill_from_value(ir::Place               lv,
                          ir::Ref                 ty,
@@ -6767,7 +6719,7 @@ private:
                          ir::Index               bits,
                          hir::Builder&           b,
                          ir::SourceLoc           l,
-                         WriteWhen               when);
+                         ir::WriteTime           when);
 
     void fill_from_top(ir::Place               lv,
                        ir::Ref                 ty,
@@ -6776,7 +6728,7 @@ private:
                        bool                    four,
                        hir::Builder&           b,
                        ir::SourceLoc           l,
-                       WriteWhen               when);
+                       ir::WriteTime           when);
 
     // Whether `rest` bits, which the other parts leave, are not what a part of the StreamGrowth
     // `extra` and `unit` can take.
@@ -6797,14 +6749,14 @@ private:
                                           const ConversionExpression& cv,
                                           hir::Builder&               b,
                                           ir::SourceLoc               l,
-                                          WriteWhen                   when);
+                                          ir::WriteTime               when);
 
     [[nodiscard]] Fits store_regrouped(ir::Place                   lv,
                                        ir::Ref                     ty,
                                        const ConversionExpression& cv,
                                        hir::Builder&               b,
                                        ir::SourceLoc               l,
-                                       WriteWhen                   when = {});
+                                       ir::WriteTime               when = {});
 
     ir::Index lower_regrouped(const ConversionExpression& cv, hir::Builder& b, ir::SourceLoc l);
 
@@ -6868,7 +6820,7 @@ private:
                        const slang::ast::Type& t,
                        hir::Builder&           b,
                        ir::SourceLoc           l,
-                       WriteWhen               when = {});
+                       ir::WriteTime           when = {});
 
     void copy_referenced(ir::Place     ref,
                          ir::Place     live,
@@ -7081,10 +7033,14 @@ private:
                     ir::Place           at,
                     hir::Builder&       b,
                     ir::SourceLoc       l,
-                    WriteWhen           when,
+                    ir::WriteTime       when,
                     bool                last_use = false);
 
-    void store_stream_item(const StreamItem& item, StreamSource& src, hir::Builder& b, ir::SourceLoc l, WriteWhen when);
+    void store_stream_item(const StreamItem& item,
+                           StreamSource&     src,
+                           hir::Builder&     b,
+                           ir::SourceLoc     l,
+                           ir::WriteTime     when);
 
     void store_stream_range(const StreamItem& item,
                             ir::Place         lv,
@@ -7092,7 +7048,7 @@ private:
                             StreamSource*     src,
                             hir::Builder&     b,
                             ir::SourceLoc     l,
-                            WriteWhen         when);
+                            ir::WriteTime     when);
 
     void write_stream_range(const StreamItem& item,
                             ir::Place         lv,
@@ -7100,7 +7056,7 @@ private:
                             StreamSource*     src,
                             hir::Builder&     b,
                             ir::SourceLoc     l,
-                            WriteWhen         when);
+                            ir::WriteTime     when);
 
     // -- What the range of a `with` reads (StreamReads.cpp) --
 
@@ -7200,7 +7156,7 @@ private:
                       const StreamingConcatenationExpression& sc,
                       hir::Builder&                           b,
                       ir::SourceLoc                           l,
-                      WriteWhen                               when);
+                      ir::WriteTime                           when);
 
     void unpack_buffer(std::span<StreamItem>                   items,
                        const StreamingConcatenationExpression& sc,
@@ -7208,28 +7164,28 @@ private:
                        bool                                    four,
                        hir::Builder&                           b,
                        ir::SourceLoc                           l,
-                       WriteWhen                               when);
+                       ir::WriteTime                           when);
 
     void unpack_stream(const AssignTarget::Stream& target,
                        const StreamOperand&        source,
                        const StreamShape&          given,
                        hir::Builder&               b,
                        ir::SourceLoc               l,
-                       WriteWhen                   when);
+                       ir::WriteTime               when);
 
     void unpack_expression(const Expression&                       rhs_expr,
                            std::span<StreamItem>                   items,
                            const StreamingConcatenationExpression& sc,
                            hir::Builder&                           b,
                            ir::SourceLoc                           l,
-                           WriteWhen                               when,
+                           ir::WriteTime                           when,
                            const TimingControl*                    wait = nullptr);
 
     void store_stream_target(const StreamingConcatenationExpression& sc,
                              const Expression&                       rhs_expr,
                              hir::Builder&                           b,
                              ir::SourceLoc                           l,
-                             WriteWhen                               when = {},
+                             ir::WriteTime                           when = {},
                              const TimingControl*                    wait = nullptr);
 
     std::array<ir::Place, 2> hold_stream(bool four_state, hir::Builder& b, ir::SourceLoc l);
@@ -7322,7 +7278,7 @@ private:
                                  bool                         into_slice,
                                  hir::Builder&                b,
                                  ir::SourceLoc                l,
-                                 WriteWhen                    when = {});
+                                 ir::WriteTime                when = {});
 
     ir::Place materialize_indexed_slice(const RangeSelectExpression& rs, hir::Builder& b, ir::SourceLoc l);
 

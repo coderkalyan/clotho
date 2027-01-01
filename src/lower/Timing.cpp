@@ -627,7 +627,7 @@ void Lowerer::lower_vif_clocking_drive(const MemberAccessExpression& ma,
     const VifRef    drive_val  = *vif_slot(cv, body, VifPart::DriveValue);
     const VifRef    drive_pend = *vif_slot(cv, body, VifPart::DrivePending);
     const ir::Place val        = b.iface_signal(handle, drive_val.rep, drive_val.slot, l);
-    assign_place(val, lower_expr(a.right(), b), b, l);
+    b.write(val, lower_expr(a.right(), b), l);
     const ir::Place pend = b.iface_signal(handle, drive_pend.rep, drive_pend.slot, l);
     const ir::Index yes  = true_const(b, l);
     b.write(pend, yes, l);
@@ -1807,7 +1807,7 @@ void Lowerer::lower_clocking_drive(const ClockVarSymbol& cv, const AssignmentExp
     }
     const ir::SourceLoc l        = loc(a);
     const ir::Place     drive_lv = b.signal(var->drive_val, l);
-    assign_place(drive_lv, lower_expr(a.right(), b), b, l);
+    b.write(drive_lv, lower_expr(a.right(), b), l);
     const ir::Place pend_lv = b.signal(var->drive_pend, l);
     const ir::Index yes     = true_const(b, l);
     b.write(pend_lv, yes, l);

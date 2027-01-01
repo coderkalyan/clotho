@@ -64,7 +64,9 @@ public:
     }
 
     // The one way lowering writes a whole value: `from` to `dst`, at `time`. A value has the type
-    // of `dst`, and is converted here to the domain of the storage. While a `force` or a
+    // of `dst`, and is converted here to the domain of the storage. A struct or fixed array is
+    // written at once as a copy or a value, later in the NBA region as a value, and with
+    // intra-assignment timing or an inertial delay not at all: the caller writes its elements. While a `force` or a
     // procedural `assign` owns the variable, an `=` or a `<=` of a value and a write with
     // intra-assignment timing are dropped (LRM 10.6), unless `by` says the write is one of theirs:
     // that one is never tested.

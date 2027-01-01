@@ -116,7 +116,7 @@ Lowerer::Fits Lowerer::emit_fixed_array_into_container(ir::Place         dst,
 // (allocate + optional element copy) or `arr = other` (deep copy). Element
 // writes (`arr[i] = x`) are ordinary Stores over an ElemSelect and do not
 // reach here.
-ir::Place Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when) {
+ir::Place Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, hir::Builder& b, ir::WriteTime when) {
     const ir::SourceLoc l   = loc(a);
     const ir::Place     dst = lower_lvalue(a.left(), b, Access::Write);
     const ir::Ref       aty = lower_type(*a.left().type);
@@ -139,11 +139,11 @@ void Lowerer::lower_container_nba(const Expression& rhs,
                                   ir::Ref           ty,
                                   hir::Builder&     b,
                                   ir::SourceLoc     l,
-                                  WriteWhen         when) {
+                                  ir::WriteTime     when) {
     const Expression& src       = unwrap_conversion(rhs);
     const bool        same_type = without_bound(lower_type(*src.type)) == without_bound(ty);
     if (same_type && (is_plain_handle_place(src) || src.kind == ExpressionKind::ElementSelect)) {
-        copy_container(dst, lower_lvalue(src, b, Access::Read), b, l, when);
+        b.write(dst, ir::WriteFrom::copy(lower_lvalue(src, b, Access::Read)), l, when);
         return;
     }
     const bool builds_queue =
@@ -153,7 +153,7 @@ void Lowerer::lower_container_nba(const Expression& rhs,
                                       ? Checked<ir::Place>{ lower_lvalue(src, b, Access::Read), {} }
                                     : same_type && builds_queue ? materialize_queue_rvalue(rhs, b)
                                                                 : sample_value(rhs, ty, b, l);
-    emit_where_fits(from.fits, b, l, [&] { copy_container(dst, from.value, b, l, when, /*last_use=*/true); });
+    emit_where_fits(from.fits, b, l, [&] { b.write(dst, ir::WriteFrom::move(from.value), l, when); });
 }
 
 // The BLOCKING half of a whole-container store, `dst = rhs`, split out of the
@@ -1281,7 +1281,7 @@ void Lowerer::copy_elements_to_array(ir::Place     dst,
 // (q[a:b]) is materialized element-wise into a temp and then deep-copied in.
 // Element writes (`q[i] = x`) are ordinary Stores over an ElemSelect and do
 // not reach here.
-ir::Place Lowerer::lower_queue_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when) {
+ir::Place Lowerer::lower_queue_assign(const AssignmentExpression& a, hir::Builder& b, ir::WriteTime when) {
     const ir::SourceLoc l   = loc(a);
     const ir::Place     dst = lower_lvalue(a.left(), b, Access::Write);
     const ir::Ref       qty = lower_type(*a.left().type);
@@ -1334,7 +1334,7 @@ Lowerer::Fits Lowerer::emit_queue_store(ir::Place         dst,
 // source map (the pattern default included — it is part of the value), and
 // `a = '{...}` rebuilds it from a literal (7.9.11). Element writes (`a[k] = x`)
 // are ordinary Stores over an AssocSelect and do not reach here.
-ir::Place Lowerer::lower_assoc_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when) {
+ir::Place Lowerer::lower_assoc_assign(const AssignmentExpression& a, hir::Builder& b, ir::WriteTime when) {
     const ir::SourceLoc l   = loc(a);
     const ir::Place     dst = lower_lvalue(a.left(), b, Access::Write);
     const ir::Ref       aty = lower_type(*a.left().type);

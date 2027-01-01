@@ -3940,7 +3940,7 @@ void Lowerer::emit_gate_as_process(GateTerm                   output,
     if (delay_expr != nullptr) {
         b.write(lv, val, l, ir::WriteTime::inertial(scaled_delay(*delay_expr, b)));
     } else {
-        assign_place(lv, val, b, l);
+        b.write(lv, val, l);
     }
     add_continuous_process(std::move(wait_events), l, b);
 }
