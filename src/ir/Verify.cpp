@@ -77,6 +77,10 @@ private:
 
     void check_inst(Index i) {
         const Inst::Payload& p = ir_.payload(i);
+        if (const std::optional<Write> w = write_of(ir_, i)) {
+            check_write(i, *w);
+            return;
+        }
         switch (ir_.tag(i)) {
             case Tag::Add:
             case Tag::Sub:
@@ -144,33 +148,6 @@ private:
             case Tag::Loop:
                 check_predicate(i, ir_.extra_data<LoopInfo>(p.extra).pred);
                 return;
-            case Tag::Store:
-            case Tag::StoreNb:
-                check_store(i, p.binary.l, p.binary.r);
-                return;
-            case Tag::StoreNbDelay:
-            case Tag::StoreInertialDelay: {
-                const auto info = ir_.extra_data<StoreNbDelayInfo>(p.op_extra.extra);
-                check_store(i, p.op_extra.op, info.value);
-                check_hold(i, info);
-                // The update of a continuous assignment tests no state.
-                if (ir_.tag(i) == Tag::StoreInertialDelay && info.force_site != kNoIndex) {
-                    report(Rule::OperandKind, i);
-                }
-                return;
-            }
-            case Tag::StoreNbEvent: {
-                const auto info = ir_.extra_data<StoreNbEventInfo>(p.op_extra.extra);
-                check_store(i, p.op_extra.op, info.value);
-                check_hold(i, info);
-                return;
-            }
-            case Tag::StoreNbGated: {
-                const auto info = ir_.extra_data<StoreNbGatedInfo>(p.op_extra.extra);
-                check_store(i, p.op_extra.op, info.value);
-                check_hold(i, info);
-                return;
-            }
             case Tag::ZExt:
             case Tag::SExt:
             case Tag::Trunc:
@@ -307,6 +284,17 @@ private:
     }
 
     // -- Stores --
+
+    void check_write(Index i, const Write& w) {
+        if (w.source == WriteSource::Value) {
+            check_store(i, w.place, w.value);
+        }
+        check_hold(i, w.hold);
+        // The update of a continuous assignment tests no state.
+        if (w.when == WriteWhen::Inertial && w.held()) {
+            report(Rule::OperandKind, i);
+        }
+    }
 
     // The declared storage type of an lvalue, when it names one place directly.
     std::optional<Ref> declared_type(Index lv) const {
@@ -587,21 +575,22 @@ private:
         const auto signal_before = [&](Index x) {
             return x != kNoIndex && static_cast<uint32_t>(x) < static_cast<uint32_t>(at) && ir_.tag(x) == Tag::Signal;
         };
-        bool ok = ir_.tag(at) == Tag::Store || (mark.kind == OverrideKind::Resolve && ir_.tag(at) == Tag::AggCopy);
+        const std::optional<Write> w    = write_of(ir_, at);
+        const bool                 copy = w && w->when == WriteWhen::Now && w->type != Ref::Invalid;
+        bool                       ok   = (w && w->blocking_value()) || (mark.kind == OverrideKind::Resolve && copy);
         switch (mark.kind) {
             case OverrideKind::ForceState:
             case OverrideKind::AssignState:
             case OverrideKind::SiteState:
-                ok = ok && ir_.tag(ir_.payload(at).binary.l) == Tag::Signal && mark.state == kNoIndex &&
-                     mark.shadow == kNoIndex;
+                ok = ok && ir_.tag(w->place) == Tag::Signal && mark.state == kNoIndex && mark.shadow == kNoIndex;
                 break;
             case OverrideKind::ForceApply:
             case OverrideKind::AssignApply:
                 ok = ok && signal_before(mark.state) && mark.shadow == kNoIndex;
                 break;
             case OverrideKind::Resolve:
-                ok = ok && (ir_.tag(at) == Tag::AggCopy ? mark.state == kNoIndex && mark.shadow == kNoIndex
-                                                        : signal_before(mark.state) && signal_before(mark.shadow));
+                ok = ok && (copy ? mark.state == kNoIndex && mark.shadow == kNoIndex
+                                 : signal_before(mark.state) && signal_before(mark.shadow));
                 break;
         }
         if (!ok) {

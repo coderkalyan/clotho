@@ -461,12 +461,13 @@ void BodyEmitter::lower_inst(Index i) {
             const auto [lv, value]                   = deferred_store(i, p.op_extra.op, info.value, info.last_use != 0);
             llvm::Value*                       count = cast(must_of(info.count), 64, false);
             llvm::SmallVector<llvm::Value*, 4> ids;
-            for (const IntraTrigger& tr : ir_->intra_trigs(p.op_extra.extra)) {
+            const std::span<const IntraTrigger> trigs = ir_->intra_trigs(info.trigs);
+            for (const IntraTrigger& tr : trigs) {
                 ids.push_back(trigger_id_value(tr.signal, tr.edge));
             }
             llvm::SmallVector<TraceTrigger, 4> traced;
             if (trace_on()) {
-                for (const IntraTrigger& tr : ir_->intra_trigs(p.op_extra.extra)) {
+                for (const IntraTrigger& tr : trigs) {
                     const bool is_event = mod_.signal(tr.signal).is_event;
                     traced.push_back({ is_event ? event_obj_for(tr.signal) : storage_ptr(design_.slot_of(tr.signal)),
                                        is_event ? static_cast<uint32_t>(RT_TRACE_OBJ) : static_cast<uint32_t>(tr.edge) });

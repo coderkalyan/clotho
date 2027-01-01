@@ -437,6 +437,59 @@ struct Structural {
         }
     }
 
+    // The reads and writes a write of a body adds to `facts`.
+    void record_write(const Ir& ir, const Write& w, BodyFacts& facts, bool for_process) {
+        switch (w.when) {
+            case WriteWhen::Now: {
+                // A copy of a whole container records neither a read nor a write.
+                if (!w.blocking_store()) {
+                    break;
+                }
+                if (w.source != WriteSource::Value) {
+                    const Index src = lvalue_root(ir, w.value).root;
+                    if (ir.tag(src) == Inst::Tag::Signal) {
+                        facts.reads.push_back(ir.payload(src).signal);
+                    }
+                }
+                const Index root = lvalue_root(ir, w.place).root;
+                if (ir.tag(root) == Inst::Tag::Signal) {
+                    facts.writes.push_back(ir.payload(root).signal);
+                    if (for_process) {
+                        // Change detection is only verified for packed
+                        // storage; a string / unpacked-array store path is not
+                        // covered by the no-change argument.
+                        const auto  sig = static_cast<uint32_t>(ir.payload(root).signal);
+                        const auto& ty  = std::get<Type>(m.pool.get(m.signals()[sig].type));
+                        if (ty.kind == Type::Kind::String || ty.kind == Type::Kind::UnpackedArray) {
+                            note_verdict(CombFuse::UnsupportedWrite);
+                        }
+                    }
+                }
+                mark_driven_root(ir, w.place);
+                mark_partial(ir, w.place);
+                break;
+            }
+            case WriteWhen::Nba:
+                // A nonblocking copy of a whole container records nothing.
+                if (w.source == WriteSource::Value) {
+                    mark_driven_root(ir, w.place);
+                    mark_partial(ir, w.place);
+                }
+                break;
+            case WriteWhen::Inertial:
+                // An inertially delayed driver drives its net even before the
+                // first propagation commits, so the net powers up x (its
+                // driver's initial output), not undriven z.
+                mark_driven_root(ir, w.place);
+                mark_partial(ir, w.place);
+                break;
+            case WriteWhen::NbaAfter:
+            case WriteWhen::NbaOn:
+                // A write with intra-assignment timing records nothing.
+                break;
+        }
+    }
+
     // One walk over one body. `facts` collects the per-body read/write/call sets;
     // `for_process` enables the process-only accounting (VCD use, deferred
     // severity, the comb-fusion body verdict).
@@ -446,29 +499,36 @@ struct Structural {
             const Inst::Payload& p = ir.payload(i);
             const Inst::Tag      t = ir.tag(i);
 
+            const std::optional<Write> w = write_of(ir, i);
+
             // Comb-fusion purity: a whitelist, so anything unclassified objects.
-            // Tags with their own handling below (loads, stores, calls) are
+            // Tags with their own handling below (loads, writes, calls) are
             // exempted there; everything else must be `pure`.
             if (for_process && !tag_info(t).pure) {
-                switch (t) {
-                    case Inst::Tag::Load:
-                    case Inst::Tag::Store:
-                        break; // handled below
-                    case Inst::Tag::StoreNb:
-                    case Inst::Tag::StoreNbDelay:
-                    case Inst::Tag::StoreInertialDelay:
-                    case Inst::Tag::StoreNbEvent:
-                    case Inst::Tag::StoreNbGated:
+                if (w) {
+                    if (w->timed() || w->nonblocking_value()) {
                         note_verdict(CombFuse::NbaWrite);
-                        break;
-                    case Inst::Tag::Call:
-                    case Inst::Tag::CallVirtual:
-                        note_verdict(CombFuse::HasCall);
-                        break;
-                    default:
+                    } else if (!w->blocking_value()) {
                         note_verdict(CombFuse::ImpureOp);
-                        break;
+                    }
+                } else {
+                    switch (t) {
+                        case Inst::Tag::Load:
+                            break; // handled below
+                        case Inst::Tag::Call:
+                        case Inst::Tag::CallVirtual:
+                            note_verdict(CombFuse::HasCall);
+                            break;
+                        default:
+                            note_verdict(CombFuse::ImpureOp);
+                            break;
+                    }
                 }
+            }
+
+            if (w) {
+                record_write(ir, *w, facts, for_process);
+                continue;
             }
 
             switch (t) {
@@ -479,48 +539,6 @@ struct Structural {
                     }
                     break;
                 }
-                case Inst::Tag::AggCopy: {
-                    const Index src = lvalue_root(ir, ir.extra_data<AggCopyInfo>(p.op_extra.extra).src).root;
-                    if (ir.tag(src) == Inst::Tag::Signal) {
-                        facts.reads.push_back(ir.payload(src).signal);
-                    }
-                    [[fallthrough]];
-                }
-                case Inst::Tag::Store: {
-                    const Index place = written_place(ir, i);
-                    const Index root  = lvalue_root(ir, place).root;
-                    if (ir.tag(root) == Inst::Tag::Signal) {
-                        facts.writes.push_back(ir.payload(root).signal);
-                        if (for_process) {
-                            // Change detection is only verified for packed
-                            // storage; a string / unpacked-array store path is not
-                            // covered by the no-change argument.
-                            const auto  sig = static_cast<uint32_t>(ir.payload(root).signal);
-                            const auto& ty  = std::get<Type>(m.pool.get(m.signals()[sig].type));
-                            if (ty.kind == Type::Kind::String || ty.kind == Type::Kind::UnpackedArray) {
-                                note_verdict(CombFuse::UnsupportedWrite);
-                            }
-                        }
-                    }
-                    mark_driven_root(ir, place);
-                    mark_partial(ir, place);
-                    break;
-                }
-                case Inst::Tag::StoreNb:
-                    mark_driven_root(ir, p.binary.l);
-                    mark_partial(ir, p.binary.l);
-                    break;
-                case Inst::Tag::StoreNbGated:
-                    mark_driven_root(ir, p.op_extra.op);
-                    mark_partial(ir, p.op_extra.op);
-                    break;
-                case Inst::Tag::StoreInertialDelay:
-                    // An inertially delayed driver drives its net even before the
-                    // first propagation commits, so the net powers up x (its
-                    // driver's initial output), not undriven z.
-                    mark_driven_root(ir, p.op_extra.op);
-                    mark_partial(ir, p.op_extra.op);
-                    break;
                 case Inst::Tag::ReadMem: {
                     // The load writes the array its target lvalue names, whole or a
                     // part of it.
@@ -1061,6 +1079,40 @@ struct ValueSweep {
     // One forward pass over a body. `fn` is the enclosing function's state, or
     // null for a process. Exhaustive over tags so a new op fails to compile here
     // until its x/z behavior is classified.
+    // The x / z that the write `w` puts in the storage it writes. It produces no value.
+    void sweep_write(const Ir& ir, FnState* fn, const Write& w) {
+        switch (w.when) {
+            case WriteWhen::Now:
+                if (w.source == WriteSource::Value) {
+                    store_into(ir, fn, w.place, z_of(w.value) != 0, x_of(w.value) != 0);
+                } else if (w.type != Ref::Invalid) {
+                    // An invalid source select (an out-of-range or x index, LRM 7.4.5)
+                    // copies the type's power-on image, which is x for a 4-state leaf.
+                    copy_z(place(ir, fn, w.place), place(ir, fn, w.value), storage_z(ir, fn, w.value));
+                    store_into(ir,
+                               fn,
+                               w.place,
+                               /*rhs_z=*/false,
+                               storage_x(ir, fn, w.value) || may_be_invalid(ir, w.value));
+                } else {
+                    copy_elements_z(ir, fn, w.place, w.value);
+                }
+                break;
+            case WriteWhen::Nba:
+                if (w.source == WriteSource::Value) {
+                    store_into(ir, fn, w.place, z_of(w.value) != 0, x_of(w.value) != 0);
+                } else {
+                    copy_elements_z(ir, fn, w.place, w.value);
+                }
+                break;
+            case WriteWhen::NbaAfter:
+            case WriteWhen::NbaOn:
+            case WriteWhen::Inertial:
+                defer_into(ir, fn, w.place, w.value);
+                break;
+        }
+    }
+
     void sweep(const Ir& ir, std::span<const ValueType> body_types, FnState* fn) {
         types = body_types;
         val_z.assign(ir.inst_count(), 0);
@@ -1073,6 +1125,18 @@ struct ValueSweep {
             // OR of their operands call operand_x.
 
             switch (ir.tag(i)) {
+                case Inst::Tag::Store:
+                case Inst::Tag::StoreNb:
+                case Inst::Tag::StoreNbGated:
+                case Inst::Tag::StoreNbDelay:
+                case Inst::Tag::StoreNbEvent:
+                case Inst::Tag::StoreInertialDelay:
+                case Inst::Tag::AggCopy:
+                case Inst::Tag::HandleCopyNb:
+                case Inst::Tag::ContainerCopy:
+                case Inst::Tag::ContainerMove:
+                    sweep_write(ir, fn, write_of(ir, i).value());
+                    break;
                 case Inst::Tag::Constant:
                     val_z[raw] = constant_has(p.ref, /*want_z=*/true);
                     val_x[raw] = constant_has(p.ref, /*want_z=*/false);
@@ -1218,39 +1282,6 @@ struct ValueSweep {
                     val_z[raw] = z_of(p.unary);
                     val_x[raw] = x_of(p.unary);
                     break;
-                case Inst::Tag::Store:
-                case Inst::Tag::StoreNb:
-                    store_into(ir, fn, p.binary.l, z_of(p.binary.r) != 0, x_of(p.binary.r) != 0);
-                    val_x[raw] = 0;
-                    break;
-                case Inst::Tag::StoreNbDelay:
-                case Inst::Tag::StoreInertialDelay:
-                    defer_into(ir, fn, p.op_extra.op, ir.extra_data<StoreNbDelayInfo>(p.op_extra.extra).value);
-                    val_x[raw] = 0;
-                    break;
-                case Inst::Tag::StoreNbGated: {
-                    const auto info = ir.extra_data<StoreNbGatedInfo>(p.op_extra.extra);
-                    store_into(ir, fn, p.op_extra.op, z_of(info.value) != 0, x_of(info.value) != 0);
-                    val_x[raw] = 0;
-                    break;
-                }
-                case Inst::Tag::StoreNbEvent:
-                    defer_into(ir, fn, p.op_extra.op, ir.extra_data<StoreNbEventInfo>(p.op_extra.extra).value);
-                    val_x[raw] = 0;
-                    break;
-                case Inst::Tag::AggCopy: {
-                    // An invalid source select (an out-of-range or x index, LRM 7.4.5)
-                    // copies the type's power-on image, which is x for a 4-state leaf.
-                    const auto info = ir.extra_data<AggCopyInfo>(p.op_extra.extra);
-                    copy_z(place(ir, fn, p.op_extra.op), place(ir, fn, info.src), storage_z(ir, fn, info.src));
-                    store_into(ir,
-                               fn,
-                               p.op_extra.op,
-                               /*rhs_z=*/false,
-                               storage_x(ir, fn, info.src) || may_be_invalid(ir, info.src));
-                    val_x[raw] = 0;
-                    break;
-                }
                 case Inst::Tag::DynArrayNew:
                     // New elements hold x, not z.
                     val_z[raw] = 0;
@@ -1258,17 +1289,6 @@ struct ValueSweep {
                     break;
                 case Inst::Tag::DynArrayNewInit:
                     copy_elements_z(ir, fn, p.op_extra.op, ir.extra_data<DynArrayNewInitInfo>(p.op_extra.extra).src);
-                    val_z[raw] = 0;
-                    val_x[raw] = 0;
-                    break;
-                case Inst::Tag::ContainerCopy:
-                case Inst::Tag::ContainerMove:
-                    copy_elements_z(ir, fn, p.binary.l, p.binary.r);
-                    val_z[raw] = 0;
-                    val_x[raw] = 0;
-                    break;
-                case Inst::Tag::HandleCopyNb:
-                    copy_elements_z(ir, fn, p.op_extra.op, ir.extra_data<HandleCopyNbInfo>(p.op_extra.extra).src);
                     val_z[raw] = 0;
                     val_x[raw] = 0;
                     break;
@@ -1809,6 +1829,21 @@ bool is_simple_always(const Process& p) {
         if (tag_info(t).blocks_thunk) {
             return false;
         }
+        // A blocking write to a signal in the process's own sensitivity
+        // list would self-retrigger, which an elided coroutine cannot
+        // service. Membership in the raw wait list is identical to
+        // membership in the deduped canonical set, so scan it directly.
+        if (const std::optional<Write> w = write_of(p.ir, idx); w && w->blocking_store()) {
+            const LvalueRoot r = lvalue_root(p.ir, w->place);
+            if (p.ir.tag(r.root) == Inst::Tag::Signal) {
+                const Signal sig = p.ir.payload(r.root).signal;
+                for (const WaitEvent& e : p.wait_events) {
+                    if (e.signal == sig) {
+                        return false;
+                    }
+                }
+            }
+        }
         switch (t) {
             case Inst::Tag::Severity:
                 // A deferred immediate assertion needs a record slot anchored on
@@ -1831,24 +1866,6 @@ bool is_simple_always(const Process& p) {
                 // id it carries is per-INSTANCE, and only a thunk group is ever
                 // shared across instances, so a shared body would bake the wrong id.
                 return false;
-            case Inst::Tag::Store:
-            case Inst::Tag::AggCopy: {
-                // A blocking write to a signal in the process's own sensitivity
-                // list would self-retrigger, which an elided coroutine cannot
-                // service. Membership in the raw wait list is identical to
-                // membership in the deduped canonical set, so scan it directly.
-                const LvalueRoot r = lvalue_root(p.ir, written_place(p.ir, idx));
-                if (p.ir.tag(r.root) != Inst::Tag::Signal) {
-                    break;
-                }
-                const Signal sig = p.ir.payload(r.root).signal;
-                for (const WaitEvent& w : p.wait_events) {
-                    if (w.signal == sig) {
-                        return false;
-                    }
-                }
-                break;
-            }
             default:
                 break;
         }
@@ -1937,22 +1954,15 @@ void scan_image(const Module& m, Ref type, std::span<const uint8_t>& cursor, Ima
     cursor = cursor.subspan(lay.byte_count);
 }
 
-// The storage a statement writes whole, for the store forms that write their
-// destination outright: a blocking store or a whole-object copy. nullopt for any
-// other statement, and for a select chain (which writes part of its root).
+// The storage a statement writes whole, for the writes that write their destination outright: a
+// blocking write of a value or of a whole struct or array. nullopt for any other statement, and
+// for a select chain (which writes part of its root).
 std::optional<Index> whole_store_target(const Ir& ir, Index s) {
-    Index lhs{};
-    switch (ir.tag(s)) {
-        case Inst::Tag::Store:
-            lhs = ir.payload(s).binary.l;
-            break;
-        case Inst::Tag::AggCopy:
-            lhs = ir.payload(s).op_extra.op;
-            break;
-        default:
-            return std::nullopt;
+    const std::optional<Write> w = write_of(ir, s);
+    if (!w || !w->blocking_store()) {
+        return std::nullopt;
     }
-    const LvalueRoot r = lvalue_root(ir, lhs);
+    const LvalueRoot r = lvalue_root(ir, w->place);
     if (!r.whole) {
         return std::nullopt;
     }
@@ -1987,9 +1997,10 @@ std::vector<bool> locals_written_first(const Ir& ir, size_t nlocals) {
         const uint32_t l = ir.payload(*lhs).local.index;
         // A whole copy that reads the local it writes (`s_t s = s;`) copies the
         // power-on value: the read is an operand of the same statement.
-        bool self = false;
-        if (ir.tag(s) == Inst::Tag::AggCopy) {
-            const Index src = lvalue_root(ir, ir.extra_data<AggCopyInfo>(ir.payload(s).op_extra.extra).src).root;
+        bool        self = false;
+        const Write w    = *write_of(ir, s);
+        if (w.source != WriteSource::Value) {
+            const Index src = lvalue_root(ir, w.value).root;
             self            = ir.tag(src) == Inst::Tag::Local && ir.payload(src).local.index == l;
         }
         written[l] = written[l] || (!self && first_use[l] == static_cast<uint32_t>(s));
@@ -2063,8 +2074,8 @@ void collect_releasing_edges(const Module& m, DesignFacts& facts) {
     const auto scan = [&](const Ir& ir) {
         for (size_t k = 0; k < ir.inst_count(); ++k) {
             const auto i = static_cast<Index>(k);
-            if (ir.tag(i) == Inst::Tag::StoreNbEvent) {
-                for (const IntraTrigger& t : ir.intra_trigs(ir.payload(i).op_extra.extra)) {
+            if (const std::optional<Write> w = write_of(ir, i); w && w->when == WriteWhen::NbaOn) {
+                for (const IntraTrigger& t : ir.intra_trigs(w->triggers)) {
                     add(t.signal, t.edge);
                 }
             } else if (ir.tag(i) == Inst::Tag::EventTriggerNbEvent) {
@@ -2225,15 +2236,11 @@ std::vector<bool> collect_vif_nba(const Module& m) {
     bool              any  = false;
     const auto        scan = [&](const Ir& ir) {
         for (size_t k = 0; k < ir.inst_count(); ++k) {
-            const auto idx      = static_cast<Index>(k);
-            const bool deferred = ir.tag(idx) == Inst::Tag::StoreNbDelay || ir.tag(idx) == Inst::Tag::StoreNbEvent;
-            const bool gated    = ir.tag(idx) == Inst::Tag::StoreNbGated;
-            const bool handle   = ir.tag(idx) == Inst::Tag::HandleCopyNb;
-            if (ir.tag(idx) != Inst::Tag::StoreNb && !deferred && !gated && !handle) {
+            const std::optional<Write> w = write_of(ir, static_cast<Index>(k));
+            if (!w || !w->nonblocking()) {
                 continue;
             }
-            const LvalueRoot r =
-              lvalue_root(ir, deferred || gated || handle ? ir.payload(idx).op_extra.op : ir.payload(idx).binary.l);
+            const LvalueRoot r = lvalue_root(ir, w->place);
             if (ir.tag(r.root) == Inst::Tag::IfaceSignal) {
                 vif_nba[static_cast<uint32_t>(
                   ir.extra_data<IfaceMember>(ir.payload(r.root).op_extra.extra).signal.rep)] = true;

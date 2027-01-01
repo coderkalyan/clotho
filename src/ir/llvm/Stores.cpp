@@ -8,22 +8,22 @@ void DesignEmitter::nba_classify_ir(const Ir& ir) {
     const auto is_event = [&](Signal sig) { return mod_.signal(sig).is_event; };
     for (size_t k = 0; k < ir.inst_count(); ++k) {
         const auto idx = static_cast<Index>(k);
-        switch (ir.tag(idx)) {
-            case Inst::Tag::StoreInertialDelay: {
-                const Index root = lvalue_root(ir, ir.payload(idx).op_extra.op).root;
+        if (const std::optional<Write> w = write_of(ir, idx)) {
+            if (w->when == WriteWhen::Inertial) {
+                const Index root = lvalue_root(ir, w->place).root;
                 assert(ir.tag(root) == Inst::Tag::Signal && "a continuous assignment drives a signal");
                 const Signal sig = ir.payload(root).signal;
                 if (!std::ranges::contains(inertial_sigs_, sig)) {
                     inertial_sigs_.push_back(sig);
                 }
-                break;
-            }
-            case Inst::Tag::StoreNbEvent: {
-                const auto trigs = ir.intra_trigs(ir.payload(idx).op_extra.extra);
+            } else if (w->when == WriteWhen::NbaOn) {
+                const auto trigs = ir.intra_trigs(w->triggers);
                 design_uses_event_triggers_ =
                   design_uses_event_triggers_ || std::ranges::any_of(trigs, is_event, &IntraTrigger::signal);
-                break;
             }
+            continue;
+        }
+        switch (ir.tag(idx)) {
             case Inst::Tag::EventTriggerNbEvent:
                 design_uses_event_triggers_ =
                   design_uses_event_triggers_ ||
@@ -359,7 +359,7 @@ llvm::Value* BodyEmitter::nba_hold_active(const NbaHold& hold) {
 }
 
 NbaHold Emitter::nba_hold_of(const Ir& ir, Index store) {
-    const StoreNbHold sites = ir.nb_hold(store);
+    const StoreNbHold sites = write_of(ir, store).value().hold;
     const auto        state = [&](Index lv) {
         if (lv == kNoIndex) {
             return NbaHold::no_hold;

@@ -14,16 +14,16 @@ namespace {
 // Mirrors ReactiveSafetyChecker (lower/Scans.cpp) on the IR.
 std::optional<Refusal> reactive_body_refusal(const std::string& where, const Ir& ir) {
     for (uint32_t k = 0; k < ir.inst_count(); ++k) {
+        const std::optional<Write> w = write_of(ir, static_cast<Index>(k));
+        if (w && w->timed()) {
+            // TODO: delayed/event NBA in Reactive (LRM 4.4.2.8 does not settle which slot's region commits it).
+            return Refusal{ E(2),
+                            "a delayed or event-controlled nonblocking assignment in "
+                            "reactive code (the action block of a concurrent assertion, "
+                            "here in '" +
+                              where + "') is not supported" };
+        }
         switch (ir.tag(static_cast<Index>(k))) {
-            case Inst::Tag::StoreNbDelay:
-            case Inst::Tag::StoreNbEvent:
-            case Inst::Tag::StoreInertialDelay:
-                // TODO: delayed/event NBA in Reactive (LRM 4.4.2.8 does not settle which slot's region commits it).
-                return Refusal{ E(2),
-                                "a delayed or event-controlled nonblocking assignment in "
-                                "reactive code (the action block of a concurrent assertion, "
-                                "here in '" +
-                                  where + "') is not supported" };
             case Inst::Tag::ExpectWait:
                 return Refusal{ E(3),
                                 "an `expect` inside reactive code (the action block of a "
@@ -40,7 +40,18 @@ std::optional<Refusal> reactive_body_refusal(const std::string& where, const Ir&
 
 // LRM 4.4.2.8. Resume-once processes may not suspend or stage NBAs.
 std::optional<Refusal> resume_once_refusal(const Ir& ir, std::string_view region, std::string_view what) {
+    const auto refused_nba = [&] {
+        // LRM 4.4.2.8, 14.16.
+        return Refusal{ E(5),
+                        "a nonblocking assignment in a " + std::string(region) + "-region process (" +
+                          std::string(what) + ") is not supported" };
+    };
     for (uint32_t k = 0; k < ir.inst_count(); ++k) {
+        // Every write but a blocking one updates later.
+        const std::optional<Write> w = write_of(ir, static_cast<Index>(k));
+        if (w && w->when != WriteWhen::Now) {
+            return refused_nba();
+        }
         switch (ir.tag(static_cast<Index>(k))) {
             case Inst::Tag::Delay:
             case Inst::Tag::Wait:
@@ -48,17 +59,9 @@ std::optional<Refusal> resume_once_refusal(const Ir& ir, std::string_view region
                 return Refusal{ E(4),
                                 "a timing control in a " + std::string(region) + "-region process (" +
                                   std::string(what) + ") is not supported" };
-            case Inst::Tag::StoreNb:
-            case Inst::Tag::StoreNbGated:
-            case Inst::Tag::StoreNbDelay:
-            case Inst::Tag::StoreNbEvent:
-            case Inst::Tag::StoreInertialDelay:
             case Inst::Tag::EventTriggerNb:
             case Inst::Tag::EventTriggerNbDelayed:
-                // LRM 4.4.2.8, 14.16.
-                return Refusal{ E(5),
-                                "a nonblocking assignment in a " + std::string(region) + "-region process (" +
-                                  std::string(what) + ") is not supported" };
+                return refused_nba();
             default:
                 break;
         }

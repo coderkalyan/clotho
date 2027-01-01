@@ -103,11 +103,12 @@ std::optional<Copy> pure_copy(const InternPool& pool, const Unit& u, uint32_t k)
     }
     for (uint32_t j = 0; j < ir.inst_count(); ++j) {
         const auto i = static_cast<Index>(j);
-        if (ir.tag(i) != Inst::Tag::Store) {
+        const std::optional<Write> copy = write_of(ir, i);
+        if (!copy || !copy->blocking_value()) {
             continue;
         }
-        const Index l = ir.payload(i).binary.l;
-        const Index r = ir.payload(i).binary.r;
+        const Index l = copy->place;
+        const Index r = copy->value;
         if (ir.tag(l) != Inst::Tag::Signal || ir.tag(r) != Inst::Tag::Load ||
             ir.tag(ir.payload(r).unary) != Inst::Tag::Signal) {
             return std::nullopt;

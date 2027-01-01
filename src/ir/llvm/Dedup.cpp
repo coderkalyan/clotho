@@ -81,8 +81,9 @@ void DesignEmitter::report_dedup_stat() {
                 put(&pl, sizeof(pl));
             }
             calls     = calls || tag_info(tag).calls;
-            extra_sig = extra_sig || tag == Inst::Tag::Wait || tag == Inst::Tag::StoreNbEvent ||
-                        tag == Inst::Tag::EventTriggerNbDelayed;
+            const std::optional<Write> w = write_of(ir, static_cast<Index>(k));
+            extra_sig                    = extra_sig || tag == Inst::Tag::Wait || (w && w->when == WriteWhen::NbaOn) ||
+                                           tag == Inst::Tag::EventTriggerNbDelayed;
         }
         // Raw extra buffer: region slices, operand runs, packed strings —
         // body-local and deterministic, except the embedded-Signal records

@@ -67,13 +67,16 @@ NbaPlan::NbaPlan(const Module& m, const DesignFacts& facts)
 
 void NbaPlan::scan(const Module& m, const DesignFacts& facts, const Ir& body) {
     for (size_t k = 0; k < body.inst_count(); ++k) {
-        const auto i     = static_cast<Index>(k);
-        const Inst::Tag tag   = body.tag(i);
-        const bool      timed = tag == Inst::Tag::StoreNbDelay || tag == Inst::Tag::StoreNbEvent;
-        if (!timed && tag != Inst::Tag::StoreNb && tag != Inst::Tag::StoreNbGated) {
+        const std::optional<Write> w = write_of(body, static_cast<Index>(k));
+        if (!w) {
             continue;
         }
-        const Index lv = tag == Inst::Tag::StoreNb ? body.payload(i).binary.l : body.payload(i).op_extra.op;
+        // The writes whose value the NBA region takes: not a copy of a whole container.
+        const bool timed = w->timed() && w->nonblocking();
+        if (!timed && !w->nonblocking_value()) {
+            continue;
+        }
+        const Index                 lv  = w->place;
         const std::optional<Signal> sig = target_signal(body, lv);
         if (!sig) {
             continue; // the backend refuses it
