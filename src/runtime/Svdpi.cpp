@@ -8,8 +8,8 @@
 // bit/part-select accessors DPI C calls to manipulate svBitVecVal / svLogicVecVal
 // without poking the raw layout. Pure operations on the canonical representation
 // (the same layout Clotho marshals for bit[N]/logic[N] DPI args), so this depends
-// on nothing in the compiler. Exposed to JIT'd designs / DPI objects as absolute
-// symbols in Jit.cpp. See src/runtime/svdpi.h.
+// on nothing in the compiler. C code reaches them through the runtime's C API list
+// (CApi.def). See src/runtime/svdpi.h.
 
 #include "svdpi.h"
 

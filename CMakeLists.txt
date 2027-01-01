@@ -1015,6 +1015,15 @@ target_link_libraries(clotho_ir PRIVATE clotho_warnings)
 if(NOT APPLE)
   target_link_options(clotho_ir INTERFACE "LINKER:--build-id")
 endif()
+# A shared library that the JIT loads finds the runtime's C API (src/runtime/CApi.def)
+# in the dynamic symbol table of the program. A Mach-O executable exports its global
+# symbols as it is, and a DLL cannot refer to an executable's.
+if(NOT APPLE AND NOT WIN32)
+  file(STRINGS src/runtime/CApi.def clotho_c_api REGEX "^CLOTHO_C_API")
+  list(TRANSFORM clotho_c_api REPLACE "^CLOTHO_C_API\\((.+)\\)$" "LINKER:--export-dynamic-symbol=\\1")
+  target_link_options(clotho_ir INTERFACE ${clotho_c_api})
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/runtime/CApi.def)
+endif()
 # It reads LLVM's from one file, which does not identify an LLVM made of several.
 if(CLOTHO_LLVM_SPLIT)
   set_source_files_properties(src/ir/BuildId.cpp PROPERTIES COMPILE_DEFINITIONS CLOTHO_LLVM_SPLIT)
@@ -1846,9 +1855,14 @@ else()
   set_tests_properties(exe_licenses PROPERTIES
     PASS_REGULAR_EXPRESSION "Mozilla Public License Version 2.0.*The Rust Standard Library")
 endif()
+# The runtime defines no svdpi.h function that its C API list leaves out.
+find_program(CLOTHO_LLVM_NM llvm-nm HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH REQUIRED)
+add_test(NAME c_api_list
+         COMMAND ${CMAKE_COMMAND} "-DNM=${CLOTHO_LLVM_NM}" "-DLIBRARY=$<TARGET_FILE:clotho_runtime>"
+                 "-DLIST=${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/CApi.def"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckCApi.cmake")
 # An executable that does not solve constraints carries none of libcrv, its Rust runtime
 # or the unwinder: a DPI library that defines their symbols would clash with them.
-find_program(CLOTHO_LLVM_NM llvm-nm HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH REQUIRED)
 add_test(NAME exe_no_crv_symbols
          COMMAND ${CMAKE_COMMAND} "-DNM=${CLOTHO_LLVM_NM}"
                  "-DEXE=${CMAKE_CURRENT_BINARY_DIR}/exe${CMAKE_EXECUTABLE_SUFFIX}"
@@ -1931,6 +1945,43 @@ if(NOT WIN32)
   set_tests_properties(exe_dpi_shared PROPERTIES PASS_REGULAR_EXPRESSION "dpi: ok")
 endif()
 
+# A shared DPI library calls svdpi.h's functions, which the simulator and an executable
+# export (src/runtime/CApi.def): as a --dpi-lib, and loaded by a --dpi-lib object. A DLL
+# cannot, so Windows has no case.
+if(NOT WIN32)
+  add_library(clotho_dpi_svdpi_dep SHARED tests/dpi_shared/dep.c)
+  add_library(clotho_dpi_svdpi SHARED tests/dpi_shared/lib.c)
+  target_link_libraries(clotho_dpi_svdpi PRIVATE clotho_dpi_svdpi_dep)
+  add_library(clotho_dpi_svdpi_host OBJECT tests/dpi_shared/host.c)
+  set_target_properties(clotho_dpi_svdpi_host PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_compile_definitions(clotho_dpi_svdpi_host PRIVATE "CLOTHO_DPI_LIB=\"$<TARGET_FILE:clotho_dpi_svdpi>\"")
+  add_dependencies(clotho_dpi_svdpi_host clotho_dpi_svdpi)
+  foreach(lib IN ITEMS clotho_dpi_svdpi_dep clotho_dpi_svdpi clotho_dpi_svdpi_host)
+    target_include_directories(${lib} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime")
+  endforeach()
+  if(APPLE)
+    foreach(lib IN ITEMS clotho_dpi_svdpi_dep clotho_dpi_svdpi)
+      target_link_options(${lib} PRIVATE "LINKER:-undefined,dynamic_lookup")
+    endforeach()
+  endif()
+  add_dependencies(clotho_test clotho_dpi_svdpi_host)
+  add_test(NAME dpi_shared_run
+           COMMAND clotho_cli run --no-cache --dpi-lib $<TARGET_FILE:clotho_dpi_svdpi>
+                   "${CMAKE_CURRENT_SOURCE_DIR}/tests/dpi_shared/design.sv")
+  add_test(NAME dpi_shared_loaded_run
+           COMMAND clotho_cli run --no-cache --dpi-lib $<TARGET_OBJECTS:clotho_dpi_svdpi_host>
+                   "${CMAKE_CURRENT_SOURCE_DIR}/tests/dpi_shared/design.sv")
+  clotho_exe_test(exe_dpi_svdpi tests/dpi_shared/design.sv DPI $<TARGET_FILE:clotho_dpi_svdpi>
+                  DEPENDS clotho_dpi_svdpi)
+  clotho_exe_test(exe_dpi_svdpi_loaded tests/dpi_shared/design.sv DPI $<TARGET_OBJECTS:clotho_dpi_svdpi_host>
+                  DEPENDS clotho_dpi_svdpi_host)
+  foreach(name IN ITEMS exe_dpi_svdpi exe_dpi_svdpi_loaded)
+    add_test(NAME ${name} COMMAND "${CMAKE_CURRENT_BINARY_DIR}/${name}${CMAKE_EXECUTABLE_SUFFIX}")
+  endforeach()
+  set_tests_properties(dpi_shared_run dpi_shared_loaded_run exe_dpi_svdpi exe_dpi_svdpi_loaded
+                       PROPERTIES PASS_REGULAR_EXPRESSION "dpi shared: 4 3 t")
+endif()
+
 # A class handle held by an SV frame across a DPI import that calls an exported subroutine
 # which allocates: collections run from inside the allocation, under the JIT (an export
 # needs a relocatable object linked into it), in the three collection cadences. Class
@@ -1999,7 +2050,8 @@ endif()
 if(CLOTHO_SANITIZE)
   foreach(target clotho_runtime_exe clotho_exe_crv_object clotho_exe_cxx_object clotho_exe_dpi_object clotho_exe_dpi_shared clotho_dpi_shadow
                  clotho_gc_dpi_object clotho_dpi_scope_object clotho_dpi_scope_task_object
-                 clotho_dpi_scope_archive clotho_dpi_shadow_archive)
+                 clotho_dpi_scope_archive clotho_dpi_shadow_archive clotho_dpi_svdpi clotho_dpi_svdpi_dep
+                 clotho_dpi_svdpi_host)
     if(TARGET ${target})
       target_compile_options(${target} PRIVATE -fno-sanitize=all)
       target_link_options(${target} PRIVATE -fno-sanitize=all)
