@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: MPL-2.0
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The functions of the runtime that C code loaded into a simulation may call: svdpi.h
+// (LRM Annex H). One CLOTHO_C_API(name) per line, since CMakeLists.txt reads this file
+// too. The JIT defines each for the objects it links (Jit.cpp), and `clotho` and the
+// executables that `clotho build` links with a DPI library export each from their
+// dynamic symbol table, where the loader finds them (CMakeLists.txt, Link.cpp). A
+// Windows DLL cannot refer to an executable's symbols.
+
+CLOTHO_C_API(svDpiVersion)
+CLOTHO_C_API(svGetBitselBit)
+CLOTHO_C_API(svGetBitselLogic)
+CLOTHO_C_API(svPutBitselBit)
+CLOTHO_C_API(svPutBitselLogic)
+CLOTHO_C_API(svGetPartselBit)
+CLOTHO_C_API(svGetPartselLogic)
+CLOTHO_C_API(svPutPartselBit)
+CLOTHO_C_API(svPutPartselLogic)
+CLOTHO_C_API(svGetScope)
+CLOTHO_C_API(svSetScope)
+CLOTHO_C_API(svGetNameFromScope)
+CLOTHO_C_API(svGetScopeFromName)
+CLOTHO_C_API(svPutUserData)
+CLOTHO_C_API(svGetUserData)
+CLOTHO_C_API(svDimensions)
+CLOTHO_C_API(svSize)
+CLOTHO_C_API(svLeft)
+CLOTHO_C_API(svRight)
+CLOTHO_C_API(svLow)
+CLOTHO_C_API(svHigh)
+CLOTHO_C_API(svIncrement)
+CLOTHO_C_API(svSizeOfArray)
+CLOTHO_C_API(svGetArrayPtr)
+CLOTHO_C_API(svGetArrElemPtr1)
+CLOTHO_C_API(svGetBitArrElem1VecVal)
+CLOTHO_C_API(svPutBitArrElem1VecVal)
+CLOTHO_C_API(svGetLogicArrElem1VecVal)
+CLOTHO_C_API(svPutLogicArrElem1VecVal)

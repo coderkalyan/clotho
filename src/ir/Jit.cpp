@@ -385,37 +385,10 @@ int run_jit(Module&                           m,
     };
     std::ranges::for_each(built.runtime_symbols, expose_runtime);
     std::ranges::for_each(runtime_bitcode_callees(), expose_runtime);
-    // svdpi.h helper API (LRM Annex H): the packed-vector accessors DPI C calls.
-    // A DPI object (--dpi-lib *.o) resolves these against the JITDylib.
-    expose("svDpiVersion", &svDpiVersion);
-    expose("svGetBitselBit", &svGetBitselBit);
-    expose("svGetBitselLogic", &svGetBitselLogic);
-    expose("svPutBitselBit", &svPutBitselBit);
-    expose("svPutBitselLogic", &svPutBitselLogic);
-    expose("svGetPartselBit", &svGetPartselBit);
-    expose("svGetPartselLogic", &svGetPartselLogic);
-    expose("svPutPartselBit", &svPutPartselBit);
-    expose("svPutPartselLogic", &svPutPartselLogic);
-    expose("svGetScope", &svGetScope);
-    expose("svSetScope", &svSetScope);
-    expose("svGetNameFromScope", &svGetNameFromScope);
-    expose("svGetScopeFromName", &svGetScopeFromName);
-    expose("svPutUserData", &svPutUserData);
-    expose("svGetUserData", &svGetUserData);
-    expose("svDimensions", &svDimensions);
-    expose("svSize", &svSize);
-    expose("svLeft", &svLeft);
-    expose("svRight", &svRight);
-    expose("svLow", &svLow);
-    expose("svHigh", &svHigh);
-    expose("svIncrement", &svIncrement);
-    expose("svSizeOfArray", &svSizeOfArray);
-    expose("svGetArrayPtr", &svGetArrayPtr);
-    expose("svGetArrElemPtr1", &svGetArrElemPtr1);
-    expose("svGetBitArrElem1VecVal", &svGetBitArrElem1VecVal);
-    expose("svPutBitArrElem1VecVal", &svPutBitArrElem1VecVal);
-    expose("svGetLogicArrElem1VecVal", &svGetLogicArrElem1VecVal);
-    expose("svPutLogicArrElem1VecVal", &svPutLogicArrElem1VecVal);
+    // The C API that a --dpi-lib object or archive resolves against the JITDylib.
+#define CLOTHO_C_API(name) expose(#name, &name);
+#include "runtime/CApi.def"
+#undef CLOTHO_C_API
     // libc mem* helpers that LLVM's loop-idiom pass synthesizes under -O (a
     // zeroing loop becomes memset, a copy loop memcpy, etc.). A dynamically
     // linked clotho resolves these through the process symbol table below, but

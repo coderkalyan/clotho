@@ -11,13 +11,14 @@
 // implements: the canonical value types, the packed-vector bit/part-select
 // accessors, the single-instance scope API, and the 1-D open-array accessors. The
 // disable API and svGetCallerInfo are not yet provided; calling one is an
-// unresolved-symbol error at JIT link time. Any conforming svdpi.h is equally usable —
+// unresolved-symbol error, from the JIT or from the system's loader. Any conforming svdpi.h is equally usable —
 // these signatures are standardized.
 //
-// Compile DPI C against this header (or any svdpi.h) and pass the object with
-// `--dpi-lib dpi.o` (a `.o`/`.a` is JIT-linked, so the accessors resolve to the
-// Clotho runtime). The accessors operate purely on the canonical layout, which is
-// exactly what Clotho marshals for `bit[N]` / `logic[N]` DPI arguments.
+// Compile DPI C against this header (or any svdpi.h) and pass the object, archive or
+// shared library with `--dpi-lib`; in each the accessors resolve to the Clotho
+// runtime (src/runtime/CApi.def lists them), except in a Windows DLL. The accessors operate purely on the
+// canonical layout, which is exactly what Clotho marshals for `bit[N]` / `logic[N]` DPI
+// arguments.
 
 #include <stdint.h>
 
