@@ -79,12 +79,12 @@ impl<Z: Clone> Word<Z> {
     /// The indices 0 ≤ i < |w| that a rule quantifying over them has to try.
     /// In an infinite word the last one stands for every index in the tail,
     /// where neither w^i nor w^{i..} depends on i.
-    fn indices(&self) -> Range<usize> {
+    pub(crate) fn indices(&self) -> Range<usize> {
         0..self.letters.len() + usize::from(self.tail.is_some())
     }
 
     /// w^i.
-    fn letter(&self, i: usize) -> Letter<Z> {
+    pub(crate) fn letter(&self, i: usize) -> Letter<Z> {
         self.letters.get(i).cloned().unwrap_or_else(|| {
             self.tail
                 .unwrap_or_else(|| panic!("letter {i} of a word of {} letters", self.letters.len()))
@@ -93,7 +93,7 @@ impl<Z: Clone> Word<Z> {
     }
 
     /// w^{i..}.
-    fn suffix(&self, i: usize) -> Self {
+    pub(crate) fn suffix(&self, i: usize) -> Self {
         Self {
             letters: self.letters.iter().skip(i).cloned().collect(),
             tail: self.tail,

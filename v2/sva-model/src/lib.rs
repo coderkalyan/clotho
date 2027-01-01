@@ -7,12 +7,19 @@
 //! the annex rule for rule and makes no attempt at speed.
 //!
 //! Covers unclocked sequences and properties without local variables (F.3.2),
-//! tight satisfaction (F.5.2) and neutral satisfaction (F.5.3.1).
+//! tight satisfaction (F.5.2), neutral satisfaction (F.5.3.1), assertion
+//! statements over them (16.14, F.5.3.1) and the answers for a finite word
+//! (F.5.3.2).
 
 mod property;
+mod statement;
 
 pub use property::{
     Antecedent, Property, SeqProperty, Tail, TopLevel, Word, disabled, neutral, passes,
+};
+pub use statement::{
+    Action, Answer, Assertion, Attempt, CoverSequence, Directive, Matches, Outcome, Start,
+    Unfinished, answer, attempts, cover_sequence, satisfied,
 };
 
 /// An atomic proposition: an element of the set **P** of F.5.
@@ -116,9 +123,9 @@ impl Spans {
     /// F.5.2 only says whether a word tightly satisfies a sequence. A match is
     /// counted once for each way its rules show that: each operand of `or`
     /// that matches (16.9.7), each pair under `intersect` (16.9.6), each split
-    /// under `##1`, `##0` and `[*1:$]`. The factors of `[*1:$]` are counted
-    /// only where they are nonempty, as there would otherwise be no end to
-    /// them.
+    /// under `##1`, `##0` and `[*1:$]`. An empty factor of `[*1:$]` adds
+    /// nothing (`docs/lrm/1014.md`), so its factors are counted only where
+    /// they are nonempty.
     #[must_use]
     pub fn count(&self, i: usize, j: usize) -> u64 {
         assert!(
