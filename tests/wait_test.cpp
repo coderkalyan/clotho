@@ -335,6 +335,23 @@ TEST_CASE("a write through a ref to a container element wakes its waiter at the 
     CHECK(out.find("n 5\n") != std::string::npos);
 }
 
+// LRM 9.4.2: passing an element by reference changes nothing else in the design, however long the
+// task holds the reference.
+TEST_CASE("an event control sees changes while a task holds a ref to an element") {
+    constexpr std::string_view src = R"(
+        module m;
+            int q[$] = '{1};
+            int a[int];
+            bit b;
+            always @(b | 1'b0) $display("b %0t", $time);
+            task automatic hold(ref int r); #10; endtask
+            initial begin a[1] = 1; fork hold(q[0]); hold(a[1]); join end
+            initial begin #3 b = 1; #1 $display("done %0t", $time); $finish; end
+        endmodule
+    )";
+    CHECK(run_capture_finish(src) == "b 3\ndone 4\n");
+}
+
 // `wait` on a container member reached through a virtual interface (LRM 9.4.3, 25.9): the
 // condition is level-sensitive, so each waiter resumes in the time step whose write makes it
 // true. Expected times are the write times below, per LRM 9.4.3; a write that leaves the
