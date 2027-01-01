@@ -313,6 +313,35 @@ TEST_CASE("a cycle delay and a synchronous drive compose") {
     )") == "[5] d=1\n[15] d=2\n");
 }
 
+// A drive takes any expression assignment compatible with the signal's type (LRM 14.16), so
+// what is driven onto a real is converted (LRM 6.12.1), through a virtual interface too
+// (LRM 25.9.1).
+TEST_CASE("a synchronous drive of a real clockvar converts the value") {
+    CHECK(run_capture(R"(
+        interface bus(input bit clk);
+          real r;
+          clocking cb @(posedge clk); output #0 r; endclocking
+        endinterface
+        module t;
+          bit clk = 0;
+          real a;
+          shortreal s, w;
+          byte n = -2;
+          bus i(clk);
+          virtual bus v = i;
+          clocking cb @(posedge clk); output #0 a, s, w; endclocking
+          initial begin
+            cb.a <= 42.5;
+            cb.s <= n;
+            cb.w <= 16777217.0;
+            v.cb.r <= n;
+            #1 clk = 1;
+            #1 $display("%g %g %g %0.1f", a, s, i.r, w);
+          end
+        endmodule
+    )") == "42.5 -2 -2 16777216.0\n");
+}
+
 // A block Clotho refuses has no state for its readers, which is the same gap and not a
 // fault of Clotho's.
 TEST_CASE("a reader of a refused clocking block is not an internal error") {
