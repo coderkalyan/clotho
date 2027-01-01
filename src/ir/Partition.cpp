@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <sstream>
+#include <tuple>
+#include <type_traits>
 #include <utility>
 
 #include <ankerl/unordered_dense.h>
@@ -829,6 +831,36 @@ private:
         }
     }
 
+    // The aliasing ports of the units in `units`, by unit, flat signal and name. Each value
+    // is an index into Unit::bound_ports.
+    struct AliasPorts {
+        ankerl::unordered_dense::set<uint32_t>                                                   units;
+        ankerl::unordered_dense::map<std::tuple<uint32_t, uint32_t, std::string_view>, uint32_t> index;
+    };
+
+    // `t` as its instance's unit names it. A member that is an aliasing port is named by the
+    // port: two ports can be bound to one signal, and instances of one unit connect them apart.
+    Design::VifSlot::Target vif_target(const VifSlot::Target& t, const std::string& member, AliasPorts& ports) const {
+        const uint32_t u    = unit_of_scope(t.scope);
+        const auto     flat = static_cast<uint32_t>(t.signal);
+        if (ports.units.insert(u).second) {
+            for (uint32_t k = 0; k < port_targets_[u].size(); ++k) {
+                const BoundPort& port = d_.units[u].bound_ports[k];
+                if (port.kind == BoundPort::Kind::Signal) {
+                    ports.index.try_emplace({ u, port_targets_[u][k], port.name }, k);
+                }
+            }
+        }
+        if (const auto it = ports.index.find({ u, flat, member }); it != ports.index.end()) {
+            return { .unit = UnitId{ u }, .index = it->second, .port = true };
+        }
+        const Slot& s = sig_[flat];
+        if (s.unit != u) {
+            broken("a member of an interface instance is neither its signal nor a port of it", member);
+        }
+        return { .unit = UnitId{ u }, .index = s.local };
+    }
+
     void design_tables() {
         d_.name             = m_.name;
         d_.top_name         = m_.top_name;
@@ -840,6 +872,15 @@ private:
         d_.weak_classes.assign(m_.weak_classes().begin(), m_.weak_classes().end());
         for (const VifScope& v : m_.vif_scopes) {
             d_.vif_units.push_back({ .unit = UnitId{ unit_of_scope(v.scope) }, .type = v.type });
+        }
+        AliasPorts ports;
+        for (const VifSlot& slot : m_.vif_slots) {
+            Design::VifSlot& s = d_.vif_slots.emplace_back();
+            s.member           = slot.member;
+            s.targets.reserve(slot.targets.size());
+            for (const VifSlot::Target& t : slot.targets) {
+                s.targets.push_back(vif_target(t, slot.member, ports));
+            }
         }
         for (const std::vector<FunctionId>& targets : m_.vif_methods) {
             std::vector<UnitFunctionRef>& method = d_.vif_methods.emplace_back();
@@ -940,6 +981,21 @@ private:
                a.cover_types == b.cover_types;
     }
 
+    // Give every entry of `refs` the unit `to` maps its unit to, keeping the first of
+    // each set that `key` then finds equal.
+    template<class Ref, class To, class Key>
+    static void renumber_and_dedup(std::vector<Ref>& refs, const To& to, const Key& key) {
+        ankerl::unordered_dense::set<std::invoke_result_t<const Key&, const Ref&>> seen;
+        std::vector<Ref>                                                           merged;
+        for (Ref r : refs) {
+            r.unit = to(r.unit);
+            if (seen.insert(key(r)).second) {
+                merged.push_back(r);
+            }
+        }
+        refs = std::move(merged);
+    }
+
     // Drop the merged units, renumbering the survivors and every reference to
     // a unit.
     void compact(const std::vector<uint32_t>& canon, const std::vector<uint32_t>& spec) {
@@ -979,15 +1035,14 @@ private:
         d_.vif_units = std::move(vif);
         // The instances of a merged unit share one entry.
         for (std::vector<UnitFunctionRef>& method : d_.vif_methods) {
-            std::vector<UnitFunctionRef> merged;
-            for (const UnitFunctionRef& ref : method) {
-                const UnitFunctionRef c{ .unit = to(ref.unit), .fn = ref.fn };
-                if (std::ranges::none_of(merged,
-                                         [&](const UnitFunctionRef& m) { return m.unit == c.unit && m.fn == c.fn; })) {
-                    merged.push_back(c);
-                }
-            }
-            method = std::move(merged);
+            renumber_and_dedup(method, to, [](const UnitFunctionRef& r) {
+                return std::tuple{ static_cast<uint32_t>(r.unit), static_cast<uint32_t>(r.fn) };
+            });
+        }
+        for (Design::VifSlot& slot : d_.vif_slots) {
+            renumber_and_dedup(slot.targets, to, [](const Design::VifSlot::Target& t) {
+                return std::tuple{ static_cast<uint32_t>(t.unit), t.index, t.port };
+            });
         }
         d_.units     = std::move(kept);
     }

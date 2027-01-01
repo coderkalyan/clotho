@@ -1191,12 +1191,10 @@ uint32_t Lowerer::vif_method(const CallExpression& call, const SubroutineSymbol&
                       std::string(named->getDefinition().name) + "', a separate instance the handle does not name");
     }
     std::vector<uint32_t> path = member_ordinal_path(sub, body);
-    for (uint32_t m = 0; m < vif_defs_->methods.size(); ++m) {
-        const VifMethod& known = vif_defs_->methods[m];
-        if (known.path == path && known.body->hasSameType(body)) {
-            vif_defs_->methods[m].required |= vif_defs_->stub_frames == 0;
-            return m;
-        }
+    if (const std::optional<uint32_t> m =
+          find_vif_item(vif_defs_->methods, body, path, [](const VifMethod&) { return true; })) {
+        vif_defs_->methods[*m].required |= vif_defs_->stub_frames == 0;
+        return *m;
     }
     const ir::FunctionId id = module_.reserve_function(subroutine_return_type(sub));
     const ir::Owner      glue{ .kind = ir::Owner::Kind::Glue };

@@ -1,11 +1,15 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include "Capture.h"
 #include "Lower.h"
 #include "Subprocess.h"
+#include "ir/Module.h"
 
 using namespace clotho;
 using test::reject;
@@ -615,6 +619,47 @@ TEST_CASE("virtual interface: instances that sample different nets") {
           end
         endmodule
     )") == "1 1 0 5 1 1 5\n");
+}
+
+// Module::vif_slots holds, for each member used through a handle, what the member is in each
+// instance: the signal a port is connected to there. `a` and `b` of `y` are one net, those of
+// `x` are two.
+TEST_CASE("virtual interface: a member is what each instance connects to it") {
+    const LowerResult r = lower_buffer("m.sv", R"(
+        interface ifc(inout wire a, inout wire b); endinterface
+        module top;
+          wire p, q;
+          ifc y(.a(p), .b(p));
+          ifc x(.a(p), .b(q));
+          virtual ifc v = y;
+          initial $display(v.a, v.b);
+        endmodule
+    )");
+    REQUIRE(r.ok);
+    // By instance, in the order of the scope ids.
+    const auto signals = [&](std::string_view member) {
+        std::vector<std::pair<uint32_t, ir::Signal>> targets;
+        for (const ir::VifSlot& slot : r.module->vif_slots) {
+            if (slot.member == member) {
+                for (const ir::VifSlot::Target& t : slot.targets) {
+                    targets.emplace_back(t.scope, t.signal);
+                }
+            }
+        }
+        std::ranges::sort(targets);
+        std::vector<ir::Signal> out;
+        for (const auto& [scope, signal] : targets) {
+            out.push_back(signal);
+        }
+        return out;
+    };
+    const std::vector<ir::Signal> a = signals("a");
+    const std::vector<ir::Signal> b = signals("b");
+    REQUIRE(a.size() == 2);
+    REQUIRE(b.size() == 2);
+    CHECK(a[0] == a[1]);
+    CHECK(b[0] == a[0]);
+    CHECK(b[1] != a[0]);
 }
 
 // A member read behind a test of its handle is not evaluated while the handle is null (LRM

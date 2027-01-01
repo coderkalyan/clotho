@@ -358,7 +358,7 @@ public:
     // Member of the interface instance `handle` names, as an lvalue. `rep` is any
     // real instance's copy of that member: it supplies the def-local field index,
     // the handle supplies the instance base.
-    Place iface_signal(Index handle, Signal rep, SourceLoc loc);
+    Place iface_signal(Index handle, Signal rep, uint32_t slot, SourceLoc loc);
     // `$cast` dynamic type test (LRM 8.16): 1 when the object `handle` refers to
     // is of `class_type` or of a class derived from it, else 0. A null handle
     // answers 1; the frontend emits this only for a cast-compatible pair.

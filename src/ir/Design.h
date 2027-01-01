@@ -306,6 +306,21 @@ public:
     std::vector<VifUnit> vif_units;
     // Module::vif_methods, each body named in its unit; flatten expands it per instance.
     std::vector<std::vector<UnitFunctionRef>> vif_methods;
+    // Module::vif_slots, each target named in the unit of its interface instance; flatten
+    // expands it per instance.
+    struct VifSlot {
+        struct Target {
+            UnitId unit{};
+            // The index of a bound port of the unit (Unit::bound_ports), else of a signal of it.
+            uint32_t index = 0;
+            bool     port  = false;
+
+            bool operator==(const Target&) const = default;
+        };
+        std::string         member;
+        std::vector<Target> targets;
+    };
+    std::vector<VifSlot> vif_slots;
 
     Unit& unit(UnitId id) {
         return units[static_cast<uint32_t>(id)];

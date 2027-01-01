@@ -383,7 +383,7 @@ TEST_CASE("attempt: a null virtual interface is a null fault") {
     const Ref    i64 = t.m.pool.int_type(64, false);
     const Index  k   = t.attempt([&] {
         const Index null = t.b.constant(t.m.pool.put_int(i64, 0), kLoc);
-        t.set(y, t.b.load(t.b.iface_signal(null, member, kLoc), kLoc));
+        t.set(y, t.b.load(t.b.iface_signal(null, member, kNoVifSlot, kLoc), kLoc));
     });
     t.print({ k });
     CHECK(t.run() == lines({ kind(kNull) }));

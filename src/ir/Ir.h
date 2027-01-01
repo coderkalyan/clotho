@@ -477,15 +477,22 @@ struct IfaceInst {
     static constexpr auto fields = std::tuple{ &IfaceInst::scope };
 };
 
-// Extra payload for `iface_signal`: which member of the interface definition is
-// being reached through the handle, named by a REPRESENTATIVE signal -- any real
-// instance's copy of that member. Every instance of one definition lays its
-// members out identically, so the representative supplies the def-local field
-// index while the handle supplies the base. See docs/design/classes.md.
-struct IfaceMember {
-    LayoutSignal signal;
+// An IfaceMember or a wait that is no access to a member of Module::vif_slots.
+inline constexpr uint32_t kNoVifSlot = UINT32_MAX;
 
-    static constexpr auto fields = std::tuple{ &IfaceMember::signal };
+// Extra payload for `iface_signal`: which member of the interface definition is
+// being reached through the handle.
+struct IfaceMember {
+    // A REPRESENTATIVE of the member, some instance's signal for it: it supplies the
+    // type and the def-local field index while the handle supplies the base. See
+    // docs/design/classes.md.
+    LayoutSignal signal;
+    // The member in Module::vif_slots. Two members can have one representative, such
+    // as two ports connected to one signal. kNoVifSlot for the state of a force or a
+    // procedural assign, which is no member.
+    uint32_t slot = kNoVifSlot;
+
+    static constexpr auto fields = std::tuple{ &IfaceMember::signal, &IfaceMember::slot };
 };
 
 // Extra payload for `dyn_array_new`: arr = new[size] (LRM 7.5.1). The handle lvalue is
@@ -1899,9 +1906,11 @@ struct WaitEdge {
     // Nonzero: when `inst` is null the edge parks on nothing. Zero: the park links through
     // `inst` without testing it.
     uint32_t inst_nullable = 0;
+    // With `inst`: the member in Module::vif_slots.
+    uint32_t slot = kNoVifSlot;
 
-    static constexpr auto fields =
-      std::tuple{ &WaitEdge::signal, &WaitEdge::edge, &WaitEdge::handle, &WaitEdge::inst, &WaitEdge::inst_nullable };
+    static constexpr auto fields = std::tuple{ &WaitEdge::signal, &WaitEdge::edge,          &WaitEdge::handle,
+                                               &WaitEdge::inst,   &WaitEdge::inst_nullable, &WaitEdge::slot };
 };
 
 // `WaitEdge::handle` is absent: this wait names its signal directly.
@@ -1909,7 +1918,7 @@ inline constexpr Index kNoWaitHandle = static_cast<Index>(~uint32_t{ 0 });
 
 // Extra payload for `wait`: the list of events the process suspends on. The
 // process wakes when ANY listed (signal, edge) fires. `events` is a run of
-// packed WaitEdge records (each five words wide) in the extra buffer.
+// packed WaitEdge records (each six words wide) in the extra buffer.
 struct WaitInfo {
     // The (signal, edge) events, as back-to-back WaitEdge records.
     ExtraRun<WaitEdge> events;
