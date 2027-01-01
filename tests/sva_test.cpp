@@ -207,7 +207,7 @@ TEST_CASE("naming the verdict lattice leaves a ring monitor's emitted IR alone")
     // digests, and both now produce this one, with the count unchanged.
     // Re-established once more when IR integer types went signless: the three
     // same-width sign retags the step used to carry are gone (125 -> 122).
-    CHECK(monitor_shape(m) == "sva.shadow.a sva.shadow.b sva.0.trig sva.0.fired sva.0.pend0 sva.0.occ sva.0.clk "
+    CHECK(monitor_shape(m) == "sva.0.trig sva.0.fired sva.0.pend0 sva.0.occ sva.0.clk sva.shadow.b sva.shadow.a "
                               "step:122:16090913236442344220 ");
 }
 
@@ -253,7 +253,7 @@ TEST_CASE("counting a trigger's attempts leaves a single-cycle antecedent alone"
 
     REQUIRE(m.monitors.size() == 1);
     REQUIRE(m.monitors[0].tracking == ir::AssertionTracking::Counted);
-    CHECK(monitor_shape(m) == "sva.shadow.a sva.shadow.b sva.0.trig sva.0.fired sva.0.cnt1 sva.0.clk "
+    CHECK(monitor_shape(m) == "sva.0.trig sva.0.fired sva.0.cnt1 sva.0.clk sva.shadow.b sva.shadow.a "
                               "step:114:8500337446600503064 final:19:9870333689707005279 ");
 }
 
@@ -1223,10 +1223,8 @@ endmodule
 }
 
 TEST_CASE("a bit-vector system function samples a bit-select of a hierarchical operand") {
-    // A sampled value function's own operand is checked elsewhere to be a
-    // plain variable (lower_sampled_value); LRM 20.9 imposes no such limit on
-    // this family; its operand is an arbitrary bit-vector expression, so a
-    // bit-select through a directly-instantiated interface has to keep
+    // LRM 20.9 leaves this family's operand an arbitrary bit-vector expression,
+    // so a bit-select through a directly-instantiated interface has to keep
     // sampling exactly as it already does for a bare (non-call) atom.
     LowerResult       r;
     const ir::Module& m = lower_for_monitor(R"(
@@ -1251,8 +1249,7 @@ TEST_CASE("a user function call nested inside a sampled bit-vector system functi
     // exactly as unsampleable as a bare one, so reject_unsampled_call has to
     // keep walking into the exempted call's own operand (visitDefault) rather
     // than stopping at it the way it does for a sampled value function's
-    // (whose operand is independently pinned to a plain variable and so could
-    // never hide a call in the first place).
+    // (whose operand lower_sampled_value checks itself).
     refuses(R"(
 module t;
   bit clk, b;
@@ -2556,16 +2553,151 @@ endmodule
 )", "explicit clocking argument");
 }
 
-TEST_CASE("a sampled value function over an expression is refused") {
-    // The shadow and the ring are both keyed by variable (LRM 16.6 captures
-    // operands, not expressions), so there is nothing to hang an expression's
-    // history on.
+TEST_CASE("a concurrent assertion cannot read through a virtual interface") {
+    // LRM 25.9, in an operand of a sampled value function or beside one.
+    refuses(R"(
+interface i; bit x; endinterface
+module t;
+  bit clk; i i0(); virtual i v = i0;
+  ap: assert property (@(posedge clk) v.x);
+endmodule
+)", "cannot use a component of a virtual interface");
+
+    refuses(R"(
+interface i; bit x; endinterface
+module t;
+  bit clk; i i0(); virtual i v = i0;
+  ap: assert property (@(posedge clk) $past(v.x));
+endmodule
+)", "cannot use a component of a virtual interface");
+
+    // A method call, in the condition that calls functions.
+    refuses(R"(
+interface i; bit x; function automatic bit f(); return x; endfunction endinterface
+module t;
+  bit clk, a; i i0(); virtual i v = i0;
+  ap: assert property (@(posedge clk) disable iff (v.f()) a);
+endmodule
+)", "cannot use a component of a virtual interface");
+}
+
+TEST_CASE("$past of a net before the first tick is the type's default, whatever drives it") {
+    // LRM 16.5.1. A net assigned from a variable with an initializer.
+    CHECK(sva_run_capture(R"(
+module t;
+  bit clk; logic v = 1; wire w; assign w = v;
+  cover property (@(posedge clk) $past(w & 1'b1) === 1'bx) $display("%0t x", $time);
+  initial begin #5 clk = 1; #1 $finish(0); end
+endmodule
+)") == "5 x\n");
+}
+
+TEST_CASE("an unpacked value read at its current value needs no sampled copy") {
+    // LRM 16.5.1: an automatic variable keeps its current value, and a const cast too.
+    CHECK(sva_run_capture(R"(
+module t;
+  bit clk; int q[$] = '{1, 2};
+  initial begin
+    automatic int u[2] = '{1, 0};
+    expect (@(posedge clk) u[0] == 1) $display("auto"); else $display("WRONG");
+  end
+  cover property (@(posedge clk) const'(q[0]) == 1) $display("const");
+  initial begin #5 clk = 1; #1 $finish(0); end
+endmodule
+)") == "auto\nconst\n");
+}
+
+TEST_CASE("an undriven net samples its type's default at time 0") {
+    // LRM 16.5.1: x at a time-0 tick, as before it, and z from then on.
+    CHECK(sva_run_capture(R"(
+module t;
+  bit clk;
+  wire w;
+  cover property (@(posedge clk) $stable(w) && $sampled(w) === 1'bx) $display("%0t x", $time);
+  cover property (@(posedge clk) $changed(w) && $past(w) === 1'bx) $display("%0t z", $time);
+  initial begin clk = 1; #5 clk = 0; #5 clk = 1; #1 $finish(0); end
+endmodule
+)") == "0 x\n10 z\n");
+}
+
+TEST_CASE("$rose of an operand without bits is illegal") {
     refuses(R"(
 module t;
-  bit clk, a, b, c;
-  ap: assert property (@(posedge clk) $rose(a && b) |=> c);
+  bit clk; real r;
+  ap: assert property (@(posedge clk) $rose(r + 0.5));
 endmodule
-)", "plain variable reference");
+)", "reads the least significant bit");
+}
+
+TEST_CASE("a sampled value function in an expect does not read through a handle yet") {
+    refuses(R"(
+interface i; bit x; endinterface
+module t;
+  bit clk; i i0(); virtual i v = i0;
+  initial expect (@(posedge clk) $rose(v.x));
+endmodule
+)", "cannot yet read through");
+}
+
+TEST_CASE("a saved value is not an operand of an expression in a procedural assertion") {
+    // LRM 16.14.6.1 saves the loop variable when the attempt is queued, which is not
+    // done: reading it when the monitor runs would give its value after the loop.
+    refuses(R"(
+module t;
+  bit clk; bit [3:0] v;
+  always @(posedge clk)
+    for (int i = 0; i < 4; i++)
+      assert property ($past(v[i]));
+endmodule
+)", "in a procedural concurrent assertion");
+}
+
+TEST_CASE("the assertion that first reaches a static or a function does not change it") {
+    // `C::s` is initialized, and `g` lowered, from inside the disable condition.
+    CHECK(sva_run_capture(R"(
+interface i; bit rst = 0; endinterface
+module t;
+  bit clk; int n = 5; i i0(); virtual i v = i0;
+  class C; static int s = n; endclass
+  function bit g(); return v.rst; endfunction
+  ap: assert property (@(posedge clk) disable iff (g() || $sampled(C::s) == 0) 1'b1);
+  initial begin #5 clk = 1; #1 $display("s=%0d", C::s); $finish(0); end
+endmodule
+)") == "s=5\n");
+}
+
+TEST_CASE("a refusal inside an expect with an action block is reported") {
+    refuses(R"(
+module t;
+  bit clk; real r;
+  initial expect (@(posedge clk) $rose(r)) $display("pass"); else $display("fail");
+endmodule
+)", "reads the least significant bit");
+}
+
+TEST_CASE("an unpacked aggregate operand cannot be compared by a value change function") {
+    refuses(R"(
+module t;
+  typedef struct { bit a; } s_t;
+  bit clk, v;
+  ap: assert property (@(posedge clk) $changed(s_t'{v}));
+endmodule
+)", "of an operand of type");
+}
+
+TEST_CASE("a plain variable of a flat value stays an operand whatever its type") {
+    CHECK(sva_run_capture(R"(
+module t;
+  typedef union { bit [7:0] a; bit [7:0] b; } u_t;
+  bit clk; u_t u;
+  cover property (@(posedge clk) $changed(u)) $display("%0t changed", $time);
+  initial begin
+    u.a = 0;
+    #5 clk = 1; #5 clk = 0; u.a = 1;
+    #5 clk = 1; #5 clk = 0;
+  end
+endmodule
+)") == "15 changed\n");
 }
 
 TEST_CASE("a sampled value function outside an assertion is refused") {

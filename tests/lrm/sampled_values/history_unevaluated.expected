@@ -1,0 +1,7 @@
+tick 1: guarded=0
+tick 2: guarded=0
+tick 3: guarded=0
+expect past: match
+tick 4: guarded=1
+expect stable: match
+tick 5: guarded=0

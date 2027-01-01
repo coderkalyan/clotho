@@ -141,20 +141,25 @@ procedure (LRM 16.14.6); the reactive region set is complete; fixtures live in
 - Sampled-value functions `$past`/`$sampled`/`$rose`/`$fell`/`$stable`/
   `$changed` (LRM 16.9.3) keep history per clock TICK, not per time step ("the
   most recent strictly prior time step in which the clocking event occurred"),
-  in a per-monitor ring (one shared per variable could answer only one of
-  `@(posedge a)` and `@(posedge b)`). Depth is the compile-time max `n`;
-  non-constant `n` is refused. `$past` is the primitive; `$stable` is
-  `shadow === ring[0]` over all four states; `$rose`/`$fell` reuse the backend's
-  4-state edge lattice `0 < x/z < 1` (`x -> 1` is a rise, `x -> x` no edge), so
-  an assertion edge and a procedural `@(posedge)` cannot disagree. The shift is
-  emitted at the END of the monitor body, descending (`ring[k] = ring[k-1]`
-  down, then `ring[0] = shadow`): before evaluation puts every function one tick
-  off, ascending smears `ring[0]` because process-body stores are blocking. It
-  is gated on the clocking edge alone, not `disable iff` (a disable does not
-  stop ticks).
+  in per-monitor rings (one shared per variable could answer only one of
+  `@(posedge a)` and `@(posedge b)`). History is of variables, not of
+  expressions: a past value is the operand lowered again with its static
+  variables read from rings, one per (variable or ring entry, `$past` gate), so
+  an automatic variable or a const cast in it reads its current value (16.5.1;
+  not in a procedural assertion, which would save it when queued),
+  and `$past($past(v))` is a ring of a ring entry. Depth is the compile-time max
+  `n`; non-constant `n` is refused. `$stable` compares the operand with the
+  operand one tick back; `$rose`/`$fell` ask whether the LSB changed to 1 (resp.
+  0), so unlike an event control a change to x or z is neither. The shift is emitted at the END of the
+  monitor body, descending (`ring[k] = ring[k-1]` down, then `ring[0] = source`):
+  before evaluation puts every function one tick off, ascending smears `ring[0]`
+  because process-body stores are blocking. Every source is read before any ring
+  is stored. It is gated on the clocking edge alone, not `disable iff` (a disable
+  does not stop ticks).
 - Default sampled value (LRM 16.5.1): a tick with no predecessor at the
-  requested depth reads the variable's TIME-ZERO value, not its type default
-  (they differ for `logic [3:0] v = 4'd7`). The ring is pre-filled at every
+  requested depth reads a variable's TIME-ZERO value, not its type default
+  (they differ for `logic [3:0] v = 4'd7`), and a net's type default: neither
+  its entries nor its sampled copy takes the net's value at time 0. The ring is pre-filled at every
   depth with the initial Preponed sample, seeded by appending a copy to the
   top's last `PreInit` process (after every declaration initializer, before
   `emit_main`'s initial sample).

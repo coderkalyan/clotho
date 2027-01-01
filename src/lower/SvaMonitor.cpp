@@ -289,8 +289,7 @@ void Lowerer::emit_counted_pends(ir::Index         count,
       gated, [&] { b.reactive_pend(body, l); }, b, l);
 }
 
-// The sampled value functions of LRM 16.9.3. $past is the primitive; every
-// other one is a ring entry plus a comparison.
+// The sampled value functions of LRM 16.9.3.
 bool Lowerer::is_sampled_value_fn(std::string_view name) {
     return name == "$past" || name == "$sampled" || name == "$rose" || name == "$fell" || name == "$stable" ||
            name == "$changed";
@@ -320,54 +319,59 @@ bool Lowerer::is_query_sysfn(std::string_view name) {
            name == "$typename";
 }
 
-// entries[n - 1] of the ring `live` keeps for `gate`: the value its shadow held
+ir::Signal Lowerer::sva_sampled_signal(ir::Signal live) {
+    ir::Signal sig = sva_shadow_of(live);
+    // The innermost step applies to the variable, and each outer one to the history
+    // that leaves.
+    for (size_t i = sva_past_steps_.size(); i-- > 0;) {
+        sig = sva_history_slot(sig, live, sva_past_steps_[i].gate, sva_past_steps_[i].ticks);
+    }
+    return sig;
+}
+
+// entries[n - 1] of the ring kept for `source` and `gate`: the value `source` had
 // n advances of that ring ago. A null `gate` names the ungated ring, which is
 // what every $past without a third argument -- and every value change function,
 // none of which takes one -- reads.
 //
-// Keyed by the PAIR and not by the variable alone. LRM 16.9.3 reads
+// Keyed by the PAIR and not by the source alone. LRM 16.9.3 reads
 // $past(v, n, g) at "the kth strictly prior time step in which the event ev iff
 // g occurred", so a gated ring advances on a subset of the ticks and is a
 // second history of the same variable. Keyed by pointer, so two textually
 // identical gates at two call sites get two rings: state spent, never an answer
 // changed, because both shift on the same condition.
 //
+// History is kept of variables and not of expressions: LRM 16.5.1 defines the
+// sampled and the past value of an expression by evaluating it on those of its
+// variables, while a const cast and an automatic variable keep their current
+// values, which only a re-evaluation can give them.
+//
 // An entry carries the variable's OWN type, full width and full 4-state, for
 // the same reason the shadow does -- a collapsed bit could answer neither
 // $past(bus, 2) nor a whole-value $stable. Like the shadow it is a variable
 // and not a net, so nothing drives it but the shift and the seed below.
 //
-// Every entry is SEEDED with the variable's time-zero value, so a $past
-// deeper than the number of ticks that have elapsed reports the value the
+// Every entry of a variable is SEEDED with its time-zero value, so a $past
+// deeper than the number of ticks that have elapsed evaluates on the value the
 // variable started the simulation with, not its type default. The difference
 // is observable: for `logic [3:0] v = 4'd7`, $past(v, 2) is 7 at the second
-// tick, not 4'bxxxx. An uninitialised ring happens to agree only when the
-// variable is itself uninitialised, because then the type default and the
-// time-zero value are both X. A gated ring seeds identically: a tick the
-// gate held back is a tick that never happened for it, so its shallow
-// entries stay at time zero for longer.
-ir::Signal Lowerer::sva_history_slot(ir::Signal live, const Expression* gate, uint32_t n, hir::Builder& b) {
+// tick, not 4'bxxxx. A gated ring seeds identically: a tick the gate held back
+// is a tick that never happened for it, so its shallow entries stay at time
+// zero for longer.
+ir::Signal Lowerer::sva_history_slot(ir::Signal source, ir::Signal live, const Expression* gate, uint32_t n) {
     SvaHistory& hist = *sva_history_;
 
-    size_t at = hist.rings.size();
-    for (size_t i = 0; i < hist.rings.size(); i++) {
-        if (hist.rings[i].live == live && hist.rings[i].gate == gate) {
-            at = i;
-            break;
-        }
+    size_t at = 0;
+    while (at < hist.rings.size() && (hist.rings[at].source != source || hist.rings[at].gate != gate)) {
+        at++;
     }
     if (at == hist.rings.size()) {
-        // Evaluated BEFORE the ring is appended, and `at` taken after: a gate
-        // is an ordinary assertion boolean and may hold a $past of its own, so
-        // evaluating one can append rings, and a half-built entry is exactly
-        // what that growth would move.
-        const ir::Index gate_value =
-          gate != nullptr ? eval_atom(sva::Atom{ .expr = gate }, true, b) : ir::Index{};
-        at = hist.rings.size();
-        hist.rings.push_back(SvaHistory::Ring{ .live = live, .gate = gate, .gate_value = gate_value });
+        hist.rings.push_back(SvaHistory::Ring{ .source = source, .gate = gate });
     }
     std::vector<ir::Signal>& entries = hist.rings[at].entries;
 
+    // A ring of a variable is named by it, and one of another ring by its ordinal.
+    const bool of_variable = source == sva_shadow_of(live);
     while (entries.size() < n) {
         // Re-read the live info every round: register_signal can reallocate
         // the signal table, so a reference hoisted out of the loop would
@@ -379,29 +383,22 @@ ir::Signal Lowerer::sva_history_slot(ir::Signal live, const Expression* gate, ui
         ir::SignalInfo info;
         const std::string live_name = module_.signal(live).name;
         const auto        pre       = scope_prefix_.find(cur_scope_id());
-        const std::string_view local =
-          pre != scope_prefix_.end() && live_name.starts_with(pre->second)
-            ? std::string_view(live_name).substr(pre->second.size())
-            : std::string_view(live_name);
-        info.name = hist.base + "past." + std::string(local) +
-                    (gate != nullptr ? ".gate" + std::to_string(at) : std::string()) + "." +
-                    std::to_string(entries.size());
+        const std::string local     = !of_variable ? "$" + std::to_string(at)
+                                      : pre != scope_prefix_.end() && live_name.starts_with(pre->second)
+                                        ? live_name.substr(pre->second.size())
+                                        : live_name;
+        info.name = hist.base + "past." + local + (gate != nullptr ? ".gate" + std::to_string(at) : std::string()) +
+                    "." + std::to_string(entries.size());
         info.loc  = hist.loc;
         info.type = module_.signal(live).type;
         const ir::Signal entry = register_hidden_signal(std::move(info));
         entries.push_back(entry);
-        sva_history_seeds_.emplace_back(live, entry);
+        if (!defaults_to_type(live)) {
+            sva_history_seeds_.emplace_back(live, entry);
+        }
     }
 
     return entries[n - 1];
-}
-
-// Store when `when` holds, hold otherwise. store_gated's sibling for state
-// that must survive `disable iff` rather than be reset by it.
-void Lowerer::store_when(ir::Signal sig, ir::Index value, ir::Index when, hir::Builder& b, ir::SourceLoc l) {
-    const ir::Place dst = b.signal(sig, l);
-    const ir::Index val = b.select(when, value, load_signal(sig, b, l), l);
-    b.assign(dst, val, l);
 }
 
 // Advance every ring by one clock tick. Emitted at the very END of the monitor
@@ -425,70 +422,111 @@ void Lowerer::store_when(ir::Signal sig, ir::Index value, ir::Index when, hir::B
 // A ring carrying a $past gating expression advances on a SUBSET of those
 // ticks, because 16.9.3 counts the prior steps in which `ev iff gate` occurred
 // rather than the ones in which `ev` did. The gate therefore narrows the
-// condition that ring's stores select on and touches nothing else: the read
+// condition that ring's stores are under and touches nothing else: the read
 // side is unchanged, and an entry the gate holds back keeps the value it
-// already had. Folded into the select rather than branched around, so the step
-// stays straight-line like the rest of it.
-void Lowerer::emit_history_shift(const SvaHistory& hist, ir::Index edge, hir::Builder& b, ir::SourceLoc l) {
-    for (const SvaHistory::Ring& ring : hist.rings) {
-        const ir::Index tick = ring.gate != nullptr ? b.binary(hir::Inst::Tag::Band, edge, ring.gate_value, l) : edge;
-        for (size_t k = ring.entries.size(); k-- > 1;) {
-            store_when(ring.entries[k], load_signal(ring.entries[k - 1], b, l), tick, b, l);
+// already had. The stores are branched around rather than selected, so a time
+// step without a tick copies no history.
+//
+// Every gate and source is read before any ring is stored, since a source may be
+// an entry of another ring. Gates are evaluated here, in the straight-line tail
+// of the body, and not where the function was called, which may be under a
+// branch.
+void Lowerer::emit_history_shift(SvaHistory& hist, ir::Index edge, hir::Builder& b, ir::SourceLoc l) {
+    const HistoryScope history(*this, &hist);
+    struct Next {
+        ir::Index tick;
+        ir::Index value;
+    };
+    std::vector<Next> next;
+    // One evaluation of each gate, whose rings share it.
+    ankerl::unordered_dense::map<const Expression*, ir::Index> gated;
+    // By index and against the live size: a gate may call a sampled value function
+    // of its own, which appends a ring.
+    for (size_t i = 0; i < hist.rings.size(); i++) {
+        const Expression* gate = hist.rings[i].gate;
+        ir::Index         tick = edge;
+        if (gate != nullptr) {
+            auto it = gated.find(gate);
+            if (it == gated.end()) {
+                const ir::Index holds = eval_atom(sva::Atom{ .expr = gate }, true, b);
+                it                    = gated.emplace(gate, b.binary(hir::Inst::Tag::Band, edge, holds, l)).first;
+            }
+            tick = it->second;
         }
-        store_when(ring.entries[0], load_signal(sva_shadow_of(ring.live), b, l), tick, b, l);
+        next.push_back(Next{ .tick = tick, .value = load_signal(hist.rings[i].source, b, l) });
+    }
+    for (size_t i = 0; i < hist.rings.size(); i++) {
+        const std::vector<ir::Signal>& entries = hist.rings[i].entries;
+        b.open_region();
+        for (size_t k = entries.size(); k-- > 1;) {
+            const ir::Place dst = b.signal(entries[k], l);
+            const ir::Index val = load_signal(entries[k - 1], b, l);
+            b.assign(dst, val, l);
+        }
+        const ir::Place dst = b.signal(entries[0], l);
+        b.assign(dst, next[i].value, l);
+        const ir::ExtraSlice shift = b.close_region();
+        b.cond(next[i].tick, shift, {}, l);
     }
 }
 
-// "Definitely 1" / "definitely 0" of a value, each as a definite bit. A
-// 4-state -> 2-state resize is LRM 6.3.1's collapse (x/z drop to 0), so it
-// answers "definitely 1"; SystemVerilog's `!` is true only when every bit is
-// definitely 0, so the same collapse over Lnot answers "definitely 0".
-ir::Index Lowerer::def_one(ir::Index v, hir::Builder& b, ir::SourceLoc l) {
-    return b.convert(v, module_.pool.bit_type, false, l);
+// Whether `expr` is a variable by itself, also under a conversion that keeps its width.
+bool Lowerer::is_plain_variable(const Expression& expr) {
+    const Expression& inner = unwrap_conversions(expr);
+    return (inner.kind == ExpressionKind::NamedValue || inner.kind == ExpressionKind::HierarchicalValue) &&
+           inner.type->getCanonicalType().getBitWidth() == expr.type->getCanonicalType().getBitWidth();
 }
 
-ir::Index Lowerer::def_zero(ir::Index v, hir::Builder& b, ir::SourceLoc l) {
-    return b.convert(b.unary(hir::Inst::Tag::Lnot, v, l), module_.pool.bit_type, false, l);
+// LRM 16.5.1: the sampled and past values of an automatic variable and of a const cast
+// are their current ones. A procedural assertion would use the values saved when it was
+// queued (16.14.6.1), which are not kept (#515): it reads both as it reads other
+// variables, and refuses them in a sampled value function of an expression, whose parts
+// would be read at the wrong time. A function of a plain variable is not refused.
+bool Lowerer::reads_current_value() {
+    if (!sva_history_->saves_values) {
+        return true;
+    }
+    const CallExpression* call = sva_history_->sampled_call;
+    if (call != nullptr && !is_plain_variable(*call->arguments()[0])) {
+        unsupported(E(281), std::string(call->getSubroutineName()) +
+                              " of an expression with an automatic variable or a `const` cast is not supported in a "
+                              "procedural concurrent assertion");
+    }
+    return false;
 }
 
-// $rose / $fell (LRM 16.9.3): did the bit move UP (resp. DOWN) the 4-state
-// edge order 0 < x/z < 1? Not a plain 0 -> 1 test -- x -> 1 IS a rise -- and
-// this is the same lattice the backend applies to @(posedge) in
-// emit_edge_facts (src/ir/llvm/Events.cpp), reused rather than reinvented so
-// that an assertion edge and a procedural edge can never disagree.
+// A use of a virtual interface component, while a monitor is lowered. A concurrent
+// assertion cannot hold one (LRM 25.9), and an `expect`, a procedural statement, can.
 //
-// emit_edge_facts computes a rise as `!old_must && new_may && (!old_may ||
-// new_must)` over the must/may planes. With must = "definitely 1" and !may =
-// "definitely 0" that is exactly the form below, and the fall case is its
-// mirror image with the two ends of the order swapped.
-ir::Index Lowerer::edge_step(ir::Index old_v, ir::Index new_v, bool rising, hir::Builder& b, ir::SourceLoc l) {
-    // `hi` is the end of the order being moved TOWARDS, `lo` the one moved
-    // away from: a rise travels towards 1, a fall towards 0.
-    const auto hi = [&](ir::Index v) { return rising ? def_one(v, b, l) : def_zero(v, b, l); };
-    const auto lo = [&](ir::Index v) { return rising ? def_zero(v, b, l) : def_one(v, b, l); };
+// TODO: sample what an `expect` reads through a handle. Until then it reads the live
+// value, which a sampled value function never did.
+void Lowerer::check_assertion_handle_read(const hir::Builder& b) {
+    if (!in_assertion(b)) {
+        return;
+    }
+    if (!sva_history_->expect) {
+        illegal(E(421), "a concurrent assertion cannot use a component of a virtual interface (LRM 25.9)");
+    }
+    if (sva_history_->sampled_call != nullptr) {
+        unsupported(E(281), "a sampled value function in an `expect` cannot yet read through a virtual interface");
+    }
+}
 
-    // Moved iff the old value was not already at the far end, the new one is
-    // not at the near end, and at least one of the two is definite -- that
-    // last conjunct is what excludes x -> x, the only remaining pair whose
-    // endpoints are indistinguishable.
-    const ir::Index old_not_hi = bit_not(hi(old_v), b, l);
-    const ir::Index new_not_lo = bit_not(lo(new_v), b, l);
-    const ir::Index moved      = b.binary(hir::Inst::Tag::Band, old_not_hi, new_not_lo, l);
-    const ir::Index old_lo     = lo(old_v);
-    const ir::Index new_hi     = hi(new_v);
-    const ir::Index definite   = b.binary(hir::Inst::Tag::Bor, old_lo, new_hi, l);
-    return b.binary(hir::Inst::Tag::Band, moved, definite, l);
+// `expr` with its static variables read sampled, under the $past steps in force.
+ir::Index Lowerer::lower_sample(const Expression& expr, hir::Builder& b) {
+    const SampledScope scope(*this, true);
+    return lower_expr(expr, b);
 }
 
 // One sampled value function (LRM 16.9.3). All six read SAMPLED values, so
-// every one is built from the Preponed shadow and the per-tick history ring
-// and none of them touches live state -- which is also what lets $sampled
+// every one is its operand lowered over the Preponed shadows and the per-tick
+// history rings -- which is also what lets $sampled
 // stand in a root that is evaluated live, as the refusal below explains.
 ir::Index Lowerer::lower_sampled_value(std::string_view      name,
                                        const CallExpression& call,
                                        hir::Builder&         b,
                                        ir::SourceLoc         l) {
-    if (sva_history_ == nullptr) {
+    if (!in_assertion(b)) {
         // LRM 16.9.3 also allows these in some procedural contexts, but
         // nothing samples there: with no clocking event there is no tick for
         // history to advance on, and no shadow to compare against.
@@ -513,7 +551,7 @@ ir::Index Lowerer::lower_sampled_value(std::string_view      name,
         // TODO: an explicit clocking argument on a sampled value function.
         unsupported(E(277), "an explicit clocking argument on " + std::string(name) + " is not supported");
     }
-    if (!sva_sampled_ && name != "$sampled") {
+    if (sva_history_->unclocked_root && name != "$sampled") {
         // An unsampled root -- the `disable iff` condition (LRM 16.15) or an
         // asynchronous abort's (16.12.7) -- carries no clock into the functions
         // written inside it, and LRM 16.9.3's inference rules have no fallback
@@ -567,62 +605,63 @@ ir::Index Lowerer::lower_sampled_value(std::string_view      name,
         }
     }
 
-    // The operand has to be a plain variable -- a NamedValueExpression for a
-    // local name, or a HierarchicalValueExpression for a dotted path (LRM
-    // 23.6, `dif.sig`, now reachable here because sampled_shadow_of no
-    // longer requires the asserting scope to declare it); slang binds both
-    // to the target ValueSymbol the same way, through
-    // ValueExpressionBase::symbol. Sampling is keyed by variable -- LRM
-    // 16.6 captures operands, not expressions -- so the shadow and the ring
-    // are both per-signal, and an expression has nothing to hang history on.
-    // The width guard is what makes the unwrap safe: only a width-preserving
-    // wrapper leaves the shadow's value interchangeable with the call's.
-    const Expression& operand = unwrap_conversions(*args[0]);
-    const bool        plain =
-      (operand.kind == ExpressionKind::NamedValue || operand.kind == ExpressionKind::HierarchicalValue) &&
-      operand.type->getCanonicalType().getBitWidth() == args[0]->type->getCanonicalType().getBitWidth() &&
-      operand.as<ValueExpressionBase>().symbol.kind != SymbolKind::Parameter &&
-      sigmap_.contains(&operand.as<ValueExpressionBase>().symbol);
-    if (!plain) {
-        // TODO: a sampled value function over an expression, which needs a
-        // history entry per EXPRESSION, evaluated at the tick it belongs to
-        // rather than resolved back to a variable.
-        unsupported(E(281), std::string(name) + " is only supported on a plain variable reference");
-    }
-    const ir::Signal live   = signal_of(operand.as<ValueExpressionBase>().symbol);
-    const ir::Signal shadow = sva_shadow_of(live);
+    // The operand is any expression an assertion may read (16.9.3). The value of one
+    // at an earlier tick is the expression evaluated on the earlier values of its
+    // variables (16.5.1), so each function is a lowering of it, or two.
+    const Expression& operand = *args[0];
+    reject_unsampled_call(operand);
 
-    // $sampled is the shadow itself: the value this variable had when the
-    // current tick was sampled. No history, so deliberately no ring entry --
-    // asking for one would deepen a ring that nothing shifts on its behalf.
+    const Restore<const CallExpression*> within(
+      sva_history_->sampled_call, sva_history_->sampled_call != nullptr ? sva_history_->sampled_call : &call);
+
+    const ir::Ref type    = lower_type(*operand.type);
+    const bool    changes = name == "$stable" || name == "$changed";
+    if ((name == "$rose" || name == "$fell") && !operand.type->isIntegral()) {
+        // docs/lrm/1015.md
+        illegal(E(422), std::string(name) + " reads the least significant bit of its operand (LRM 16.9.3), which a `" +
+                          operand.type->toString() + "` does not have");
+    }
+    // A value held by address has no plain copy to sample or compare; a string is read
+    // and compared as a value. TODO: unpacked aggregates.
+    if (storage_class(type) != StorageClass::Plane && !is_string_ref(type)) {
+        unsupported(E(41), std::string(name) + " of an operand of type `" + operand.type->toString() +
+                             "` is not supported");
+    }
+
+    // $sampled is the value itself: no history.
     if (name == "$sampled") {
-        return load_signal(shadow, b, l);
+        return lower_sample(operand, b);
     }
     if (is_past) {
-        return load_signal(sva_history_slot(live, gate, ticks, b), b, l);
+        const PastScope step(*this, gate, ticks);
+        return lower_sample(operand, b);
     }
 
     // Every value change function compares this tick's sample against the
-    // previous tick's, so they all need entry 0 of the ungated ring and
-    // nothing deeper: LRM 16.9.3 gives a gating argument to $past alone.
-    const ir::Index now  = load_signal(shadow, b, l);
-    const ir::Index then = load_signal(sva_history_slot(live, nullptr, 1, b), b, l);
-
-    if (name == "$stable" || name == "$changed") {
-        // Case equality over the WHOLE value: LRM 16.9.3 asks whether the
-        // sampled value changed, and an x bit that becomes a 1 is a change like
-        // any other. `===` is the comparison that sees all four states and
-        // still yields a definite bit.
-        const ir::Index same = b.binary(hir::Inst::Tag::CaseEq, now, then, l);
-        return name == "$stable" ? same : bit_not(same, b, l);
+    // previous tick's: LRM 16.9.3 gives a gating argument to $past alone.
+    const ir::Index now = lower_sample(operand, b);
+    ir::Index       then{};
+    {
+        const PastScope step(*this, nullptr, 1);
+        then = lower_sample(operand, b);
     }
 
-    // $rose / $fell are LSB-only (LRM 16.9.3), so a multi-bit operand is
-    // truncated to bit 0 -- as 4-state, because the edge order below needs to
-    // tell x apart from 0 and 1.
+    if (changes) {
+        // A change of the WHOLE value, compared as the operand's type compares (an x
+        // bit that becomes a 1 is a change): the test an event control with no edge
+        // makes.
+        const ir::Index changed = sampled_event_hit(then, now, type, slang::ast::EdgeKind::None, b, l);
+        return name == "$changed" ? changed : bit_not(changed, b, l);
+    }
+
+    // $rose / $fell are LSB-only (LRM 16.9.3): the bit changed TO 1 (resp. 0). A change
+    // to x or z is neither, unlike the edge of an event control (9.4.2).
     const ir::Index old_bit = b.convert(then, module_.pool.logic_type, false, l);
     const ir::Index new_bit = b.convert(now, module_.pool.logic_type, false, l);
-    return edge_step(old_bit, new_bit, name == "$rose", b, l);
+    const ir::Index to      = b.constant(module_.pool.put_int(module_.pool.logic_type, name == "$rose" ? 1 : 0), l);
+    const ir::Index is_now  = b.binary(hir::Inst::Tag::CaseEq, new_bit, to, l);
+    const ir::Index was     = b.binary(hir::Inst::Tag::CaseEq, old_bit, to, l);
+    return b.binary(hir::Inst::Tag::Band, is_now, bit_not(was, b, l), l);
 }
 
 // Two families are exceptions, and neither is a grudging one, because
@@ -633,11 +672,10 @@ ir::Index Lowerer::lower_sampled_value(std::string_view      name,
 // family's own operand gets lowered below.
 //
 // The sampled value functions are the first: they are DEFINED over sampled
-// values, and lower_sampled_value builds each from the shadow and the
-// history ring without reading live state at all. Their own operand must
-// already be a plain variable reference -- rejected there when it is not --
-// so declining to descend into one loses no call this would otherwise have
-// caught.
+// values, and lower_sampled_value builds each from its operand over the
+// shadows and the history rings without reading live state at all. It applies
+// this check to the operand itself, so declining to descend into one loses no
+// call this would otherwise have caught.
 //
 // LRM 20.9's bit vector system functions are the second
 // (is_pure_bitvec_sysfn: `$isunknown`, `$countones`, `$countbits`,
@@ -645,9 +683,8 @@ ir::Index Lowerer::lower_sampled_value(std::string_view      name,
 // bit-vector operand and nothing else, lowered by lower_bit_query as
 // nothing more than lower_expr on that operand plus the reduction op --
 // the same lower_expr every plain (non-call) assertion atom already goes
-// through to reach value_lvalue. Unlike the family above, LRM 20.9 leaves
-// the operand an arbitrary expression rather than requiring a plain
-// variable, so a call nested inside it (`$isunknown(f())`) is exactly as
+// through to reach value_lvalue. LRM 20.9 leaves
+// the operand an arbitrary expression, so a call nested inside it (`$isunknown(f())`) is exactly as
 // unsampleable as a bare one -- which is why this case descends into the
 // call below instead of returning, the one difference from the family
 // above.
@@ -907,7 +944,11 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
     // within its instance, never the design-wide id, so instances of one
     // specialization name their state alike, under the instance's prefix like every
     // signal it holds.
-    SvaHistory hist{ .base = prefix_ + "sva." + std::to_string(monitor_ordinal_) + ".", .loc = l };
+    SvaHistory hist{ .base   = prefix_ + "sva." + std::to_string(monitor_ordinal_) + ".",
+                     .loc          = l,
+                     .body         = &b,
+                     .saves_values = mon.kind != ir::AssertionKind::Expect && !module_item_assertion_,
+                     .expect       = mon.kind == ir::AssertionKind::Expect };
 
     // Roots, one definite bit each. Every one reads the Preponed shadows of
     // the variables it names except the ones root_reads_live names: the
@@ -930,7 +971,9 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
                     apply_time_scale(*disable_scope);
                 }
             }
-            roots.push_back(eval_root(lowered, lowered.root_index[r], !root_reads_live(mon, r), b, l));
+            // Restored after the root: the history shift evaluates gates later.
+            const Restore<bool> unclocked(hist.unclocked_root, root_reads_live(mon, r));
+            roots.push_back(eval_root(lowered, lowered.root_index[r], !hist.unclocked_root, b, l));
         }
     }
     // The disable condition (LRM 16.15), and the clocking edge. The monitor

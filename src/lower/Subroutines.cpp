@@ -2230,6 +2230,10 @@ std::optional<ir::Operand> Lowerer::lower_user_call(const CallExpression& call, 
     // virtual call instead sources its callee from the vtable below, never
     // function_id(sub), which would lower slang's degenerate pure subroutine.
     const std::optional<uint32_t> method    = is_vif_call(call) ? std::optional{ vif_method(call, sub) } : std::nullopt;
+    if (method) {
+        // A method is a component of the interface as a signal is (LRM 25.9).
+        check_assertion_handle_read(b);
+    }
     const ir::FunctionId          direct_id = is_virtual || method ? ir::FunctionId{} : function_id(sub);
 
     const auto formals = sub.getArguments();

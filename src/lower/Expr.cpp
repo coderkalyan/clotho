@@ -362,6 +362,15 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
         }
         case ExpressionKind::Conversion: {
             const ConversionExpression& cv = expr.as<ConversionExpression>();
+            if (cv.isConstCast && sva_sampled_ && in_assertion(b) && reads_current_value()) {
+                // A const cast has its argument's CURRENT value, also where a past one
+                // is taken (LRM 16.5.1), so a sampled value function inside it starts
+                // from the current tick.
+                const SampledScope                   current(*this, false);
+                const Restore<std::vector<PastStep>> steps(sva_past_steps_, {});
+                const Restore<const slang::ast::CallExpression*> function(sva_history_->sampled_call, nullptr);
+                return lower_expr(expr, b);
+            }
             if (regroups_bits(cv)) {
                 return lower_regrouped(cv, b, l);
             }
@@ -2467,6 +2476,7 @@ ir::Place Lowerer::lower_member_lvalue(const MemberAccessExpression& ma,
                                        ir::SourceLoc                 l,
                                        Access                        access) {
     if (ma.value().type->getCanonicalType().isVirtualInterface()) {
+        check_assertion_handle_read(b);
         // `vif.sig` (LRM 25.9): the member of whichever instance the handle
         // names. slang resolved `ma.member` against a cached placeholder body,
         // so it names WHICH member; the representative names where in a
@@ -2486,7 +2496,7 @@ ir::Place Lowerer::lower_member_lvalue(const MemberAccessExpression& ma,
             // Evaluate the object expression for any side effects (it may be a
             // call), then discard it and address the shared signal.
             (void)lower_expr(ma.value(), b);
-            return b.signal(signal_of(*prop), l);
+            return value_lvalue(*prop, b, l);
         }
         // `obj.prop` (LRM 8.4): load the object handle (a value), then a
         // handle-deref + field select rooted at the object body. The base
@@ -2843,7 +2853,14 @@ ir::Place Lowerer::value_lvalue(const ValueSymbol& vs, hir::Builder& b, ir::Sour
         b.assign(temp, std::get<ir::Index>(*arg), l);
         return temp;
     }
-    if (sva_sampled_) {
+    // An automatic variable keeps its current value in an assertion (reads_current_value).
+    // One declared by a fork block lives in a box the assertion's process has no hold on
+    // (LRM 16.14.6.1 has it saved), so it takes the sampled path and is refused there.
+    const auto* var      = vs.as_if<slang::ast::VariableSymbol>();
+    const bool  asserted = sva_sampled_ && in_assertion(b);
+    const bool  current  = asserted && var != nullptr && var->lifetime == slang::ast::VariableLifetime::Automatic &&
+                         reads_current_value() && !proc_fork_boxes_.contains(&vs);
+    if (asserted && !current) {
         // Inside a sampled assertion atom (LRM 16.5): an assertion expression
         // reads the value each variable held before this time step's updates,
         // so every operand resolves to its Preponed shadow rather than the live
@@ -2851,7 +2868,7 @@ ir::Place Lowerer::value_lvalue(const ValueSymbol& vs, hir::Builder& b, ir::Sour
         // lowered inside a function, so a frame local cannot reach this, and a
         // `this`-relative property fails loudly there rather than silently
         // reading live state.
-        return b.signal(sva_shadow_of(signal_of(vs)), l);
+        return b.signal(sva_sampled_signal(signal_of(vs)), l);
     }
     // A static class property is shared storage (never a frame local or `this`
     // member), whether referenced bare in a method, as `C::p`, or `p` in a
