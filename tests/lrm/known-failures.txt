@@ -1149,6 +1149,15 @@ refused "assertion_control/violation_kill" TODO: Assertion control state for eve
 refused "assertion_control/violation_lock" TODO: Assertion control state for every assertion kind
 refused "assertion_control/violation_scope" TODO: Assertion control state for every assertion kind
 refused "assertion_control/violation_types" TODO: Assertion control state for every assertion kind
+refused "sampled_values/change_first_tick" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/change_member_select" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/change_whole_expression" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/nested_calls" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_function_call" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_shared_variables" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_ticks_gating" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/sampled_disable_iff" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/sampled_disable_iff_between_ticks" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
 refused "sampled_values/abort_past_clocked" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
 refused "sampled_values/change_before_first_tick" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
 refused "sampled_values/change_other_clock" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge

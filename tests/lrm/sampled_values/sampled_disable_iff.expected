@@ -1,0 +1,5 @@
+tick 1: ran_eq=1 ran_mixed=0
+tick 2: ran_eq=1 ran_mixed=0
+tick 3: ran_eq=0 ran_mixed=0
+tick 4: ran_eq=1 ran_mixed=1
+tick 5: ran_eq=1 ran_mixed=0

@@ -1,0 +1,7 @@
+tick 1: gated1=2 gated2=2 plain2=2
+tick 2: gated1=3 gated2=2 plain2=2
+tick 3: gated1=3 gated2=2 plain2=3
+tick 4: gated1=3 gated2=2 plain2=4
+tick 5: gated1=6 gated2=3 plain2=5
+tick 6: gated1=6 gated2=3 plain2=6
+tick 7: gated1=8 gated2=6 plain2=7

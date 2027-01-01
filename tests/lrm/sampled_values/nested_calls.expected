@@ -1,0 +1,5 @@
+tick 2: rose(past)=0 changed(rose)=1 stable(past 2)=1
+tick 3: rose(past)=1 changed(rose)=1 stable(past 2)=0
+tick 4: rose(past)=0 changed(rose)=0 stable(past 2)=1
+tick 5: rose(past)=0 changed(rose)=1 stable(past 2)=0
+tick 6: rose(past)=1 changed(rose)=1 stable(past 2)=1
