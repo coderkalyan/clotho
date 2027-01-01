@@ -90,7 +90,7 @@ pub enum Seq {
 }
 
 /// For one word `w` and one sequence: which subwords of `w` tightly satisfy
-/// the sequence.
+/// the sequence, and in how many ways.
 ///
 /// A subword is `w[i..j]`, the LRM's w^{i,j-1}. The half-open form also names
 /// the empty word at each position, which w^{i,j} cannot.
@@ -98,20 +98,35 @@ pub enum Seq {
 pub struct Spans {
     /// |w|.
     len: usize,
-    /// Indexed by `i * (len + 1) + j`; entries with `i > j` are unused.
-    set: Vec<bool>,
+    /// Indexed by `i * (len + 1) + j`; entries with `i > j` are unused. A
+    /// count that does not fit stays at `u64::MAX`, which keeps it nonzero.
+    count: Vec<u64>,
 }
 
 impl Spans {
     /// Whether `w[i..j]` tightly satisfies the sequence. `i <= j <= |w|`.
     #[must_use]
     pub fn holds(&self, i: usize, j: usize) -> bool {
+        self.count(i, j) > 0
+    }
+
+    /// How many matches of the sequence `w[i..j]` is, as 16.14.3 counts them
+    /// "with multiplicity"; `u64::MAX` for that many or more. `i <= j <= |w|`.
+    ///
+    /// F.5.2 only says whether a word tightly satisfies a sequence. A match is
+    /// counted once for each way its rules show that: each operand of `or`
+    /// that matches (16.9.7), each pair under `intersect` (16.9.6), each split
+    /// under `##1`, `##0` and `[*1:$]`. The factors of `[*1:$]` are counted
+    /// only where they are nonempty, as there would otherwise be no end to
+    /// them.
+    #[must_use]
+    pub fn count(&self, i: usize, j: usize) -> u64 {
         assert!(
             i <= j && j <= self.len,
             "{i}..{j} is not a subword of a word of length {}",
             self.len
         );
-        self.set[i * (self.len + 1) + j]
+        self.count[i * (self.len + 1) + j]
     }
 
     fn none(len: usize) -> Self {
@@ -121,7 +136,7 @@ impl Spans {
             .expect("a table for every subword of the word is larger than the address space");
         Self {
             len,
-            set: vec![false; size],
+            count: vec![0; size],
         }
     }
 
@@ -130,23 +145,30 @@ impl Spans {
         (from..=self.len).any(|k| self.holds(0, k))
     }
 
-    fn insert(&mut self, i: usize, j: usize) {
+    fn set(&mut self, i: usize, j: usize, count: u64) {
         assert!(i <= j && j <= self.len);
-        self.set[i * (self.len + 1) + j] = true;
+        self.count[i * (self.len + 1) + j] = count;
     }
 
-    /// The spans `i..j` of a word of length `len` for which `holds(i, j)`.
-    fn from_fn(len: usize, holds: impl Fn(usize, usize) -> bool) -> Self {
+    /// Every span `i..j` of a word of length `len`, with `count(i, j)`.
+    fn from_fn(len: usize, count: impl Fn(usize, usize) -> u64) -> Self {
         let mut spans = Self::none(len);
         for i in 0..=len {
             for j in i..=len {
-                if holds(i, j) {
-                    spans.insert(i, j);
-                }
+                spans.set(i, j, count(i, j));
             }
         }
         spans
     }
+}
+
+/// The number of ways to match two things in sequence or together, over every
+/// choice `k` of where they meet.
+fn pairs(k: impl Iterator<Item = usize>, of: impl Fn(usize) -> (u64, u64)) -> u64 {
+    k.fold(0, |sum, k| {
+        let (first, second) = of(k);
+        sum.saturating_add(first.saturating_mul(second))
+    })
 }
 
 /// Tight satisfaction (F.5.2), decided for every subword of `w` at once:
@@ -159,26 +181,26 @@ pub fn tight<Z: Valuation + Clone>(w: &[Letter<Z>], r: &Seq) -> Spans {
     let n = w.len();
     match r {
         // |w| = 1 and w^0 ⊨ b.
-        Seq::Bool(b) => Spans::from_fn(n, |i, j| j == i + 1 && satisfies(&w[i], b)),
+        Seq::Bool(b) => Spans::from_fn(n, |i, j| u64::from(j == i + 1 && satisfies(&w[i], b))),
         // w = xy, x ⊨ R1 and y ⊨ R2. x = w[i..k], y = w[k..j].
         Seq::Concat(r1, r2) => {
             let (r1, r2) = (tight(w, r1), tight(w, r2));
-            Spans::from_fn(n, |i, j| (i..=j).any(|k| r1.holds(i, k) && r2.holds(k, j)))
+            Spans::from_fn(n, |i, j| pairs(i..=j, |k| (r1.count(i, k), r2.count(k, j))))
         }
         // w = xyz, |y| = 1, xy ⊨ R1 and yz ⊨ R2. y = w[k].
         Seq::Fusion(r1, r2) => {
             let (r1, r2) = (tight(w, r1), tight(w, r2));
             Spans::from_fn(n, |i, j| {
-                (i..j).any(|k| r1.holds(i, k + 1) && r2.holds(k, j))
+                pairs(i..j, |k| (r1.count(i, k + 1), r2.count(k, j)))
             })
         }
         Seq::Or(r1, r2) => {
             let (r1, r2) = (tight(w, r1), tight(w, r2));
-            Spans::from_fn(n, |i, j| r1.holds(i, j) || r2.holds(i, j))
+            Spans::from_fn(n, |i, j| r1.count(i, j).saturating_add(r2.count(i, j)))
         }
         Seq::Intersect(r1, r2) => {
             let (r1, r2) = (tight(w, r1), tight(w, r2));
-            Spans::from_fn(n, |i, j| r1.holds(i, j) && r2.holds(i, j))
+            Spans::from_fn(n, |i, j| r1.count(i, j).saturating_mul(r2.count(i, j)))
         }
         // w ⊨ R, and if w = xy and x̄ ⊨ R then y is empty. x = w[i..k] with
         // k < j.
@@ -186,11 +208,15 @@ pub fn tight<Z: Valuation + Clone>(w: &[Letter<Z>], r: &Seq) -> Spans {
             let dual: Vec<_> = w.iter().map(Letter::dual).collect();
             let (whole, prefix) = (tight(w, r), tight(&dual, r));
             Spans::from_fn(n, |i, j| {
-                whole.holds(i, j) && !(i..j).any(|k| prefix.holds(i, k))
+                if (i..j).any(|k| prefix.holds(i, k)) {
+                    0
+                } else {
+                    whole.count(i, j)
+                }
             })
         }
         // |w| = 0.
-        Seq::Empty => Spans::from_fn(n, |i, j| i == j),
+        Seq::Empty => Spans::from_fn(n, |i, j| u64::from(i == j)),
         // w = w1 w2 ... wj with j >= 1 and every wi ⊨ R.
         //
         // An empty wi can be dropped while two or more factors remain, so
@@ -202,11 +228,8 @@ pub fn tight<Z: Valuation + Clone>(w: &[Letter<Z>], r: &Seq) -> Spans {
             let mut repeat = Spans::none(n);
             for i in (0..=n).rev() {
                 for j in i..=n {
-                    if once.holds(i, j)
-                        || (i + 1..j).any(|k| once.holds(i, k) && repeat.holds(k, j))
-                    {
-                        repeat.insert(i, j);
-                    }
+                    let more = pairs(i + 1..j, |k| (once.count(i, k), repeat.count(k, j)));
+                    repeat.set(i, j, once.count(i, j).saturating_add(more));
                 }
             }
             repeat
