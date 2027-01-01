@@ -296,8 +296,10 @@ configuration does not.
   its elements moved (so raw `memcpy` relocation needs no instrumentation).
 - Design state is logged by 512-byte cards (one dirty byte per card at the end
   of each region, found by constant offset so shared code names nothing of an
-  instance); a handle store tests the byte and calls `rt_gc_note_state_store`
-  when clear. A young collection reads the handle slots of logged cards only;
+  instance, or for a class handle reached through a bound port by the address
+  the port holds, since instances can be bound to variables on different cards);
+  a handle store tests the byte and calls `rt_gc_note_state_store` when clear.
+  A young collection reads the handle slots of logged cards only;
   past `kLoggedCardsMax` or after a table registers it reads every slot. Sound
   because every slot a collection read names a marked old object. Stores
   through `ref`/output formals reach the same entry from the callee. A frame

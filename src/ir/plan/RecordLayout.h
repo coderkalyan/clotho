@@ -36,6 +36,9 @@ struct PortFacts {
     std::array<bool, 3>           dyn{}; // has a dynamic waiter bucket
     std::array<bool, kIdFamilies> id{};
     bool                          dumped = false;
+    // A store to it dirties a collector card, which code that reaches it through a binding
+    // finds here: the card depends on where the bound signal lies.
+    bool card = false;
     // Bound to ports of other instances, which must find one layout whichever signal it is.
     bool                          uniform = false;
     uint32_t                      shadow  = 0; // how many staging fields
@@ -56,6 +59,7 @@ struct PortLayout {
         return none;
     }();
     uint32_t                vcd      = no_port_elem;
+    uint32_t                card     = no_port_elem; // the address of the card byte
     uint32_t                shadow   = no_port_elem; // the first
     uint32_t                n_shadow = 0;
     std::array<uint32_t, 3> sta{ no_port_elem, no_port_elem, no_port_elem };
