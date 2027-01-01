@@ -2584,7 +2584,7 @@ void Lowerer::emit_assign_solved(const SolvedVariable&       var,
     const auto one = [&](ir::Place element, ir::Index number, const slang::ast::Type& type) {
         const ir::Index session = var.session();
         const ir::Index found   = result(session, number, var.solved.elements);
-        const auto take = [&] { assign_place(element, b.convert(value_of(found), lower_type(type), false, l), b, l); };
+        const auto      take    = [&] { b.write(element, b.convert(value_of(found), lower_type(type), false, l), l); };
         if (var.solved.elements == Solved::Certain) {
             take();
             return;

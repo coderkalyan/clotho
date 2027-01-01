@@ -206,15 +206,15 @@ ir::Index emit_write(ir::Builder&          mir,
                      ir::InternPool&       pool,
                      ir::Place             place,
                      ir::Index             value,
-                     ir::WriteWhen         when,
+                     ir::WriteTime         time,
                      const ir::ForceState* state,
                      ir::Index             handle,
                      ir::SourceLoc         l) {
     if (state == nullptr) {
-        return mir.write(place, value, l, when);
+        return mir.write(place, value, l, time);
     }
-    if (when == ir::WriteWhen::Nba) {
-        return mir.write(place, value, l, when, hold_of(mir, *state, handle, l));
+    if (time.nonblocking()) {
+        return mir.write(place, value, l, time, hold_of(mir, *state, handle, l));
     }
     const auto is_free = [&](ir::Signal s) {
         const ir::Index cur  = mir.load(state_place(mir, s, handle, l), l);
@@ -357,7 +357,7 @@ public:
     // The writes of the `=` or `<=` of a whole value at `k`, described by `w`.
     void assign(uint32_t k, const ir::Write& w, const ir::ForceState* state, ir::Index handle) {
         const ir::Place dst = place_of(convert_(w.place));
-        begin(hir_.locs_[k], w.when, state, handle);
+        begin(hir_.locs_[k], ir::WriteTime(w.when), state, handle);
         put(dst, w.value, hir_.whole_type(w.place));
     }
 
@@ -444,11 +444,11 @@ private:
 
     // The write being expanded.
     void begin(ir::SourceLoc         loc,
-               ir::WriteWhen         when   = ir::WriteWhen::Now,
+               ir::WriteTime         time   = {},
                const ir::ForceState* state  = nullptr,
                ir::Index             handle = ir::kNoIndex) {
         loc_    = loc;
-        when_   = when;
+        time_   = time;
         state_  = state;
         handle_ = handle;
     }
@@ -575,7 +575,7 @@ private:
     // those of the array `dst` from position `at` on.
     void join(ir::Place dst, ir::Ref type, uint32_t at, ir::Index v, ir::Ref from) {
         const ir::Place src = places_.at(static_cast<uint32_t>(v));
-        if (when_ == ir::WriteWhen::Now && has_slices(dst)) {
+        if (!time_.nonblocking() && has_slices(dst)) {
             copy(mir_.arr_slice(dst, from, at, loc_), src, from);
             return;
         }
@@ -632,7 +632,7 @@ private:
     void copy(ir::Place dst, ir::Place src, ir::Ref type) {
         switch (ir::types::storage_class(hir_.pool_, type)) {
             case ir::types::StorageClass::Aggregate: {
-                if (when_ == ir::WriteWhen::Now) {
+                if (!time_.nonblocking()) {
                     mir_.write(dst, ir::WriteFrom::copy(src), loc_);
                     return;
                 }
@@ -657,7 +657,7 @@ private:
             }
             case ir::types::StorageClass::Container:
                 // Nothing can hold one (LRM 10.6.2), so neither write tests `state_`.
-                mir_.write(dst, ir::WriteFrom::copy(src), loc_, when_);
+                mir_.write(dst, ir::WriteFrom::copy(src), loc_, time_);
                 return;
             default:
                 break;
@@ -666,14 +666,14 @@ private:
     }
 
     void leaf(ir::Place dst, ir::Index value) {
-        emit_write(mir_, hir_.pool_, dst, value, when_, state_, handle_, loc_);
+        emit_write(mir_, hir_.pool_, dst, value, time_, state_, handle_, loc_);
     }
 
     Builder&          hir_;
     ir::Builder&      mir_;
     const Conversion& convert_;
     // The write being expanded.
-    ir::WriteWhen         when_   = ir::WriteWhen::Now;
+    ir::WriteTime         time_;
     const ir::ForceState* state_  = nullptr;
     ir::Index             handle_ = ir::kNoIndex;
     ir::SourceLoc         loc_{};
@@ -698,6 +698,9 @@ ir::Index Builder::write(ir::Place                        dst,
                          ir::SourceLoc                    loc,
                          ir::WriteTime                    time,
                          std::optional<ir::OverrideWrite> by) {
+    assert((!time.timed() || from.take != ir::WriteFrom::Take::Value ||
+            whole_type(ir::place_as_value(dst)) == ir::Ref::Invalid) &&
+           "a timed write of a struct or array is split into its elements by the caller");
     // A copy or move is of a place of the same type, and a struct, array or container value is
     // written part by part.
     if (from.take == ir::WriteFrom::Take::Value && whole_type(ir::place_as_value(dst)) == ir::Ref::Invalid) {
@@ -869,7 +872,7 @@ ir::Ir Builder::finish() {
                                  pool_,
                                  place_at(convert(w->place)),
                                  convert(w->value),
-                                 w->when,
+                                 ir::WriteTime(w->when),
                                  state,
                                  convert(handle),
                                  locs_[k]));

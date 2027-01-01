@@ -147,6 +147,15 @@ struct WriteTime {
         return { WriteWhen::Inertial, delay, {} };
     }
 
+    // As Write::nonblocking() and Write::timed().
+    [[nodiscard]] bool nonblocking() const {
+        return is_nonblocking(when);
+    }
+
+    [[nodiscard]] bool timed() const {
+        return is_timed(when);
+    }
+
     WriteWhen              when;
     Index                  timing = kNoIndex;
     ExtraRun<IntraTrigger> triggers{};

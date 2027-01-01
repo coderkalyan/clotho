@@ -450,7 +450,7 @@ void Lowerer::store_written(ir::Place               to,
                             const slang::ast::Type& t,
                             hir::Builder&           b,
                             ir::SourceLoc           l,
-                            WriteWhen               when) {
+                            ir::WriteTime           when) {
     const StreamShape shape = stream_shape(t);
     if (!shape.written) {
         return;

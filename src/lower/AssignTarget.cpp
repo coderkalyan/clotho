@@ -155,13 +155,13 @@ void Lowerer::write_target(const AssignTarget& target,
                            ir::Index           value,
                            hir::Builder&       b,
                            ir::SourceLoc       l,
-                           WriteWhen           when) {
+                           ir::WriteTime       when) {
     if (const auto* place = std::get_if<ir::Place>(&target.storage)) {
-        assign_place(*place, value, b, l, when);
+        b.write(*place, value, l, when);
         return;
     }
     if (const auto* c = std::get_if<AssignTarget::StringChar>(&target.storage)) {
-        if (when.at != ir::WriteWhen::Now) {
+        if (when.nonblocking()) {
             // TODO: nonblocking assignment to strings (needs a string-aware NBA staging path).
             throw LowerError{ ErrorReason::Unsupported,
                               E(73),
@@ -173,7 +173,7 @@ void Lowerer::write_target(const AssignTarget& target,
         return;
     }
     if (const auto* sb = std::get_if<AssignTarget::StringBits>(&target.storage)) {
-        if (when.at != ir::WriteWhen::Now) {
+        if (when.nonblocking()) {
             throw LowerError{ ErrorReason::Unsupported,
                               E(73),
                               "nonblocking assignment to a string is not supported",
@@ -181,7 +181,7 @@ void Lowerer::write_target(const AssignTarget& target,
         }
         // Copy the character, set the bits in the copy, and store the copy back (LRM 6.16.2).
         b.write(sb->chr, b.binary(hir::Inst::Tag::StrGetc, b.load(sb->str, l), sb->index, l), l);
-        assign_place(sb->bits, value, b, l, when);
+        b.write(sb->bits, value, l, when);
         b.str_putc(sb->str, sb->index, b.load(sb->chr, l), l);
         return;
     }
@@ -219,7 +219,7 @@ void Lowerer::write_target_from(const AssignTarget&     target,
                                 const slang::ast::Type& type,
                                 hir::Builder&           b,
                                 ir::SourceLoc           l,
-                                WriteWhen               when,
+                                ir::WriteTime           when,
                                 bool                    last_use) {
     if (const auto* stream = std::get_if<AssignTarget::Stream>(&target.storage)) {
         const bool    value = type.isIntegral() || type.isString();
@@ -236,7 +236,7 @@ void Lowerer::write_target_from(const AssignTarget&     target,
         if (!is_handle_ref(to_ty)) {
             unsupported(E(80), std::string(kMixedArrayArgument));
         }
-        assert(when.at == ir::WriteWhen::Now);
+        assert(!when.nonblocking());
         const ir::Place to = std::get<ir::Place>(target.storage);
         if (last_use) {
             b.write(to, ir::WriteFrom::move(from), l);
@@ -251,7 +251,7 @@ void Lowerer::write_target_from(const AssignTarget&     target,
         return;
     }
     if (const auto* slice = std::get_if<AssignTarget::Slice>(&target.storage)) {
-        assert(when.at == ir::WriteWhen::Now);
+        assert(!when.nonblocking());
         // A position out of range takes no write (LRM 7.4.5).
         emit_indexed_slice_copy(*slice->expr, from, /*into_slice=*/true, b, l);
         return;
@@ -262,7 +262,7 @@ void Lowerer::write_target_from(const AssignTarget&     target,
     }
     const ir::Place to = std::get<ir::Place>(target.storage);
     if (is_handle_ref(to_ty)) {
-        assert(when.at == ir::WriteWhen::Now);
+        assert(!when.nonblocking());
         // A dynamic array or queue takes the size of the array it is assigned (LRM 7.5.1, 7.10.2).
         emit_fixed_place_into_container(to, to_ty, from, from_ty, b, l);
     } else {
@@ -277,7 +277,7 @@ void Lowerer::write_pattern_from(const AssignTarget::Concat& pattern,
                                  const slang::ast::Type&     type,
                                  hir::Builder&               b,
                                  ir::SourceLoc               l,
-                                 WriteWhen                   when) {
+                                 ir::WriteTime               when) {
     const auto&             ops     = pattern.operands;
     const ir::Ref           from_ty = lower_type(type);
     const slang::ast::Type& ct      = type.getCanonicalType();
