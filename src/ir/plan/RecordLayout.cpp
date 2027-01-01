@@ -58,6 +58,9 @@ PortLayout lay_out(const Needs& needs) {
     if (f.dumped) {
         port.vcd = add(Cell::Int32);
     }
+    if (f.card) {
+        port.card = add(Cell::Pointer);
+    }
     if (f.shadow != 0) {
         port.shadow   = static_cast<uint32_t>(port.cells.size());
         port.n_shadow = f.shadow;
@@ -96,6 +99,7 @@ PortPlan::PortPlan(const Module&              mod,
                 n.facts.id[k] = n.facts.id[k] || f.id[k];
             }
             n.facts.dumped = n.facts.dumped || f.dumped;
+            n.facts.card   = n.facts.card || f.card;
             n.facts.shadow = std::max(n.facts.shadow, f.shadow);
             if (f.uniform) {
                 // A wake mask, every list and bucket, every id, the dump index if the design

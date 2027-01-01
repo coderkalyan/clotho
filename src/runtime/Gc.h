@@ -207,8 +207,9 @@ typedef struct rt_gc_map {
 // A region ends in its CARD BYTES: one byte for each RT_GC_CARD_BYTES of the region before
 // them, `cards` bytes in from `base`, clear until a store to that stretch is logged
 // (rt_gc_note_state_store) and clear again after the collection that read it. Generated
-// code finds the byte of a place from the place alone -- region offset >> RT_GC_CARD_SHIFT
-// -- so nothing instance-specific is in code shared by the instances of one unit.
+// code finds the byte of a place from the place alone -- region offset >> RT_GC_CARD_SHIFT,
+// or for a class handle reached through a bound port the address the port holds, so nothing
+// instance-specific is in code shared by the instances of one unit.
 //
 // A region that holds a container ends in its FLAG BYTES too, `flags` bytes in from `base`
 // and after the card bytes: one for each RT_GC_CFLAG_BYTES of every signal that holds a

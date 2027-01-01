@@ -235,7 +235,7 @@ private:
     // The wake bits of a signal itself (PortLayout::mask_sta...).
     uint32_t wake_mask(uint32_t si) const;
 
-    std::vector<PortFacts> port_facts() const;
+    std::vector<PortFacts> port_facts();
 
     llvm::GlobalVariable* anchor_shadow_base(uint32_t anchor);
 
