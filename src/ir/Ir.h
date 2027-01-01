@@ -2779,6 +2779,26 @@ LvalueRoot lvalue_root(const Body& ir, Index lv) {
     return { lv, whole };
 }
 
+// What the place `lv` is part of, through selects and the entries of associative arrays: a
+// Signal, Local, HandleDeref or another root. A write of `lv` is a write of it (LRM 13.5.2).
+template<class Body>
+Index variable_root(const Body& ir, Index lv) {
+    using Tag = std::remove_cvref_t<decltype(ir.tag(lv))>;
+    for (;;) {
+        lv = lvalue_root(ir, lv).root;
+        switch (ir.tag(lv)) {
+            case Tag::AssocSelect:
+                lv = ir.payload(lv).op_extra.op;
+                break;
+            case Tag::AssocDefault:
+                lv = ir.payload(lv).op_type.op;
+                break;
+            default:
+                return lv;
+        }
+    }
+}
+
 // The place that an assignment writes: a blocking store, a nonblocking one, or a copy of a whole
 // array or struct. kNoIndex for any other instruction.
 Index written_place(const Ir& ir, Index i);

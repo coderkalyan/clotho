@@ -259,7 +259,7 @@ llvm::Value* Emitter::handle_sink_global(Ref elem_type) {
 // fire the waited-on container's change notifier.
 llvm::Value* BodyEmitter::lv_handle_ptr(const Guarded& g, HandleUse use) {
     // Finding an entry told the array's waiters.
-    if (use == HandleUse::Mutate && !g.in_entry) {
+    if (use == HandleUse::Mutate && !g.announced) {
         notify_container_mutation(g);
     }
     const auto form = [&](const LValue& lv) { return slot_ptr(lv); };
@@ -282,23 +282,20 @@ void BodyEmitter::notify_container_mutation(const LValueInfo& lv) {
     }
     emit_event_net_hold(NetHold::Change);
     holds_event_nets_ = true;
-    if (lv.ref_wake_fn != nullptr) {
+    if (lv.watch.ref_wake_fn != nullptr) {
         // Ref-bound containers wake via the call's thunk on each mutation.
-        emit_ref_wake_call(lv.ref_wake_fn, lv.ref_wake_ctx, b_.getTrue(), b_.getFalse(), b_.getFalse());
+        emit_ref_wake_call(lv.watch.ref_wake_fn, lv.watch.ref_wake_ctx, b_.getTrue(), b_.getFalse(), b_.getFalse());
         return;
     }
-    if (lv.chg == nullptr) {
+    if (lv.watch.chg == nullptr) {
         // LRM 9.4.3.
-        if (lv.is_signal) {
-            CtxOverride ov(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
-            service_level_change(lv.sig, b_.getTrue());
-        } else if (lv.mut_sig_valid) {
-            CtxOverride ov(*this, lv.vif_ctx, design_.slot_of(lv.mut_sig).anchor);
-            service_level_change(lv.mut_sig, b_.getTrue());
+        if (lv.watch.signal) {
+            CtxOverride ov(*this, lv.vif_ctx, design_.slot_of(*lv.watch.signal).anchor);
+            service_level_change(*lv.watch.signal, b_.getTrue());
         }
         return;
     }
-    if (!lv.chg->wants(Edge::Any)) {
+    if (!lv.watch.chg->wants(Edge::Any)) {
         internal_error("internal: container change notifier with no any-change field");
     }
     fire_prop_notifier(lv, Edge::Any);
@@ -306,15 +303,15 @@ void BodyEmitter::notify_container_mutation(const LValueInfo& lv) {
 
 // Notifier is an `event` property initialized at `new`, so no null guard is needed.
 void BodyEmitter::fire_prop_notifier(const LValueInfo& lv, Edge edge) {
-    if (const uint32_t at = lv.chg->field[static_cast<uint32_t>(edge)]; at != kNoNotify) {
-        auto*        body = llvm::cast<llvm::StructType>(lv.chg_body_ty);
+    if (const uint32_t at = lv.watch.chg->field[static_cast<uint32_t>(edge)]; at != kNoNotify) {
+        auto*        body = llvm::cast<llvm::StructType>(lv.watch.chg_body_ty);
         llvm::Value* slot = b_.CreateStructGEP(
-          body, lv.chg_body, design_.member_element(lv.chg->class_ref, at));
+          body, lv.watch.chg_body, design_.member_element(lv.watch.chg->class_ref, at));
         llvm::Value* obj  = event_obj_live(b_.CreateLoad(b_.getInt64Ty(), slot));
         emit_event_wake_list(obj, { .kind = RT_TRACE_EVENT, .obj = obj });
     }
-    if (edge == Edge::Any && lv.chg->shared != kNoNotify) {
-        llvm::Value* obj = event_obj_live(b_.CreateLoad(b_.getInt64Ty(), design_.chg_shared_slot(lv.chg->shared)));
+    if (edge == Edge::Any && lv.watch.chg->shared != kNoNotify) {
+        llvm::Value* obj = event_obj_live(b_.CreateLoad(b_.getInt64Ty(), design_.chg_shared_slot(lv.watch.chg->shared)));
         emit_event_wake_list(obj, { .kind = RT_TRACE_EVENT, .obj = obj });
     }
 }
@@ -334,10 +331,10 @@ bool BodyEmitter::str_signal_waited(const LValueInfo& lv) const {
 // LRM 9.4.2, 6.16. Copy content before the write so rt_string_cmp compares characters,
 // not handles. Entry-block alloca so loops reuse one slot.
 llvm::Value* BodyEmitter::str_chg_snapshot(const Guarded& lv) {
-    if (silent_stores_ || lv.in_entry || (lv.chg == nullptr && lv.ref_wake_fn == nullptr && !str_signal_waited(lv))) {
+    if (silent_stores_ || lv.announced || (lv.watch.chg == nullptr && lv.watch.ref_wake_fn == nullptr && !str_signal_waited(lv))) {
         return nullptr;
     }
-    if (lv.chg != nullptr && !lv.chg->wants(Edge::Any)) {
+    if (lv.watch.chg != nullptr && !lv.watch.chg->wants(Edge::Any)) {
         // Table 9-2. Strings have no edges, only the any-change notifier.
         internal_error("internal: string change notifier with no any-change field");
     }
@@ -362,9 +359,9 @@ void BodyEmitter::str_chg_after(const Guarded& lv, llvm::Value* snap) {
     auto* cont = llvm::BasicBlock::Create(ctx_, "chgs.cont", fn);
     b_.CreateCondBr(changed, body, cont);
     b_.SetInsertPoint(body);
-    if (lv.ref_wake_fn != nullptr) {
-        emit_ref_wake_call(lv.ref_wake_fn, lv.ref_wake_ctx, b_.getTrue(), b_.getFalse(), b_.getFalse());
-    } else if (lv.chg != nullptr) {
+    if (lv.watch.ref_wake_fn != nullptr) {
+        emit_ref_wake_call(lv.watch.ref_wake_fn, lv.watch.ref_wake_ctx, b_.getTrue(), b_.getFalse(), b_.getFalse());
+    } else if (lv.watch.chg != nullptr) {
         fire_prop_notifier(lv, Edge::Any);
     } else {
         // Table 9-2.
@@ -466,6 +463,8 @@ LValue BodyEmitter::dyn_agg_elem_lvalue(const LValueInfo& container,
     }
     sel.is_signal     = container.is_signal;
     sel.sig           = container.sig;
+    sel.watch         = container.watch;
+    sel.vif_ctx       = container.vif_ctx;
     sel.bounds_checks = container.bounds_checks;
     carry_gc_place(sel, container);
     return sel;

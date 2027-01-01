@@ -121,7 +121,7 @@ void BodyEmitter::pass_actuals(CallArgs& call, const std::string& callee, std::s
                 if (is_handle_type(formal.type)) {
                     // A container is written through its address, so what waits on it is woken
                     // at the return (LRM 9.4.3).
-                    if (lv.ref_wake_fn != nullptr || lv.chg != nullptr || lv.is_signal || lv.mut_sig_valid) {
+                    if (lv.watch.ref_wake_fn != nullptr || lv.watch.chg != nullptr || lv.watch.signal) {
                         call.written.emplace_back(lv, ServiceSnapshot{ .container = true });
                     }
                 } else {

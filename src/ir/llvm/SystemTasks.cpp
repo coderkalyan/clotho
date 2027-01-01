@@ -1400,16 +1400,13 @@ void BodyEmitter::finish_mem_load(const MemTarget& t, llvm::Value* changed, cons
     }
     const LValueInfo& p = t.place;
     CtxOverride ov(*this, p.vif_ctx, design_.lvalue_ctx_anchor(p));
-    const bool waited_signal = p.is_signal && design_.signal_has_waiters(p.sig);
-    const bool wakes = p.ref_wake_fn != nullptr ||
-                       ((t.container && p.chg != nullptr) ? p.chg->container : waited_signal);
-    if (wakes) {
+    if (write_wakes(p)) {
         auto* fn   = b_.GetInsertBlock()->getParent();
         auto* svc  = llvm::BasicBlock::Create(ctx_, std::string(prefix) + ".svc", fn);
         auto* cont = llvm::BasicBlock::Create(ctx_, std::string(prefix) + ".cont", fn);
         b_.CreateCondBr(b_.CreateICmpNE(changed, b_.getInt32(0)), svc, cont);
         b_.SetInsertPoint(svc);
-        if (t.container || p.ref_wake_fn != nullptr) {
+        if (t.container || p.watch.ref_wake_fn != nullptr || p.watch.chg != nullptr) {
             notify_container_mutation(p);
         } else {
             service_level_change(p.sig, b_.getTrue());

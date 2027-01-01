@@ -409,23 +409,23 @@ BodyEmitter::ServiceSnapshot BodyEmitter::service_snapshot(const Guarded& g) {
     if (silent_stores_) {
         return {};
     }
-    if (g.ref_wake_fn != nullptr && !g.is_string) {
+    if (g.watch.ref_wake_fn != nullptr && !g.is_string) {
         const LValue    lv = safe_lvalue(g);
         ServiceSnapshot old;
         old.mm      = load_lv_mm(lv);
         old.z       = lv.has_z ? load_lv_z(lv) : nullptr;
-        old.ref_fn  = g.ref_wake_fn;
-        old.ref_ctx = g.ref_wake_ctx;
+        old.ref_fn  = g.watch.ref_wake_fn;
+        old.ref_ctx = g.watch.ref_wake_ctx;
         return old;
     }
     if (g.is_string) {
         // A string's value is its content, not the handle word; copy it out before the write.
         return ServiceSnapshot{ .str = str_chg_snapshot(g) };
     }
-    if (g.chg != nullptr && g.chg->container) {
+    if (g.watch.chg != nullptr && g.watch.chg->container) {
         return ServiceSnapshot{ .mm = nullptr, .z = nullptr, .container = true };
     }
-    if (g.chg != nullptr) {
+    if (g.watch.chg != nullptr) {
         // A waited-on class property (LRM 9.4.2). Snapshot unconditionally.
         const LValue    lv = safe_lvalue(g);
         ServiceSnapshot old;
@@ -482,7 +482,7 @@ void BodyEmitter::service_after_write(const Guarded& g, ServiceSnapshot old) {
             notify_container_mutation(lv);
         } else if (old.wide) {
             service_wide_window(lv, *old.wide);
-        } else if (old.mm != nullptr && lv.chg != nullptr) {
+        } else if (old.mm != nullptr && lv.watch.chg != nullptr) {
             service_change_notify(lv, old.mm, load_lv_mm(lv), old.z,
                                   old.z != nullptr ? load_lv_z(lv) : nullptr);
         } else if (old.mm != nullptr) {
@@ -1034,7 +1034,7 @@ void BodyEmitter::service_change_notify(const LValue& lv,
                                     llvm::Value*  new_mm,
                                     llvm::Value*  old_z,
                                     llvm::Value*  new_z) {
-    const ChangeNotify& cn   = *lv.chg;
+    const ChangeNotify& cn   = *lv.watch.chg;
     const auto          have = [&](Edge e) { return cn.wants(e); };
     // `four_state` is "the mm word is the packed must|may pair", which is what
     // emit_edge_facts means by four_state (slot_mm_bits reads the same flag).

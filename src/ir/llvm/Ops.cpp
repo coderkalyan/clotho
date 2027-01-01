@@ -1761,7 +1761,7 @@ void BodyEmitter::lower_stream_fill(Index i) {
         return;
     }
     // A whole array is filled only in a temporary, where nothing is woken or marked changed.
-    if (!run && (g.valid() != nullptr || g.ref_wake_fn != nullptr || g.chg != nullptr ||
+    if (!run && (g.valid() != nullptr || g.watch.ref_wake_fn != nullptr || g.watch.chg != nullptr ||
                  (g.is_signal && design_.signal_has_waiters(g.sig)))) {
         internal_error("internal: stream_fill into storage that is not a temporary");
     }

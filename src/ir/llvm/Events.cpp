@@ -158,7 +158,7 @@ llvm::Function* BodyEmitter::emit_ref_wake_thunk(const LValueInfo& lv) {
                                                     llvm::Function::InternalLinkage, name, env_->llmod);
 
     // The writer's own signal is named through its record, any other by its symbol.
-    const bool own = lv.chg == nullptr && lv.vif_ctx == nullptr && own_ctx_ != nullptr;
+    const bool own = lv.watch.chg == nullptr && lv.vif_ctx == nullptr && own_ctx_ != nullptr;
     BodyEmitter wake(design_);
     // Its reports name the instruction that passes the reference.
     wake.ir_       = ir_;
@@ -177,22 +177,25 @@ void BodyEmitter::emit_ref_wake_body(llvm::Function* th, const LValueInfo& lv, u
         own_ctx_    = ctx_arg;
     }
     {
-        CtxOverride ov(*this, lv.vif_ctx != nullptr ? ctx_arg : nullptr, design_.lvalue_ctx_anchor(lv));
+        // Through a virtual interface `ctx` is the instance's record, also for an entry or an element.
+        const uint32_t vif_anchor =
+          lv.vif_ctx != nullptr && lv.watch.signal ? design_.slot_of(*lv.watch.signal).anchor : SignalSlot::no_anchor;
+        CtxOverride ov(*this, lv.vif_ctx != nullptr ? ctx_arg : nullptr, vif_anchor);
         llvm::Value* const changed = th->getArg(1);
         llvm::Value* const pos     = th->getArg(2);
         llvm::Value* const neg     = th->getArg(3);
-        if (lv.chg != nullptr) {
+        if (lv.watch.chg != nullptr) {
             LValueInfo li;
-            li.chg         = lv.chg;
-            li.chg_body    = ctx_arg;
-            li.chg_body_ty = lv.chg_body_ty;
+            li.watch.chg         = lv.watch.chg;
+            li.watch.chg_body    = ctx_arg;
+            li.watch.chg_body_ty = lv.watch.chg_body_ty;
             const std::array<std::pair<Edge, llvm::Value*>, 3> notifiers = {
                 std::make_pair(Edge::Any, changed),
                 std::make_pair(Edge::Positive, pos),
                 std::make_pair(Edge::Negative, neg),
             };
             for (const auto& [edge, fact] : notifiers) {
-                if (!lv.chg->wants(edge)) {
+                if (!lv.watch.chg->wants(edge)) {
                     continue;
                 }
                 auto* body = llvm::BasicBlock::Create(ctx_, "chg.body", th);
@@ -204,7 +207,7 @@ void BodyEmitter::emit_ref_wake_body(llvm::Function* th, const LValueInfo& lv, u
                 b_.SetInsertPoint(cont);
             }
         } else {
-            const Signal sig = lv.is_signal ? lv.sig : lv.mut_sig;
+            const Signal sig = lv.watch.signal.value();
             EdgeFacts    f;
             f.changed = design_.signal_has_bucket(sig, Edge::Any) ? changed : nullptr;
             f.pos     = design_.signal_has_bucket(sig, Edge::Positive) ? pos : nullptr;
@@ -250,20 +253,22 @@ bool BodyEmitter::pass_wake(CallArgs& call, const Formal& formal, const Guarded&
         call.argv[formal.wake]     = fn;
         call.argv[formal.wake + 1] = ctx;
     };
-    if (lv.ref_wake_fn != nullptr) {
-        pass(lv.ref_wake_fn, lv.ref_wake_ctx);
+    if (lv.watch.ref_wake_fn != nullptr) {
+        pass(lv.watch.ref_wake_fn, lv.watch.ref_wake_ctx);
         return true;
     }
     auto* const null      = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
     const auto  wakes     = [&](Signal s) { return design_.signal_has_waiters(s) || design_.signal_dumped(s); };
-    const bool  by_signal = (lv.is_signal && wakes(lv.sig)) || (!lv.is_signal && lv.mut_sig_valid && wakes(lv.mut_sig));
-    if (silent_stores_ || lv.in_entry || (lv.chg == nullptr && !by_signal)) {
+    const bool  by_signal = lv.watch.signal && wakes(*lv.watch.signal);
+    // Also for an entry: a write through the reference comes after the array's waiters were told
+    // that the entry was found.
+    if (silent_stores_ || (lv.watch.chg == nullptr && !by_signal)) {
         pass(null, null);
         return false;
     }
     llvm::Function* const thunk = emit_ref_wake_thunk(lv);
     pass(thunk,
-         lv.chg != nullptr       ? lv.chg_body
+         lv.watch.chg != nullptr       ? lv.watch.chg_body
          : lv.vif_ctx != nullptr ? lv.vif_ctx
          : own_ctx_ != nullptr   ? own_ctx_
                                  : static_cast<llvm::Value*>(null));

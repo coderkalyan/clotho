@@ -47,6 +47,22 @@ struct PathStep {
     llvm::Value* index; // never null; position 0 is a step like any other
 };
 
+// What a write of a place is announced to (LRM 9.4.2, 9.4.3). A place selected from another, in
+// its storage or in a container it holds, takes the whole of it, and `vif_ctx` with it.
+struct Watch {
+    // The signal the place is part of. Unlike `is_signal`, set too for an entry of an associative
+    // array the signal holds.
+    std::optional<Signal> signal;
+    // The change notifier of the class property the place is part of (LRM 9.4.2.2), and the object
+    // it belongs to. Set at exactly one place (agg_member).
+    const ChangeNotify* chg         = nullptr;
+    llvm::Value*        chg_body    = nullptr;
+    llvm::Type*         chg_body_ty = nullptr;
+    // Wake thunk a `ref` write calls. Null when the actual has no waiters or VCD (design_ref_wake_).
+    llvm::Value* ref_wake_fn  = nullptr;
+    llvm::Value* ref_wake_ctx = nullptr;
+};
+
 // A resolved assignment target without the pointer it is rooted at. Nothing here
 // can be dereferenced: an LValue adds the root pointer and a Guarded keeps it private.
 struct LValueInfo {
@@ -108,9 +124,10 @@ struct LValueInfo {
     // pointer) because level n's witness lives in level n-1's buffer, so it is
     // only safe to read after the outer check passes.
     std::vector<llvm::Value*> epoch_chain;
-    // Inside an entry of an associative array, whose waiters were told when the entry was
-    // found: the operation does not tell them again.
-    bool in_entry = false;
+    // Who waits was told when the place was found (an entry of an associative array, an element
+    // of a container in an object or behind a `ref`), so a write by the same operation does not
+    // tell them again. A write through a `ref` to the place is a later one, and does.
+    bool announced = false;
     // -- Generational write barrier -------
     //
     // Owner object body pointer; non-null means a store may need rt_gc_remember.
@@ -123,19 +140,8 @@ struct LValueInfo {
     // Never set together with gc_owner or gc_ref_slot.
     llvm::Value* gc_state_base = nullptr;
     Signal       gc_state_sig{ 0 };
-    // -- Class-property change notifier (LRM 9.4.2) ------
-    //
-    // Set at exactly one place (agg_member). Property is one variable (LRM 9.4.2.2).
-    const ChangeNotify* chg         = nullptr;
-    llvm::Value*        chg_body    = nullptr;
-    llvm::Type*         chg_body_ty = nullptr;
-    // Signal whose Any bucket a change of the associative array this place is inside must wake.
-    // Cannot use is_signal: an entry is not plane-addressable signal storage.
-    bool   mut_sig_valid = false;
-    Signal mut_sig{ 0 };
-    // Wake thunk a `ref` write calls. Null when the actual has no waiters or VCD (design_ref_wake_).
-    llvm::Value* ref_wake_fn  = nullptr;
-    llvm::Value* ref_wake_ctx = nullptr;
+    // Who is told of a write. `vif_ctx` says which instance's signal it is.
+    Watch watch;
 
     bool masked() const {
         return range_mask != nullptr || dyn_sel;

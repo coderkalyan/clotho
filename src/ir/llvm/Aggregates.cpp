@@ -301,17 +301,16 @@ Guarded DesignEmitter::agg_member(Guarded lv, uint32_t field_index) {
     lv.type                         = members[field_index].type;
     lv.path.push_back({ PathStep::Kind::Field,
                         b_.getInt32(element_of(members_ty(struct_type), members.field(field_index))) });
-    // LRM 9.4.2: change notifiers resolved here, the one member-GEP chokepoint.
-    // Descending into an aggregate property keeps the notifier: a store to any
-    // member is a change of the property (LRM 9.4.2.2).
-    if (off_body && !lv.in_entry) {
-        lv.chg = mod_.change_notify(struct_type, field_index);
-        if (lv.chg != nullptr) {
-            // Only a property off the body, where no select has been applied yet, so the
-            // place cannot be invalid and the body pointer is the root itself.
-            lv.chg_body    = lv.unguarded().base;
-            lv.chg_body_ty = lv.root_ty;
-        }
+    // LRM 9.4.2: change notifiers are resolved here, the one member-GEP chokepoint. Only a
+    // member of a class body has one. Any other member keeps that of what it is part of, as a
+    // store to it is a change of the property (LRM 9.4.2.2).
+    if (const ChangeNotify* chg = mod_.change_notify(struct_type, field_index); chg != nullptr) {
+        // No select has been applied off a body, so the place cannot be invalid and the body
+        // pointer is the root itself.
+        assert(off_body && "a class body is no member of anything");
+        lv.watch.chg         = chg;
+        lv.watch.chg_body    = lv.unguarded().base;
+        lv.watch.chg_body_ty = lv.root_ty;
     }
     // Drops the GC owner when the member cannot reach a class handle.
     if ((lv.gc_owner != nullptr || lv.gc_ref_slot != nullptr || lv.gc_state_base != nullptr) &&
@@ -679,8 +678,8 @@ Ref BodyEmitter::copied_type(const AggCopyInfo& info, const LValueInfo& lv) cons
 
 bool BodyEmitter::write_wakes(const LValueInfo& lv) const {
     // The array that holds an entry told its waiters when the entry was found.
-    return !silent_stores_ && !lv.in_entry &&
-           (lv.ref_wake_fn != nullptr || lv.chg != nullptr || (lv.is_signal && design_.signal_has_waiters(lv.sig)));
+    return !silent_stores_ && !lv.announced &&
+           (lv.watch.ref_wake_fn != nullptr || lv.watch.chg != nullptr || (lv.is_signal && design_.signal_has_waiters(lv.sig)));
 }
 
 void BodyEmitter::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv, const SourceText& at) {

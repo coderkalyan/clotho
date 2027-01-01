@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <numeric>
@@ -404,14 +406,29 @@ struct Structural {
             if (callee.arg_dirs[a] == ArgDir::Ref && in_heap_buffer(ir, args[a])) {
                 uses.ref_epoch = true;
             }
+            // The signal whose waiters a write through the reference wakes, also through an entry,
+            // which the sets below, of what this body drives, do not look through.
+            if (callee.arg_dirs[a] == ArgDir::Ref) {
+                const Index held = variable_root(ir, args[a]);
+                switch (ir.tag(held)) {
+                    case Inst::Tag::Signal:
+                        ref_arg[static_cast<uint32_t>(ir.payload(held).signal)] = true;
+                        break;
+                    // A local, and the body of an object, whose properties have notifiers of their own.
+                    case Inst::Tag::Local:
+                    case Inst::Tag::HandleDeref:
+                        break;
+                    default:
+                        // A root that may hold a signal, whose waiters would then not be woken.
+                        std::fprintf(stderr, "internal: a ref actual with a root of unknown kind\n");
+                        std::abort();
+                }
+            }
             const Index root = lvalue_root(ir, args[a]).root;
             if (ir.tag(root) != Inst::Tag::Signal) {
                 continue;
             }
             const Signal s = ir.payload(root).signal;
-            if (callee.arg_dirs[a] == ArgDir::Ref) {
-                ref_arg[static_cast<uint32_t>(s)] = true;
-            }
             if (!copy_out) {
                 continue;
             }

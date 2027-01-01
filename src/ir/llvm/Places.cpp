@@ -83,27 +83,7 @@ Guarded BodyEmitter::walk_place(Index i, Access access, const PlaceUse& use) {
 
 // The storage a path starts from, which stays where it is.
 const Guarded& BodyEmitter::path_root(Index i) const {
-    while (true) {
-        switch (ir_->tag(i)) {
-            case Inst::Tag::BitSelect:
-                i = ir_->payload(i).binary.l;
-                continue;
-            case Inst::Tag::PartSelect:
-            case Inst::Tag::DynPartSelect:
-            case Inst::Tag::ElemSelect:
-            case Inst::Tag::ArrSlice:
-            case Inst::Tag::MemberSelect:
-            case Inst::Tag::AssocSelect:
-                i = ir_->payload(i).op_extra.op;
-                continue;
-            case Inst::Tag::AssocDefault:
-                i = ir_->payload(i).op_type.op;
-                continue;
-            default:
-                break;
-        }
-        break;
-    }
+    i = variable_root(*ir_, i);
     const std::optional<Guarded>& root = member_.lvals[static_cast<uint32_t>(i)];
     if (!root.has_value()) {
         internal_error("internal: operand used as a place was lowered as a value");
@@ -374,6 +354,8 @@ Guarded BodyEmitter::container_elem_place(const Guarded&    box,
         el.slot_ty       = e.slot_ty;
         el.is_signal     = box.is_signal;
         el.sig           = box.sig;
+        el.watch         = box.watch;
+        el.vif_ctx       = box.vif_ctx;
         el.bounds_checks = box.bounds_checks;
         el.is_string     = e.is_string;
         if (!e.is_string) {
@@ -385,6 +367,9 @@ Guarded BodyEmitter::container_elem_place(const Guarded&    box,
             el.width       = e.width;
         }
     }
+    // Finding the element for writing told the container's waiters. A signal's are told by the
+    // write too, which compares the value.
+    el.announced = box.announced || (writes && (box.watch.chg != nullptr || box.watch.ref_wake_fn != nullptr));
     el.epoch_chain = box.epoch_chain;
     el.epoch_chain.push_back(b_.CreateStructGEP(handle_slot_ty(box.type), handle, handle_epoch_field(box.type)));
     llvm::Value* const legal = appends ? b_.CreateOr(inrange, *appends) : inrange;
@@ -420,7 +405,7 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
 
     // An enclosing entry has told the array's waiters already.
     const auto notify = [&] {
-        if (!map.in_entry) {
+        if (!map.announced) {
             notify_container_mutation(map);
         }
     };
@@ -526,19 +511,13 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
     LValue el;
     el.type        = elem;
     el.base        = slot;
-    el.in_entry    = true;
+    el.announced    = true;
     el.epoch_chain = map.epoch_chain;
     el.epoch_chain.push_back(b_.CreateStructGEP(assoc_slot_ty(), handle, handle_epoch_field(assoc_type)));
     carry_gc_place(el, map);
     // Who waits on the array, for a `ref` through which the entry changes later.
-    el.chg           = map.chg;
-    el.chg_body      = map.chg_body;
-    el.chg_body_ty   = map.chg_body_ty;
-    el.mut_sig_valid = map.is_signal || map.mut_sig_valid;
-    el.mut_sig       = map.is_signal ? map.sig : map.mut_sig;
-    el.vif_ctx       = map.vif_ctx;
-    el.ref_wake_fn   = map.ref_wake_fn;
-    el.ref_wake_ctx  = map.ref_wake_ctx;
+    el.watch       = map.watch;
+    el.vif_ctx     = map.vif_ctx;
     if (e.is_agg) {
         el.is_agg  = true;
         el.root_ty = e.agg_ty;
