@@ -154,7 +154,10 @@ void Lowerer::lower_procedural_block(const ProceduralBlockSymbol& sym) {
         if (named) {
             named_blocks_.push_back({ &label->as<slang::ast::StatementBlockSymbol>(), kNoBlockLabel });
         }
-        lower_concurrent_assertion(directive, b);
+        {
+            const Restore<bool> module_item(module_item_assertion_, true);
+            lower_concurrent_assertion(directive, b);
+        }
         if (named) {
             named_blocks_.pop_back();
         }

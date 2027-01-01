@@ -359,7 +359,6 @@ milestones its shapes fall in:
     operands of an assertion expression are refused.
   - [ ] **Sampled value function with an explicit clocking argument** (16.12.14) — refused on
     `$past`, `$rose`, `$fell`, `$stable` and `$changed`; unclocked contexts need it.
-  - [ ] **Sampled value function over an expression** — the operand must be a plain variable.
   - [ ] **Sampled value function outside an assertion expression** (16.9.3) — in procedural
     code; needs history rings keyed to the default clocking.
   - [ ] **User function call in an assertion expression** (16.9.1, 4.4.2) — its body is not

@@ -4428,17 +4428,16 @@ private:
         // the largest n the source asks of this ring -- a compile-time constant,
         // because a non-constant n is refused before one is ever requested.
         struct Ring {
-            ir::Signal live{};
+            // What an advance stores: the Preponed shadow of `live`, or an entry of
+            // another ring, whose history this one is then the history of
+            // ($past of a $past).
+            ir::Signal source{};
             // The $past gating expression deciding which ticks this ring advances
             // on (LRM 16.9.3), or null for the ungated ring. Part of the ring's
             // identity rather than a decoration on it: $past(v) and $past(v, 1, g)
             // count different ticks, so one ring per variable could answer at most
             // one of them.
-            const Expression* gate = nullptr;
-            // `gate` as a definite bit, evaluated once where the ring is created
-            // and read again by the shift at the end of the body. Left zero and
-            // unread on an ungated ring.
-            ir::Index               gate_value{};
+            const Expression*       gate = nullptr;
             std::vector<ir::Signal> entries;
         };
         // In first-use order, so the emitted shift is a function of the source
@@ -4449,6 +4448,39 @@ private:
         // Name prefix for the ring signals, and the location to blame them on.
         std::string   base;
         ir::SourceLoc loc;
+        // Set while a root that is not sampled is evaluated (a disable or abort
+        // condition), which carries no clock to the functions in it (LRM 16.9.3).
+        bool unclocked_root = false;
+        // The monitor's body. The rules of an assertion's expressions hold for code
+        // lowered into it, and not for a function or an initializer that one of them
+        // is the first to reach.
+        const hir::Builder* body = nullptr;
+        // Whether the assertion is queued by a procedure (reads_current_value).
+        bool saves_values = false;
+        bool expect       = false;
+        // The outermost sampled value function whose operand is being lowered, or null.
+        const CallExpression* sampled_call = nullptr;
+    };
+
+    // One step back in history: `ticks` advances of the rings gated by `gate`.
+    struct PastStep {
+        const Expression* gate  = nullptr;
+        uint32_t          ticks = 1;
+    };
+
+    // Takes the sampled reads lowered within its extent one step further back.
+    struct PastScope {
+        Lowerer& owner;
+
+        PastScope(Lowerer& lowerer, const Expression* gate, uint32_t ticks)
+          : owner(lowerer) {
+            owner.sva_past_steps_.push_back(PastStep{ .gate = gate, .ticks = ticks });
+        }
+        ~PastScope() {
+            owner.sva_past_steps_.pop_back();
+        }
+        PastScope(const PastScope&)            = delete;
+        PastScope& operator=(const PastScope&) = delete;
     };
 
     // Publishes the monitor's rings for the extent of its root evaluation. Scoped
@@ -4472,20 +4504,36 @@ private:
 
     static bool is_sampled_value_fn(std::string_view name);
 
-    ir::Signal sva_history_slot(ir::Signal live, const Expression* gate, uint32_t n, hir::Builder& b);
+    // What a sampled read of `live` reads: its Preponed shadow, taken back through the
+    // $past steps in force.
+    ir::Signal sva_sampled_signal(ir::Signal live);
 
-    void store_when(ir::Signal sig, ir::Index value, ir::Index when, hir::Builder& b, ir::SourceLoc l);
+    ir::Signal sva_history_slot(ir::Signal source, ir::Signal live, const Expression* gate, uint32_t n);
 
-    void emit_history_shift(const SvaHistory& hist, ir::Index edge, hir::Builder& b, ir::SourceLoc l);
-
-    ir::Index def_one(ir::Index v, hir::Builder& b, ir::SourceLoc l);
-    ir::Index def_zero(ir::Index v, hir::Builder& b, ir::SourceLoc l);
-
-    ir::Index edge_step(ir::Index old_v, ir::Index new_v, bool rising, hir::Builder& b, ir::SourceLoc l);
+    void emit_history_shift(SvaHistory& hist, ir::Index edge, hir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_sampled_value(std::string_view name, const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 
     void reject_unsampled_call(const Expression& expr);
+
+    ir::Index lower_sample(const Expression& expr, hir::Builder& b);
+
+    // Whether `b` is the body of the monitor being emitted.
+    bool in_assertion(const hir::Builder& b) const {
+        return sva_history_ != nullptr && sva_history_->body == &b;
+    }
+
+    void check_assertion_handle_read(const hir::Builder& b);
+
+    // LRM 16.5.1: a net's default sampled value is its type's, which sampled state
+    // starts with, and not what the net reads at time 0. A variable's is what it holds then.
+    bool defaults_to_type(ir::Signal live) const { return module_.signal(live).is_net; }
+
+    static bool is_plain_variable(const Expression& expr);
+
+    // Whether an automatic variable or a const cast that the monitor being emitted
+    // reads is read at its current value.
+    bool reads_current_value();
 
     ir::Index eval_atom(const sva::Atom& atom, bool sampled, hir::Builder& b);
 
@@ -4621,8 +4669,6 @@ private:
     ir::Signal sva_shadow_of(ir::Signal live);
 
     ir::Signal sampled_shadow_of(ir::Signal live, std::string_view what);
-
-    void sva_sample_roots(const sva::Result& lowered);
 
     void finalize_preponed();
 
@@ -9342,6 +9388,10 @@ private:
     // Set while lowering one sampled assertion atom, so value_lvalue resolves
     // through sva_shadow_of. Scoped by SampledScope, never assigned bare.
     bool sva_sampled_ = false;
+    // Set while an assertion written as a module item is lowered.
+    bool module_item_assertion_ = false;
+    // The $past steps a sampled read is under, outermost first. Scoped by PastScope.
+    std::vector<PastStep> sva_past_steps_;
     // The $past history rings of the monitor being emitted right now, or null
     // outside one. Non-null is what makes a sampled value function legal at all:
     // LRM 16.9.3 defines history per CLOCK TICK, so these functions only mean

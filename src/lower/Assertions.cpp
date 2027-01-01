@@ -1749,9 +1749,6 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
         expect_shape_check(monitor, disable);
     }
 
-    // Shadow every variable the assertion samples, before anything reads one.
-    sva_sample_roots(lowered);
-
     // The step is emitted from here as ordinary IR (see the section below),
     // so `monitor.roots` stays empty: it indexes instructions of a body the
     // monitor would own, and there is none -- the roots are ordinary values
@@ -1761,8 +1758,10 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
         monitors_per_scope_.resize(cur_scope_id() + 1, 0);
     }
     monitor_ordinal_ = monitors_per_scope_[cur_scope_id()]++;
+    // Registered before it is emitted: the action blocks refer to it by id, also when
+    // the emission is refused part way.
+    module_.monitors.push_back(monitor);
     const ExpectPorts ports = emit_monitor(lowered, monitor, id, actions, control_for(a), disable_scope);
-    module_.monitors.push_back(std::move(monitor));
 
     if (kind == ir::AssertionKind::Expect) {
         emit_expect_wait(id, ports, a, b);
@@ -2219,70 +2218,6 @@ ir::Signal Lowerer::sampled_shadow_of(ir::Signal live, std::string_view what) {
     return shadow;
 }
 
-// Register a shadow for every variable the assertion's boolean roots read.
-// The roots root_reads_live names are skipped -- `disable iff` and the
-// asynchronous aborts read live values, so a variable appearing only there
-// needs no shadow and must not pay for one -- unless a $sampled names it,
-// which is the one read in such a root that IS sampled (LRM 16.9.3). Atom
-// lowering resolves a read through sva_shadow_of as well, so this pass is not
-// what makes a shadow exist -- it fixes the copy order to the source's atom
-// order rather than to the order the monitor happens to emit in.
-void Lowerer::sva_sample_roots(const sva::Result& lowered) {
-    ankerl::unordered_dense::set<uint32_t> atoms;
-    ankerl::unordered_dense::set<uint32_t> seen;
-    std::vector<uint32_t>                  work;
-    for (uint32_t r = 0; r < lowered.root_index.size(); r++) {
-        if (!root_reads_live(lowered.monitor, r)) {
-            work.push_back(lowered.root_index[r]);
-        }
-    }
-    // Operands point backwards but may be shared, so a plain DFS would revisit
-    // a common subterm once per parent.
-    while (!work.empty()) {
-        const uint32_t at = work.back();
-        work.pop_back();
-        if (!seen.insert(at).second) {
-            continue;
-        }
-        const sva::Result::RootNode& n = lowered.nodes[at];
-        switch (n.op) {
-            case sva::Result::RootNode::Op::Atom:
-                atoms.insert(n.lhs);
-                break;
-            case sva::Result::RootNode::Op::Const:
-                break;
-            case sva::Result::RootNode::Op::Not:
-                work.push_back(n.lhs);
-                break;
-            case sva::Result::RootNode::Op::And:
-            case sva::Result::RootNode::Op::Or:
-                work.push_back(n.lhs);
-                work.push_back(n.rhs);
-                break;
-        }
-    }
-
-    // Walked in atom order, so the shadow set is a function of the source
-    // rather than of the traversal. A boolean leaf is an ordinary expression:
-    // its operands are the variables sampled, and a function-internal read is
-    // not an operand of it (the same rule continuous_events applies).
-    for (uint32_t i = 0; i < lowered.atoms.size(); i++) {
-        if (!atoms.contains(i) || lowered.atoms[i].expr == nullptr) {
-            continue;
-        }
-        const auto           declare_static = [this](const ValueSymbol& v) { return signal_of(v); };
-        SensitivityCollector c(sigmap_, SensitivityMode::ImplicitEvent, declare_static);
-        lowered.atoms[i].expr->visit(c);
-        if (lowered.atoms[i].match != nullptr) {
-            // A `case` property guard reads both sides of its comparison.
-            lowered.atoms[i].match->visit(c);
-        }
-        for (const ir::Signal s : c.reads) {
-            sva_shadow_of(s);
-        }
-    }
-}
-
 // Emit the Preponed processes (LRM 4.4.2.1: they run before any body of the time
 // step, and are equivalent to sampling the previous Postponed region): the copy
 // of every sampled variable, and the clear of every per-step latch. One process
@@ -2312,12 +2247,43 @@ void Lowerer::finalize_preponed() {
         }
         return *bodies[pos->second].b;
     };
-    for (const auto& [live, shadow] : sva_shadow_pairs_) {
-        hir::Builder&       b   = body_of(shadow);
+    const auto copy = [&](hir::Builder& b, ir::Signal live, ir::Signal shadow) {
         const ir::SourceLoc l   = module_.signal(shadow).loc;
         const ir::Place     dst = b.signal(shadow, l);
         const ir::Index     val = b.load(b.signal(live, l), l);
         b.assign(dst, val, l);
+    };
+    // The sampled value at time 0 is the default one (LRM 16.5.1), which a shadow of a
+    // net keeps: a net with no driver already reads z then. So the nets are copied under
+    // one test of the time per body.
+    std::vector<std::pair<ir::Signal, ir::Signal>> nets;
+    for (const auto& [live, shadow] : sva_shadow_pairs_) {
+        hir::Builder& b = body_of(shadow);
+        if (defaults_to_type(live)) {
+            nets.emplace_back(live, shadow);
+        } else {
+            copy(b, live, shadow);
+        }
+    }
+    for (Body& body : bodies) {
+        hir::Builder& b = *body.b;
+        ir::SourceLoc l{};
+        bool          open = false;
+        for (const auto& [live, shadow] : nets) {
+            if (&body_of(shadow) != &b) {
+                continue;
+            }
+            if (!open) {
+                b.open_region();
+                open = true;
+                l    = module_.signal(shadow).loc;
+            }
+            copy(b, live, shadow);
+        }
+        if (open) {
+            const ir::ExtraSlice copies = b.close_region();
+            b.cond(mask_any(b.sim_time(1, l), b, l), copies, {}, l);
+        }
     }
     // "Did this clocking block's event occur in the current time step" (LRM
     // 14.11's `##0`, and the maturation window of a drive): set in Observed,
