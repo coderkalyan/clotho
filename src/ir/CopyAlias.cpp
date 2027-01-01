@@ -11,6 +11,7 @@
 #include <ankerl/unordered_dense.h>
 
 #include "Design.h"
+#include "FindRoot.h"
 #include "Ir.h"
 
 namespace clotho::ir {
@@ -131,15 +132,6 @@ std::optional<Copy> pure_copy(const InternPool& pool, const Unit& u, uint32_t k)
     return std::nullopt;
 }
 
-// Path-halving find over a unit's signal classes.
-uint32_t find(std::vector<uint32_t>& parent, uint32_t h) {
-    while (parent[h] != h) {
-        parent[h] = parent[parent[h]];
-        h         = parent[h];
-    }
-    return h;
-}
-
 } // namespace
 
 void alias_copies(Design& design) {
@@ -235,8 +227,8 @@ void alias_copies(Design& design) {
             if (!c) {
                 continue;
             }
-            const uint32_t rt = find(parent, c->target);
-            const uint32_t rs = find(parent, c->source);
+            const uint32_t rt = find_root(parent, c->target);
+            const uint32_t rs = find_root(parent, c->source);
             // The copy's own store is the target class's only write, so once
             // the copy is gone the class holds the source's value at every
             // instant. A cycle of copies (rt == rs) keeps its processes.
@@ -265,7 +257,7 @@ void alias_copies(Design& design) {
         }
 
         for (uint32_t h = 0; h < n; ++h) {
-            const uint32_t r = find(parent, h);
+            const uint32_t r = find_root(parent, h);
             if (r != h) {
                 u.signals[h].alias = r;
             }

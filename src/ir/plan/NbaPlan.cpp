@@ -93,7 +93,8 @@ void NbaPlan::scan(const Module& m, const DesignFacts& facts, const Ir& body) {
     }
 }
 
-// Instances that run one code, or that one handle can name, stage a leaf alike.
+// Instances that run one code, or that one handle can name, stage a leaf alike
+// (DesignFacts::alike()).
 void NbaPlan::join_instances(const Module& m, const DesignFacts& facts) {
     for (const std::vector<Signal>& twins : facts.unit_twins) {
         const uint32_t count = leaves_.signal(twins.front()).count;
@@ -119,7 +120,7 @@ void NbaPlan::join_instances(const Module& m, const DesignFacts& facts) {
         }
     };
     each_member([](std::vector<NbaLeaf>& mark, std::span<NbaLeaf> own) { mark.assign(own.begin(), own.end()); });
-    spread_over_vif_members(m, marks, [](std::vector<NbaLeaf> a, const std::vector<NbaLeaf>& b) {
+    spread_alike(facts.alike(), marks, [](std::vector<NbaLeaf> a, const std::vector<NbaLeaf>& b) {
         a.resize(std::max(a.size(), b.size()));
         for (size_t k = 0; k < b.size(); ++k) {
             a[k] = join(a[k], b[k]);

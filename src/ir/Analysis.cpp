@@ -1,11 +1,13 @@
 #include "Analysis.h"
 #include "CallGraph.h"
+#include "FindRoot.h"
 
 #include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstring>
 #include <functional>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <string>
@@ -1981,17 +1983,6 @@ std::vector<bool> locals_written_first(const Ir& ir, size_t nlocals) {
     return written;
 }
 
-// Every signal a virtual interface handle can reach (DesignFacts::vif_reachable).
-std::vector<bool> vif_reachable(const Module& m) {
-    std::vector<bool> reach(m.signals().size(), false);
-    for (const std::vector<Signal>& member : m.vif_members) {
-        for (const Signal s : member) {
-            reach[static_cast<uint32_t>(s)] = true;
-        }
-    }
-    return reach;
-}
-
 // DesignFacts::unit_twins: group the instances of every unit with more than
 // one, and list for each of the unit's signals the signal every instance holds
 // for it.
@@ -2034,6 +2025,39 @@ std::vector<std::vector<Signal>> unit_twins(const Module& m) {
     return twins;
 }
 
+// DesignFacts::with_handles: union-find over the sets of instances that run one code and those
+// that a handle can name.
+std::vector<std::vector<Signal>> alike_sets(const Module& m, std::span<const std::vector<Signal>> twins) {
+    std::vector<uint32_t> parent(m.signals().size());
+    std::iota(parent.begin(), parent.end(), 0u);
+    const auto find = [&](uint32_t s) { return find_root(parent, s); };
+    for (const std::span<const std::vector<Signal>> sets : { twins, std::span(m.vif_members) }) {
+        for (const std::vector<Signal>& set : sets) {
+            for (const Signal s : set) {
+                parent[find(static_cast<uint32_t>(s))] = find(static_cast<uint32_t>(set.front()));
+            }
+        }
+    }
+    std::vector<std::vector<Signal>> alike;
+    std::vector<uint32_t>            set_of(parent.size(), UINT32_MAX);
+    std::vector<uint32_t>            size(parent.size(), 0);
+    for (uint32_t s = 0; s < parent.size(); ++s) {
+        ++size[find(s)];
+    }
+    for (uint32_t s = 0; s < parent.size(); ++s) {
+        const uint32_t root = find(s);
+        if (size[root] < 2) {
+            continue;
+        }
+        if (set_of[root] == UINT32_MAX) {
+            set_of[root] = static_cast<uint32_t>(alike.size());
+            alike.emplace_back();
+        }
+        alike[set_of[root]].push_back(Signal{ s });
+    }
+    return alike;
+}
+
 // DesignFacts::releasing_edges and releasing.
 void collect_releasing_edges(const Module& m, DesignFacts& facts) {
     std::vector<std::array<bool, 3>>& edges = facts.releasing_edges;
@@ -2063,9 +2087,8 @@ void collect_releasing_edges(const Module& m, DesignFacts& facts) {
         scan(m.function(static_cast<FunctionId>(f)).ir);
     }
     using Edges = std::array<bool, 3>;
-    join_instances_of_code(m, facts.unit_twins, edges, [](Edges x, const Edges& y) {
-        return Edges{ x[0] || y[0], x[1] || y[1], x[2] || y[2] };
-    });
+    spread_alike(
+      facts.alike(), edges, [](Edges x, const Edges& y) { return Edges{ x[0] || y[0], x[1] || y[1], x[2] || y[2] }; });
     // An event control on an expression waits for a net, which changes with the operands.
     facts.releasing.assign(m.signals().size(), false);
     for (size_t s = 0; s < facts.releasing.size(); ++s) {
@@ -2080,7 +2103,7 @@ void collect_releasing_edges(const Module& m, DesignFacts& facts) {
             }
         }
     }
-    join_instances_of_code(m, facts.unit_twins, facts.releasing, [](bool x, bool y) { return x || y; });
+    spread_alike(facts.alike(), facts.releasing, [](bool x, bool y) { return x || y; });
 }
 
 // Join the per-instruction bits of the bodies a unit's instances may run as one
@@ -2203,7 +2226,7 @@ void join_twin_bodies(const Module& m, DesignFacts& facts) {
 }
 
 // Signals some handle nonblocking-writes (DesignFacts::vif_nba).
-std::vector<bool> collect_vif_nba(const Module& m) {
+std::vector<bool> collect_vif_nba(const Module& m, std::span<const std::vector<Signal>> alike) {
     std::vector<bool> vif_nba(m.signals().size(), false);
     bool              any  = false;
     const auto        scan = [&](const Ir& ir) {
@@ -2231,7 +2254,7 @@ std::vector<bool> collect_vif_nba(const Module& m) {
         scan(m.function(static_cast<FunctionId>(f)).ir);
     }
     if (any) {
-        spread_over_vif_members(m, vif_nba, std::logical_or<bool>{});
+        spread_alike(alike, vif_nba, std::logical_or<bool>{});
     }
     return vif_nba;
 }
@@ -2266,7 +2289,10 @@ std::vector<std::array<bool, 3>> collect_vif_waits(const Module& m) {
         }
     }
     if (any[0] || any[1] || any[2]) {
-        spread_over_vif_members(m, vif_wait, [](std::array<bool, 3> a, const std::array<bool, 3>& b) {
+        // Over the members alone: a wait on a connected port names the parent's signal, and does
+        // not wake through a handle (#954). Spreading it to the parent's other instances would
+        // let some such designs run where the shared code check now stops them.
+        spread_alike(m.vif_members, vif_wait, [](std::array<bool, 3> a, const std::array<bool, 3>& b) {
             return std::array<bool, 3>{ a[0] || b[0], a[1] || b[1], a[2] || b[2] };
         });
     }
@@ -2334,7 +2360,12 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
     facts.undriven.flip();
     facts.ref_arg = std::move(st.ref_arg);
     facts.uses = st.uses;
-    facts.vif_nba  = collect_vif_nba(m);
+    // ---- Which signals are treated alike. ----
+    facts.unit_twins = unit_twins(m);
+    if (!m.vif_members.empty()) {
+        facts.with_handles = alike_sets(m, facts.unit_twins);
+    }
+    facts.vif_nba  = collect_vif_nba(m, facts.alike());
     facts.vif_wait = collect_vif_waits(m);
 
     // Flatten the per-signal partial masks. A signal gets a mask only when it is a
@@ -2409,12 +2440,17 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
         }
     }
 
-    // ---- Instances of one unit. ----
-    facts.unit_twins = unit_twins(m);
     collect_releasing_edges(m, facts);
 
     // ---- Virtual interface reach. ----
-    facts.vif_reachable = vif_reachable(m);
+    facts.vif_reachable.assign(nsig, false);
+    for (const std::vector<Signal>& member : m.vif_members) {
+        for (const Signal s : member) {
+            facts.vif_reachable[static_cast<uint32_t>(s)] = true;
+        }
+    }
+    const auto either = [](bool x, bool y) { return x || y; };
+    spread_alike(facts.alike(), facts.vif_reachable, either);
 
     // ---- Value lattices, iterated to fixpoint. ----
     ValueSweep vs{ .m = m, .leaves = ZLeaves(m) };
@@ -2606,8 +2642,12 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
             }
         }
         // A write through a handle, or by a body reached through one, names the
-        // representative instance: what one instance of a member may hold, all may.
-        for (const std::vector<Signal>& set : m.vif_members) {
+        // representative instance: what one signal of a set may hold, all may. A set no
+        // handle reaches keeps each signal's own answer.
+        for (const std::vector<Signal>& set : facts.alike()) {
+            if (!facts.vif_reachable[static_cast<uint32_t>(set.front())]) {
+                continue;
+            }
             uint8_t x = 0;
             for (const Signal s : set) {
                 x |= vs.sig_x[static_cast<uint32_t>(s)];
