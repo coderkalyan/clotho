@@ -56,6 +56,34 @@ enum class ExtraIndex : uint32_t {};
 // Opaque handle to a module signal (net / variable / port). Resolved by the
 // enclosing module; the process IR never interprets it.
 enum class Signal : uint32_t {};
+// No signal, where a signal is optional.
+inline constexpr Signal kNoSignal{ UINT32_MAX };
+
+// The state of a variable that a `force` or a procedural `assign` can hold (LRM 10.6): hidden
+// 2-state i32 signals, each 0 while the variable is free of that kind of statement and otherwise
+// the id of the one that holds it. SignalInfo::force records it on the variable's signal, which is
+// what says that a write of it can be dropped (hold_of): a blocking or nonblocking assignment
+// updates the variable only while both states are 0.
+struct ForceState {
+    Signal force_site = kNoSignal;
+    // Counts the `release`s that ended a force: what a continuous or procedural `assign` of the
+    // variable waits on, to reestablish it. No write tests it, so the extern declaration of a
+    // signal in a unit (SignalInfo::force) leaves it out.
+    Signal releases = kNoSignal;
+    // Only for a target of a procedural `assign` (LRM 10.6.1).
+    Signal assign_site = kNoSignal;
+    // The states are not those of this storage's own variable: copy aliasing gave a held
+    // variable this storage, a port's (alias_copies). They hold the writes that name the
+    // storage, and none through a virtual interface handle, which names the member of
+    // whichever instance it holds.
+    bool by_name_only = false;
+
+    [[nodiscard]] bool holdable() const {
+        return force_site != kNoSignal;
+    }
+
+    bool operator==(const ForceState&) const = default;
+};
 // Handle to a function in the enclosing module's function table; the callee of a
 // `call`. Resolved by the module, like Signal.
 enum class FunctionId : uint32_t {};
@@ -266,18 +294,6 @@ constexpr bool is_timed(WriteWhen when) {
     return when == WriteWhen::NbaAfter || when == WriteWhen::NbaOn || when == WriteWhen::Inertial;
 }
 
-// The state signals of the variable a deferred write updates, if a `force` or a procedural
-// `assign` can hold it (LRM 10.6): the NBA region drops the update while one of them is nonzero.
-// Each is a Signal lvalue, or for a write through a virtual interface handle
-// IfaceSignal(handle, the representative's state). hir::Builder::finish fills them in:
-// HIR leaves them empty.
-struct WriteHold {
-    // kNoIndex if nothing can hold the variable.
-    Index force_site = kNoIndex;
-    // kNoIndex if the variable is no `assign` target.
-    Index assign_site = kNoIndex;
-};
-
 // One (trigger signal, edge) of a nonblocking intra-assignment event. Two u32
 // fields, so a run of them overlays the extra buffer's words exactly -- the same
 // packing WaitEdge uses for a `wait` event list.
@@ -290,8 +306,17 @@ struct IntraTrigger {
     static constexpr auto fields = std::tuple{ &IntraTrigger::signal, &IntraTrigger::edge };
 };
 
+// Who makes a write.
+enum class WriteBy : uint32_t {
+    // A statement, or the driver of a continuous assignment or port connection.
+    Statement,
+    // A `force`, `release`, procedural `assign`, `deassign` or net resolver, writing its own
+    // state or target. Nothing holds it (LRM 10.6).
+    Override,
+};
+
 // Extra payload for `write`; the place written is the enclosing op_extra `op`.
-struct WriteInfo : WriteHold {
+struct WriteInfo {
     // The value, sampled when the write executes, or the place it is copied or moved from.
     Index       value;
     WriteSource source = WriteSource::Value;
@@ -305,11 +330,12 @@ struct WriteInfo : WriteHold {
     ExtraRun<IntraTrigger> triggers{};
     // The type of the place of a CopyAggregate, else Ref::Invalid. The place of a slice has the
     // type of the slice.
-    Ref type = Ref::Invalid;
+    Ref     type = Ref::Invalid;
+    WriteBy by   = WriteBy::Statement;
 
     static constexpr auto fields =
-      std::tuple{ &WriteInfo::value,    &WriteInfo::source,     &WriteInfo::when,        &WriteInfo::timing,
-                  &WriteInfo::triggers, &WriteInfo::force_site, &WriteInfo::assign_site, &WriteInfo::type };
+      std::tuple{ &WriteInfo::value,    &WriteInfo::source, &WriteInfo::when, &WriteInfo::timing,
+                  &WriteInfo::triggers, &WriteInfo::type,   &WriteInfo::by };
 };
 
 // Extra payload for `part_select`: a constant [msb:lsb] slice of the base.
@@ -2456,12 +2482,11 @@ public:
 // an override from any other store. The frontend marks them, by instruction index in a
 // sparse table of the body (Ir::override_mark), the way a construct's end is recorded.
 //
-// In MIR a mark changes nothing about its store and names only instructions the body has anyway
-// (lvalues the lowering emitted for the statement), never a signal handle: no analysis reads
-// it, and a design's generated code is what it was without it. In HIR it is also what lets the
-// write pass a force (hir::Builder::write). Only a backend that plants the
-// trace (a build with CLOTHO_EXTRA_ASSERTS, SimulationConfig::trace_check) looks at one, to
-// report an event after the store.
+// A mark describes its store to the trace and changes nothing else; what keeps the store from
+// being held is WriteInfo::by. A mark names only instructions the body has anyway (lvalues the
+// lowering emitted for the statement), never a signal handle, and is read only by a backend that
+// plants the trace (a build with CLOTHO_EXTRA_ASSERTS, SimulationConfig::trace_check), to report
+// an event after the store.
 enum class OverrideKind : uint8_t {
     // The store writes the state signal that is its lvalue: a variable's `force_site` (a
     // `force` site's id, zero for `release`), its `assign_site` (an `assign` site's id, zero
@@ -2756,7 +2781,7 @@ Index variable_root(const Body& ir, Index lv) {
     }
 }
 
-// An instruction that writes a whole value to a place, as write_of describes it. A write of a
+// An instruction that writes a whole value to a place, as write_form_of describes it. A write of a
 // part of a value in place (a container method, a string character) is not one.
 struct Write {
     // The place written.
@@ -2769,14 +2794,9 @@ struct Write {
     Index timing = kNoIndex;
     // The triggers of NbaOn.
     ExtraRun<IntraTrigger> triggers{};
-    // The state signals that can hold the variable when the update happens.
-    WriteHold hold{};
     // As in WriteInfo.
-    Ref type = Ref::Invalid;
-
-    [[nodiscard]] bool held() const {
-        return hold.force_site != kNoIndex;
-    }
+    Ref     type = Ref::Invalid;
+    WriteBy by   = WriteBy::Statement;
 
     [[nodiscard]] bool nonblocking() const {
         return is_nonblocking(when);
@@ -2801,24 +2821,12 @@ struct Write {
     [[nodiscard]] bool blocking_store() const {
         return when == WriteWhen::Now && (source == WriteSource::Value || source == WriteSource::CopyAggregate);
     }
-
-    // A nonblocking_value() that no force can hold.
-    [[nodiscard]] bool plain_nonblocking() const {
-        return nonblocking_value() && !held();
-    }
-
-    // Whether hardware has the write: `=` of a value or of a whole struct or array, or `<=` of a
-    // value that no force can hold. It has no intra-assignment timing and no assignment of a
-    // whole container.
-    [[nodiscard]] bool has_hardware_form() const {
-        return blocking_store() || plain_nonblocking();
-    }
 };
 
 // The write that instruction `i` of `ir`, an Ir or the Builder of one, performs, or nullopt if it
 // writes no whole value. What a pass asks in order to find the writes of a body.
 template<class Body>
-std::optional<Write> write_of(const Body& ir, Index i) {
+std::optional<Write> write_form_of(const Body& ir, Index i) {
     using Tag = std::remove_cvref_t<decltype(ir.tag(i))>;
     if (ir.tag(i) != Tag::Write) {
         return std::nullopt;
@@ -2834,28 +2842,165 @@ std::optional<Write> write_of(const Body& ir, Index i) {
                   .when     = info.when,
                   .timing   = info.timing,
                   .triggers = info.triggers,
-                  .hold     = info,
-                  .type     = info.type };
+                  .type     = info.type,
+                  .by       = info.by };
 }
 
-// What TagInfo states about the instruction `i`, which for a write depends on its form.
-template<class Body>
-TagInfo effects_of(const Body& ir, Index i) {
-    const std::optional<Write> w = write_of(ir, i);
-    if (!w) {
-        return tag_info(ir.tag(i));
+// What can drop a write: its variable is held while any state of `state` is nonzero.
+struct Hold {
+    ForceState state;
+    // The Signal or IfaceSignal instruction at the root of the place written. Through a virtual
+    // interface handle, `state` is the representative's, and the states read are those of the
+    // instance the handle names.
+    Index root = kNoIndex;
+
+    // The state signals a dropped write depends on.
+    template<class Fn>
+    void for_each_state(Fn&& fn) const {
+        fn(state.force_site);
+        if (state.assign_site != kNoSignal) {
+            fn(state.assign_site);
+        }
     }
-    switch (w->when) {
-        // The record of a deferred update is anchored on the coroutine.
-        case WriteWhen::NbaAfter:
-        case WriteWhen::NbaOn:
-        case WriteWhen::Inertial:
-            return fx::blocks;
-        case WriteWhen::Now:
-        case WriteWhen::Nba:
+};
+
+// The variable that the write `w` of `ir` updates, if it can be held: its states and the root
+// of the place, whoever makes the write. `state_of` as for hold_of.
+template<class Body, class StateOf>
+std::optional<Hold> hold_of_target(const Body& ir, const Write& w, StateOf&& state_of) {
+    using Tag             = std::remove_cvref_t<decltype(ir.tag(w.place))>;
+    const Index root      = variable_root(ir, w.place);
+    bool        by_handle = false;
+    Signal      signal{};
+    switch (ir.tag(root)) {
+        case Tag::Signal:
+            signal = ir.payload(root).signal;
             break;
+        case Tag::IfaceSignal:
+            signal    = ir.template extra_data<IfaceMember>(ir.payload(root).op_extra.extra).signal.rep;
+            by_handle = true;
+            break;
+        // Storage that has no signal.
+        case Tag::Local:
+        case Tag::HandleDeref:
+            return std::nullopt;
+        default:
+            // A formal's value, which only MIR has.
+            if constexpr (requires { Tag::Arg; }) {
+                if (ir.tag(root) == Tag::Arg) {
+                    return std::nullopt;
+                }
+            }
+            // A place of an unknown kind could name a signal that is held.
+            assert(false && "a write to a place of an unknown kind");
+            std::abort();
     }
-    return w->has_hardware_form() ? fx::hw : fx::none;
+    const ForceState state = state_of(signal);
+    if (!state.holdable() || (by_handle && state.by_name_only)) {
+        return std::nullopt;
+    }
+    return Hold{ .state = state, .root = root };
 }
+
+// The hold that the write at `i` is subject to (LRM 10.6.2), or nullopt if `i` is no write or
+// nothing can drop it. `state_of(signal)` is the ForceState of a signal of the table `ir` refers
+// to. This is the one answer to whether a write can be held: code generation tests what it
+// returns, and a pass asks it whether a write is certain to happen and what it reads.
+//
+// A write by an override (WriteBy) is never held. A write through a `ref` formal is not tested.
+template<class Body, class StateOf>
+std::optional<Hold> hold_of(const Body& ir, Index i, StateOf&& state_of) {
+    const std::optional<Write> w = write_form_of(ir, i);
+    if (!w || w->by == WriteBy::Override) {
+        return std::nullopt;
+    }
+    return hold_of_target(ir, *w, state_of);
+}
+
+// A write with what can drop it.
+struct ResolvedWrite : Write {
+    std::optional<Hold> hold;
+
+    // A nonblocking_value() that nothing can drop.
+    [[nodiscard]] bool plain_nonblocking() const {
+        return nonblocking_value() && !hold;
+    }
+
+    // Whether hardware has the write: `=` of a value or of a whole struct or array, or `<=` of a
+    // value, that nothing can drop (LRM 10.6.2). It has no intra-assignment timing and no
+    // assignment of a whole container.
+    [[nodiscard]] bool has_hardware_form() const {
+        return !hold && (blocking_store() || nonblocking_value());
+    }
+};
+
+// What a pass asks of a body whose signal handles are those of `Table`, a Module or a Unit, which
+// says by force_of(Signal) what can hold each. A write that can be held may not happen, and reads
+// the signals that say so, which no instruction of the body names: a pass takes both from these.
+template<class Table>
+class SignalQueries {
+public:
+    // ir::hold_of for the instruction `i` of `body`.
+    template<class Body>
+    [[nodiscard]] std::optional<Hold> hold_of(const Body& body, Index i) const {
+        return ir::hold_of(body, i, [this](Signal s) { return table().force_of(s); });
+    }
+
+    // ir::write_form_of, with the write's hold.
+    template<class Body>
+    [[nodiscard]] std::optional<ResolvedWrite> write_of(const Body& body, Index i) const {
+        const std::optional<Write> w = ir::write_form_of(body, i);
+        if (!w) {
+            return std::nullopt;
+        }
+        return ResolvedWrite{ *w, hold_of(body, i) };
+    }
+
+    // What TagInfo states about the instruction `i`, which for a write depends on its form and on
+    // whether something can drop it.
+    template<class Body>
+    [[nodiscard]] TagInfo effects_of(const Body& body, Index i) const {
+        const std::optional<ResolvedWrite> w = write_of(body, i);
+        if (!w) {
+            return tag_info(body.tag(i));
+        }
+        switch (w->when) {
+            // The record of a deferred update is anchored on the coroutine.
+            case WriteWhen::NbaAfter:
+            case WriteWhen::NbaOn:
+            case WriteWhen::Inertial:
+                return fx::blocks;
+            case WriteWhen::Now:
+            case WriteWhen::Nba:
+                break;
+        }
+        return w->has_hardware_form() ? fx::hw : fx::none;
+    }
+
+    // fn(state, i) for each state signal that the write at `i` of `body` tests: what the body
+    // reads without an instruction that says so.
+    template<class Fn>
+    void for_each_state_read(const Ir& body, Fn&& fn) const {
+        for (uint32_t k = 0; k < body.inst_count(); ++k) {
+            const auto i = static_cast<Index>(k);
+            if (const std::optional<Hold> hold = hold_of(body, i)) {
+                hold->for_each_state([&](Signal s) { fn(s, i); });
+            }
+        }
+    }
+
+    // Give `m` every handle by which `body` names something: those of its instructions and
+    // records (Ir::rebased) and the states its held writes test. `m` changes none.
+    void visit_handles(const Ir& body, HandleMapper& m) const {
+        (void)body.rebased(m);
+        for_each_state_read(body,
+                            [&](Signal s, Index) { (void)m.map(HandleFamily::Signal, static_cast<uint32_t>(s)); });
+    }
+
+private:
+    const Table& table() const {
+        return static_cast<const Table&>(*this);
+    }
+};
 
 } // namespace clotho::ir

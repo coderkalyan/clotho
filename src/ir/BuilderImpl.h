@@ -219,7 +219,7 @@ Index BasicBuilder<I>::str_write(Tag tag, Place dst, Index value, SourceLoc loc)
 }
 
 template<class I>
-Index BasicBuilder<I>::write(Place dst, WriteFrom from, SourceLoc loc, WriteTime time, WriteHold hold) {
+Index BasicBuilder<I>::write(Place dst, WriteFrom from, SourceLoc loc, WriteTime time, WriteBy by) {
     WriteSource source = WriteSource::Value;
     Ref         type   = Ref::Invalid;
     if (from.take != WriteFrom::Take::Value) {
@@ -240,7 +240,7 @@ Index BasicBuilder<I>::write(Place dst, WriteFrom from, SourceLoc loc, WriteTime
         }
     }
     const ExtraIndex extra =
-      add_extra(WriteInfo{ hold, from.value, source, time.when, time.timing, time.triggers, type });
+      add_extra(WriteInfo{ from.value, source, time.when, time.timing, time.triggers, type, by });
 
     return emit({ Tag::Write, InstPayload{ .op_extra = { dst.i_, extra } } }, loc);
 }

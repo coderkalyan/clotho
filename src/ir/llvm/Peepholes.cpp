@@ -162,8 +162,9 @@ namespace clotho::ir::backend {
 // (str_append: 896 ms O(n^2) -> 1.2 ms O(n)). Skip waited-on strings because the
 // before-value is needed to detect changes.
 bool BodyEmitter::forwarded_string_store(Index j) {
-    const std::optional<Write> w = write_of(*ir_, j);
-    if (!w || !w->blocking_value()) {
+    const std::optional<ResolvedWrite> w = mod_.write_of(*ir_, j);
+    // A write that can be dropped (LRM 10.6.2) leaves the target as it was, so nothing builds into it.
+    if (!w || !w->blocking_value() || w->hold) {
         return false;
     }
     const auto ji = static_cast<uint32_t>(j);

@@ -69,6 +69,7 @@ public:
         out.nb_writes.clear();
         out.waits.clear();
         out.store_only = true;
+        bool held      = false;
         for (uint32_t k = 0; k < ir.inst_count(); ++k) {
             const auto      i = static_cast<Index>(k);
             const Inst::Tag t = ir.tag(i);
@@ -77,8 +78,9 @@ public:
             }
             // The place of a blocking or plain nonblocking write of a value, or of a blocking copy of
             // a struct or array. Any other write is an effect of its own, and its place a read.
-            const std::optional<Write> w      = write_of(ir, i);
-            const bool                 stored = w && (w->blocking_store() || w->plain_nonblocking());
+            const std::optional<ResolvedWrite> w      = u_.write_of(ir, i);
+            const bool                         stored = w && (w->blocking_store() || w->plain_nonblocking());
+            held                                      = held || (w && w->hold);
             const Index                target = stored ? w->place : kNoIndex;
             if (t == Inst::Tag::Load) {
                 read_root(ir, ir.payload(i).unary, out);
@@ -110,11 +112,11 @@ public:
             });
         }
         // Whatever names a signal other than a Signal instruction is a read.
-        // Only a body with an impure op can have one: no pure op, Load or assignment
-        // carries a handle of its own.
-        if (!out.store_only) {
+        // Only a body with an impure op or a write that can be held can have one: no pure
+        // op, Load or other assignment carries a handle of its own.
+        if (!out.store_only || held) {
             Mentions mentions(total_, touched_);
-            (void)ir.rebased(mentions);
+            u_.visit_handles(ir, mentions);
             for (const uint32_t h : touched_) {
                 if (total_[h] > direct_[h]) {
                     out.reads.push_back(h);
@@ -434,7 +436,7 @@ void remove_unread_processes(Design& design) {
         std::vector<uint32_t> named(n, 0), touched;
         Mentions              mentions(named, touched);
         for (const Process& p : u.processes) {
-            (void)p.ir.rebased(mentions);
+            u.visit_handles(p.ir, mentions);
             for (const WaitEvent& w : p.wait_events) {
                 if (w.handle == kNoWaitHandle) {
                     ++named[static_cast<uint32_t>(w.signal)];
@@ -443,7 +445,7 @@ void remove_unread_processes(Design& design) {
         }
         for (const UnitFunction& f : u.functions) {
             if (f.import == kLocal) {
-                (void)f.fn.ir.rebased(mentions);
+                u.visit_handles(f.fn.ir, mentions);
             }
         }
         std::vector<uint8_t> keep(n, 0);

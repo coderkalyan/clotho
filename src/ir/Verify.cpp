@@ -77,7 +77,7 @@ private:
 
     void check_inst(Index i) {
         const Inst::Payload& p = ir_.payload(i);
-        if (const std::optional<Write> w = write_of(ir_, i)) {
+        if (const std::optional<Write> w = write_form_of(ir_, i)) {
             check_write(i, *w);
             return;
         }
@@ -311,9 +311,8 @@ private:
         if (w.source == WriteSource::Value) {
             check_store(i, w.place, w.value);
         }
-        check_hold(i, w.hold);
         // The update of a continuous assignment tests no state.
-        if (w.when == WriteWhen::Inertial && w.held()) {
+        if (w.when == WriteWhen::Inertial && m_.hold_of(ir_, i)) {
             report(Rule::OperandKind, i);
         }
     }
@@ -378,19 +377,6 @@ private:
         }
         if (!v.is_real && v.four_state != l.four_state) {
             report(Rule::StoreDomain, i, v, l);
-        }
-    }
-
-    // The commit reads the state signals themselves, so they have to be whole signals: the
-    // target's own, or through a virtual interface handle the representative's.
-    void check_hold(Index i, const WriteHold& hold) {
-        const auto state = [&](Index s) {
-            return valid(s) && (ir_.tag(s) == Tag::Signal || ir_.tag(s) == Tag::IfaceSignal);
-        };
-        const bool force  = hold.force_site == kNoIndex || state(hold.force_site);
-        const bool assign = hold.assign_site == kNoIndex || (hold.force_site != kNoIndex && state(hold.assign_site));
-        if (!force || !assign) {
-            report(Rule::OperandKind, i);
         }
     }
 
@@ -598,9 +584,11 @@ private:
         const auto signal_before = [&](Index x) {
             return x != kNoIndex && static_cast<uint32_t>(x) < static_cast<uint32_t>(at) && ir_.tag(x) == Tag::Signal;
         };
-        const std::optional<Write> w    = write_of(ir_, at);
+        const std::optional<Write> w    = write_form_of(ir_, at);
         const bool                 copy = w && w->when == WriteWhen::Now && w->source == WriteSource::CopyAggregate;
         bool                       ok   = (w && w->blocking_value()) || (mark.kind == OverrideKind::Resolve && copy);
+        // A marked write is an override's, which nothing holds.
+        ok = ok && w->by == WriteBy::Override;
         switch (mark.kind) {
             case OverrideKind::ForceState:
             case OverrideKind::AssignState:

@@ -228,7 +228,7 @@ struct UnitCoverType {
     bool operator==(const UnitCoverType&) const = default;
 };
 
-struct Unit {
+struct Unit : SignalQueries<Unit> {
     UnitKind kind = UnitKind::Module;
     // Definition name (InstanceScope::def_name of every instance).
     std::string def_name;
@@ -255,6 +255,10 @@ struct Unit {
     std::vector<ClassDesc> class_descs;
     // DPI-C exports, FunctionIds unit-local.
     std::vector<DpiExport> dpi_exports;
+
+    [[nodiscard]] ForceState force_of(Signal s) const {
+        return signals[static_cast<uint32_t>(s)].info.force;
+    }
 };
 
 // A tree root: a top-level instance, or the one instance of a Static unit.

@@ -1127,8 +1127,9 @@ bool Lowerer::value_port_bindable(const InstanceSymbol& inst, const PortSymbol& 
 // may reach the other; a variable has no collapse, and a force of a net cannot be
 // seen here (net force sites are found after the ports are bound), so a net and
 // a variable keep the copy between them. For an output, the child then writes the
-// signal, so it must have no other driver, no forced state of a variable (the
-// copy is gated, the child's own writes are not) and, as a net, none of the
+// signal, so it must have no other driver, no forced state of a variable (a
+// release reestablishes the copy, LRM 10.6.2, and instances bound to variables
+// with and without a force state would be two units) and, as a net, none of the
 // resolution or delay its own drivers would go through. Null when the parent
 // binds a temporary instead.
 const ValueSymbol* Lowerer::direct_port_target(const PortConnection& pc, const PortSymbol& p) {

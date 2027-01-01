@@ -340,7 +340,7 @@ void BodyEmitter::lower_inst(Index i) {
             lower_find_place(i);
             return;
         case Inst::Tag::Write:
-            lower_write(i, write_of(*ir_, i).value());
+            lower_write(i, write_form_of(*ir_, i).value());
             return;
 
         case Inst::Tag::DynArrayNew:

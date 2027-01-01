@@ -239,6 +239,165 @@ endmodule
 )") == "16 1 1\n");
 }
 
+// A variable that a continuous assignment copies to an output port is held like any other
+// (LRM 10.6.1, 10.6.2), whatever writes it and through however many copies it reaches the
+// port, in each instance on its own. The `force` is in the module that declares the variable.
+TEST_CASE("force: holds a variable that is copied to an output port") {
+    CHECK(run_capture_finish(R"(
+module writes(output logic [7:0] o);
+  logic [7:0] s;
+  event e;
+  assign o = s;
+  task automatic put();
+    s = 8'd7;
+  endtask
+  initial begin
+    s = 8'd1;
+    force s = 8'd9;
+    s = 8'd2;
+    s <= 8'd3;
+    s <= #1 8'd4;
+    s <= @(e) 8'd5;
+    put();
+    #1 ->e;
+    #1 $display("writes %0d %0d", s, o);
+    release s;
+    s = 8'd6;
+    #1 $display("writes %0d %0d", s, o);
+  end
+endmodule
+
+module between(output logic [7:0] o);
+  writes u(o);
+endmodule
+
+module assigned(output logic [7:0] o);
+  logic [7:0] s;
+  assign o = s;
+  initial begin
+    #10 assign s = 8'd9;
+    s = 8'd2;
+    s <= 8'd3;
+    #1 $display("assign %0d %0d", s, o);
+    deassign s;
+    s = 8'd6;
+    #1 $display("assign %0d %0d", s, o);
+  end
+endmodule
+
+module chain(output logic [7:0] o);
+  logic [7:0] a, b;
+  assign b = a;
+  assign o = b;
+  initial begin
+    #20 force a = 8'd9;
+    a = 8'd2;
+    #1 $display("chain %0d %0d %0d", a, b, o);
+    release a;
+    a = 8'd6;
+    #1 $display("chain %0d %0d %0d", a, b, o);
+  end
+endmodule
+
+module comb(input logic [7:0] i, output logic [7:0] o);
+  logic [7:0] s;
+  always_comb s = i;
+  assign o = s;
+  initial begin
+    #31 force s = 8'd9;
+    #2 $display("comb %0d %0d", s, o);
+    release s;
+    #2 $display("comb %0d %0d", s, o);
+  end
+endmodule
+
+module one_of_two(input logic en, output logic [7:0] o);
+  logic [7:0] s;
+  assign o = s;
+  initial begin
+    #40 if (en) force s = 8'd9;
+    s = 8'd2;
+  end
+endmodule
+
+module t;
+  logic [7:0] a, b, c, d, e, f, i = 8'd1;
+  between u1(a);
+  assigned u2(b);
+  chain u3(c);
+  comb u4(i, d);
+  one_of_two u5(1'b1, e);
+  one_of_two u6(1'b0, f);
+  initial begin
+    #32 i = 8'd2;
+    #2 i = 8'd5;
+    #7 $display("ports %0d %0d %0d %0d %0d %0d", a, b, c, d, e, f);
+    $finish;
+  end
+endmodule
+)") == "writes 9 9\nwrites 6 6\nassign 9 9\nassign 6 6\nchain 9 9 9\nchain 6 6 6\ncomb 9 9\ncomb 5 5\n"
+       "ports 6 6 6 5 9 2\n");
+}
+
+// A forced or procedurally assigned variable that drives an output port holds that variable
+// alone (LRM 10.6): a write through a virtual interface handle (25.9) to the member of
+// another instance updates it, however it is made.
+TEST_CASE("force: a held variable on an interface member's port leaves the other instances free") {
+    CHECK(run_capture_finish(R"(
+interface I;
+  logic v;
+endinterface
+
+module forced(output logic o);
+  logic s;
+  assign o = s;
+  initial force s = 1'b1;
+endmodule
+
+module assigned(output logic o);
+  logic s;
+  assign o = s;
+  initial assign s = 1'b1;
+endmodule
+
+class driver;
+  virtual I h;
+  function new(virtual I x);
+    h = x;
+  endfunction
+  function void set(logic x);
+    h.v = x;
+  endfunction
+  function void later(logic x);
+    h.v <= x;
+  endfunction
+endclass
+
+module t;
+  I a(), b(), c();
+  forced f(a.v);
+  assigned g(b.v);
+  initial begin
+    virtual I h;
+    driver d;
+    h = c;
+    d = new(c);
+    #1 h.v = 1'b0;
+    $display("%b %b %b", a.v, b.v, c.v);
+    h.v <= 1'b1;
+    #1 $display("%b %b %b", a.v, b.v, c.v);
+    h.v <= #1 1'b0;
+    #2 $display("%b %b %b", a.v, b.v, c.v);
+    d.set(1'b1);
+    $display("%b %b %b", a.v, b.v, c.v);
+    d.later(1'b0);
+    #1 $display("%b %b %b", a.v, b.v, c.v);
+    $finish;
+  end
+endmodule
+)") == "1 1 0\n1 1 1\n1 1 0\n1 1 1\n1 1 0\n");
+}
+
 // A `ref` port is the variable it is connected to (LRM 23.3.3.2), so a `force` or `assign` of
 // the port holds that variable, and only it: an interface member, among its instances, or a
 // package variable through two ports.

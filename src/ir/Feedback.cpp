@@ -90,10 +90,12 @@ public:
     Planner(const Ir&                         ir,
             const std::function<bool(Index)>& may_end_run,
             const std::function<bool(Index)>& hosts_gen,
+            const std::function<bool(Index)>& may_drop,
             bool                              entry_counted)
       : ir_(ir)
       , may_end_run_(may_end_run)
       , hosts_gen_(hosts_gen)
+      , may_drop_(may_drop)
       , entry_counted_(entry_counted) {}
 
     BodyLayout run() {
@@ -174,6 +176,21 @@ private:
         return reach || attempts_ == 0 ? reach : Flow(probe(i, ProbeKind::Reach));
     }
 
+    // A write that a force can drop: edge 0 performs it, edge 1 skips it. Neither holds an
+    // instruction of `ir_`, and what the code generator adds while performing it is reached as
+    // often as edge 0.
+    Flow dropping_write(Index i, Flow reach, Exits& ex) {
+        const ExtraSlice regions[2] = {};
+        Flow             fall       = branch(i, BranchKind::Cond, std::move(reach), regions, 1, ex);
+        if (hosts_gen_(i)) {
+            out_.reach.emplace_back(i, out_.sites.back().edges[0]);
+        }
+        if (may_end_run_(i)) {
+            return probe(i, ProbeKind::After);
+        }
+        return fall;
+    }
+
     Flow step(Index i, Flow reach, Exits& ex) {
         const Inst::Payload& p = ir_.payload(i);
         switch (ir_.tag(i)) {
@@ -228,6 +245,9 @@ private:
                 ex.disable(p.label, at_jump(i, reach));
                 return Expr{};
             default:
+                if (may_drop_(i)) {
+                    return dropping_write(i, std::move(reach), ex);
+                }
                 if (ends_body(ir_.tag(i))) {
                     return Expr{};
                 }
@@ -254,6 +274,7 @@ private:
     const Ir&                         ir_;
     const std::function<bool(Index)>& may_end_run_;
     const std::function<bool(Index)>& hosts_gen_;
+    const std::function<bool(Index)>& may_drop_;
     BodyLayout                        out_;
     const bool                        entry_counted_;
     // How many `attempt` bodies enclose the instruction being walked.
@@ -305,8 +326,9 @@ void append_edge(std::string& out, const BranchSite& s, size_t e, uint64_t n) {
 BodyLayout layout_body(const Ir&                         ir,
                        const std::function<bool(Index)>& may_end_run,
                        const std::function<bool(Index)>& hosts_gen,
+                       const std::function<bool(Index)>& may_drop,
                        bool                              entry_counted) {
-    return Planner(ir, may_end_run, hosts_gen, entry_counted).run();
+    return Planner(ir, may_end_run, hosts_gen, may_drop, entry_counted).run();
 }
 
 Profile read_profile(const Map& map, std::span<const uint64_t* const> arrays) {

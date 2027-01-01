@@ -8,7 +8,7 @@ void DesignEmitter::nba_classify_ir(const Ir& ir) {
     const auto is_event = [&](Signal sig) { return mod_.signal(sig).is_event; };
     for (size_t k = 0; k < ir.inst_count(); ++k) {
         const auto idx = static_cast<Index>(k);
-        if (const std::optional<Write> w = write_of(ir, idx)) {
+        if (const std::optional<Write> w = write_form_of(ir, idx)) {
             if (w->when == WriteWhen::Inertial) {
                 const Index root = lvalue_root(ir, w->place).root;
                 assert(ir.tag(root) == Inst::Tag::Signal && "a continuous assignment drives a signal");
@@ -75,7 +75,7 @@ void DesignEmitter::build_nba_state() {
 }
 
 // Keyed on the current insert block, so fused members sharing one block coalesce into a single enqueue.
-void BodyEmitter::block_register(Signal sig, const BlockLeaf& leaf, const NbaHold& hold) {
+void BodyEmitter::block_register(Signal sig, const BlockLeaf& leaf, const ForceState& hold) {
     LoweredBody& body     = design_.recording();
     const bool   in_group = own_anchor_ != SignalSlot::no_anchor;
     // Enqueue call emitted once at the first store; runs unconditionally because same-epoch stores are co-executed.
@@ -102,10 +102,10 @@ void BodyEmitter::block_register(Signal sig, const BlockLeaf& leaf, const NbaHol
         sigs.push_back({ sig, { leaf }, hold });
         return;
     }
-    // Writes to one signal in a block agree on the hold (hir::Builder::finish gates every
-    // `assign` of a force target).
+    // Writes to one signal in a block agree on the hold, which the signal alone decides
+    // (ir::hold_of): no write by an override is nonblocking.
     if (it->hold != hold) {
-        internal_error("internal: gated and ungated nonblocking writes to one signal in one block");
+        internal_error("internal: held and unheld nonblocking writes to one signal in one block");
     }
     const auto at = std::ranges::lower_bound(it->leaves, leaf.leaf, {}, &BlockLeaf::leaf);
     if (at == it->leaves.end() || at->leaf != leaf.leaf) {
@@ -302,19 +302,19 @@ void BodyEmitter::emit_block_commit_body(const BlockCommit& block) {
     for (const BlockSig& bs : block.sigs) {
         const SignalSlot& s = design_.slot_of(bs.sig);
         if (s.is_agg) {
-            assert(bs.hold.force == NbaHold::no_hold && "a force target is never an unpacked aggregate");
+            assert(!bs.hold.holdable() && "a force target is never an unpacked aggregate");
             commit_struct(bs);
             continue;
         }
         assert(bs.leaves.size() == 1 && "a packed variable is one leaf");
         // LRM 10.6.2: a force or procedural assign active now overrides the update.
         llvm::BasicBlock* after_hold = nullptr;
-        if (bs.hold.force != NbaHold::no_hold) {
+        if (bs.hold.holdable()) {
             auto* fn     = b_.GetInsertBlock()->getParent();
             auto* commit = llvm::BasicBlock::Create(ctx_, "nba.free", fn);
             auto* held   = llvm::BasicBlock::Create(ctx_, "nba.held", fn);
             after_hold   = llvm::BasicBlock::Create(ctx_, "nba.next", fn);
-            b_.CreateCondBr(nba_hold_active(bs.hold), held, commit);
+            b_.CreateCondBr(hold_active(bs.hold), held, commit);
             b_.SetInsertPoint(held);
             if (const ShadowLeaf& m = s.shadow_leaf(bs.leaves.front().leaf); m.run_time_bits) {
                 b_.CreateStore(zero(m.width), shadow_ptr(s, m.mask_field));
@@ -341,33 +341,71 @@ void BodyEmitter::emit_block_commit_body(const BlockCommit& block) {
     }
 }
 
-// Read through the writer's binding when the state lives in another instance.
-llvm::Value* BodyEmitter::nba_hold_active(const NbaHold& hold) {
+// Whether a state of `hold` is nonzero, reading through the writer's binding when the state lives
+// in another instance.
+llvm::Value* BodyEmitter::hold_active(const ForceState& hold) {
     const auto nonzero = [&](Signal sig) {
         const SignalSlot& g = design_.slot_of(sig);
         if (g.four_state) {
             internal_error("internal: a force or assign state signal is 4-state");
         }
+        // Code of an instance reaches another instance's state only as one of its imports, which
+        // partition declares for the writes that the design holds then.
+        if (own_anchor_ != SignalSlot::no_anchor && g.anchor != own_anchor_ && g.anchor != SignalSlot::no_anchor &&
+            !ctx_override_for(g) && !design_.tree_[own_anchor_].extern_at.contains(static_cast<uint32_t>(sig))) {
+            internal_error("internal: a force state that the writer has no binding for");
+        }
         llvm::Value* v = b_.CreateLoad(int_ty(g.width), b_.CreateStructGEP(g.slot_ty, storage_ptr(g), 0));
         return b_.CreateICmpNE(v, zero(g.width));
     };
-    llvm::Value* active = nonzero(hold.force);
-    if (hold.assign != NbaHold::no_hold) {
-        active = b_.CreateOr(active, nonzero(hold.assign));
+    llvm::Value* active = nonzero(hold.force_site);
+    if (hold.assign_site != kNoSignal) {
+        active = b_.CreateOr(active, nonzero(hold.assign_site));
     }
     return active;
 }
 
-NbaHold Emitter::nba_hold_of(const Ir& ir, Index store) {
-    const WriteHold   sites = write_of(ir, store).value().hold;
-    const auto        state = [&](Index lv) {
-        if (lv == kNoIndex) {
-            return NbaHold::no_hold;
-        }
-        return ir.tag(lv) == Inst::Tag::IfaceSignal ? ir.extra_data<IfaceMember>(ir.payload(lv).op_extra.extra).signal
-                                                    : ir.payload(lv).signal;
-    };
-    return { .force = state(sites.force_site), .assign = state(sites.assign_site) };
+// LRM 10.6.2: a blocking write of a variable that a force or a procedural assign holds does not
+// update it. A nonblocking one is tested by its commit, when it updates.
+void BodyEmitter::unless_held(Index i, llvm::function_ref<void()> update) {
+    const std::optional<Hold> hold = mod_.hold_of(*ir_, i);
+    if (!hold) {
+        update();
+        return;
+    }
+    llvm::Value* active = nullptr;
+    {
+        // Through a virtual interface handle, the states are of the instance it names.
+        const Guarded& root = path_root(hold->root);
+        CtxOverride    ov(*this, root.vif_ctx, design_.lvalue_ctx_anchor(root));
+        active = hold_active(hold->state);
+    }
+    auto* free = llvm::BasicBlock::Create(ctx_, "write.free", fn_);
+    auto* held = llvm::BasicBlock::Create(ctx_, "write.held", fn_);
+    auto* done = llvm::BasicBlock::Create(ctx_, "write.done", fn_);
+    tag_site(b_.CreateCondBr(active, held, free), i);
+
+    b_.SetInsertPoint(free);
+    emit_feedback_probe(i, feedback::ProbeKind::Edge, 0);
+    // A write that may not run shares no block commit with those around it.
+    ++cur_seg_epoch_;
+    update();
+    ++cur_seg_epoch_;
+    branch_to(done);
+
+    b_.SetInsertPoint(held);
+    emit_feedback_probe(i, feedback::ProbeKind::Edge, 1);
+    branch_to(done);
+
+    b_.SetInsertPoint(done);
+}
+
+ForceState Emitter::held_states(const Ir& ir, Index i) const {
+    const std::optional<Hold> hold  = mod_.hold_of(ir, i);
+    ForceState                state = hold ? hold->state : ForceState{};
+    // Only the states that a write tests: code that instances share binds no other.
+    state.releases = kNoSignal;
+    return state;
 }
 
 void BodyEmitter::finalize_block_nba() {
@@ -517,8 +555,8 @@ void BodyEmitter::lower_store(const LValue& lv, Plane rhs) {
     }
 }
 
-void BodyEmitter::lower_store_nb(const LValue& lv, Plane rhs, uint32_t leaf, const NbaHold& hold) {
-    emit_trace_nba(nullptr, trace_nba_of(lv, rhs, hold.force != NbaHold::no_hold), RT_TRACE_NBA_BLOCK);
+void BodyEmitter::lower_store_nb(const LValue& lv, Plane rhs, uint32_t leaf, const ForceState& hold) {
+    emit_trace_nba(nullptr, trace_nba_of(lv, rhs, hold.holdable()), RT_TRACE_NBA_BLOCK);
     const SignalSlot& s = design_.slot_of(lv.sig);
     const ShadowLeaf& m = s.shadow_leaf(leaf);
     assert(lv.store_width == m.width && lv.four_state == m.four_state && lv.has_z == m.has_z &&
@@ -645,7 +683,7 @@ uint32_t Emitter::log_rec_size(const LogLeaf& leaf) {
 }
 
 // `leaf` with its kind, both of which the commit of the body's writes to `lv` learns of here.
-Emitter::LogLeaf BodyEmitter::log_leaf(const LValueInfo& lv, LogLeaf leaf, const NbaHold& hold) {
+Emitter::LogLeaf BodyEmitter::log_leaf(const LValueInfo& lv, LogLeaf leaf, const ForceState& hold) {
     std::vector<LogCommit>& logged    = design_.recording().logged;
     const bool              by_handle = written_by_handle(lv);
     auto                    log       = std::ranges::find_if(
@@ -747,15 +785,15 @@ bool BodyEmitter::written_by_handle(const LValueInfo& lv) {
 }
 
 // LRM 7.4.5 / 11.5.1: caller opens the guard; no record for an out-of-bounds index.
-void BodyEmitter::log_bits(const LValue& lv, Plane rhs, const NbaHold& hold) {
+void BodyEmitter::log_bits(const LValue& lv, Plane rhs, const ForceState& hold) {
     emit_trace_nba(nullptr,
-                   trace_nba_of(lv, rhs, hold.force != NbaHold::no_hold),
+                   trace_nba_of(lv, rhs, hold.holdable()),
                    design_.slot_of(lv.sig).is_agg ? RT_TRACE_NBA_AGG : RT_TRACE_NBA_ARRAY);
     fill_bits(lv, rhs, hold, [&](const LogLeaf& leaf) { return log_append(leaf); });
 }
 
 // A record of the update that waits for up to `events` events (LRM 9.4.5).
-llvm::Value* BodyEmitter::wait_bits(const LValue& lv, Plane rhs, uint32_t events, const NbaHold& hold) {
+llvm::Value* BodyEmitter::wait_bits(const LValue& lv, Plane rhs, uint32_t events, const ForceState& hold) {
     if (rhs.fp != nullptr) {
         rhs = real_to_planes(fp_of(rhs));
     }
@@ -767,7 +805,7 @@ llvm::Value* BodyEmitter::wait_bits(const LValue& lv, Plane rhs, uint32_t events
 // A record of the write of `rhs` to `lv`, in the room that `make` returns.
 llvm::Value* BodyEmitter::fill_bits(const LValue&                                    lv,
                                     Plane                                            rhs,
-                                    const NbaHold&                                   hold,
+                                    const ForceState&                                hold,
                                     llvm::function_ref<llvm::Value*(const LogLeaf&)> make) {
     const uint32_t  W   = lv.store_width;
     const LogLeaf   leaf = log_leaf(
@@ -913,10 +951,10 @@ void BodyEmitter::emit_log_commit_fn(const LogCommit& log) {
     any->addIncoming(b_.getFalse(), entry);
     llvm::Value* kind = one ? nullptr : b_.CreateLoad(ptr, head(rec, log_kind));
     std::vector<std::pair<llvm::Value*, llvm::BasicBlock*>> changes;
-    if (log.hold.force != NbaHold::no_hold) {
+    if (log.hold.holdable()) {
         // LRM 10.6.2: a force or procedural assign active now overrides the update.
         auto*        free = llvm::BasicBlock::Create(ctx_, "log.free", fn);
-        llvm::Value* held = nba_hold_active(log.hold);
+        llvm::Value* held = hold_active(log.hold);
         changes.emplace_back(any, b_.GetInsertBlock());
         b_.CreateCondBr(held, next, free);
         b_.SetInsertPoint(free);
@@ -925,7 +963,7 @@ void BodyEmitter::emit_log_commit_fn(const LogCommit& log) {
     const auto update = [&](const LogLeaf& leaf) {
         // A held update is skipped, which would leak what it owns: no force state holds a string
         // or a container (LRM 10.6.2).
-        assert(log.hold.force == NbaHold::no_hold || leaf.value == LogLeaf::Value::Bits);
+        assert(!log.hold.holdable() || leaf.value == LogLeaf::Value::Bits);
         auto*        rt      = log_rec_ty(leaf);
         llvm::Value* dest    = b_.CreateLoad(ptr, b_.CreateStructGEP(rt, rec, log_dest));
         llvm::Value* value   = b_.CreateStructGEP(rt, rec, log_value);
@@ -1050,7 +1088,7 @@ std::pair<Guarded, BodyEmitter::DeferredValue> BodyEmitter::deferred_store(Index
 llvm::Value* BodyEmitter::wait_record(const LValue&        lv,
                                       const DeferredValue& value,
                                       uint32_t             events,
-                                      const NbaHold&       hold) {
+                                      const ForceState&    hold) {
     if (const Plane* planes = std::get_if<Plane>(&value)) {
         return wait_bits(lv, *planes, events, hold);
     }
@@ -1065,10 +1103,10 @@ llvm::Value* BodyEmitter::wait_record(const LValue&        lv,
 void BodyEmitter::store_nb_after(const LValue&        lv,
                                  const DeferredValue& value,
                                  llvm::Value*         ticks,
-                                 const NbaHold&       hold) {
+                                 const ForceState&    hold) {
     llvm::Value* rec = wait_record(lv, value, 0, hold);
     if (const Plane* planes = std::get_if<Plane>(&value)) {
-        emit_trace_nba(rec, trace_nba_of(lv, *planes, hold.force != NbaHold::no_hold), RT_TRACE_NBA_TIMER, ticks);
+        emit_trace_nba(rec, trace_nba_of(lv, *planes, hold.holdable()), RT_TRACE_NBA_TIMER, ticks);
     }
     b_.CreateCall(RUNTIME_FN(rt_nba_after), { wheel_, rec, ticks });
 }
@@ -1079,11 +1117,11 @@ void BodyEmitter::store_nb_on(const LValue&                lv,
                               llvm::Value*                 count,
                               llvm::ArrayRef<llvm::Value*> trig_ids,
                               llvm::ArrayRef<TraceTrigger> traced,
-                              const NbaHold&               hold) {
+                              const ForceState&            hold) {
     const auto   n   = static_cast<uint32_t>(trig_ids.size());
     llvm::Value* rec = wait_record(lv, value, n, hold);
     if (const Plane* planes = std::get_if<Plane>(&value)) {
-        emit_trace_nba(rec, trace_nba_of(lv, *planes, hold.force != NbaHold::no_hold), RT_TRACE_NBA_EVENT);
+        emit_trace_nba(rec, trace_nba_of(lv, *planes, hold.holdable()), RT_TRACE_NBA_EVENT);
         emit_trace_nba_events(rec, count, traced);
     }
     if (n == 1) {
@@ -1163,13 +1201,15 @@ void BodyEmitter::emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ti
 void BodyEmitter::lower_write(Index i, const Write& w) {
     switch (w.when) {
         case WriteWhen::Now:
-            if (w.source == WriteSource::Value) {
-                write_value(i, w);
-            } else if (w.source == WriteSource::CopyAggregate) {
-                copy_aggregate(i, w);
-            } else {
-                lower_container_copy(i, w);
-            }
+            unless_held(i, [&] {
+                if (w.source == WriteSource::Value) {
+                    write_value(i, w);
+                } else if (w.source == WriteSource::CopyAggregate) {
+                    copy_aggregate(i, w);
+                } else {
+                    lower_container_copy(i, w);
+                }
+            });
             return;
         case WriteWhen::Nba:
             if (w.source == WriteSource::Value) {
@@ -1253,7 +1293,8 @@ void BodyEmitter::write_nba_value(Index i, const Write& w) {
     std::optional<CtxOverride> ov;
     ov.emplace(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
     emit_bounds_reports(lv, /*is_write=*/true);
-    if (w.held() && lv.is_string) {
+    const ForceState hold = held_states(*ir_, i);
+    if (hold.holdable() && lv.is_string) {
         internal_error("internal: a force or assign target is a string");
     }
     if (lv.is_string) {
@@ -1276,7 +1317,6 @@ void BodyEmitter::write_nba_value(Index i, const Write& w) {
     assert(lv.is_signal && "a nonblocking assignment targets a signal");
     const uint32_t leaf   = design_.nba_.leaf_of(*ir_, w.place);
     const bool     shadow = design_.nba_.of(lv.sig)[leaf].route == NbaRoute::Shadow;
-    const NbaHold  hold   = nba_hold_of(*ir_, i);
     lv.when_valid(b_, [&](const LValue& v) {
         if (shadow) {
             // block_register enqueues once per segment at the insert point, so it must dominate the rest of the
@@ -1291,6 +1331,10 @@ void BodyEmitter::write_nba_value(Index i, const Write& w) {
 
 // `dst <= src` of a whole container.
 void BodyEmitter::write_nba_container(Index i, const Write& w) {
+    // The log's commit tests states for packed values alone.
+    if (held_states(*ir_, i).holdable()) {
+        internal_error("internal: a force or assign target is a container");
+    }
     const Guarded lv = place(w.place, Access::Create);
     emit_bounds_reports(lv, /*is_write=*/true);
     assert(lv.gc_owner == nullptr && "a whole-container NBA targets a signal");
@@ -1306,7 +1350,7 @@ void BodyEmitter::write_after(Index i, const Write& w) {
     const auto [lv, value] = deferred_store(i, w.place, w.value, w.source == WriteSource::MoveContainer);
     llvm::Value* ticks     = cast(must_of(w.timing), 64, false);
     // LRM 7.4.5, 11.5.1. Do not arm an invalid index.
-    lv.when_valid(b_, [&](const LValue& v) { store_nb_after(v, value, ticks, nba_hold_of(*ir_, i)); });
+    lv.when_valid(b_, [&](const LValue& v) { store_nb_after(v, value, ticks, held_states(*ir_, i)); });
 }
 
 // `x <= repeat (n) @e y` (LRM 9.4.5).
@@ -1327,11 +1371,16 @@ void BodyEmitter::write_on(Index i, const Write& w) {
         }
     }
     // Out-of-range variable index: register nothing.
-    lv.when_valid(b_, [&](const LValue& v) { store_nb_on(v, value, count, ids, traced, nba_hold_of(*ir_, i)); });
+    lv.when_valid(b_, [&](const LValue& v) { store_nb_on(v, value, count, ids, traced, held_states(*ir_, i)); });
 }
 
 // The update of a delayed continuous assignment (LRM 10.3.3).
 void BodyEmitter::write_inertial(Index i, const Write& w) {
+    // The commit of a delayed store tests no state, so lowering delays the value of a driver of a
+    // holdable variable into a hidden signal.
+    if (held_states(*ir_, i).holdable()) {
+        internal_error("internal: a delayed driver of a variable that can be held");
+    }
     const Guarded lv = place(w.place, Access::Create);
     assert(lv.gc_owner == nullptr && "a deferred store targets a signal");
     const Plane rhs = value_of(w.value);

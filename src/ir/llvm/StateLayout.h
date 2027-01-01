@@ -90,15 +90,6 @@ struct SignalSlot {
     }
 };
 
-// LRM 10.6. no_hold means ungated.
-struct NbaHold {
-    static constexpr Signal no_hold = static_cast<Signal>(UINT32_MAX);
-    Signal                  force   = no_hold;
-    Signal                  assign  = no_hold;
-
-    bool operator==(const NbaHold&) const = default;
-};
-
 inline constexpr uint32_t kListHeader = 1;
 
 inline constexpr uint32_t kTriggerBits = 31;

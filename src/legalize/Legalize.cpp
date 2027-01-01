@@ -190,7 +190,7 @@ private:
             // Writing a module signal from a function is legal Verilog and is a side effect,
             // which an operator does not have. Writes to the frame (formals, the return variable,
             // temporaries) are exactly what a function body is made of.
-            if (const std::optional<Assignment> as = as_assignment(ir, i)) {
+            if (const std::optional<Assignment> as = as_assignment(m_, ir, i)) {
                 if (ir.tag(ir::lvalue_root(ir, as->place).root) == ir::Inst::Tag::Signal) {
                     return false;
                 }
@@ -247,7 +247,7 @@ private:
                     break;
                 }
                 default:
-                    if (!ir::effects_of(ir, i).synthesizable) {
+                    if (!m_.effects_of(ir, i).synthesizable) {
                         return false;
                     }
                     break;
@@ -289,7 +289,7 @@ public:
     ProcessResult run(const ir::Ir& ir) {
         walk(ir, ir.root(), GuardId::None);
         // Held == assigned somewhere, but not on every path.
-        const SigSet always = must_assign(ir, ir.root(), eval_, honour_full_);
+        const SigSet always = must_assign(module_, ir, ir.root(), eval_, honour_full_);
         for (SignalStores& s : result_.signals) {
             s.has_hold = !always.contains(static_cast<uint32_t>(s.signal));
         }
@@ -373,13 +373,16 @@ private:
     // labels happen to cover the selector; proving that is coverage analysis (M6),
     // and until then an uncovered case reads as a hold, which is the safe
     // direction.
-    static SigSet must_assign(const ir::Ir& ir, std::span<const ir::Index> body, ir::Eval* eval, bool honour_full) {
+    static SigSet must_assign(const ir::Module&          module,
+                              const ir::Ir&              ir,
+                              std::span<const ir::Index> body,
+                              ir::Eval*                  eval,
+                              bool                       honour_full) {
         SigSet out;
         for (const ir::Index i : body) {
-            if (const std::optional<Assignment> as = as_assignment(ir, i)) {
+            if (const std::optional<Assignment> as = as_assignment(module, ir, i)) {
                 const ir::LvalueRoot lv = ir::lvalue_root(ir, as->place);
-                // A partial write leaves the other bits holding, so it does not
-                // complete the signal.
+                // A partial write leaves bits holding, so it does not complete the signal.
                 if (lv.whole && ir.tag(lv.root) == ir::Inst::Tag::Signal) {
                     out.insert(static_cast<uint32_t>(ir.payload(lv.root).signal));
                 }
@@ -394,18 +397,18 @@ private:
                     if (eval != nullptr) {
                         const ir::Tri t = eval->truth(pred);
                         if (t == ir::Tri::True) {
-                            const SigSet only = must_assign(ir, ir.region(r.then_), eval, honour_full);
+                            const SigSet only = must_assign(module, ir, ir.region(r.then_), eval, honour_full);
                             out.insert(only.begin(), only.end());
                             break;
                         }
                         if (t == ir::Tri::False) {
-                            const SigSet only = must_assign(ir, ir.region(r.else_), eval, honour_full);
+                            const SigSet only = must_assign(module, ir, ir.region(r.else_), eval, honour_full);
                             out.insert(only.begin(), only.end());
                             break;
                         }
                     }
-                    const SigSet t2 = must_assign(ir, ir.region(r.then_), eval, honour_full);
-                    for (const uint32_t s : must_assign(ir, ir.region(r.else_), eval, honour_full)) {
+                    const SigSet t2 = must_assign(module, ir, ir.region(r.then_), eval, honour_full);
+                    for (const uint32_t s : must_assign(module, ir, ir.region(r.else_), eval, honour_full)) {
                         if (t2.contains(s)) {
                             out.insert(s);
                         }
@@ -438,11 +441,11 @@ private:
                     SigSet common;
                     bool   first = true;
                     if (!dflt.empty() && !declared_full) {
-                        common = must_assign(ir, dflt, eval, honour_full);
+                        common = must_assign(module, ir, dflt, eval, honour_full);
                         first  = false;
                     }
                     for (const ir::SwitchArm& a : all) {
-                        SigSet mine = must_assign(ir, ir.region(a.body), eval, honour_full);
+                        SigSet mine = must_assign(module, ir, ir.region(a.body), eval, honour_full);
                         if (first) {
                             common = std::move(mine);
                             first  = false;
@@ -519,7 +522,7 @@ private:
                 reject(Finding::UnsynthesizableOp, ir, i);
                 continue;
             }
-            if (const std::optional<Assignment> as = as_assignment(ir, i)) {
+            if (const std::optional<Assignment> as = as_assignment(module_, ir, i)) {
                 const ir::LvalueRoot lv = ir::lvalue_root(ir, as->place);
                 // A frame local is not module storage, not our unit.
                 if (ir.tag(lv.root) == ir::Inst::Tag::Signal) {
@@ -549,7 +552,7 @@ private:
                     // `priority case` with a real default is complete anyway, and
                     // noting it would be noise.
                     if (honour_full_ && (info.pragmas & 1u) != 0 && !case_is_full(ir, info, arms) &&
-                        must_assign(ir, dflt, nullptr, honour_full_).empty()) {
+                        must_assign(module_, ir, dflt, nullptr, honour_full_).empty()) {
                         notes_.push_back(
                           { Finding::FullCasePragmaUnsound, proc_, ir::Signal{}, {}, ir::Inst::Tag::Switch });
                     }
@@ -627,7 +630,7 @@ private:
                     // The legality gate. `synthesizable` defaults to false in
                     // TagInfo, so an unclassified opcode rejects its process rather
                     // than being silently legalized as something it is not.
-                    if (!ir::effects_of(ir, i).synthesizable) {
+                    if (!module_.effects_of(ir, i).synthesizable) {
                         Finding f = Finding::UnsynthesizableOp;
                         switch (tag) {
                             case ir::Inst::Tag::Delay:
@@ -788,8 +791,8 @@ bool trigger_in_guards(const ir::Ir& ir, const std::vector<GuardNode>& arena, co
 } // namespace
 
 // The assignment that `i` performs, if hardware has it (Write::has_hardware_form).
-std::optional<Assignment> as_assignment(const ir::Ir& ir, ir::Index i) {
-    const std::optional<ir::Write> w = ir::write_of(ir, i);
+std::optional<Assignment> as_assignment(const ir::Module& module, const ir::Ir& ir, ir::Index i) {
+    const std::optional<ir::ResolvedWrite> w = module.write_of(ir, i);
     if (!w || !w->has_hardware_form()) {
         return std::nullopt;
     }

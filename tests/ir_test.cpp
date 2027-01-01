@@ -307,7 +307,7 @@ TEST_CASE("structured cond carries then/else regions") {
     const Regions regions = ir.extra_data<Regions>(ir.payload(cnd).op_extra.extra);
     CHECK(ir.region(regions.then_).size() == 2); // constant + write
     CHECK(ir.region(regions.else_).size() == 2);
-    CHECK(write_of(ir, ir.region(regions.then_)[1]).value().when == WriteWhen::Nba);
+    CHECK(write_form_of(ir, ir.region(regions.then_)[1]).value().when == WriteWhen::Nba);
 }
 
 TEST_CASE("case-equality comparisons are binary ops over two operands") {
@@ -390,18 +390,14 @@ TEST_CASE("each form of write has its operands and its printed form") {
     const SourceLoc loc{ 1 };
 
     const Place q = b.signal(Signal{ 0 }, loc);
-    const Place f = b.signal(Signal{ 1 }, loc);
-    const Place a = b.signal(Signal{ 2 }, loc);
     const Index v = b.constant(konst(pool, 1), loc);
     const Index n = b.constant(konst(pool, 1), loc);
 
     const std::array<IntraTrigger, 1> trigger{ { { Signal{ 3 }, static_cast<uint32_t>(Edge::Positive) } } };
     const ExtraRun<IntraTrigger>      trigs = b.intra_trigger_run(trigger);
-    const WriteHold                   hold{ .force_site = place_as_value(f), .assign_site = place_as_value(a) };
 
     const Index now    = b.write(q, v, loc);
     const Index nba    = b.write(q, v, loc, WriteWhen::Nba);
-    const Index held   = b.write(q, v, loc, WriteWhen::Nba, hold);
     const Index after  = b.write(q, v, loc, WriteTime::after(n));
     const Index on     = b.write(q, v, loc, WriteTime::on(n, trigs));
     const Index driven = b.write(q, v, loc, WriteTime::inertial(n));
@@ -410,18 +406,16 @@ TEST_CASE("each form of write has its operands and its printed form") {
     const Index pq = place_as_value(q);
     CHECK(operands_of(ir, now) == std::vector<Index>{ pq, v });
     CHECK(operands_of(ir, nba) == std::vector<Index>{ pq, v });
-    CHECK(operands_of(ir, held) == std::vector<Index>{ pq, v, place_as_value(f), place_as_value(a) });
     CHECK(operands_of(ir, after) == std::vector<Index>{ pq, v, n });
     CHECK(operands_of(ir, on) == std::vector<Index>{ pq, v, n });
     CHECK(operands_of(ir, driven) == std::vector<Index>{ pq, v, n });
 
     const std::string text = toString(ir);
-    for (const std::string_view line : { "%5 = write(%0, %3)\n",
-                                         "%6 = write(%0, %3, nba)\n",
-                                         "%7 = write(%0, %3, nba, unless %1, %2)\n",
-                                         "%8 = write(%0, %3, after %4)\n",
-                                         "%9 = write(%0, %3, on %4 of [{s3, 0}])\n",
-                                         "%10 = write(%0, %3, inertial %4)\n" }) {
+    for (const std::string_view line : { "%3 = write(%0, %1)\n",
+                                         "%4 = write(%0, %1, nba)\n",
+                                         "%5 = write(%0, %1, after %2)\n",
+                                         "%6 = write(%0, %1, on %2 of [{s3, 0}])\n",
+                                         "%7 = write(%0, %1, inertial %2)\n" }) {
         CHECK_MESSAGE(text.find(line) != std::string::npos, line, text);
     }
 }
@@ -448,11 +442,11 @@ TEST_CASE("a copy's kind follows the type of the place written") {
     const Index moved  = b.write(q, WriteFrom::move(r), loc, WriteWhen::Nba);
 
     const Ir ir = b.finish();
-    CHECK(write_of(ir, whole).value().source == WriteSource::CopyAggregate);
-    CHECK(write_of(ir, whole).value().type == array);
-    CHECK(write_of(ir, copied).value().source == WriteSource::CopyContainer);
-    CHECK(write_of(ir, copied).value().type == Ref::Invalid);
-    CHECK(write_of(ir, moved).value().source == WriteSource::MoveContainer);
+    CHECK(write_form_of(ir, whole).value().source == WriteSource::CopyAggregate);
+    CHECK(write_form_of(ir, whole).value().type == array);
+    CHECK(write_form_of(ir, copied).value().source == WriteSource::CopyContainer);
+    CHECK(write_form_of(ir, copied).value().type == Ref::Invalid);
+    CHECK(write_form_of(ir, moved).value().source == WriteSource::MoveContainer);
     CHECK(operands_of(ir, moved) == std::vector<Index>{ place_as_value(q), place_as_value(r) });
 }
 

@@ -173,8 +173,9 @@ Guard g_or(Guard a, const Guard& b) {
 
 class Scanner {
 public:
-    explicit Scanner(const std::vector<uint32_t>& canon)
-      : canon_(canon) {}
+    Scanner(const Unit& u, const std::vector<uint32_t>& canon)
+      : u_(u)
+      , canon_(canon) {}
 
     void scan(const Ir& ir, BodyScan& out) {
         const uint32_t n = ir.inst_count();
@@ -315,11 +316,15 @@ private:
             if (t == Inst::Tag::Loop) {
                 out.has_loop = true;
             }
-            // A blocking or plain nonblocking write of a value. One with intra-assignment timing,
-            // one that a force can hold and a copy are effects outside the shape, and their
-            // places count as reads.
-            const std::optional<Write> w     = write_of(ir, i);
-            const bool                 store = w && (w->blocking_value() || w->plain_nonblocking());
+            // A blocking or plain nonblocking write of a value. One with intra-assignment timing, a
+            // nonblocking one that a force can hold and a copy are effects outside the shape, and
+            // their places count as reads.
+            const std::optional<ResolvedWrite> w     = u_.write_of(ir, i);
+            const bool                         store = w && (w->blocking_value() || w->plain_nonblocking());
+            // A write that can be dropped (LRM 10.6.2) reads what says so.
+            if (w && w->hold) {
+                w->hold->for_each_state([&](Signal s) { out.uncond.push_back(canon_[static_cast<uint32_t>(s)]); });
+            }
             if (store) {
                 const bool  nb   = w->when == WriteWhen::Nba;
                 const Index root = lvalue_root(ir, w->place).root;
@@ -412,6 +417,7 @@ private:
         }
     }
 
+    const Unit&                  u_;
     const std::vector<uint32_t>& canon_;
     std::vector<Guard>           pg_;
     std::vector<uint32_t>        pg_of_;
@@ -515,7 +521,7 @@ UnitDemand analyze_unit(const Design& design, uint32_t ui, const Scope& scope) {
         Counts counts(fn_named);
         for (const UnitFunction& f : u.functions) {
             if (f.import == kLocal) {
-                (void)f.fn.ir.rebased(counts);
+                u.visit_handles(f.fn.ir, counts);
             }
         }
     }
@@ -536,7 +542,7 @@ UnitDemand analyze_unit(const Design& design, uint32_t ui, const Scope& scope) {
     // Each process: what it needs of which signal, and whether it is a comb node.
     std::vector<BodyScan> body(np);
     std::vector<uint8_t>  comb(np, 0);
-    Scanner               scanner(canon);
+    Scanner               scanner(u, canon);
     for (uint32_t k = 0; k < np; ++k) {
         const Process& p = u.processes[k];
         scanner.scan(p.ir, body[k]);

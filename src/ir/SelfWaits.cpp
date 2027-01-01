@@ -71,7 +71,7 @@ struct Scratch {
 // table names, is kForeign. A whitelist: an unclassified use loses a pruning,
 // never a wake. `canon` maps a handle to its storage's.
 template<typename Canon>
-void scan_writes(const Ir& ir, uint32_t proc, const Canon& canon, Scratch& s, Writers& w) {
+void scan_writes(const Unit& u, const Ir& ir, uint32_t proc, const Canon& canon, Scratch& s, Writers& w) {
     for (uint32_t k = 0; k < ir.inst_count(); ++k) {
         const auto      i = static_cast<Index>(k);
         const Inst::Tag t = ir.tag(i);
@@ -81,7 +81,7 @@ void scan_writes(const Ir& ir, uint32_t proc, const Canon& canon, Scratch& s, Wr
         if (t == Inst::Tag::Load) {
             continue;
         }
-        const std::optional<Write> write  = write_of(ir, i);
+        const std::optional<Write> write  = write_form_of(ir, i);
         const Index                stored = write && write->blocking_value() ? write->place : kNoIndex;
         ir.for_each_operand(i, [&](Index op) {
             if (op == select_base(ir, i)) {
@@ -102,7 +102,7 @@ void scan_writes(const Ir& ir, uint32_t proc, const Canon& canon, Scratch& s, Wr
     // A handle named more often than by its Signal instructions is in a side
     // table too.
     Mentions mentions(s.total);
-    (void)ir.rebased(mentions);
+    u.visit_handles(ir, mentions);
     for (const uint32_t h : mentions.touched) {
         if (s.total[h] > s.direct[h]) {
             w.other(canon(h));
@@ -158,7 +158,7 @@ void prune_self_waits(Design& design) {
             }
             for (uint32_t k = 0; k < p.ir.inst_count(); ++k) {
                 const auto i = static_cast<Index>(k);
-                const std::optional<Write> w = write_of(p.ir, i);
+                const std::optional<Write> w = write_form_of(p.ir, i);
                 if (!w || !w->blocking_value()) {
                     continue;
                 }
@@ -217,11 +217,11 @@ void prune_self_waits(Design& design) {
         scratch.reset(u.signals.size());
         w.by.assign(u.signals.size(), kUnwritten);
         for (const Process& p : u.processes) {
-            scan_writes(p.ir, kForeign, same, scratch, w);
+            scan_writes(u, p.ir, kForeign, same, scratch, w);
         }
         for (const UnitFunction& f : u.functions) {
             if (f.import == kLocal) {
-                scan_writes(f.fn.ir, kForeign, same, scratch, w);
+                scan_writes(u, f.fn.ir, kForeign, same, scratch, w);
             }
         }
         for (uint32_t h = 0; h < u.signals.size(); ++h) {
@@ -246,12 +246,12 @@ void prune_self_waits(Design& design) {
         // its stores make no events (LRM 6.8, 10.5): no waiter can see them.
         for (uint32_t k = 0; k < u.processes.size(); ++k) {
             if (u.processes[k].activation != Activation::PreInit) {
-                scan_writes(u.processes[k].ir, k, canon, scratch, w);
+                scan_writes(u, u.processes[k].ir, k, canon, scratch, w);
             }
         }
         for (const UnitFunction& f : u.functions) {
             if (f.import == kLocal) {
-                scan_writes(f.fn.ir, kForeign, canon, scratch, w);
+                scan_writes(u, f.fn.ir, kForeign, canon, scratch, w);
             }
         }
         // A child port bound to a signal can write it (an inout, ref or output

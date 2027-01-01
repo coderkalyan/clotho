@@ -101,6 +101,7 @@ public:
         expand();
         allocate();
         resolve();
+        link_force_states();
         emit();
         build_scopes();
         emit_design_tables();
@@ -176,7 +177,9 @@ private:
                 }
                 SignalInfo info = u.signals[h].info;
                 info.name       = fi.prefix + info.name;
-                fi.signals[h]   = m_.add_signal(std::move(info));
+                // link_force_states gives the storage its states.
+                info.force    = {};
+                fi.signals[h] = m_.add_signal(std::move(info));
             }
             // An alias names its target's storage, which a local target holds
             // now; one whose target is a port its parent binds resolves with the
@@ -212,6 +215,46 @@ private:
             }
             signal_entries_ += fi.signals.size();
             function_entries_ += fi.functions.size();
+        }
+    }
+
+    // Record on the storage of every holdable signal the flat handles of its states
+    // (SignalInfo::force). A write of any name of a storage is a write of it, so the states go
+    // on the storage whichever of its names the unit holds: one that alias_copies put on
+    // another's storage, which can be a port's and so the parent's, too; its states then hold
+    // that storage by name only.
+    void link_force_states() {
+        for (const FlatInstance& fi : insts_) {
+            const Unit& u = d_.unit(fi.unit);
+            for (uint32_t h = 0; h < u.signals.size(); ++h) {
+                // An extern declaration repeats what the defining unit's signal says.
+                if (u.signals[h].import != kLocal || u.signals[h].dead || !u.signals[h].info.force.holdable()) {
+                    continue;
+                }
+                // A state that nothing reads or writes has no storage (UnitSignal::dead), and
+                // then no body writes the variable.
+                const auto flat = [&](Signal state) {
+                    if (state == kNoSignal || u.signals[static_cast<uint32_t>(state)].dead) {
+                        return kNoSignal;
+                    }
+                    const Signal s = fi.signals[static_cast<uint32_t>(state)];
+                    assert(s != kUnresolvedSignal && "a force state is a signal of its variable's unit");
+                    return s;
+                };
+                const ForceState& force = u.signals[h].info.force;
+                const ForceState  state{ .force_site   = flat(force.force_site),
+                                         .releases     = flat(force.releases),
+                                         .assign_site  = flat(force.assign_site),
+                                         .by_name_only = u.signals[h].alias != kLocal };
+                const Signal      storage = fi.signals[h];
+                assert(storage != kUnresolvedSignal);
+                // Only the source of a chain of copies can be held (alias_copies).
+                assert((!m_.signal(storage).force.holdable() || m_.signal(storage).force == state) &&
+                       "two names of one storage are held by different states");
+                if (state.holdable()) {
+                    m_.set_force_state(storage, state);
+                }
+            }
         }
     }
 
@@ -675,6 +718,7 @@ private:
                     a.info.name = fi.prefix + bp.name;
                     a.info.loc  = SourceLoc{ 0 };
                     a.info.vcd  = bp.vcd;
+                    a.info.force = {};
                     // A port belongs to the child's own scope, wherever the parent's
                     // signal it names is declared.
                     a.info.dump_scope.clear();
@@ -700,7 +744,8 @@ private:
                         InstanceScope::Alias a{ .info = u.signals[h].info,
                                                 .target = fi.signals[h],
                                                 .pos    = static_cast<uint32_t>(s.signals.size()) };
-                        a.info.name = fi.prefix + a.info.name;
+                        a.info.name  = fi.prefix + a.info.name;
+                        a.info.force = {};
                         s.aliases.push_back(std::move(a));
                     }
                     continue;

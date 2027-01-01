@@ -2,7 +2,7 @@
 
 Scope: `force`/`release` (10.6.2) on variables and nets, `assign`/`deassign`
 (10.6.1) on variables. Normative. Status: landed for whole-scalar variables
-(writes of any shape gated), for nets (whole, plus constant bit/part-select), and
+(writes of any shape held), for nets (whole, plus constant bit/part-select), and
 for concatenations and streaming concatenations of these.
 
 ## Semantics
@@ -50,7 +50,7 @@ machinery. A flat per-signal override state plus a generated process is cheaper
 for the whole-signal case, and constant selects give compile-time ranges, so a
 per-site `{active, val}` pair with a positioned store is exact; a range vector
 would be needed only for runtime-variable bounds, which 10.6.2 forbids. A design
-with no force/assign pays exactly zero (no state, gate or branch): overhead is
+with no force/assign pays exactly zero (no state, test or branch): overhead is
 scoped to the statically known forceable set.
 
 ## Variables
@@ -59,12 +59,14 @@ scoped to the statically known forceable set.
   (`scan_pca_targets`, before anything lowers; nets in the Classify walk,
   `scan_force_targets`). Both read procedural blocks only.
 - State per forceable variable: hidden 2-state `force_site` and `assign_site`
-  (0 = none; `<var>$force_site`) and a count `releases`, living with the variable in every instance of
+  (0 = none; `<var>$force_site`) and a count `releases`, recorded on the variable's signal
+  (`ir::SignalInfo::force`), which is what says the variable can be held. They live with the
+  variable in every instance of
   its type under every top, forced or not (`join_pca_targets`); a package,
   `$unit` or class-static variable's state is owned by its own unit
-  (`alloc_unscoped_pca_states`). Instances share code, so the gate reads each
-  instance's own state; a write through a handle reads the state of the
-  instance it names through `IfaceSignal(handle, representative's force_site)`.
+  (`alloc_unscoped_pca_states`). Instances share code, so the test of a write
+  reads each instance's own state; a write through a handle reads the state of
+  the instance it names.
 - Each textual site gets a unique per-signal id; a stale site's re-eval process
   sees `force_site != its id` and stops writing (LRM last-wins). No `assign_val`
   is stored: `release` re-wakes an active `assign`'s own re-eval process, which
@@ -73,33 +75,55 @@ scoped to the statically known forceable set.
   release: `release` increments it only when a force held the variable. Every
   driver that a release reestablishes waits on it. Waiting on `force_site` would
   evaluate the driver on a `force` too.
-- Override writes are writes that lowering marks with an `ir::OverrideWrite`, which the
-  gate passes: each becomes a plain `write` (there is no `OverrideStore` op) and
+- Override writes are writes that lowering gives an `ir::OverrideWrite`. Their
+  `write` says so (`ir::WriteBy::Override`), which is what keeps them from being
+  held. Each is a plain `write` (there is no `OverrideStore` op) and
   adds no wake. Per site: `force v = rhs` sets `force_site = k` then
   stores; the re-eval process (sensitive to the RHS reads) stores `if
   (force_site == k)`. `assign` stores `if (force_site == 0)` and its re-eval
   process is sensitive to RHS reads **and `releases`**, which is what makes
   `release` reestablish it. `release` clears `force_site`; `deassign` clears
   `assign_site`.
-- Ordinary writers are gated on `force_site == 0 && assign_site == 0`. Lowering
-  emits `hir::Builder::write`, and `hir::Builder::finish` gates it where the **root**
-  signal of its place has state (`ir::Module::force_states`), so whole writes,
-  selects, packed-struct members, RMW, concat-lvalue operands and call copy-out
-  take one path. Release-hold falls out: while forced the write drops, after
-  release the next write lands.
+- Every other write updates the variable only while `force_site == 0 &&
+  assign_site == 0`. The IR carries no test: lowering writes as for any
+  variable, and code generation asks `ir::hold_of` about each `write`, which
+  answers from the signal at the **root** of its place. Whole writes, selects,
+  packed-struct members, read-modify-write, concatenation operands, call copy-out
+  and writes through a virtual interface therefore take one path, and a write of a
+  variable that nothing can hold has no test. A `ref` formal's write is not
+  tested. Release-hold falls out: while forced the write drops, after release the
+  next write lands.
+- A blocking write is tested where it executes, after its value is computed.
+- A nonblocking write is tested at commit time, in the NBA region, also when it
+  waits for a delay or an event first (LRM 9.4.5): a `force` drops an update
+  staged before it; one staged while forced lands if a `release` comes first.
+  Block commits load the state in `emit_block_commit_body`; a member written
+  through a virtual interface replays through the record's instance
+  (`emit_log_commit_fn`).
+- A held write may not happen, and it reads the state signals, which no
+  instruction of the body names. A pass asks the `Module` or `Unit` that owns the
+  body (`ir::SignalQueries`): `write_of` and `effects_of` say whether a write can
+  be dropped, `for_each_state_read` and `visit_handles` include the states in what
+  a body reads and names. Partition declares the states in every unit that writes
+  the signal.
+- Copy aliasing (`alias_copies`) does not remove a copy whose write can be held.
+  It does give a held source the storage of its copy's target, a port's, so
+  flatten records the states on that storage and marks them as holding the writes
+  that name it (`ForceState::by_name_only`). A write through a virtual interface
+  handle names the member of whichever instance the handle holds, so it tests
+  only the member's own state, which every instance of the type has alike.
 - A `ref` port is the variable it is connected to (LRM 23.3.3.2), so a target
   that is one is a target of that variable. `scan_pca_targets` follows each target
   through its `ref` ports before anything lowers, so the variable that stores it
   has the state, and port binding does not let another variable share it.
 - A module-level continuous `assign`, a gate or switch output and a child's
   output-port copy (`wire_ports`, an implicit continuous assignment, LRM 4.9.6)
-  are gated and made `releases`-sensitive (`add_continuous_process`, for every
-  variable the body assigns, `hir::Builder::release_events`), so `release`
-  reverts to them.
+  are made `releases`-sensitive (`add_continuous_process`, for every variable the
+  body assigns, `hir::Builder::release_events`), so `release` reverts to them.
 - A **delayed** `assign` or gate output cannot store into a forceable variable
   directly: the delayed store commits from the timing wheel, where nothing tests
   the force state. The value is delayed into a hidden signal, and an ordinary
-  process, gated and woken like any continuous driver, copies what has arrived to
+  process, held and woken like any continuous driver, copies what has arrived to
   the variable (`add_delayed_bits`, `add_delayed_assign`). The hidden signal is
   what the driver has delivered: pending updates and short-pulse comparisons
   (LRM 10.3.3) do not see the force, and a `release` writes the delivered value
@@ -110,16 +134,8 @@ scoped to the statically known forceable set.
   It takes the `releases` it waits on from the body that stores into the
   variables (`add_continuous_process`), so a `release` evaluates anew
   ([note 1017](../lrm/1017.md)).
-- A nonblocking write is gated at commit time, in the NBA region. Its instruction
-  names the state signals (`ir::WriteHold`), also when it waits for a delay or an
-  event first (LRM 9.4.5): a `force` drops an update staged before it; one staged
-  while forced lands if a `release` comes first. Block commits load the state in
-  `emit_block_commit_body`; a member written through a virtual interface
-  replays through the record's instance (`emit_log_commit_fn`).
-  Only a forceable target pays.
-- The same mark (`ir::OverrideMark`) reaches MIR for the scheduler trace checker
-  (rule R14); there it changes no generated code and is read only under
-  `CLOTHO_EXTRA_ASSERTS`.
+- An override write also has an `ir::OverrideMark` for the scheduler trace
+  checker (rule R14), which changes no generated code.
 
 ## Nets
 

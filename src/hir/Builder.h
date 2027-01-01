@@ -66,10 +66,9 @@ public:
     // The one way lowering writes a whole value: `from` to `dst`, at `time`. A value has the type
     // of `dst`, and is converted here to the domain of the storage. A struct or fixed array is
     // written at once as a copy or a value, later in the NBA region as a value, and with
-    // intra-assignment timing or an inertial delay not at all: the caller writes its elements. While a `force` or a
-    // procedural `assign` owns the variable, an `=` or a `<=` of a value and a write with
-    // intra-assignment timing are dropped (LRM 10.6), unless `by` says the write is one of theirs:
-    // that one is never tested.
+    // intra-assignment timing or an inertial delay not at all: the caller writes its elements. `by`
+    // says the write is one of a `force`, a procedural `assign` or a net resolver, which nothing
+    // holds; any other is dropped while one holds its variable (ir::hold_of).
     ir::Index write(ir::Place                        dst,
                     ir::WriteFrom                    from,
                     ir::SourceLoc                    loc,
@@ -86,10 +85,10 @@ public:
     // that nothing writes again.
     [[nodiscard]] std::optional<ir::Place> result_of(ir::Index value) const;
 
-    // The `releases` of each variable the body assigns by name that has force state, once each,
-    // in the order of the first assignments: what a continuous assignment or a procedural
-    // `assign` also waits on, so that a release reestablishes it (LRM 10.6.2). The writes that
-    // a `force` or a net resolver marks as its own are not among them.
+    // The `releases` of each variable that the body writes by name and that can be held
+    // (ir::hold_of), and of each that it writes as a procedural `assign`, once each, in the order
+    // of the first writes: what a continuous assignment or a procedural `assign` also waits on,
+    // so that a release reestablishes it (LRM 10.6.2).
     [[nodiscard]] std::vector<ir::Signal> release_events() const;
 
     // The nets whose drivers this body writes and that have driver storage of their own
@@ -98,9 +97,8 @@ public:
 
     using BasicBuilder::finish; // $finish
     // Convert the body to MIR. The builder is spent afterwards, and the HIR goes with it. The
-    // module's force_states must hold every variable that has one and that the body assigns, at once
-    // or with intra-assignment timing, and the scope and frame of the body must be the ones being
-    // lowered, since its temporaries are made there.
+    // scope and frame of the body must be the ones being lowered, since its temporaries are made
+    // there.
     ir::Ir finish();
 
 private:
@@ -110,13 +108,6 @@ private:
     // What finish() adds for the values that are not one MIR value.
     class Values;
 
-    // The force state that gates instruction `k`, or null: for an assignment, also one with
-    // intra-assignment timing, that of the variable its place is rooted at, unless the write is one of theirs.
-    // `handle` gets the virtual interface handle the place reaches the variable through, or kNoIndex.
-    [[nodiscard]] const ir::ForceState* gate_of(size_t k, ir::Index& handle) const;
-    // The force state of the variable that `place` is rooted at, or null; `handle` as for
-    // gate_of.
-    [[nodiscard]] const ir::ForceState* state_at(ir::Index place, ir::Index& handle) const;
     // The type of `place` if it holds a struct, a fixed-size array or a container, else
     // Ref::Invalid.
     [[nodiscard]] ir::Ref whole_type(ir::Index place) const;

@@ -104,9 +104,13 @@ std::optional<Copy> pure_copy(const InternPool& pool, const Unit& u, uint32_t k)
     }
     for (uint32_t j = 0; j < ir.inst_count(); ++j) {
         const auto i = static_cast<Index>(j);
-        const std::optional<Write> copy = write_of(ir, i);
+        const std::optional<Write> copy = write_form_of(ir, i);
         if (!copy || !copy->blocking_value()) {
             continue;
+        }
+        // A copy that can be dropped (LRM 10.6.2) leaves its target different from its source.
+        if (u.hold_of(ir, i)) {
+            return std::nullopt;
         }
         const Index l = copy->place;
         const Index r = copy->value;

@@ -115,7 +115,7 @@ public:
 private:
     void visit(Index i) {
         const auto& p = body_.payload(i);
-        if (const std::optional<Write> w = write_of(body_, i)) {
+        if (const std::optional<Write> w = write_form_of(body_, i)) {
             write(i, *w);
             return;
         }

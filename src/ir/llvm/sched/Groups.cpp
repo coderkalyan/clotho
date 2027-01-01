@@ -39,7 +39,7 @@ bool may_store_twice(const Ir& ir) {
         if (ir.tag(i) == Inst::Tag::Loop) {
             loop = true;
         }
-        if (const std::optional<Write> w = write_of(ir, i); w && w->blocking_store()) {
+        if (const std::optional<Write> w = write_form_of(ir, i); w && w->blocking_store()) {
             const Index root = lvalue_root(ir, w->place).root;
             if (ir.tag(root) == Inst::Tag::Signal) {
                 roots.push_back(static_cast<uint32_t>(ir.payload(root).signal));
@@ -885,7 +885,7 @@ std::vector<uint8_t> DesignEmitter::classify_local_nets() {
     const auto touch_all = [&](const Ir& ir, int64_t g) {
         Names names;
         names.on = [&](uint32_t s) { touch(s, g); };
-        (void)ir.rebased(names);
+        mod_.visit_handles(ir, names);
     };
     // Gated members may skip activations, so nets they write or read need state slots.
     std::vector<uint8_t> gated(sigs.size(), 0);
@@ -908,7 +908,7 @@ std::vector<uint8_t> DesignEmitter::classify_local_nets() {
         if (sched_state_.trig_bit[k] != 0) {
             Names names;
             names.on = [&](uint32_t s) { gated[s] = 1; };
-            (void)all[k].ir.rebased(names);
+            mod_.visit_handles(all[k].ir, names);
             for (const WaitEvent& w : all[k].wait_events) {
                 gated[static_cast<uint32_t>(w.signal)] = 1;
             }
@@ -919,12 +919,15 @@ std::vector<uint8_t> DesignEmitter::classify_local_nets() {
         const Ir&                         ir = all[k].ir;
         std::map<uint32_t, uint32_t>      store_at;
         for (const Index i : ir.root()) {
-            if (const std::optional<Write> w = write_of(ir, i);
-                w && w->blocking_value() && ir.tag(w->place) == Inst::Tag::Signal) {
+            // A write that can be dropped does not give the signal a value on every run.
+            if (const std::optional<ResolvedWrite> w = mod_.write_of(ir, i);
+                w && w->blocking_value() && ir.tag(w->place) == Inst::Tag::Signal && !w->hold) {
                 store_at.try_emplace(static_cast<uint32_t>(ir.payload(w->place).signal), static_cast<uint32_t>(i));
             }
         }
         std::map<uint32_t, uint32_t> load_at;
+        mod_.for_each_state_read(
+          ir, [&](Signal s, Index at) { load_at.try_emplace(static_cast<uint32_t>(s), static_cast<uint32_t>(at)); });
         for (uint32_t j = 0; j < ir.inst_count(); ++j) {
             const auto i = static_cast<Index>(j);
             if (ir.tag(i) != Inst::Tag::Load) {
