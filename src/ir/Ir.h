@@ -29,7 +29,10 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <cstdint>
+#include <cstdlib>
+#include <optional>
 #include <span>
 #include <string>
 #include <tuple>
@@ -2641,25 +2644,10 @@ public:
         return s;
     }
 
-    // What can hold the nonblocking store `i`: nothing, for one whose tag has no room for it.
-    StoreNbHold nb_hold(Index i) const {
-        const ExtraIndex at = payload(i).op_extra.extra;
-        switch (tag(i)) {
-            case Inst::Tag::StoreNbGated:
-                return extra_data<StoreNbGatedInfo>(at);
-            case Inst::Tag::StoreNbDelay:
-                return extra_data<StoreNbDelayInfo>(at);
-            case Inst::Tag::StoreNbEvent:
-                return extra_data<StoreNbEventInfo>(at);
-            default:
-                return {};
-        }
-    }
-
-    // The (signal, edge) triggers of a `store_nb_event` instruction's
-    // StoreNbEventInfo, viewed directly over the extra buffer (see wait_edges).
-    std::span<const IntraTrigger> intra_trigs(ExtraIndex info) const {
-        return decode_run(extra_raw(), extra_data<StoreNbEventInfo>(info).trigs);
+    // The (signal, edge) triggers of a write that waits on events, viewed directly over the extra
+    // buffer (see wait_edges).
+    std::span<const IntraTrigger> intra_trigs(ExtraRun<IntraTrigger> run) const {
+        return decode_run(extra_raw(), run);
     }
 
     // The (signal, edge) events of a `wait` instruction's WaitInfo, in order,
@@ -2799,8 +2787,141 @@ Index variable_root(const Body& ir, Index lv) {
     }
 }
 
-// The place that an assignment writes: a blocking store, a nonblocking one, or a copy of a whole
-// array or struct. kNoIndex for any other instruction.
-Index written_place(const Ir& ir, Index i);
+// What a write gives its place: a value, or what another place holds, which a move may take and
+// leave empty.
+enum class WriteSource : uint32_t { Value, Copy, Move };
+
+// When the update happens: now (LRM 10.4.1), in the NBA region (10.4.2), in the NBA region of the
+// time an intra-assignment delay or event gives (9.4.5), or after the delay of a continuous
+// assignment, which a later change cancels (10.3.3).
+enum class WriteWhen : uint32_t { Now, Nba, NbaAfter, NbaOn, Inertial };
+
+// Whether the update of a write at `when` is in the NBA region.
+constexpr bool is_nonblocking(WriteWhen when) {
+    return when == WriteWhen::Nba || when == WriteWhen::NbaAfter || when == WriteWhen::NbaOn;
+}
+
+// Whether a write at `when` waits, for a delay or for events, before it updates.
+constexpr bool is_timed(WriteWhen when) {
+    return when == WriteWhen::NbaAfter || when == WriteWhen::NbaOn || when == WriteWhen::Inertial;
+}
+
+// An instruction that writes a whole value to a place, as write_of describes it. A write of a
+// part of a value in place (a container method, a string character) is not one.
+struct Write {
+    // The place written.
+    Index place = kNoIndex;
+    // The value, or the place it is copied or moved from.
+    Index       value  = kNoIndex;
+    WriteSource source = WriteSource::Value;
+    WriteWhen   when   = WriteWhen::Now;
+    // The delay of NbaAfter and Inertial, the count of NbaOn, else kNoIndex.
+    Index timing = kNoIndex;
+    // The triggers of NbaOn.
+    ExtraRun<IntraTrigger> triggers{};
+    // The state signals that can hold the variable when the update happens.
+    StoreNbHold hold{};
+    // The type of the struct or array a copy of a whole one copies, else Ref::Invalid.
+    Ref type = Ref::Invalid;
+
+    [[nodiscard]] bool held() const {
+        return hold.force_site != kNoIndex;
+    }
+
+    [[nodiscard]] bool nonblocking() const {
+        return is_nonblocking(when);
+    }
+
+    [[nodiscard]] bool timed() const {
+        return is_timed(when);
+    }
+
+    // `place = value`, of one value.
+    [[nodiscard]] bool blocking_value() const {
+        return when == WriteWhen::Now && source == WriteSource::Value;
+    }
+
+    // `place <= value`, of one value, with no intra-assignment timing.
+    [[nodiscard]] bool nonblocking_value() const {
+        return when == WriteWhen::Nba && source == WriteSource::Value;
+    }
+
+    // A blocking write of a value or of a whole struct or array: every blocking write but that of
+    // a whole container.
+    [[nodiscard]] bool blocking_store() const {
+        return when == WriteWhen::Now && (source == WriteSource::Value || type != Ref::Invalid);
+    }
+
+    // A nonblocking_value() that no force can hold.
+    [[nodiscard]] bool plain_nonblocking() const {
+        return nonblocking_value() && !held();
+    }
+
+    // Whether hardware has the write: `=` of a value or of a whole struct or array, or `<=` of a
+    // value that no force can hold. It has no intra-assignment timing and no assignment of a
+    // whole container.
+    [[nodiscard]] bool has_hardware_form() const {
+        return blocking_store() || plain_nonblocking();
+    }
+};
+
+// The write that instruction `i` of `ir`, an Ir or the Builder of one, performs, or nullopt if it
+// writes no whole value. What a pass asks in order to find the writes of a body.
+template<class Body>
+std::optional<Write> write_of(const Body& ir, Index i) {
+    using Tag                = std::remove_cvref_t<decltype(ir.tag(i))>;
+    const InstPayload& p     = ir.payload(i);
+    const auto         taken = [](uint32_t last_use, WriteSource otherwise) {
+        return last_use != 0 ? WriteSource::Move : otherwise;
+    };
+    switch (ir.tag(i)) {
+        case Tag::Store:
+            return Write{ .place = p.binary.l, .value = p.binary.r };
+        case Tag::StoreNb:
+            return Write{ .place = p.binary.l, .value = p.binary.r, .when = WriteWhen::Nba };
+        case Tag::StoreNbGated: {
+            const auto info = ir.template extra_data<StoreNbGatedInfo>(p.op_extra.extra);
+            return Write{ .place = p.op_extra.op, .value = info.value, .when = WriteWhen::Nba, .hold = info };
+        }
+        case Tag::StoreNbDelay:
+        case Tag::StoreInertialDelay: {
+            const auto info = ir.template extra_data<StoreNbDelayInfo>(p.op_extra.extra);
+            return Write{ .place  = p.op_extra.op,
+                          .value  = info.value,
+                          .source = taken(info.last_use, WriteSource::Value),
+                          .when   = ir.tag(i) == Tag::StoreNbDelay ? WriteWhen::NbaAfter : WriteWhen::Inertial,
+                          .timing = info.delay,
+                          .hold   = info };
+        }
+        case Tag::StoreNbEvent: {
+            const auto info = ir.template extra_data<StoreNbEventInfo>(p.op_extra.extra);
+            return Write{ .place    = p.op_extra.op,
+                          .value    = info.value,
+                          .source   = taken(info.last_use, WriteSource::Value),
+                          .when     = WriteWhen::NbaOn,
+                          .timing   = info.count,
+                          .triggers = info.trigs,
+                          .hold     = info };
+        }
+        case Tag::AggCopy: {
+            const auto info = ir.template extra_data<AggCopyInfo>(p.op_extra.extra);
+            return Write{ .place = p.op_extra.op, .value = info.src, .source = WriteSource::Copy, .type = info.type };
+        }
+        case Tag::HandleCopyNb: {
+            const auto info = ir.template extra_data<HandleCopyNbInfo>(p.op_extra.extra);
+            return Write{ .place  = p.op_extra.op,
+                          .value  = info.src,
+                          .source = taken(info.last_use, WriteSource::Copy),
+                          .when   = WriteWhen::Nba };
+        }
+        case Tag::ContainerCopy:
+        case Tag::ContainerMove:
+            return Write{ .place  = p.binary.l,
+                          .value  = p.binary.r,
+                          .source = ir.tag(i) == Tag::ContainerMove ? WriteSource::Move : WriteSource::Copy };
+        default:
+            return std::nullopt;
+    }
+}
 
 } // namespace clotho::ir

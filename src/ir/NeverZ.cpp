@@ -115,10 +115,11 @@ public:
 private:
     void visit(Index i) {
         const auto& p = body_.payload(i);
+        if (const std::optional<Write> w = write_of(body_, i)) {
+            write(i, *w);
+            return;
+        }
         switch (body_.tag(i)) {
-            case Inst::Tag::AggCopy:
-                storage_.join(of(p.op_extra.op), of(body_.extra_data<AggCopyInfo>(p.op_extra.extra).src));
-                break;
             case Inst::Tag::Ret:
                 // Copied into the caller's temporary; a scalar is returned by value.
                 if (types::is_by_address(m_.pool, m_.function(*fn_).return_type)) {
@@ -144,19 +145,6 @@ private:
             // A copy between containers copies the bytes of the elements.
             case Inst::Tag::DynArrayNewInit:
                 storage_.join(of(p.op_extra.op), of(body_.extra_data<DynArrayNewInitInfo>(p.op_extra.extra).src));
-                break;
-            case Inst::Tag::ContainerCopy:
-            case Inst::Tag::ContainerMove:
-                storage_.join(of(p.binary.l), of(p.binary.r));
-                break;
-            case Inst::Tag::HandleCopyNb:
-                copy_nb(p.op_extra.op, body_.extra_data<HandleCopyNbInfo>(p.op_extra.extra).src);
-                break;
-            case Inst::Tag::StoreNbDelay:
-                deferred(i, body_.extra_data<StoreNbDelayInfo>(p.op_extra.extra).value);
-                break;
-            case Inst::Tag::StoreNbEvent:
-                deferred(i, body_.extra_data<StoreNbEventInfo>(p.op_extra.extra).value);
                 break;
             case Inst::Tag::QueueAppendRange:
                 storage_.join(of(p.op_extra.op), of(body_.extra_data<QueueSliceInfo>(p.op_extra.extra).src));
@@ -194,7 +182,6 @@ private:
             case Inst::Tag::StreamPut:
             case Inst::Tag::StreamFill:
             case Inst::Tag::Load:
-            case Inst::Tag::Store:
             case Inst::Tag::AggEq:
             case Inst::Tag::BitSelect:
             case Inst::Tag::PartSelect:
@@ -211,6 +198,38 @@ private:
         }
     }
 
+    // A copy joins the layouts of its two places. A write of a value joins nothing: a value that
+    // is stored at once has the planes it has, and one the runtime holds for later is in the
+    // layout with z, as its operands are.
+    void write(Index i, const Write& w) {
+        const auto open_operands = [&] { body_.for_each_operand(i, [&](Index op) { open(op); }); };
+        switch (w.when) {
+            case WriteWhen::Now:
+                if (w.source != WriteSource::Value) {
+                    storage_.join(of(w.place), of(w.value));
+                }
+                break;
+            case WriteWhen::Nba:
+                if (w.source == WriteSource::Value) {
+                    open_operands();
+                } else {
+                    copy_nb(w.place, w.value);
+                }
+                break;
+            case WriteWhen::NbaAfter:
+            case WriteWhen::NbaOn:
+                if (types::is_container(m_.pool, type_of(w.place))) {
+                    copy_nb(w.place, w.value);
+                } else {
+                    open_operands();
+                }
+                break;
+            case WriteWhen::Inertial:
+                open_operands();
+                break;
+        }
+    }
+
     // The nonblocking writes of one signal are committed with one element layout, so containers
     // in different members of a struct cannot differ in z.
     void copy_nb(Index dst, Index src) {
@@ -219,16 +238,6 @@ private:
             storage_.open(of(dst));
         }
         storage_.join(of(dst), of(src));
-    }
-
-    // A timed nonblocking store, of `value` to its operand.
-    void deferred(Index i, Index value) {
-        const Index dst = body_.payload(i).op_extra.op;
-        if (types::is_container(m_.pool, type_of(dst))) {
-            copy_nb(dst, value);
-            return;
-        }
-        body_.for_each_operand(i, [&](Index op) { open(op); });
     }
 
     // `value` becomes an element of the container `box`. A scalar is stored by value.

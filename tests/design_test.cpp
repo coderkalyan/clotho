@@ -484,7 +484,7 @@ TEST_CASE("rebased maps every cross-table handle and leaves the rest alone") {
     CHECK(we[0].signal == Signal{ 11 });
     // A handle wait's placeholder signal names nothing and is left as built.
     CHECK(we[1].signal == Signal{ 0 });
-    CHECK(out.intra_trigs(out.payload(nbe).op_extra.extra)[0].signal == Signal{ 11 });
+    CHECK(out.intra_trigs(write_of(out, nbe).value().triggers)[0].signal == Signal{ 11 });
     CHECK(out.extra_data<EventDetachInfo>(out.payload(detach).op_extra.extra).signal == Signal{ 11 });
 
     CHECK(out.payload(dis).label == 302);

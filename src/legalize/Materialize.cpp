@@ -912,7 +912,8 @@ Copy as_copy(const ir::Ir& ir) {
 // Whether the language has the assignment `i`: IEEE 1364-2005 assigns an array one element at a
 // time.
 bool can_write(Target target, const ir::Ir& ir, ir::Index i) {
-    return target != Target::V2005 || ir.tag(i) != ir::Inst::Tag::AggCopy;
+    const std::optional<ir::Write> w = ir::write_of(ir, i);
+    return target != Target::V2005 || !w || w->type == ir::Ref::Invalid;
 }
 
 // Print a region tree as statements, verbatim.
@@ -927,27 +928,24 @@ bool can_write(Target target, const ir::Ir& ir, ir::Index i) {
 bool emit_stmts(std::string& os, Renderer& render, const ir::Ir& ir, std::span<const ir::Index> body, int ind) {
     for (const ir::Index i : body) {
         const ir::Inst::Payload& p = ir.payload(i);
-        switch (ir.tag(i)) {
-            case ir::Inst::Tag::Store:
-            case ir::Inst::Tag::AggCopy:
-            case ir::Inst::Tag::StoreNb: {
-                const Assignment as = *as_assignment(ir, i);
-                if (!can_write(render.target(), ir, i)) {
-                    render.decline(ir, i);
-                    return false;
-                }
-                indent(os, ind);
-                render.emit(os, ir, as.place, kPrimary);
-                // The assignment kind is the opcode's, not the context's: a process
-                // may mix blocking and nonblocking, and a function only ever blocks.
-                os += as.nonblocking ? " <= " : " = ";
-                render.emit(os, ir, as.value, kLowest);
-                os += ";\n";
-                if (!render.ok()) {
-                    return false;
-                }
-                break;
+        if (const std::optional<Assignment> as = as_assignment(ir, i)) {
+            if (!can_write(render.target(), ir, i)) {
+                render.decline(ir, i);
+                return false;
             }
+            indent(os, ind);
+            render.emit(os, ir, as->place, kPrimary);
+            // The assignment kind is the opcode's, not the context's: a process
+            // may mix blocking and nonblocking, and a function only ever blocks.
+            os += as->nonblocking ? " <= " : " = ";
+            render.emit(os, ir, as->value, kLowest);
+            os += ";\n";
+            if (!render.ok()) {
+                return false;
+            }
+            continue;
+        }
+        switch (ir.tag(i)) {
             case ir::Inst::Tag::Ret: {
                 indent(os, ind);
                 os += "return ";

@@ -187,20 +187,16 @@ private:
     bool body_ok(const ir::Ir& ir, std::span<const ir::Index> body) {
         for (const ir::Index i : body) {
             const ir::Inst::Tag tag = ir.tag(i);
-            switch (tag) {
-                case ir::Inst::Tag::Store:
-                case ir::Inst::Tag::AggCopy:
-                case ir::Inst::Tag::StoreNb: {
-                    // Writing a module signal from a function is legal Verilog and
-                    // is a side effect, which an operator does not have. Writes to
-                    // the frame (formals, the return variable, temporaries) are
-                    // exactly what a function body is made of.
-                    const ir::LvalueRoot lv = ir::lvalue_root(ir, as_assignment(ir, i)->place);
-                    if (ir.tag(lv.root) == ir::Inst::Tag::Signal) {
-                        return false;
-                    }
-                    break;
+            // Writing a module signal from a function is legal Verilog and is a side effect,
+            // which an operator does not have. Writes to the frame (formals, the return variable,
+            // temporaries) are exactly what a function body is made of.
+            if (const std::optional<Assignment> as = as_assignment(ir, i)) {
+                if (ir.tag(ir::lvalue_root(ir, as->place).root) == ir::Inst::Tag::Signal) {
+                    return false;
                 }
+                continue;
+            }
+            switch (tag) {
                 case ir::Inst::Tag::Call: {
                     const auto info = ir.extra_data<ir::CallInfo>(ir.payload(i).extra);
                     const auto key  = static_cast<uint32_t>(info.func);
@@ -380,18 +376,16 @@ private:
     static SigSet must_assign(const ir::Ir& ir, std::span<const ir::Index> body, ir::Eval* eval, bool honour_full) {
         SigSet out;
         for (const ir::Index i : body) {
-            switch (ir.tag(i)) {
-                case ir::Inst::Tag::Store:
-                case ir::Inst::Tag::AggCopy:
-                case ir::Inst::Tag::StoreNb: {
-                    const ir::LvalueRoot lv = ir::lvalue_root(ir, as_assignment(ir, i)->place);
-                    // A partial write leaves the other bits holding, so it does not
-                    // complete the signal.
-                    if (lv.whole && ir.tag(lv.root) == ir::Inst::Tag::Signal) {
-                        out.insert(static_cast<uint32_t>(ir.payload(lv.root).signal));
-                    }
-                    break;
+            if (const std::optional<Assignment> as = as_assignment(ir, i)) {
+                const ir::LvalueRoot lv = ir::lvalue_root(ir, as->place);
+                // A partial write leaves the other bits holding, so it does not
+                // complete the signal.
+                if (lv.whole && ir.tag(lv.root) == ir::Inst::Tag::Signal) {
+                    out.insert(static_cast<uint32_t>(ir.payload(lv.root).signal));
                 }
+                continue;
+            }
+            switch (ir.tag(i)) {
                 case ir::Inst::Tag::Cond: {
                     const auto      r    = ir.extra_data<ir::Regions>(ir.payload(i).op_extra.extra);
                     const ir::Index pred = ir.payload(i).op_extra.op;
@@ -525,20 +519,16 @@ private:
                 reject(Finding::UnsynthesizableOp, ir, i);
                 continue;
             }
-            switch (tag) {
-                case ir::Inst::Tag::Store:
-                case ir::Inst::Tag::AggCopy:
-                case ir::Inst::Tag::StoreNb: {
-                    const Assignment     as = *as_assignment(ir, i);
-                    const ir::LvalueRoot lv = ir::lvalue_root(ir, as.place);
-                    if (ir.tag(lv.root) != ir::Inst::Tag::Signal) {
-                        break; // a frame local: not module storage, not our unit
-                    }
+            if (const std::optional<Assignment> as = as_assignment(ir, i)) {
+                const ir::LvalueRoot lv = ir::lvalue_root(ir, as->place);
+                // A frame local is not module storage, not our unit.
+                if (ir.tag(lv.root) == ir::Inst::Tag::Signal) {
                     const ir::Signal s = ir.payload(lv.root).signal;
-                    slot(s).stores.push_back({ guard, as.value, i, as.nonblocking, in_loop_ });
-                    break;
+                    slot(s).stores.push_back({ guard, as->value, i, as->nonblocking, in_loop_ });
                 }
-
+                continue;
+            }
+            switch (tag) {
                 case ir::Inst::Tag::Cond:
                     walk_cond(ir, i, guard);
                     break;
@@ -797,18 +787,13 @@ bool trigger_in_guards(const ir::Ir& ir, const std::vector<GuardNode>& arena, co
 
 } // namespace
 
+// The assignment that `i` performs, if hardware has it (Write::has_hardware_form).
 std::optional<Assignment> as_assignment(const ir::Ir& ir, ir::Index i) {
-    const ir::Inst::Payload& p = ir.payload(i);
-    switch (ir.tag(i)) {
-        case ir::Inst::Tag::Store:
-            return Assignment{ p.binary.l, p.binary.r, false };
-        case ir::Inst::Tag::StoreNb:
-            return Assignment{ p.binary.l, p.binary.r, true };
-        case ir::Inst::Tag::AggCopy:
-            return Assignment{ p.op_extra.op, ir.extra_data<ir::AggCopyInfo>(p.op_extra.extra).src, false };
-        default:
-            return std::nullopt;
+    const std::optional<ir::Write> w = ir::write_of(ir, i);
+    if (!w || !w->has_hardware_form()) {
+        return std::nullopt;
     }
+    return Assignment{ w->place, w->value, w->nonblocking() };
 }
 
 const char* unsynthesizable_type(const ir::InternPool& pool, ir::Ref type) {

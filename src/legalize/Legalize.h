@@ -86,7 +86,7 @@ struct Assignment {
     bool      nonblocking;
 };
 
-// Null for an instruction that assigns nothing.
+// Null for an instruction that is no assignment with a hardware form.
 std::optional<Assignment> as_assignment(const ir::Ir& ir, ir::Index i);
 
 struct GuardedStore {

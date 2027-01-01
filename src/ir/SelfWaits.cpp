@@ -81,6 +81,8 @@ void scan_writes(const Ir& ir, uint32_t proc, const Canon& canon, Scratch& s, Wr
         if (t == Inst::Tag::Load) {
             continue;
         }
+        const std::optional<Write> write  = write_of(ir, i);
+        const Index                stored = write && write->blocking_value() ? write->place : kNoIndex;
         ir.for_each_operand(i, [&](Index op) {
             if (op == select_base(ir, i)) {
                 return;
@@ -90,7 +92,7 @@ void scan_writes(const Ir& ir, uint32_t proc, const Canon& canon, Scratch& s, Wr
                 return;
             }
             const uint32_t h = canon(static_cast<uint32_t>(ir.payload(root).signal));
-            if (t == Inst::Tag::Store && op == ir.payload(i).binary.l && proc != kForeign) {
+            if (op == stored && proc != kForeign) {
                 w.store(h, proc);
             } else {
                 w.other(h);
@@ -156,10 +158,11 @@ void prune_self_waits(Design& design) {
             }
             for (uint32_t k = 0; k < p.ir.inst_count(); ++k) {
                 const auto i = static_cast<Index>(k);
-                if (p.ir.tag(i) != Inst::Tag::Store) {
+                const std::optional<Write> w = write_of(p.ir, i);
+                if (!w || !w->blocking_value()) {
                     continue;
                 }
-                const Index root = lvalue_root(p.ir, p.ir.payload(i).binary.l).root;
+                const Index root = lvalue_root(p.ir, w->place).root;
                 if (p.ir.tag(root) != Inst::Tag::Signal) {
                     continue;
                 }

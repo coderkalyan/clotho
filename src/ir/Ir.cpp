@@ -24,18 +24,6 @@ bool Ir::operator==(const Ir& other) const {
            same_bytes(extra_, other.extra_) && ends_ == other.ends_ && override_marks_ == other.override_marks_;
 }
 
-Index written_place(const Ir& ir, Index i) {
-    switch (ir.tag(i)) {
-        case Inst::Tag::Store:
-        case Inst::Tag::StoreNb:
-            return ir.payload(i).binary.l;
-        case Inst::Tag::AggCopy:
-            return ir.payload(i).op_extra.op;
-        default:
-            return kNoIndex;
-    }
-}
-
 namespace {
 
 // The family of a handle, by its type.
