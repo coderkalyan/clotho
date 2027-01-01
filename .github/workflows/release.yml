@@ -107,6 +107,11 @@ jobs:
           name="clotho-$version-${{ matrix.name }}"
           mkdir -p "dist/$name/bin"
           cp "build/clotho$EXE" "dist/$name/bin/"
+          # What a DPI DLL links to call the runtime's C functions.
+          if [ "$RUNNER_OS" = Windows ]; then
+            mkdir "dist/$name/lib"
+            cp build/libclotho_api.a "dist/$name/lib/"
+          fi
           cp -R LICENSE.txt THIRD_PARTY_NOTICES.md LICENSES README.md "dist/$name/"
           cd dist
           if [ "$RUNNER_OS" = Windows ]; then

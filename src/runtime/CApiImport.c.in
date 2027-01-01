@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MPL-2.0
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// One function of the runtime's C API (src/runtime/CApi.def) in libclotho_api.a, which a
+// Windows DLL links to call @CLOTHO_C_NAME@. A DLL binds an import to a module by name,
+// and the program running a design is clotho.exe or an executable `clotho build` wrote
+// under any name, so the DLL looks the function up in its program when it is loaded.
+// CMakeLists.txt makes one archive member of this file per function, so that a DLL has
+// what it calls and no more. Only kernel32 is needed, whatever toolchain links the DLL.
+
+#include <windows.h>
+
+// The slot, under the name that `__declspec(dllimport)` declarations, as a standard
+// svdpi.h has, call through. It starts at a routine below that fills it on the first call,
+// for a DLL built without the startup code that runs the initializer at the end.
+extern void first_call(void) __asm__("clotho_first_@CLOTHO_C_NAME@");
+void* clotho_slot __asm__("__imp_@CLOTHO_C_NAME@") = (void*)first_call;
+
+// The program's function, which the slot then holds, or null after a message.
+static void* resolve(void) {
+    void* const function = (void*)GetProcAddress(GetModuleHandleW(NULL), "@CLOTHO_C_NAME@");
+    if (function == NULL) {
+        static const char message[] =
+          "clotho: the program that loaded a DPI library does not provide @CLOTHO_C_NAME@\n";
+        DWORD written;
+        WriteFile(GetStdHandle(STD_ERROR_HANDLE), message, sizeof(message) - 1, &written, NULL);
+        return NULL;
+    }
+    clotho_slot = function;
+    return function;
+}
+
+// What the first call jumps to: a program without the function cannot go on.
+__attribute__((used)) static void* resolve_for_call(void) __asm__("clotho_resolve_@CLOTHO_C_NAME@");
+static void* resolve_for_call(void) {
+    void* const function = resolve();
+    if (function == NULL) {
+        ExitProcess(1);
+    }
+    return function;
+}
+
+// `@CLOTHO_C_NAME@`, for other declarations, jumps through the slot. Both it and the first
+// call leave the argument registers and the stack as they were, so they serve any
+// signature, variadic ones included.
+#if defined(__x86_64__)
+__asm__(".text\n.globl @CLOTHO_C_NAME@\n.p2align 4\n@CLOTHO_C_NAME@:\n"
+        "jmpq *__imp_@CLOTHO_C_NAME@(%rip)\n"
+        ".p2align 4\nclotho_first_@CLOTHO_C_NAME@:\n"
+        "pushq %rcx\npushq %rdx\npushq %r8\npushq %r9\n"
+        "subq $104, %rsp\n" // 32 bytes of shadow space, four XMM registers, alignment
+        "movdqu %xmm0, 32(%rsp)\nmovdqu %xmm1, 48(%rsp)\n"
+        "movdqu %xmm2, 64(%rsp)\nmovdqu %xmm3, 80(%rsp)\n"
+        "callq clotho_resolve_@CLOTHO_C_NAME@\n"
+        "movdqu 32(%rsp), %xmm0\nmovdqu 48(%rsp), %xmm1\n"
+        "movdqu 64(%rsp), %xmm2\nmovdqu 80(%rsp), %xmm3\n"
+        "addq $104, %rsp\n"
+        "popq %r9\npopq %r8\npopq %rdx\npopq %rcx\n"
+        "jmpq *%rax\n");
+#elif defined(__aarch64__)
+__asm__(".text\n.globl @CLOTHO_C_NAME@\n.p2align 2\n@CLOTHO_C_NAME@:\n"
+        "adrp x16, __imp_@CLOTHO_C_NAME@\n"
+        "ldr x16, [x16, :lo12:__imp_@CLOTHO_C_NAME@]\n"
+        "br x16\n"
+        ".p2align 2\nclotho_first_@CLOTHO_C_NAME@:\n"
+        "stp x29, x30, [sp, #-224]!\nmov x29, sp\n"
+        "stp x0, x1, [sp, #16]\nstp x2, x3, [sp, #32]\nstp x4, x5, [sp, #48]\n"
+        "stp x6, x7, [sp, #64]\nstr x8, [sp, #80]\n"
+        "stp q0, q1, [sp, #96]\nstp q2, q3, [sp, #128]\n"
+        "stp q4, q5, [sp, #160]\nstp q6, q7, [sp, #192]\n"
+        "bl clotho_resolve_@CLOTHO_C_NAME@\n"
+        "mov x16, x0\n"
+        "ldp x0, x1, [sp, #16]\nldp x2, x3, [sp, #32]\nldp x4, x5, [sp, #48]\n"
+        "ldp x6, x7, [sp, #64]\nldr x8, [sp, #80]\n"
+        "ldp q0, q1, [sp, #96]\nldp q2, q3, [sp, #128]\n"
+        "ldp q4, q5, [sp, #160]\nldp q6, q7, [sp, #192]\n"
+        "ldp x29, x30, [sp], #224\n"
+        "br x16\n");
+#else
+#error "clotho runs on x86-64 and AArch64 Windows only"
+#endif
+
+// Run by the DLL's startup code before its C++ constructors, so that a missing function is
+// reported when the DLL is loaded. MSVC's and MinGW-w64's from v13 then fail the load on a
+// nonzero result; older MinGW-w64 ignores it.
+static int fill_slot(void) {
+    return resolve() != NULL ? 0 : 1;
+}
+
+__attribute__((section(".CRT$XIU"), used)) static int (*const initializer)(void) = fill_slot;

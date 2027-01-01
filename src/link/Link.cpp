@@ -58,12 +58,33 @@ bool is_shared_library(std::string_view lib) {
     return lib.ends_with(".so") || lib.find(".so.") != std::string_view::npos || lib.ends_with(".dylib");
 }
 
-// The runtime's C API (src/runtime/CApi.def).
+#if !defined(__APPLE__)
+// A shared library that a DPI library is, is linked against or loads may call any of the
+// runtime's C API (src/runtime/CApi.def): export it all. lld by itself exports only what a
+// library on its command line refers to. The functions are in every executable, since the
+// runtime's reports call into the file that defines them (Svdpi.cpp), so the export is all
+// that is asked for: `-u` would also take a member of a DPI archive that defines one of
+// the names and that nothing calls. A Mach-O executable exports its globals as it is.
 constexpr std::string_view kCApi[] = {
 #define CLOTHO_C_API(name) #name,
 #include "runtime/CApi.def"
 #undef CLOTHO_C_API
 };
+
+void export_c_api(std::vector<std::string>& args, std::span<const std::string> dpi_libs) {
+    if (dpi_libs.empty()) {
+        return;
+    }
+#if defined(_WIN32)
+    constexpr const char* option = "--Xlink=-export:";
+#else
+    constexpr const char* option = "--export-dynamic-symbol=";
+#endif
+    for (const std::string_view name : kCApi) {
+        args.push_back(option + std::string(name));
+    }
+}
+#endif
 
 // The directory a shared DPI library is in, as an absolute path: where the
 // executable looks for it when it runs.
@@ -208,14 +229,7 @@ bool link_host(std::span<const std::string> objects,
         }
         args.push_back(lib);
     }
-    // A shared library that a DPI library is linked against or loads may call any of the
-    // C API: link all of it in and export it. lld by itself does so only for what a
-    // library on its command line refers to.
-    if (!dpi_libs.empty()) {
-        for (const std::string_view name : kCApi) {
-            args.insert(args.end(), { "-u", std::string(name), "--export-dynamic-symbol=" + std::string(name) });
-        }
-    }
+    export_c_api(args, dpi_libs);
     if (exports_dpi) {
         // A shared DPI library binds its calls into the design at load time,
         // against the executable's dynamic symbols.
@@ -380,14 +394,6 @@ bool link_host(std::span<const std::string> objects,
             args.push_back(library_dir(lib));
         }
     }
-    // A shared library that a DPI library is, is linked against or loads may call any of
-    // the C API, which it finds in the executable when it is loaded: link all of it in. A
-    // Mach-O executable exports its globals.
-    if (!dpi_libs.empty()) {
-        for (const std::string_view name : kCApi) {
-            args.insert(args.end(), { "-u", "_" + std::string(name) });
-        }
-    }
     if (exports_dpi) {
         args.push_back("-export_dynamic");
     }
@@ -422,9 +428,11 @@ bool link_host(std::span<const std::string> objects,
         kit_path(scratch, "crtbegin.o"),
     };
     args.insert(args.end(), objects.begin(), objects.end());
+    export_c_api(args, dpi_libs);
     for (const std::string& lib : dpi_libs) {
-        // A DLL resolves its imports when it is built, so it cannot call a
-        // function the executable defines; an import library stands in for one.
+        // A DLL resolves its imports when it is built, so it cannot call the design's
+        // exported subroutines, whose names libclotho_api.a does not have; an import
+        // library stands in for one.
         const bool dll = lib.ends_with(".dll") || lib.ends_with(".dll.a");
         if (dll && exports_dpi) {
             llvm::errs() << "clotho: '" << lib

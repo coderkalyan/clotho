@@ -64,6 +64,13 @@ try {
     $bin = Join-Path $home_ 'bin'
     New-Item -ItemType Directory -Force -Path $bin | Out-Null
     Copy-Item -Force (Join-Path $dest 'bin\clotho.exe') (Join-Path $bin 'clotho.exe')
+    # What a DPI DLL links against, at a path without the version. Older releases have none.
+    $api = Join-Path $dest 'lib\libclotho_api.a'
+    if (Test-Path $api) {
+        $lib = Join-Path $home_ 'lib'
+        New-Item -ItemType Directory -Force -Path $lib | Out-Null
+        Copy-Item -Force $api (Join-Path $lib 'libclotho_api.a')
+    }
     & (Join-Path $bin 'clotho.exe') --version | Out-Null
     if ($LASTEXITCODE -ne 0) { Die 'the installed clotho does not run' }
 
