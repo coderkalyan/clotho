@@ -517,8 +517,8 @@ Index BasicBuilder<I>::iface_ref(uint32_t scope, SourceLoc loc) {
 }
 
 template<class I>
-Place BasicBuilder<I>::iface_signal(Index handle, Signal rep, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(IfaceMember{ { rep } });
+Place BasicBuilder<I>::iface_signal(Index handle, Signal rep, uint32_t slot, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(IfaceMember{ { rep }, slot });
 
     return Place(emit({ Tag::IfaceSignal, InstPayload{ .op_extra = { handle, extra } } }, loc));
 }

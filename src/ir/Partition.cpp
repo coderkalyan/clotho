@@ -829,6 +829,25 @@ private:
         }
     }
 
+    // `t` as its instance's unit names it. A member that is an aliasing port is named by the
+    // port: two ports can be bound to one signal, and instances of one unit connect them apart.
+    Design::VifSlot::Target vif_target(const VifSlot::Target& t, const std::string& member) const {
+        const uint32_t u    = unit_of_scope(t.scope);
+        const auto     flat = static_cast<uint32_t>(t.signal);
+        const Unit&    unit = d_.units[u];
+        for (uint32_t k = 0; k < port_targets_[u].size(); ++k) {
+            if (unit.bound_ports[k].kind == BoundPort::Kind::Signal && unit.bound_ports[k].name == member &&
+                port_targets_[u][k] == flat) {
+                return { .unit = UnitId{ u }, .index = k, .port = true };
+            }
+        }
+        const Slot& s = sig_[flat];
+        if (s.unit != u) {
+            broken("a member of an interface instance is neither its signal nor a port of it", member);
+        }
+        return { .unit = UnitId{ u }, .index = s.local };
+    }
+
     void design_tables() {
         d_.name             = m_.name;
         d_.top_name         = m_.top_name;
@@ -840,6 +859,14 @@ private:
         d_.weak_classes.assign(m_.weak_classes().begin(), m_.weak_classes().end());
         for (const VifScope& v : m_.vif_scopes) {
             d_.vif_units.push_back({ .unit = UnitId{ unit_of_scope(v.scope) }, .type = v.type });
+        }
+        for (const VifSlot& slot : m_.vif_slots) {
+            Design::VifSlot& s = d_.vif_slots.emplace_back();
+            s.member           = slot.member;
+            s.targets.reserve(slot.targets.size());
+            for (const VifSlot::Target& t : slot.targets) {
+                s.targets.push_back(vif_target(t, slot.member));
+            }
         }
         for (const std::vector<FunctionId>& targets : m_.vif_methods) {
             std::vector<UnitFunctionRef>& method = d_.vif_methods.emplace_back();
@@ -988,6 +1015,16 @@ private:
                 }
             }
             method = std::move(merged);
+        }
+        for (Design::VifSlot& slot : d_.vif_slots) {
+            std::vector<Design::VifSlot::Target> merged;
+            for (Design::VifSlot::Target t : slot.targets) {
+                t.unit = to(t.unit);
+                if (std::ranges::find(merged, t) == merged.end()) {
+                    merged.push_back(t);
+                }
+            }
+            slot.targets = std::move(merged);
         }
         d_.units     = std::move(kept);
     }

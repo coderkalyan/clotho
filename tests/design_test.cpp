@@ -442,7 +442,7 @@ TEST_CASE("rebased maps every cross-table handle and leaves the rest alone") {
     const Index      ct     = b.cover_query(CoverOp::TypeTotal, {}, byte, 2, 0, kLoc);
     const Index cc  = b.cover_ctl(CoverOp::Start, {}, 2, 0, kLoc);
     const Index ir_ = b.iface_ref(0, kLoc);
-    const Place      is     = b.iface_signal(val, Signal{ 1 }, kLoc);
+    const Place      is     = b.iface_signal(val, Signal{ 1 }, 0, kLoc);
     const FunctionId kids[] = { FunctionId{ 0 }, FunctionId{ 1 } };
     const Index      fork   = b.fork(kids, {}, ForkKind::Join, kLoc);
     const Index      k      = b.convert(b.constant(pool.put_int(pool.bit_type, 1), kLoc), byte, /*sign_extend=*/false, kLoc);

@@ -70,9 +70,8 @@ void Lowerer::collect_wait_events_impl(const TimingControl&        tc,
                 // here, immediately before the wait, for the same reason an
                 // event array element's is.
                 const auto&                     ma = ev.expr.as<MemberAccessExpression>();
-                const std::optional<ir::Signal> rep =
-                  vif_member_signal(ma.member, vif_named_body(ma.value()),
-                                    "'" + std::string(ma.member.name) + "'");
+                const std::optional<VifRef>     rep =
+                  vif_member_signal(ma.member, vif_named_body(ma.value()), "'" + std::string(ma.member.name) + "'");
                 const ir::Index inst = lower_expr(ma.value(), *wait_builder_);
                 if (!rep) {
                     // Null for the whole run (the never-bound analysis warning
@@ -86,15 +85,15 @@ void Lowerer::collect_wait_events_impl(const TimingControl&        tc,
                     break;
                 }
                 // The wait uses the interface, so a null handle is the fatal here (LRM 25.9).
-                (void)wait_builder_->iface_signal(inst, *rep, loc(ev.expr));
+                (void)wait_builder_->iface_signal(inst, rep->rep, rep->slot, loc(ev.expr));
                 if (ev.edge == slang::ast::EdgeKind::BothEdges) {
                     out.push_back(
-                      ir::WaitEvent{ .signal = *rep, .edge = ir::Edge::Positive, .inst = inst });
+                      ir::WaitEvent{ .signal = rep->rep, .edge = ir::Edge::Positive, .inst = inst, .slot = rep->slot });
                     out.push_back(
-                      ir::WaitEvent{ .signal = *rep, .edge = ir::Edge::Negative, .inst = inst });
+                      ir::WaitEvent{ .signal = rep->rep, .edge = ir::Edge::Negative, .inst = inst, .slot = rep->slot });
                 } else {
                     out.push_back(
-                      ir::WaitEvent{ .signal = *rep, .edge = to_edge(ev.edge), .inst = inst });
+                      ir::WaitEvent{ .signal = rep->rep, .edge = to_edge(ev.edge), .inst = inst, .slot = rep->slot });
                 }
                 break;
             }
@@ -623,10 +622,14 @@ void Lowerer::lower_vif_clocking_drive(const MemberAccessExpression& ma,
         internal_error("internal: a drive of a clocking block input (LRM 14.3)");
     }
     const ir::Index handle = lower_expr(ma.value(), b);
-    const ir::Place val    = b.iface_signal(handle, rec->drive_val, l);
+    const auto&     body =
+      cv.getParentScope()->asSymbol().getParentScope()->asSymbol().as<slang::ast::InstanceBodySymbol>();
+    const VifRef    drive_val  = *vif_slot(cv, body, VifPart::DriveValue);
+    const VifRef    drive_pend = *vif_slot(cv, body, VifPart::DrivePending);
+    const ir::Place val        = b.iface_signal(handle, drive_val.rep, drive_val.slot, l);
     b.assign(
-      val, b.convert(lower_expr(a.right(), b), module_.signal(rec->drive_val).type, a.right().type->isSigned(), l), l);
-    const ir::Place pend = b.iface_signal(handle, rec->drive_pend, l);
+      val, b.convert(lower_expr(a.right(), b), module_.signal(drive_val.rep).type, a.right().type->isSigned(), l), l);
+    const ir::Place pend = b.iface_signal(handle, drive_pend.rep, drive_pend.slot, l);
     const ir::Index yes  = true_const(b, l);
     b.assign(pend, yes, l);
 }
@@ -697,7 +700,7 @@ void Lowerer::lower_event_wait(const TimingControl& tc, hir::Builder& b, ir::Sou
     std::vector<ir::WaitEdge> edges;
     edges.reserve(events.size());
     for (const ir::WaitEvent& e : events) {
-        edges.push_back(ir::WaitEdge{ e.signal, static_cast<uint32_t>(e.edge), e.handle, { e.inst } });
+        edges.push_back(ir::WaitEdge{ e.signal, static_cast<uint32_t>(e.edge), e.handle, { e.inst }, 0, e.slot });
     }
     if (iff != nullptr) {
         emit_guarded_wait(edges, *iff, b, l);

@@ -1673,6 +1673,21 @@ struct VifMethod {
     bool built    = false;
 };
 
+// Which storage of an interface member a handle access means.
+enum class VifPart : uint8_t {
+    Signal, // the signal the member declares, or a clocking block's event
+    Sampled,
+    DriveValue,
+    DrivePending,
+};
+
+// A member reached through a handle: its slot in Module::vif_slots, and the signal of the
+// first instance, which stands for the member's type.
+struct VifRef {
+    uint32_t   slot = 0;
+    ir::Signal rep{};
+};
+
 // Every interface instance of the design. A handle can hold any of them, whichever top uses
 // it (LRM 25.9), so a body that reads the list needs all of them. Collect adds each top's
 // instances, and seal() ends that. Reading before it or adding after it is an internal error.
@@ -1693,6 +1708,16 @@ struct VifDefs {
     std::vector<const slang::ast::InstanceBodySymbol*> wanted;
     // By slot of Module::vif_methods.
     std::vector<VifMethod> methods;
+    // By slot of Module::vif_slots: the member the slot is.
+    struct Member {
+        const slang::ast::InstanceBodySymbol* body = nullptr;
+        std::vector<uint32_t>                 path; // member_ordinal_path
+        VifPart                               part = VifPart::Signal;
+    };
+    std::vector<Member> members;
+    // The slot each symbol and part was last found to have, so that an access need not
+    // search `members`. Another placeholder's symbol for a member finds it there.
+    ankerl::unordered_dense::map<std::pair<const slang::ast::Symbol*, VifPart>, uint32_t> slot_of;
     // How many bodies on the lowering stack can become run-time fatal stubs
     // (Lowerer::may_stub). Shared because a call chain crosses Lowerers.
     uint32_t stub_frames = 0;
@@ -1810,16 +1835,20 @@ public:
 
     static const slang::ast::InstanceBodySymbol* vif_named_body(const Expression& handle);
 
-    std::optional<ir::Signal> vif_member_signal(const slang::ast::Symbol&             member,
-                                                const slang::ast::InstanceBodySymbol* named,
-                                                std::string_view                      what);
+    std::optional<VifRef> vif_member_signal(const slang::ast::Symbol&             member,
+                                            const slang::ast::InstanceBodySymbol* named,
+                                            std::string_view                      what);
 
-    std::optional<ir::Signal> vif_rep_lookup(const slang::ast::Symbol& m, const slang::ast::InstanceBodySymbol& placeholder);
+    // The slot of `part` of `m`, a member of `placeholder`, made when first asked for. Nullopt
+    // when no instance has it.
+    std::optional<VifRef> vif_slot(const slang::ast::Symbol&             m,
+                                   const slang::ast::InstanceBodySymbol& placeholder,
+                                   VifPart                               part);
     // The signal of member `m` in one elaborated instance, at `path` in its body.
     std::optional<ir::Signal> vif_instance_signal(const VifInstance&           inst,
                                                   const slang::ast::Symbol&    m,
                                                   const std::vector<uint32_t>& path);
-    std::optional<ir::Signal> vif_read_rep(const VifRead& read);
+    std::optional<VifRef>     vif_read_rep(const VifRead& read);
     ir::Index lower_handle_ref(const HandleRef& handle, hir::Builder& b, ir::SourceLoc l);
     // The waits of `read` in an inferred sensitivity or a wait: its member in the
     // instance the handle holds (`recorded`, when the test took it), or in every
@@ -1833,8 +1862,8 @@ public:
     // The signals `read` may mean, for a process whose waits are signals alone.
     void add_vif_signals(const VifRead& read, std::vector<ir::WaitEvent>& out);
 
-    std::optional<ir::Signal> vif_member_rep_quiet(const slang::ast::Symbol&             member,
-                                                   const slang::ast::InstanceBodySymbol* named);
+    std::optional<VifRef> vif_member_rep_quiet(const slang::ast::Symbol&             member,
+                                               const slang::ast::InstanceBodySymbol* named);
 
     void collect_top(const InstanceSymbol& top, std::string_view prefix);
 

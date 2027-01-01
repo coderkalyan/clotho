@@ -777,6 +777,20 @@ private:
                 }
             }
         }
+        for (const Design::VifSlot& slot : d_.vif_slots) {
+            VifSlot& flat = m_.vif_slots.emplace_back();
+            flat.member   = slot.member;
+            for (const Design::VifSlot::Target& t : slot.targets) {
+                for (const uint32_t ii : instances_of_[static_cast<uint32_t>(t.unit)]) {
+                    const FlatInstance& fi = insts_[ii];
+                    const Signal        s =
+                      t.port
+                        ? insts_[fi.parent].signals[d_.unit(insts_[fi.parent].unit).children[fi.slot].bindings[t.index]]
+                        : fi.signals[t.index];
+                    flat.targets.push_back({ .scope = fi.scope, .signal = s });
+                }
+            }
+        }
         std::map<MemberName, size_t> members;
         for (const Design::VifUnit& u : d_.vif_units) {
             for (const uint32_t ii : instances_of_[static_cast<uint32_t>(u.unit)]) {

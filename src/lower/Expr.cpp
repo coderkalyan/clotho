@@ -2472,13 +2472,12 @@ ir::Place Lowerer::lower_member_lvalue(const MemberAccessExpression& ma,
         // so it names WHICH member; the representative names where in a
         // definition's state that member sits.
         const ir::Index                 handle = lower_expr(ma.value(), b);
-        const std::optional<ir::Signal> rep =
-          vif_member_signal(ma.member, vif_named_body(ma.value()),
-                            "'" + std::string(ma.member.name) + "'");
+        const std::optional<VifRef>     rep =
+          vif_member_signal(ma.member, vif_named_body(ma.value()), "'" + std::string(ma.member.name) + "'");
         if (!rep) {
             return vif_null_place(*ma.type, b, l);
         }
-        return b.iface_signal(handle, *rep, l);
+        return b.iface_signal(handle, rep->rep, rep->slot, l);
     }
     if (const auto* prop = ma.member.as_if<slang::ast::ClassPropertySymbol>()) {
         if (prop->lifetime == slang::ast::VariableLifetime::Static) {

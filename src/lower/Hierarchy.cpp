@@ -568,9 +568,9 @@ const slang::ast::InstanceBodySymbol* Lowerer::vif_named_body(const Expression& 
 // some real instance's copy of it. Every instance of one definition lays its
 // members out identically, so which one is picked does not matter -- it only
 // has to be a member of the body the handle's type names, which `named` is.
-std::optional<ir::Signal> Lowerer::vif_member_signal(const slang::ast::Symbol&             member,
-                                                     const slang::ast::InstanceBodySymbol* named,
-                                                     std::string_view                      what) {
+std::optional<VifRef> Lowerer::vif_member_signal(const slang::ast::Symbol&             member,
+                                                 const slang::ast::InstanceBodySymbol* named,
+                                                 std::string_view                      what) {
     const slang::ast::Symbol* m = &member;
     if (const auto* mp = m->as_if<slang::ast::ModportPortSymbol>()) {
         // A modport-qualified handle resolves to the modport's port symbol;
@@ -596,7 +596,8 @@ std::optional<ir::Signal> Lowerer::vif_member_signal(const slang::ast::Symbol&  
                                         "clockvar, and \"It shall be illegal to read the value of any clockvar "
                                         "whose clocking_direction is output\" (LRM 14.3)");
         }
-        return rec->sampled;
+        const auto& block = cv->getParentScope()->asSymbol();
+        return vif_slot(*cv, block.getParentScope()->asSymbol().as<slang::ast::InstanceBodySymbol>(), VifPart::Sampled);
     }
     const slang::ast::Scope* owner = m->getParentScope();
     while (owner != nullptr && owner->asSymbol().kind != SymbolKind::InstanceBody) {
@@ -625,7 +626,7 @@ std::optional<ir::Signal> Lowerer::vif_member_signal(const slang::ast::Symbol&  
                       std::string(placeholder.getDefinition().name) + "' instantiated inside '" +
                       std::string(named->getDefinition().name) + "', a separate instance the handle does not name");
     }
-    if (const std::optional<ir::Signal> rep = vif_rep_lookup(*m, placeholder)) {
+    if (const std::optional<VifRef> rep = vif_slot(*m, placeholder, VifPart::Signal)) {
         return rep;
     }
     // No elaborated instance of this interface exists anywhere in the design.
@@ -683,25 +684,66 @@ std::optional<ir::Signal> Lowerer::vif_instance_signal(const VifInstance&       
     return std::nullopt;
 }
 
-// The representative of `m`, a member of `placeholder`: the first elaborated
-// instance of that type that has it. Nullopt when none does; the caller says why.
-std::optional<ir::Signal> Lowerer::vif_rep_lookup(const slang::ast::Symbol&             m,
-                                                  const slang::ast::InstanceBodySymbol& placeholder) {
+// The slot of `part` of `m`, a member of `placeholder`, made when first asked for. Nullopt
+// when no elaborated instance of that type has it; the caller says why.
+std::optional<VifRef> Lowerer::vif_slot(const slang::ast::Symbol&             m,
+                                        const slang::ast::InstanceBodySymbol& placeholder,
+                                        VifPart                               part) {
+    const auto ref_to = [&](uint32_t k) {
+        vif_defs_->slot_of.try_emplace({ &m, part }, k);
+        return VifRef{ .slot = k, .rep = module_.vif_slots[k].targets.front().signal };
+    };
+    if (const auto it = vif_defs_->slot_of.find({ &m, part }); it != vif_defs_->slot_of.end()) {
+        return ref_to(it->second);
+    }
     const std::vector<uint32_t> path = member_ordinal_path(m, placeholder);
-    for (const VifInstance& inst : vif_defs_->instances.all()) {
-        if (inst.body->hasSameType(placeholder)) {
-            return vif_instance_signal(inst, m, path);
+    for (uint32_t k = 0; k < vif_defs_->members.size(); ++k) {
+        const VifDefs::Member& known = vif_defs_->members[k];
+        if (known.part == part && known.path == path && known.body->hasSameType(placeholder)) {
+            return ref_to(k);
         }
     }
-    return std::nullopt;
+    const auto signal_in = [&](const VifInstance& inst) -> std::optional<ir::Signal> {
+        if (part == VifPart::Signal) {
+            return vif_instance_signal(inst, m, path);
+        }
+        const auto& cb = m.getParentScope()->asSymbol();
+        const auto  it = inst.clockvars.find(std::string(cb.name) + "." + std::string(m.name));
+        if (it == inst.clockvars.end()) {
+            return std::nullopt;
+        }
+        return part == VifPart::Sampled      ? it->second.sampled
+               : part == VifPart::DriveValue ? it->second.drive_val
+                                             : it->second.drive_pend;
+    };
+    ir::VifSlot slot{ .member = std::string(m.name), .targets = {} };
+    for (const VifInstance& inst : vif_defs_->instances.all()) {
+        if (!inst.body->hasSameType(placeholder)) {
+            continue;
+        }
+        const std::optional<ir::Signal> sig = signal_in(inst);
+        if (!sig) {
+            if (slot.targets.empty()) {
+                return std::nullopt;
+            }
+            internal_error("internal: an interface instance lacks a member of its type");
+        }
+        slot.targets.push_back({ .scope = inst.scope, .signal = *sig });
+    }
+    if (slot.targets.empty()) {
+        return std::nullopt;
+    }
+    module_.vif_slots.push_back(std::move(slot));
+    vif_defs_->members.push_back({ .body = &placeholder, .path = path, .part = part });
+    return ref_to(static_cast<uint32_t>(module_.vif_slots.size() - 1));
 }
 
 // The representative of `member` without the diagnostics vif_member_signal gives, for a
 // use whose own lowering reports a member it cannot reach: the lvalue of a `vif.m`
 // write, and a read in a called function. Nullopt for a clocking-block drive, which is no
 // variable write, and for a member of another body than `named`, when one is given.
-std::optional<ir::Signal> Lowerer::vif_member_rep_quiet(const slang::ast::Symbol&             member,
-                                                        const slang::ast::InstanceBodySymbol* named) {
+std::optional<VifRef> Lowerer::vif_member_rep_quiet(const slang::ast::Symbol&             member,
+                                                    const slang::ast::InstanceBodySymbol* named) {
     const slang::ast::Symbol* m = &member;
     if (const auto* mp = m->as_if<slang::ast::ModportPortSymbol>()) {
         m = mp->internalSymbol;
@@ -713,12 +755,12 @@ std::optional<ir::Signal> Lowerer::vif_member_rep_quiet(const slang::ast::Symbol
     if (placeholder == nullptr || (named != nullptr && !named->hasSameType(*placeholder))) {
         return std::nullopt;
     }
-    return vif_rep_lookup(*m, *placeholder);
+    return vif_slot(*m, *placeholder, VifPart::Signal);
 }
 
 // The representative of the member `read` names. A read in the process's own code has
 // vif_member_signal's diagnostics; one in a callee is reported where the callee lowers.
-std::optional<ir::Signal> Lowerer::vif_read_rep(const VifRead& read) {
+std::optional<VifRef> Lowerer::vif_read_rep(const VifRead& read) {
     const slang::ast::InstanceBodySymbol* named =
       read.handle.base != nullptr && read.handle.path.empty() ? vif_named_body(*read.handle.base) : nullptr;
     if (!read.in_callee || read.member->kind == SymbolKind::ClockVar) {
@@ -775,22 +817,23 @@ void Lowerer::push_vif_edges(const VifRead&             read,
                              hir::Builder&              b,
                              ir::SourceLoc              l,
                              std::vector<ir::WaitEdge>& edges) {
-    const std::optional<ir::Signal> rep  = vif_read_rep(read);
-    const auto                      edge = [&](ir::Index inst, bool may_be_null) {
-        edges.push_back(ir::WaitEdge{ *rep,
+    const std::optional<VifRef> ref  = vif_read_rep(read);
+    const auto                  edge = [&](ir::Index inst, bool may_be_null) {
+        edges.push_back(ir::WaitEdge{ ref->rep,
                                       static_cast<uint32_t>(ir::Edge::Any),
                                       ir::kNoWaitHandle,
                                       { inst },
-                                      static_cast<uint32_t>(may_be_null) });
+                                      static_cast<uint32_t>(may_be_null),
+                                      ref->slot });
     };
     if (read.handle.known()) {
         const ir::Index inst = recorded ? *recorded : lower_handle_ref(read.handle, b, l);
-        if (rep) {
+        if (ref) {
             edge(inst, nullable || !read.handle.path.empty());
         }
         return;
     }
-    if (!rep) {
+    if (!ref) {
         return;
     }
     // Every instance of one definition lays its members out alike, so the representative
@@ -812,14 +855,13 @@ void Lowerer::add_vif_signals(const VifRead& read, std::vector<ir::WaitEvent>& o
     if (body == nullptr || m->kind == SymbolKind::ClockVar) {
         return;
     }
-    const std::vector<uint32_t> path = member_ordinal_path(*m, *body);
-    for (const VifInstance& inst : vif_defs_->instances.all()) {
-        if (!inst.body->hasSameType(*body)) {
-            continue;
-        }
-        if (const std::optional<ir::Signal> sig = vif_instance_signal(inst, *m, path);
-            sig && std::ranges::none_of(out, [&](const ir::WaitEvent& w) { return w.signal == *sig; })) {
-            out.push_back(ir::WaitEvent{ .signal = *sig, .edge = ir::Edge::Any });
+    const std::optional<VifRef> ref = vif_slot(*m, *body, VifPart::Signal);
+    if (!ref) {
+        return;
+    }
+    for (const ir::VifSlot::Target& t : module_.vif_slots[ref->slot].targets) {
+        if (std::ranges::none_of(out, [&](const ir::WaitEvent& w) { return w.signal == t.signal; })) {
+            out.push_back(ir::WaitEvent{ .signal = t.signal, .edge = ir::Edge::Any });
         }
     }
 }

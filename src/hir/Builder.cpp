@@ -184,7 +184,7 @@ private:
 // The place of the state signal `s`, reached through `handle` when the write is through a virtual
 // interface.
 ir::Place state_place(ir::Builder& mir, ir::Signal s, ir::Index handle, ir::SourceLoc l) {
-    return handle == ir::kNoIndex ? mir.signal(s, l) : mir.iface_signal(handle, s, l);
+    return handle == ir::kNoIndex ? mir.signal(s, l) : mir.iface_signal(handle, s, ir::kNoVifSlot, l);
 }
 
 // What a nonblocking store of a variable with `state` is handed: its update happens in the NBA
