@@ -617,6 +617,40 @@ TEST_CASE("virtual interface: instances that sample different nets") {
     )") == "1 1 0 5 1 1 5\n");
 }
 
+// LRM 23.3.3, 25.9: a port read through a handle is what is connected to that instance, so
+// `always_comb` and `@*`, which follow members read through a handle (docs/lrm/1013.md),
+// run again when it changes. `open` leaves its inout port unconnected.
+TEST_CASE("virtual interface: inferred sensitivity to a connected port") {
+    CHECK(run_capture(R"(
+        interface ifc(inout wire n, ref int r);
+          logic d = 'z;
+          assign n = d;
+        endinterface
+        module top;
+          logic a = 0, b = 0;
+          int x = 1, y = 2, z = 3;
+          wire na = a, nb = b;
+          ifc i0(.n(na), .r(x)), i1(.n(nb), .r(y)), open(.n(), .r(z));
+          virtual ifc v0 = i0, v1 = i1, vo = open;
+          logic c0, c1, co;
+          int s0, s1, so;
+          always_comb c0 = v0.n;
+          always @* c1 = v1.n;
+          always_comb co = vo.n;
+          always_comb s0 = v0.r;
+          always @* s1 = v1.r;
+          always_comb so = vo.r;
+          initial begin
+            #1;
+            a = 1; b = 1; x = 10; y = 11; z = 12; vo.d = 1;
+            #1 $display("%b %b %b %0d %0d %0d", c0, c1, co, s0, s1, so);
+            a = 0; v1.r = 20; vo.r = 30; vo.d = 0;
+            #1 $display("%b %b %b %0d %0d %0d", c0, c1, co, s0, s1, so);
+          end
+        endmodule
+    )") == "1 1 1 10 11 12\n0 1 0 10 20 30\n");
+}
+
 // A member read behind a test of its handle is not evaluated while the handle is null (LRM
 // 11.3.5), so nothing is fatal (25.9). The process waits on the handle, and follows the
 // member once an instance is assigned, in each instance of the module.

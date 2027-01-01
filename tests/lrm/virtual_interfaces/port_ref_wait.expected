@@ -1,0 +1,10 @@
+monitor 1 0 0
+strobe 1 0
+monitor 2 1 0
+monitor 3 2 0
+wait 1 at 4
+monitor 4 2 3
+wait 0 at 5
+monitor 5 3 3
+0 pos 2 any 3 name 3
+1 pos 1 any 1 name 1

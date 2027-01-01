@@ -203,6 +203,14 @@ bug "virtual_interfaces/illegal_modport_compare" #504 illegal code accepted
 bug "virtual_interfaces/illegal_param_value_type" #504 illegal code accepted
 bug "virtual_interfaces/modport_from_handle" #383 legal code rejected
 bug "virtual_interfaces/procedural_assign" #494 legal code rejected
+bug "virtual_interfaces/port_force" #954 a load of a connected ref or inout port reads another storage
+bug "virtual_interfaces/port_inout_load" #954 a connected inout port is read and driven in the wrong place
+bug "virtual_interfaces/port_inout_wait" #954 an event control on a connected inout port never resumes
+bug "virtual_interfaces/port_ref_access" #954 a connected ref port is read and written in the wrong place
+bug "virtual_interfaces/port_ref_event" #954 a ref event port is not the connected event
+bug "virtual_interfaces/port_ref_shared" #954 a write to a connected ref port is lost
+bug "virtual_interfaces/port_ref_types" #954 a ref port of a class handle reads null
+bug "virtual_interfaces/port_ref_wait" #954 a connected ref port is read and written in the wrong place
 bug "packages/export_original_name" #504 illegal code accepted
 bug "packages/export_star_original_name" #504 illegal code accepted
 bug "packages/export_star_other_package" #504 illegal code accepted
