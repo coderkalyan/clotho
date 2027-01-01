@@ -90,6 +90,12 @@ std::string monitor_shape(const ir::Module& m) {
                 eat(static_cast<uint64_t>(*c));
             }
         }
+        // When each write happens is a word of its record, whose offset alone would not show it.
+        for (uint32_t i = 0; i < p.ir.inst_count(); ++i) {
+            if (const auto w = ir::write_of(p.ir, ir::Index{ i })) {
+                eat(static_cast<uint64_t>(w->when));
+            }
+        }
         for (const uint32_t word : p.ir.extra_raw()) {
             eat(word);
         }
@@ -207,8 +213,12 @@ TEST_CASE("naming the verdict lattice leaves a ring monitor's emitted IR alone")
     // digests, and both now produce this one, with the count unchanged.
     // Re-established once more when IR integer types went signless: the three
     // same-width sign retags the step used to carry are gone (125 -> 122).
+    // And once more when the assignment opcodes became `write`, whose `when` monitor_shape
+    // hashes: with each write hashed under its old opcode's name, no `when`, and its record
+    // taken out of the extra table, the old digest comes back, and so do the two of the case
+    // below.
     CHECK(monitor_shape(m) == "sva.shadow.a sva.shadow.b sva.0.trig sva.0.fired sva.0.pend0 sva.0.occ sva.0.clk "
-                              "step:122:16090913236442344220 ");
+                              "step:122:15724736462895475828 ");
 }
 
 TEST_CASE("counting a trigger's attempts leaves a single-cycle antecedent alone") {
@@ -254,7 +264,7 @@ TEST_CASE("counting a trigger's attempts leaves a single-cycle antecedent alone"
     REQUIRE(m.monitors.size() == 1);
     REQUIRE(m.monitors[0].tracking == ir::AssertionTracking::Counted);
     CHECK(monitor_shape(m) == "sva.shadow.a sva.shadow.b sva.0.trig sva.0.fired sva.0.cnt1 sva.0.clk "
-                              "step:114:8500337446600503064 final:19:9870333689707005279 ");
+                              "step:114:7868858095478784225 final:19:5138119399209196745 ");
 }
 
 TEST_CASE("an overlapping implication differs only in when it seeds") {
@@ -429,6 +439,18 @@ bool any_function_has_tag(const ir::Module& m, ir::Inst::Tag want) {
         const ir::Ir& ir = m.function(static_cast<ir::FunctionId>(k)).ir;
         for (size_t i = 0; i < ir.inst_count(); i++) {
             if (ir.tag(static_cast<ir::Index>(i)) == want) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool any_function_writes(const ir::Module& m, ir::WriteWhen when) {
+    for (size_t k = 0; k < m.function_count(); k++) {
+        const ir::Ir& ir = m.function(static_cast<ir::FunctionId>(k)).ir;
+        for (size_t i = 0; i < ir.inst_count(); i++) {
+            if (const auto w = ir::write_of(ir, static_cast<ir::Index>(i)); w && w->when == when) {
                 return true;
             }
         }
@@ -743,7 +765,7 @@ endmodule
     // process, so the store has to be looked for among the functions. Checking it
     // survived lowering is the point: dropping it silently is the failure this
     // guards, now that no refusal stands in the way.
-    CHECK(any_function_has_tag(m, ir::Inst::Tag::StoreNb));
+    CHECK(any_function_writes(m, ir::WriteWhen::Nba));
     // Still pended into Reactive -- the region it commits from is what changed,
     // not the region it runs in.
     CHECK(has_tag(monitor_process(m), ir::Inst::Tag::ReactivePend));
@@ -1579,11 +1601,12 @@ bool has_shadow(const ir::Module& m, std::string_view live) {
         const ir::Ir& ir = p.ir;
         for (uint32_t k = 0; k < ir.inst_count(); ++k) {
             const auto i = static_cast<ir::Index>(k);
-            if (ir.tag(i) != ir::Inst::Tag::Store) {
+            const std::optional<ir::Write> w = ir::write_of(ir, i);
+            if (!w || !w->blocking_value()) {
                 continue;
             }
-            const ir::Index l = ir.payload(i).binary.l;
-            const ir::Index v = ir.payload(i).binary.r;
+            const ir::Index l = w->place;
+            const ir::Index v = w->value;
             if (ir.tag(l) != ir::Inst::Tag::Signal || ir.tag(v) != ir::Inst::Tag::Load ||
                 ir.tag(ir.payload(v).unary) != ir::Inst::Tag::Signal) {
                 continue;
@@ -1711,16 +1734,18 @@ endmodule
     CHECK(p->wait_events.empty());
     CHECK_FALSE(p->self_start);
 
-    // What is sampled is the variable, so the body is Store(shadow, Load(live))
+    // What is sampled is the variable, so the body is write(shadow, load(live))
     // and nothing else: an operator here would evaluate at sample time what LRM
     // 16.5 evaluates in Observed. `v[3]` and `v > w` contribute no bit-select and
     // no compare -- both stay in the monitor.
     size_t stores = 0;
     for (size_t i = 0; i < p->ir.inst_count(); i++) {
         const ir::Inst::Tag tag = p->ir.tag(static_cast<ir::Index>(i));
-        stores += tag == ir::Inst::Tag::Store ? 1 : 0;
-        CHECK((tag == ir::Inst::Tag::Store || tag == ir::Inst::Tag::Load ||
-               tag == ir::Inst::Tag::Signal));
+        if (const auto w = ir::write_of(p->ir, static_cast<ir::Index>(i))) {
+            CHECK(w->blocking_value());
+            stores++;
+        }
+        CHECK((tag == ir::Inst::Tag::Write || tag == ir::Inst::Tag::Load || tag == ir::Inst::Tag::Signal));
     }
     CHECK(stores == 2);
 }
@@ -1860,14 +1885,17 @@ endmodule
         }
         size_t stores = 0;
         for (size_t i = 0; i < proc.ir.inst_count(); i++) {
-            stores += proc.ir.tag(static_cast<ir::Index>(i)) == ir::Inst::Tag::Store ? 1 : 0;
+            if (const auto w = ir::write_of(proc.ir, static_cast<ir::Index>(i))) {
+                CHECK(w->blocking_value());
+                stores++;
+            }
         }
         CHECK(stores == 1);
     }
 }
 
 TEST_CASE("sampling a variable with no packed value is refused") {
-    // The copy is one whole-signal Store, so an unpacked aggregate (LRM 16.6
+    // The copy is one whole-signal write, so an unpacked aggregate (LRM 16.6
     // names dynamic arrays, queues and associative arrays explicitly) would need
     // a per-leaf copy clotho does not emit.
     refuses(R"(

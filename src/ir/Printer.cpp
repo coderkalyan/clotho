@@ -586,20 +586,9 @@ private:
                 os_ << "->s" << static_cast<uint32_t>(m.signal.rep) << ")\n";
                 break;
             }
-            case Inst::Tag::StoreNbGated: {
-                const StoreNbGatedInfo info = ir_.extra_data<StoreNbGatedInfo>(p.op_extra.extra);
-                ref(p.op_extra.op);
-                os_ << ", ";
-                ref(info.value);
-                os_ << ", unless ";
-                ref(info.force_site);
-                if (info.assign_site != kNoIndex) {
-                    os_ << ", ";
-                    ref(info.assign_site);
-                }
-                os_ << ")\n";
+            case Inst::Tag::Write:
+                render_write(ir_.extra_data<WriteInfo>(p.op_extra.extra), p.op_extra.op);
                 break;
-            }
             case Inst::Tag::AggEq: {
                 const AggEqInfo info = ir_.extra_data<AggEqInfo>(p.op_extra.extra);
                 ref(p.op_extra.op);
@@ -773,6 +762,59 @@ private:
             << (info.kind == ForkKind::Join      ? "join"
                 : info.kind == ForkKind::JoinAny ? "join_any"
                                                  : "join_none");
+    }
+
+    // The place of a write, what it is given, and what its form adds to `place = value`.
+    void render_write(const WriteInfo& info, Index dst) {
+        ref(dst);
+        os_ << ", ";
+        switch (info.source) {
+            case WriteSource::Value:
+                break;
+            case WriteSource::CopyAggregate:
+            case WriteSource::CopyContainer:
+                os_ << "copy ";
+                break;
+            case WriteSource::MoveContainer:
+                os_ << "move ";
+                break;
+        }
+        ref(info.value);
+        if (info.type != Ref::Invalid) {
+            os_ << " of ";
+            render_type(info.type);
+        }
+        switch (info.when) {
+            case WriteWhen::Now:
+                break;
+            case WriteWhen::Nba:
+                os_ << ", nba";
+                break;
+            case WriteWhen::NbaAfter:
+                os_ << ", after ";
+                ref(info.timing);
+                break;
+            case WriteWhen::NbaOn:
+                os_ << ", on ";
+                ref(info.timing);
+                os_ << " of [";
+                render_elements(decode_run(ir_.view().extra, info.triggers));
+                os_ << "]";
+                break;
+            case WriteWhen::Inertial:
+                os_ << ", inertial ";
+                ref(info.timing);
+                break;
+        }
+        if (info.force_site != kNoIndex) {
+            os_ << ", unless ";
+            ref(info.force_site);
+            if (info.assign_site != kNoIndex) {
+                os_ << ", ";
+                ref(info.assign_site);
+            }
+        }
+        os_ << ")\n";
     }
 
     // The signedness of a format's arguments, when any is signed or a time.

@@ -216,7 +216,7 @@ TEST_CASE("build a combinational process and query it") {
     const Index va = b.load(a, loc);
     const Index vb = b.load(bs, loc);
     const Index r  = b.binary(Inst::Tag::Band, va, vb, loc);
-    b.store(y, r, loc);
+    b.write(y, r, loc);
 
     Ir ir = b.finish();
     REQUIRE(ir.inst_count() == 7);
@@ -285,11 +285,11 @@ TEST_CASE("structured cond carries then/else regions") {
     const Place q  = b.signal(Signal{ 1 }, loc);
 
     b.open_region();
-    b.store_nb(q, b.constant(konst(pool, 1), loc), loc);
+    b.write(q, b.constant(konst(pool, 1), loc), loc, WriteWhen::Nba);
     const ExtraSlice then_region = b.close_region();
 
     b.open_region();
-    b.store_nb(q, b.constant(konst(pool, 0), loc), loc);
+    b.write(q, b.constant(konst(pool, 0), loc), loc, WriteWhen::Nba);
     const ExtraSlice else_region = b.close_region();
 
     const Index cnd = b.cond(vc, then_region, else_region, loc);
@@ -305,9 +305,9 @@ TEST_CASE("structured cond carries then/else regions") {
     CHECK(cond_ops[0] == vc);
 
     const Regions regions = ir.extra_data<Regions>(ir.payload(cnd).op_extra.extra);
-    CHECK(ir.region(regions.then_).size() == 2); // constant + store_nb
+    CHECK(ir.region(regions.then_).size() == 2); // constant + write
     CHECK(ir.region(regions.else_).size() == 2);
-    CHECK(ir.tag(ir.region(regions.then_)[1]) == Inst::Tag::StoreNb);
+    CHECK(write_of(ir, ir.region(regions.then_)[1]).value().when == WriteWhen::Nba);
 }
 
 TEST_CASE("case-equality comparisons are binary ops over two operands") {
@@ -369,7 +369,7 @@ TEST_CASE("printer renders a flat combinational body") {
     const Index va = b.load(a, loc);
     const Index vb = b.load(bs, loc);
     const Index r  = b.binary(Inst::Tag::Band, va, vb, loc);
-    b.store(y, r, loc);
+    b.write(y, r, loc);
 
     Ir ir = b.finish();
 
@@ -379,8 +379,81 @@ TEST_CASE("printer renders a flat combinational body") {
                                  "%3 = load(%0)\n"
                                  "%4 = load(%1)\n"
                                  "%5 = band(%3, %4)\n"
-                                 "%6 = store(%2, %5)\n";
+                                 "%6 = write(%2, %5)\n";
     CHECK(toString(ir) == expected);
+}
+
+TEST_CASE("each form of write has its operands and its printed form") {
+    Module          m;
+    InternPool&     pool = m.pool;
+    Builder         b(m);
+    const SourceLoc loc{ 1 };
+
+    const Place q = b.signal(Signal{ 0 }, loc);
+    const Place f = b.signal(Signal{ 1 }, loc);
+    const Place a = b.signal(Signal{ 2 }, loc);
+    const Index v = b.constant(konst(pool, 1), loc);
+    const Index n = b.constant(konst(pool, 1), loc);
+
+    const std::array<IntraTrigger, 1> trigger{ { { Signal{ 3 }, static_cast<uint32_t>(Edge::Positive) } } };
+    const ExtraRun<IntraTrigger>      trigs = b.intra_trigger_run(trigger);
+    const WriteHold                   hold{ .force_site = place_as_value(f), .assign_site = place_as_value(a) };
+
+    const Index now    = b.write(q, v, loc);
+    const Index nba    = b.write(q, v, loc, WriteWhen::Nba);
+    const Index held   = b.write(q, v, loc, WriteWhen::Nba, hold);
+    const Index after  = b.write(q, v, loc, WriteTime::after(n));
+    const Index on     = b.write(q, v, loc, WriteTime::on(n, trigs));
+    const Index driven = b.write(q, v, loc, WriteTime::inertial(n));
+
+    const Ir    ir = b.finish();
+    const Index pq = place_as_value(q);
+    CHECK(operands_of(ir, now) == std::vector<Index>{ pq, v });
+    CHECK(operands_of(ir, nba) == std::vector<Index>{ pq, v });
+    CHECK(operands_of(ir, held) == std::vector<Index>{ pq, v, place_as_value(f), place_as_value(a) });
+    CHECK(operands_of(ir, after) == std::vector<Index>{ pq, v, n });
+    CHECK(operands_of(ir, on) == std::vector<Index>{ pq, v, n });
+    CHECK(operands_of(ir, driven) == std::vector<Index>{ pq, v, n });
+
+    const std::string text = toString(ir);
+    for (const std::string_view line : { "%5 = write(%0, %3)\n",
+                                         "%6 = write(%0, %3, nba)\n",
+                                         "%7 = write(%0, %3, nba, unless %1, %2)\n",
+                                         "%8 = write(%0, %3, after %4)\n",
+                                         "%9 = write(%0, %3, on %4 of [{s3, 0}])\n",
+                                         "%10 = write(%0, %3, inertial %4)\n" }) {
+        CHECK_MESSAGE(text.find(line) != std::string::npos, line, text);
+    }
+}
+
+TEST_CASE("a copy's kind follows the type of the place written") {
+    Module          m;
+    InternPool&     pool = m.pool;
+    Builder         b(m);
+    const SourceLoc loc{ 1 };
+
+    const Ref array =
+      pool.put(Type{ .kind = Type::Kind::UnpackedArray, .element = pool.int_type(8, true), .left = 0, .right = 1 });
+    const Ref  queue = pool.put(Type{ .kind = Type::Kind::Queue, .element = pool.int_type(8, true) });
+    const auto place = [&](const char* name, Ref type) {
+        return b.signal(m.add_signal({ .name = name, .type = type }), loc);
+    };
+    const Place a = place("a", array);
+    const Place c = place("c", array);
+    const Place q = place("q", queue);
+    const Place r = place("r", queue);
+
+    const Index whole  = b.write(a, WriteFrom::copy(c), loc);
+    const Index copied = b.write(q, WriteFrom::copy(r), loc);
+    const Index moved  = b.write(q, WriteFrom::move(r), loc, WriteWhen::Nba);
+
+    const Ir ir = b.finish();
+    CHECK(write_of(ir, whole).value().source == WriteSource::CopyAggregate);
+    CHECK(write_of(ir, whole).value().type == array);
+    CHECK(write_of(ir, copied).value().source == WriteSource::CopyContainer);
+    CHECK(write_of(ir, copied).value().type == Ref::Invalid);
+    CHECK(write_of(ir, moved).value().source == WriteSource::MoveContainer);
+    CHECK(operands_of(ir, moved) == std::vector<Index>{ place_as_value(q), place_as_value(r) });
 }
 
 TEST_CASE("printer indents cond regions and decodes constants") {
@@ -394,11 +467,11 @@ TEST_CASE("printer indents cond regions and decodes constants") {
     const Place q  = b.signal(Signal{ 1 }, loc);
 
     b.open_region();
-    b.store_nb(q, b.constant(konst(pool, 1), loc), loc);
+    b.write(q, b.constant(konst(pool, 1), loc), loc, WriteWhen::Nba);
     const ExtraSlice then_region = b.close_region();
 
     b.open_region();
-    b.store_nb(q, b.constant(konst(pool, 0), loc), loc);
+    b.write(q, b.constant(konst(pool, 0), loc), loc, WriteWhen::Nba);
     const ExtraSlice else_region = b.close_region();
 
     b.cond(vc, then_region, else_region, loc);
@@ -411,10 +484,10 @@ TEST_CASE("printer indents cond regions and decodes constants") {
                                  "%7 = cond(%1) {\n"
                                  "  then:\n"
                                  "    %3 = constant(bit 0x01)\n"
-                                 "    %4 = store_nb(%2, %3)\n"
+                                 "    %4 = write(%2, %3, nba)\n"
                                  "  else:\n"
                                  "    %5 = constant(bit 0x00)\n"
-                                 "    %6 = store_nb(%2, %5)\n"
+                                 "    %6 = write(%2, %5, nba)\n"
                                  "}\n";
     CHECK(toString(ir) == expected);
 }
@@ -940,14 +1013,14 @@ TEST_CASE("a format-family op carries one sign flag per argument") {
     CHECK(signs[1] == 0);
 }
 
-TEST_CASE("printer: an override mark prints on a line after its store") {
+TEST_CASE("printer: an override mark prints on a line after its write") {
     using namespace clotho::ir;
     Module  m;
     Builder b(m);
     const Ref t   = m.pool.put(Type{ .kind = Type::Kind::PackedArray, .element = m.pool.bit_type, .left = 31, .right = 0 });
     const Place s   = b.signal(m.add_signal({ .name = "s", .type = t }), SourceLoc{ 1 });
     const Index k = b.constant(m.pool.put_int(t, 1), SourceLoc{ 1 });
-    const Index st  = b.store(s, k, SourceLoc{ 1 });
+    const Index st  = b.write(s, k, SourceLoc{ 1 });
     b.mark_override(st, OverrideKind::ForceApply, s);
     const std::string text = toString(b.finish());
     CHECK(text.find("; override force_apply state=%0") != std::string::npos);

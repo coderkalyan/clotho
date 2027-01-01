@@ -78,7 +78,7 @@ public:
             // The place of a blocking or plain nonblocking write of a value, or of a blocking copy of
             // a struct or array. Any other write is an effect of its own, and its place a read.
             const std::optional<Write> w      = write_of(ir, i);
-            const bool                 stored = w && w->has_hardware_form();
+            const bool                 stored = w && (w->blocking_store() || w->plain_nonblocking());
             const Index                target = stored ? w->place : kNoIndex;
             if (t == Inst::Tag::Load) {
                 read_root(ir, ir.payload(i).unary, out);

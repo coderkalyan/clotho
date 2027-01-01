@@ -465,7 +465,7 @@ Lowerer::StreamOperand Lowerer::stream_operand(const Expression& e, hir::Builder
     if (e.type->isClass()) {
         // A cast to a base class can change which members count (ObjectWalk::by_handle).
         const ir::Place handle = make_arg_temp(lower_type(*e.type), b, loc(e));
-        b.assign(handle, lower_expr(e, b), loc(e));
+        b.write(handle, lower_expr(e, b), loc(e));
         return with_copies({ .bits = handle, .type = e.type }, b, loc(e));
     }
     const Expression& u = unwrap_conversion(e);
@@ -516,7 +516,7 @@ void Lowerer::walk_stream_place(ir::Place               lv,
         // A leaf is a variable, and not a part of one.
         const ir::Ref   member = lower_type(first_union_member(ct));
         const ir::Place value  = make_arg_temp(member, b, l);
-        b.assign(value, union_stream_value(lv, ct, b, l), l);
+        b.write(value, union_stream_value(lv, ct, b, l), l);
         leaf(value, member, first_union_member(ct));
     } else if (ct.isUnpackedArray()) {
         const slang::ast::Type& et = *ct.getArrayElementType();
@@ -577,7 +577,7 @@ void Lowerer::add_value_bit_count(ir::Index       value,
                                   ir::SourceLoc   l) {
     const auto add = [&](ir::Index bits) {
         const ir::Index term = b.count_bits(bits, mask, l);
-        b.assign(acc.lv(b, l), b.binary(hir::Inst::Tag::Add, b.load(acc.lv(b, l), l), term, l), l);
+        b.write(acc.lv(b, l), b.binary(hir::Inst::Tag::Add, b.load(acc.lv(b, l), l), term, l), l);
     };
     if (string) {
         emit_stream_byte_loop(value, b, l, add);

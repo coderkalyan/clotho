@@ -332,152 +332,9 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::FindPlace:
             lower_find_place(i);
             return;
-        case Inst::Tag::Store: {
-            const Guarded lv = place(p.binary.l, Access::Create);
-            CtxOverride   ov(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
-            emit_bounds_reports(lv, /*is_write=*/true);
-            if (lv.is_handle) {
-                internal_error("internal: plane store to a container handle");
-            }
-            if (lv.is_string) {
-                // A forwarded concat already built its result in the target.
-                // Only a Signal or Local target can be forwarded, so an assoc element never is.
-                if (!lv.announced && forwarded_string_store(i)) {
-                    return;
-                }
-                // LRM 9.4.2, 6.16. A waited-on string notifies only when characters differ.
-                llvm::Value* snap = str_chg_snapshot(lv);
-                assign_value(mod_.pool.string_type,
-                             lv_string_ptr(lv, StringUse::Write),
-                             str_of(p.binary.r),
-                             { .at = loc_text(i) });
-                str_chg_after(lv, snap);
-                return;
-            }
-            // Placed before the store because a guarded store may branch away.
-            // Nothing between the barrier and the store allocates.
-            emit_gc_barrier_for(lv);
-            if (lv.announced) {
-                // The array's waiters were told when the entry was found. Invalid writes are no-ops (LRM 7.4.5, 7.8.6).
-                lv.when_valid(b_, [&](const LValue& v) { lower_store(v, value_of(p.binary.r)); });
-                return;
-            }
-            // Invalid element writes are no-ops including wait servicing (LRM 7.5.1).
-            store_guarded(lv, value_of(p.binary.r));
-            // A store of a force or a procedural `assign` is reported after it, when the trace is planted.
-            if (ir_->has_override_marks()) {
-                if (const OverrideMark* mark = ir_->override_mark(i)) {
-                    emit_trace_override(i, *mark, lv);
-                }
-            }
+        case Inst::Tag::Write:
+            lower_write(i, write_of(*ir_, i).value());
             return;
-        }
-        // StoreNbGated hands the target's force / assign state to its commit, which drops
-        // the update while force or assign is set.
-        case Inst::Tag::StoreNb:
-        case Inst::Tag::StoreNbGated: {
-            const bool gated = ir_->tag(i) == Inst::Tag::StoreNbGated;
-            Index      lv_i  = gated ? p.op_extra.op : p.binary.l;
-            Index      rhs_i = gated ? ir_->extra_data<StoreNbGatedInfo>(p.op_extra.extra).value : p.binary.r;
-            const Guarded              lv = place(lv_i, Access::Create);
-            std::optional<CtxOverride> ov;
-            ov.emplace(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
-            emit_bounds_reports(lv, /*is_write=*/true);
-            if (gated && lv.is_string) {
-                internal_error("internal: a force or assign target is a string");
-            }
-            if (lv.is_string) {
-                // Must precede value_of because a string operand has no plane form.
-                lv.when_valid(b_, [&](const LValue& v) {
-                    fill_owned(v, rhs_i, /*last_use=*/false, i, [&](const LogLeaf& leaf) { return log_append(leaf); });
-                });
-                return;
-            }
-            Plane         rhs = value_of(rhs_i);
-            if (type_of(rhs_i).is_real) {
-                rhs = real_to_planes(fp_of(rhs));
-            }
-            // Every nonblocking route below stages the value in a shadow or a record
-            // the NBA region replays by copy, so this is the one place to check it.
-            emit_encoding_check(rhs, type_of(rhs_i).four_state, i);
-            // Emit at staging because the commit knows a leaf's address and not its owner.
-            // Staged handles stay rooted across any collection before commit.
-            emit_gc_barrier_for(lv, design_.gc_store_bytes(lv));
-            assert(lv.is_signal && "a nonblocking assignment targets a signal");
-            const uint32_t leaf   = design_.nba_.leaf_of(*ir_, lv_i);
-            const bool     shadow = design_.nba_.of(lv.sig)[leaf].route == NbaRoute::Shadow;
-            const NbaHold  hold   = nba_hold_of(*ir_, i);
-            lv.when_valid(b_, [&](const LValue& v) {
-                if (shadow) {
-                    // block_register enqueues once per segment at the insert point, so it must dominate the rest of the
-                    // segment: never inside a conditional when_valid arm.
-                    assert(lv.valid() == nullptr && "block NBA staged inside a conditional valid arm");
-                    lower_store_nb(v, rhs, leaf, hold);
-                } else {
-                    log_bits(v, rhs, hold);
-                }
-            });
-            return;
-        }
-        case Inst::Tag::AggCopy: {
-            const auto info = ir_->extra_data<AggCopyInfo>(p.op_extra.extra);
-            const Guarded dlv  = place(p.op_extra.op, Access::Create);
-            const Guarded slv  = place(info.src, Access::Read);
-            emit_bounds_reports(dlv, /*is_write=*/true);
-            emit_bounds_reports(slv, /*is_write=*/false);
-            // Emit before the guard so whole-record copies of handles are logged.
-            emit_gc_barrier_for(
-              dlv, std::max<uint64_t>(storage_.extent(copied_type(info, dlv)).bytes, 2 * sizeof(void*)));
-            // LRM 7.4.5.
-            dlv.when_valid(b_, [&](const LValue& d) { emit_agg_copy(info, d, slv, loc_text(i)); });
-            return;
-        }
-
-        // `x <= #d y` (LRM 9.4.5): the value is sampled now, and its update created in `d`.
-        case Inst::Tag::StoreNbDelay: {
-            const auto info        = ir_->extra_data<StoreNbDelayInfo>(p.op_extra.extra);
-            const auto [lv, value] = deferred_store(i, p.op_extra.op, info.value, info.last_use != 0);
-            llvm::Value* ticks     = cast(must_of(info.delay), 64, false);
-            // LRM 7.4.5, 11.5.1. Do not arm an invalid index.
-            lv.when_valid(b_, [&](const LValue& v) { store_nb_after(v, value, ticks, nba_hold_of(*ir_, i)); });
-            return;
-        }
-
-        // LRM 10.3.3.
-        case Inst::Tag::StoreInertialDelay: {
-            const auto    info  = ir_->extra_data<StoreNbDelayInfo>(p.op_extra.extra);
-            const Guarded lv    = place(p.op_extra.op, Access::Create);
-            assert(lv.gc_owner == nullptr && "a deferred store targets a signal");
-            const Plane   rhs   = value_of(info.value);
-            emit_encoding_check(rhs, type_of(info.value).four_state, i);
-            llvm::Value*  ticks = cast(must_of(info.delay), 64, false);
-            lv.when_valid(b_, [&](const LValue& v) { emit_inertial_arm(v, rhs, ticks); });
-            return;
-        }
-
-        // LRM 9.4.5.
-        case Inst::Tag::StoreNbEvent: {
-            const auto info                          = ir_->extra_data<StoreNbEventInfo>(p.op_extra.extra);
-            const auto [lv, value]                   = deferred_store(i, p.op_extra.op, info.value, info.last_use != 0);
-            llvm::Value*                       count = cast(must_of(info.count), 64, false);
-            llvm::SmallVector<llvm::Value*, 4> ids;
-            const std::span<const IntraTrigger> trigs = ir_->intra_trigs(info.trigs);
-            for (const IntraTrigger& tr : trigs) {
-                ids.push_back(trigger_id_value(tr.signal, tr.edge));
-            }
-            llvm::SmallVector<TraceTrigger, 4> traced;
-            if (trace_on()) {
-                for (const IntraTrigger& tr : trigs) {
-                    const bool is_event = mod_.signal(tr.signal).is_event;
-                    traced.push_back({ is_event ? event_obj_for(tr.signal) : storage_ptr(design_.slot_of(tr.signal)),
-                                       is_event ? static_cast<uint32_t>(RT_TRACE_OBJ) : static_cast<uint32_t>(tr.edge) });
-                }
-            }
-            // Out-of-range variable index: register nothing.
-            lv.when_valid(b_,
-                          [&](const LValue& v) { store_nb_on(v, value, count, ids, traced, nba_hold_of(*ir_, i)); });
-            return;
-        }
 
         case Inst::Tag::DynArrayNew:
             lower_dyn_array_new(i);
@@ -504,17 +361,6 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::QueueDeleteIdx:
             lower_queue_delete_idx(i);
             return;
-        case Inst::Tag::HandleCopyNb: {
-            const auto    info = ir_->extra_data<HandleCopyNbInfo>(p.op_extra.extra);
-            const Guarded lv   = place(p.op_extra.op, Access::Create);
-            emit_bounds_reports(lv, /*is_write=*/true);
-            assert(lv.gc_owner == nullptr && "a whole-container NBA targets a signal");
-            emit_gc_container_barrier(lv);
-            lv.when_valid(b_, [&](const LValue& v) {
-                fill_owned(v, info.src, info.last_use != 0, i, [&](const LogLeaf& leaf) { return log_append(leaf); });
-            });
-            return;
-        }
         case Inst::Tag::QueueAppendRange:
             lower_queue_append_range(i);
             return;
@@ -527,12 +373,6 @@ void BodyEmitter::lower_inst(Index i) {
             return;
         case Inst::Tag::ContainerReset:
             lower_container_reset(i);
-            return;
-        case Inst::Tag::ContainerCopy:
-            lower_container_copy(i);
-            return;
-        case Inst::Tag::ContainerMove:
-            lower_container_copy(i, /*last_use=*/true);
             return;
         case Inst::Tag::ContainerReverse:
             lower_container_reverse(i);

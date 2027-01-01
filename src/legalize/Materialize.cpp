@@ -913,7 +913,7 @@ Copy as_copy(const ir::Ir& ir) {
 // time.
 bool can_write(Target target, const ir::Ir& ir, ir::Index i) {
     const std::optional<ir::Write> w = ir::write_of(ir, i);
-    return target != Target::V2005 || !w || w->type == ir::Ref::Invalid;
+    return target != Target::V2005 || !w || w->source != ir::WriteSource::CopyAggregate;
 }
 
 // Print a region tree as statements, verbatim.
@@ -1111,7 +1111,7 @@ bool emit_stmts(std::string& os, Renderer& render, const ir::Ir& ir, std::span<c
             }
             default:
                 // Pure value instructions are rendered inline by their users.
-                if (!ir::tag_info(ir.tag(i)).synthesizable) {
+                if (!ir::effects_of(ir, i).synthesizable) {
                     render.decline(ir, i);
                     return false;
                 }

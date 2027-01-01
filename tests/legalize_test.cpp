@@ -1653,7 +1653,7 @@ TEST_CASE("a memory keeps its unpacked dimensions") {
     CHECK(text.find("hi[32'h5]") != std::string::npos);
 }
 
-// A whole array is assigned by one instruction, which is not a Store.
+// A whole array is assigned by one instruction, a copy.
 TEST_CASE("a whole-array assignment is written, and completes its signal") {
     constexpr std::string_view src = R"(
         module sub(input logic [7:0] i[2], output logic [7:0] o);

@@ -1010,9 +1010,9 @@ private:
     bool write_wakes(const LValueInfo& lv) const;
 
     // The source resolves through its own guard (agg_read_ptr) as the copy forms it.
-    void emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv, const SourceText& at);
+    void emit_agg_copy(Ref copied, const LValue& dlv, const Guarded& slv, const SourceText& at);
 
-    Ref copied_type(const AggCopyInfo& info, const LValueInfo& lv) const;
+    Ref copied_type(Ref copied, const LValueInfo& lv) const;
 
     // The image of an aggregate place, for a consumer that only reads it: the place
     // where it is valid and the type's power-on image (Table 7-1) where not.
@@ -1051,6 +1051,16 @@ private:
     bool produces_string_temp(Index i);
 
     bool forwarded_string_store(Index j);
+
+    // The writes of a whole value (WriteInfo), one function for each route.
+    void lower_write(Index i, const Write& w);
+    void write_value(Index i, const Write& w);
+    void copy_aggregate(Index i, const Write& w);
+    void write_nba_value(Index i, const Write& w);
+    void write_nba_container(Index i, const Write& w);
+    void write_after(Index i, const Write& w);
+    void write_on(Index i, const Write& w);
+    void write_inertial(Index i, const Write& w);
 
     FunctionId call_func_id(Index i) const;
 
@@ -1155,8 +1165,8 @@ private:
 
     void lower_container_reset(Index i);
 
-    // `dst = src` of two containers. With `last_use` nothing reads `src` again.
-    void lower_container_copy(Index i, bool last_use = false);
+    // `dst = src` of two containers. A move leaves `src` for nothing to read again.
+    void lower_container_copy(Index i, const Write& w);
 
     void lower_container_reverse(Index i);
 
@@ -1223,7 +1233,7 @@ private:
     // A string or container that a deferred write copies.
     struct OwnedValue {
         Index value;    // the string, or the place of the container
-        bool  last_use; // the record may take what the place holds (HandleCopyNbInfo)
+        bool  last_use; // the record may take what the place holds (WriteSource::Move)
         Index at;       // the store
     };
     // What a deferred write samples (LRM 9.4.5): the planes of a scalar, or else a value it owns.

@@ -34,23 +34,14 @@ ir::Index Lowerer::in_lvalue_domain(ir::Place lv, ir::Index v, hir::Builder& b, 
 void Lowerer::assign_place(ir::Place lv, ir::Index value, hir::Builder& b, ir::SourceLoc l, WriteWhen when) {
     const ir::Index v = in_lvalue_domain(lv, value, b, l);
     if (when.timing == nullptr) {
-        b.assign(lv, v, l, when.at);
+        b.write(lv, v, l, when.at);
         return;
     }
     defer_write(lv, v, *when.timing, b, l);
 }
 
-void Lowerer::defer_write(ir::Place            lv,
-                          ir::Index            value,
-                          const IntraNbTiming& t,
-                          hir::Builder&        b,
-                          ir::SourceLoc        l,
-                          bool                 last_use) {
-    if (t.is_event) {
-        b.store_nb_event(lv, value, t.count, t.trigs, l, last_use);
-    } else {
-        b.store_nb_delay(lv, value, t.delay, l, last_use);
-    }
+void Lowerer::defer_write(ir::Place lv, ir::WriteFrom value, const IntraNbTiming& t, hir::Builder& b, ir::SourceLoc l) {
+    b.write(lv, value, l, t.is_event ? ir::WriteTime::on(t.count, t.trigs) : ir::WriteTime::after(t.delay));
 }
 
 void Lowerer::copy_container(ir::Place     dst,
@@ -59,13 +50,12 @@ void Lowerer::copy_container(ir::Place     dst,
                              ir::SourceLoc l,
                              WriteWhen     when,
                              bool          last_use) {
+    const ir::WriteFrom from = last_use ? ir::WriteFrom::move(src) : ir::WriteFrom::copy(src);
     if (when.timing != nullptr) {
-        defer_write(dst, ir::place_as_value(src), *when.timing, b, l, last_use);
-    } else if (when.at == hir::When::Now) {
-        assert(!last_use && "a blocking move is container_move");
-        b.container_copy(dst, src, l);
+        defer_write(dst, from, *when.timing, b, l);
     } else {
-        b.handle_copy_nb(dst, src, l, last_use);
+        assert((when.at == ir::WriteWhen::Nba || !last_use) && "a blocking move is a write of move() itself");
+        b.write(dst, from, l, when.at);
     }
 }
 
@@ -112,9 +102,9 @@ void Lowerer::emit_struct_field_defaults(ir::Place               lhs,
             const ir::Place fld_lv = b.member_select(lhs, idx, sty, l);
             const ir::Index rhs    = lower_expr(*init, b);
             if (f.getType().getCanonicalType().isString()) {
-                b.assign(fld_lv, rhs, l);
+                b.write(fld_lv, rhs, l);
             } else {
-                b.assign(fld_lv, coerce(rhs, *init->type, lower_type(f.getType()), b, l), l);
+                b.write(fld_lv, coerce(rhs, *init->type, lower_type(f.getType()), b, l), l);
             }
         } else if (aggregate_has_field_defaults(f.getType())) {
             emit_field_defaults(b.member_select(lhs, idx, sty, l), f.getType(), b, l);
@@ -277,7 +267,7 @@ Lowerer::Checked<ir::Index> Lowerer::lower_value(const Expression& expr, hir::Bu
                 check_pattern_assign(assignment);
                 return lower_pattern_assign(assignment.left(), assignment.right(), b, loc(assignment), {});
             }
-            return lower_whole_assign(assignment, b, { hir::When::Now, nullptr }, /*value_used=*/true);
+            return lower_whole_assign(assignment, b, { ir::WriteWhen::Now, nullptr }, /*value_used=*/true);
         }
         case ExpressionKind::MinTypMax:
             return lower_value(e.as<slang::ast::MinTypMaxExpression>().selected(), b);
@@ -436,7 +426,7 @@ ir::Place Lowerer::hold_value(ir::Index v, ir::Ref type, hir::Builder& b, ir::So
     }
     // Only copies reach it, which give it the layout of what is copied (ir::mark_never_z).
     const ir::Place temp = make_temp_cell(type, "copy").lv(b, l);
-    b.assign(temp, v, l);
+    b.write(temp, v, l);
     return temp;
 }
 
@@ -448,7 +438,7 @@ void Lowerer::store_value(ir::Place lhs, ir::Index v, ir::Ref type, hir::Builder
         emit_agg_copy(lhs, hold_value(v, type, b, l), type, b, l, when);
         return;
     }
-    b.assign(lhs, v, l, when.at);
+    b.write(lhs, v, l, when.at);
 }
 
 Lowerer::Fits Lowerer::both_fit(Fits a, Fits c, hir::Builder& b, ir::SourceLoc l) {
@@ -530,7 +520,7 @@ Lowerer::Fits Lowerer::emit_checked_store(Dest              dest,
     }
     if (storage_class(type) == StorageClass::Container) {
         // A container target: a variable, a temporary or a dynamic-array element.
-        assert(when.at == hir::When::Now && "a member of a deferred write is a value");
+        assert(when.at == ir::WriteWhen::Now && "a member of a deferred write is a value");
         const auto* pat = as_assignment_pattern(rhs);
         if (is_array_concat(rhs)) {
             if (t.kind == ir::Type::Kind::Assoc) {
@@ -694,11 +684,11 @@ Lowerer::Fits Lowerer::emit_agg_conditional(ir::Place                    lhs,
         if (!cell) {
             cell = make_temp_cell(make_int_type(1, false), "fits");
         }
-        b.assign(cell->lv(b, l), *fits, l);
+        b.write(cell->lv(b, l), *fits, l);
     };
     const auto branch = [&](ir::Index cond, ir::ExtraSlice then_r, ir::ExtraSlice else_r) -> Fits {
         if (cell) {
-            b.assign(cell->lv(b, l), int_const(1, 1, b, l), l);
+            b.write(cell->lv(b, l), int_const(1, 1, b, l), l);
         }
         b.cond(cond, then_r, else_r, l);
         return cell ? Fits(b.load(cell->lv(b, l), l)) : std::nullopt;
@@ -969,7 +959,7 @@ void Lowerer::emit_table7_1_default(ir::Place               lv,
         case ir::Type::Kind::Assoc:
             // "Array of size zero (no elements)". The reset has no nonblocking form, so a
             // nonblocking merge copies from an emptied temporary.
-            if (when.at != hir::When::Now) {
+            if (when.at != ir::WriteWhen::Now) {
                 const ir::Place empty = make_arg_temp(ty, b, l);
                 b.container_reset(empty, l);
                 copy_container(lv, empty, b, l, when, /*last_use=*/true);
@@ -979,10 +969,10 @@ void Lowerer::emit_table7_1_default(ir::Place               lv,
             return;
         case ir::Type::Kind::Event:
             // Divergence 1 above: `null`, not a fresh event.
-            b.assign(lv, b.constant(module_.pool.put_int(ty, 0), l), l, when.at);
+            b.write(lv, b.constant(module_.pool.put_int(ty, 0), l), l, when.at);
             return;
         case ir::Type::Kind::String:
-            b.assign(lv, b.constant(string_value_ref(""), l), l, when.at);
+            b.write(lv, b.constant(string_value_ref(""), l), l, when.at);
             return;
         case ir::Type::Kind::UnpackedArray: {
             const slang::ast::Type* est = ct.getArrayElementType();
@@ -1010,9 +1000,9 @@ void Lowerer::emit_table7_1_default(ir::Place               lv,
                     if (const Expression* init = f.getInitializer()) {
                         const ir::Index rhs = lower_expr(*init, b);
                         if (f.getType().getCanonicalType().isString()) {
-                            b.assign(fld, rhs, l, when.at);
+                            b.write(fld, rhs, l, when.at);
                         } else {
-                            b.assign(fld, coerce(rhs, *init->type, lower_type(f.getType()), b, l), l, when.at);
+                            b.write(fld, coerce(rhs, *init->type, lower_type(f.getType()), b, l), l, when.at);
                         }
                     } else {
                         // Re-fetch the row: lowering anything above can intern a
@@ -1031,7 +1021,7 @@ void Lowerer::emit_table7_1_default(ir::Place               lv,
     }
     if (module_.pool.is_float(ty)) {
         // "real, shortreal" -> 0.0.
-        b.assign(lv, b.constant(module_.pool.put_real(ty, 0.0), l), l, when.at);
+        b.write(lv, b.constant(module_.pool.put_real(ty, 0.0), l), l, when.at);
         return;
     }
     // What is left is a single plane value, and one branch covers every
@@ -1046,7 +1036,7 @@ void Lowerer::emit_table7_1_default(ir::Place               lv,
     const uint32_t   w   = lay.width == 0 ? 1 : lay.width;
     const ir::Ref    dv  = lay.domain == ir::Domain::Four ? svint_to_ref(slang::SVInt::createFillX(w, false), ty)
                                                           : module_.pool.put_int(ty, 0);
-    b.assign(lv, b.constant(dv, l), l, when.at);
+    b.write(lv, b.constant(dv, l), l, when.at);
 }
 
 // Build a dynamic-array or queue handle from the elements of an assignment-pattern literal
@@ -1086,7 +1076,7 @@ Lowerer::Fits Lowerer::emit_handle_literal_init(ir::Place                       
             }
             const ir::Place slot = b.elem_select(build, idx, type, l);
             const ir::Index val  = lower_expr(*elems[k % n], b);
-            b.assign(slot, val, l);
+            b.write(slot, val, l);
         }
     } else {
         b.container_delete(build, l);
@@ -1096,7 +1086,7 @@ Lowerer::Fits Lowerer::emit_handle_literal_init(ir::Place                       
             fits = both_fit(fits, element.fits, b, l);
         }
     }
-    emit_where_fits(fits, b, l, [&] { b.container_move(lhs, build, l); });
+    emit_where_fits(fits, b, l, [&] { b.write(lhs, ir::WriteFrom::move(build), l); });
     return fits;
 }
 
@@ -1135,18 +1125,18 @@ void Lowerer::emit_assoc_literal_init(ir::Place         lhs,
     const slang::ast::Type& elem = *rhs.type->getArrayElementType();
     if (!elem.isIntegral() && !elem.isFloating() && !elem.getCanonicalType().isString()) {
         // TODO: an aggregate value element needs the emit_agg_store
-        // path for each entry, not one scalar Store.
+        // path for each entry, not one scalar write.
         unsupported(E(55), "associative array literal with an aggregate value element is not supported");
     }
     b.container_reset(lhs, l);
     if (sap.defaultSetter != nullptr) {
         const ir::Index dv = lower_assoc_value(*sap.defaultSetter, elem, b, l);
-        b.assign(b.assoc_default(lhs, type, l), dv, l);
+        b.write(b.assoc_default(lhs, type, l), dv, l);
     }
     for (const auto& setter : sap.indexSetters) {
         const ir::Operand key = lower_assoc_key(*setter.index, type, b, l);
         const ir::Index val = lower_assoc_value(*setter.expr, elem, b, l);
-        b.assign(b.assoc_select(lhs, key, type, l), val, l);
+        b.write(b.assoc_select(lhs, key, type, l), val, l);
     }
 }
 
@@ -1189,8 +1179,8 @@ void Lowerer::emit_agg_copy(ir::Place     lhs,
                             ir::SourceLoc l,
                             WriteWhen     when) {
     if (when.timing == nullptr && storage_class(type) == StorageClass::Aggregate) {
-        if (when.at == hir::When::Now) {
-            b.agg_copy(lhs, rhs, type, l);
+        if (when.at == ir::WriteWhen::Now) {
+            b.write(lhs, ir::WriteFrom::copy(rhs), l);
         } else {
             store_value(lhs, b.load(rhs, l), type, b, l, when);
         }
@@ -1275,7 +1265,7 @@ Lowerer::Fits Lowerer::emit_handle_member_copy(ir::Place         lhs,
                     "value is not supported");
     }
     if (!is_unpacked_array(src)) {
-        b.container_copy(lhs, lower_lvalue(src, b, Access::Read), l);
+        b.write(lhs, ir::WriteFrom::copy(lower_lvalue(src, b, Access::Read)), l);
         return {};
     }
     // LRM 7.5.1, 7.10.2: a dynamic array or a queue can be assigned from an array of fixed size,
@@ -1616,7 +1606,7 @@ std::optional<Lowerer::IntraNbTiming> Lowerer::lower_intra_nb_event(const Assign
     std::vector<ir::WaitEvent> events;
     if (collect_wait_events(*evt, events) != nullptr) {
         // TODO: `iff` on a nonblocking intra-assignment event trigger —
-        // the deferred-record path (store_nb_event) has no guard hook.
+        // the deferred-record path (WriteTime::on) has no guard hook.
         unsupported(E(62), "iff qualifier on a nonblocking intra-assignment event is not supported");
     }
     if (events.empty()) {
@@ -1788,7 +1778,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
     // lowering its RHS before its delay, the order it has always used.
     const bool                   intra_scalar = a.timingControl != nullptr && intra_nb_target_supported(a.left());
     std::optional<IntraNbTiming> intra_timing;
-    WriteWhen                    when{ a.isNonBlocking() ? hir::When::Nonblocking : hir::When::Now, nullptr };
+    WriteWhen                    when{ a.isNonBlocking() ? ir::WriteWhen::Nba : ir::WriteWhen::Now, nullptr };
     if (a.timingControl != nullptr && !intra_scalar) {
         intra_timing = lower_intra_nb_timing(a, b);
         if (intra_timing) {
@@ -1834,7 +1824,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             val = lower_expr(a.right(), b);
         }
         assign_place(
-          lower_lvalue(a.left(), b, Access::Write), val, b, loc(a), { hir::When::Nonblocking, t ? &*t : nullptr });
+          lower_lvalue(a.left(), b, Access::Write), val, b, loc(a), { ir::WriteWhen::Nba, t ? &*t : nullptr });
         return val;
     }
     if (is_dyn_array(a.left())) {
@@ -1941,9 +1931,9 @@ ir::Operand Lowerer::lower_blocking_intra(const AssignmentExpression& a, hir::Bu
         } else {
             const ir::Place dst = lower_lvalue(lhs, b, Access::Write);
             if (storage_class(lower_type(*lhs.type)) == StorageClass::Container) {
-                b.container_move(dst, from.value, l);
+                b.write(dst, ir::WriteFrom::move(from.value), l);
             } else {
-                b.assign(dst, b.load(from.value, l), l);
+                b.write(dst, b.load(from.value, l), l);
             }
         }
     });

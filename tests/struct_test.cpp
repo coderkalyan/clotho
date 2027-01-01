@@ -876,7 +876,7 @@ TEST_CASE("runtime-indexed nonblocking write into a struct array member") {
 
 TEST_CASE("nonblocking whole-object copy over an array member commits deferred") {
     // A struct with an unpacked-array member: `y <= x` decomposes to per-leaf
-    // StoreNb (each array element rides the deferred array-NBA queue), so y
+    // nonblocking writes (each array element rides the deferred array-NBA queue), so y
     // reads x's OLD value at the NBA commit -- the classic swap idiom leaves y
     // holding x's pre-edge contents. Verified vs verilator (iverilog rejects
     // whole-array NBA).
@@ -903,7 +903,7 @@ TEST_CASE("nonblocking whole-object copy over an array member commits deferred")
 }
 
 // A whole blocking copy of a plain (string-free) unpacked array shares the
-// AggCopy / memcpy path with aggregates.
+// whole-copy / memcpy path with aggregates.
 
 TEST_CASE("unpacked struct passed by value to a function") {
     // The actual passes by pointer; the callee copies it into its frame, so a
@@ -1486,7 +1486,7 @@ TEST_CASE("aggregate subroutine arguments Clotho still refuses loudly") {
 }
 
 TEST_CASE("chained continuous copy of a struct wakes downstream readers") {
-    // A whole-object copy (AggCopy memcpy) into a signal must service its Any-edge
+    // A whole-object copy (memcpy) into a signal must service its Any-edge
     // waiters, so a second `assign` sensitive to the first's target re-evaluates.
     CHECK(run_capture(R"(
         module m;

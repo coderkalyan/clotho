@@ -1275,7 +1275,7 @@ int32_t Lowerer::const_control_arg(const Expression& e, const char* what) {
 void Lowerer::store_control_bit(ir::Signal sig, bool set, hir::Builder& b, ir::SourceLoc l) {
     const ir::Place dst = b.signal(sig, l);
     const ir::Index val = set ? true_const(b, l) : zero_mask(1, b, l);
-    b.assign(dst, val, l);
+    b.write(dst, val, l);
 }
 
 // The same, but holding its current value while the assertion is locked
@@ -1291,7 +1291,7 @@ void Lowerer::store_control_locked(const MonitorControl& ctl,
     const ir::Index locked = load_signal(ctl.lock, b, l);
     const ir::Index cur    = load_signal(sig, b, l);
     const ir::Index val    = b.select(locked, cur, want, l);
-    b.assign(dst, val, l);
+    b.write(dst, val, l);
 }
 
 // One control task's effect on one assertion.
@@ -1855,7 +1855,7 @@ void Lowerer::emit_expect_wait(uint32_t                                        i
     // which is exact rather than an approximation -- see the guard above.
     const ir::Place req = b.signal(ports.req, l);
     const ir::Index yes = true_const(b, l);
-    b.assign(req, yes, l);
+    b.write(req, yes, l);
     b.expect_wait(id, l);
 }
 
@@ -2006,7 +2006,7 @@ ir::Signal Lowerer::new_cover_counter(ir::SourceLoc l) {
 void Lowerer::bump_cover_counter(ir::Signal counter, hir::Builder& b, ir::SourceLoc l) {
     const ir::Index cur  = b.load(b.signal(counter, l), l);
     const ir::Index next = b.binary(hir::Inst::Tag::Add, cur, int_const(1, counter_bits, b, l), l);
-    b.assign(b.signal(counter, l), next, l);
+    b.write(b.signal(counter, l), next, l);
 }
 
 // What the runtime is told of a site: `op` ('r' files the counts it is given, 'h' is one
@@ -2124,7 +2124,7 @@ void Lowerer::finalize_sva_history() {
         const ir::SourceLoc l   = module_.signal(entry).loc;
         const ir::Place     dst = b.signal(entry, l);
         const ir::Index     val = b.load(b.signal(live, l), l);
-        b.assign(dst, val, l);
+        b.write(dst, val, l);
     }
     sva_history_seeds_.clear();
 }
@@ -2180,7 +2180,7 @@ ir::Signal Lowerer::sampled_shadow_of(ir::Signal live, std::string_view what) {
     }
 
     const ir::SignalInfo& live_info = module_.signal(live);
-    // The copy is one whole-signal Load feeding one whole-signal Store, so the
+    // The copy is one whole-signal Load feeding one whole-signal write, so the
     // type must have a flat plane value. LRM 16.6 explicitly contemplates
     // sampling an element of a dynamic array / queue / associative array, and
     // an unpacked aggregate would need a per-leaf copy.
@@ -2317,7 +2317,7 @@ void Lowerer::finalize_preponed() {
         const ir::SourceLoc l   = module_.signal(shadow).loc;
         const ir::Place     dst = b.signal(shadow, l);
         const ir::Index     val = b.load(b.signal(live, l), l);
-        b.assign(dst, val, l);
+        b.write(dst, val, l);
     }
     // "Did this clocking block's event occur in the current time step" (LRM
     // 14.11's `##0`, and the maturation window of a drive): set in Observed,
@@ -2327,7 +2327,7 @@ void Lowerer::finalize_preponed() {
         const ir::SourceLoc l    = module_.signal(sig).loc;
         const ir::Place     dst  = b.signal(sig, l);
         const ir::Index     zero = zero_mask(1, b, l);
-        b.assign(dst, zero, l);
+        b.write(dst, zero, l);
     }
     for (Body& body : bodies) {
         add_process(ir::Process{ .activation  = ir::Activation::Preponed,

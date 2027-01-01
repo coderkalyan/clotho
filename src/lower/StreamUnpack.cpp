@@ -75,7 +75,7 @@ ir::Index Lowerer::take_stream_elements(const StreamCursor& cursor,
     const ir::Index at   = b.load(cursor.at.lv(b, l), l);
     const ir::Index bits = b.binary(T::Mul, count, int_const(width, 64, b, l), l);
     const ir::Place slot = cursor.at.lv(b, l);
-    b.assign(slot, b.binary(T::Add, at, bits, l), l);
+    b.write(slot, b.binary(T::Add, at, bits, l), l);
     return at;
 }
 
@@ -120,7 +120,7 @@ void Lowerer::fill_from_stream(ir::Place               lv,
     const slang::ast::Type& ct    = t.getCanonicalType();
     const ir::Type          it    = std::get<ir::Type>(module_.pool.get(ty));
     const StreamShape       shape = stream_shape(t);
-    assert((when.at == hir::When::Now || !shape.objects) && "refused by unpack_buffer");
+    assert((when.at == ir::WriteWhen::Now || !shape.objects) && "refused by unpack_buffer");
     if (ct.isClass()) {
         const std::array<ir::Place, 2> refs{ src.cursor().at.lv(b, l), src.cursor().rest.lv(b, l) };
         emit_object_op(ObjectStreams::Op::Fill, lv, ct.as<slang::ast::ClassType>(), refs, src.objects, b, l);
@@ -138,7 +138,7 @@ void Lowerer::fill_from_stream(ir::Place               lv,
         return;
     }
     const StorageClass cls = storage_class(ty);
-    if (when.at != hir::When::Now && (cls == StorageClass::String || cls == StorageClass::Container)) {
+    if (when.at != ir::WriteWhen::Now && (cls == StorageClass::String || cls == StorageClass::Container)) {
         // A string or a container is one update (LRM 10.4.2): the stream fills a temporary now,
         // and the copy of that is what is deferred.
         // slang rejects an associative array here: its entries are elements of a dynamically
@@ -219,11 +219,11 @@ void Lowerer::fill_growing(ir::Place               lv,
         count = b.binary(T::UDiv, rest, width, l);
     }
     const ir::Place slot = src.cursor().rest.lv(b, l);
-    b.assign(slot, left, l);
+    b.write(slot, left, l);
 
     if (text) {
         const ir::Index empty = b.constant(string_value_ref(""), l);
-        b.assign(lv, empty, l);
+        b.write(lv, empty, l);
         b.stream_fill_string(lv, take_stream_elements(src.cursor(), count, 8, b, l), count, l);
         return;
     }
@@ -235,7 +235,7 @@ void Lowerer::fill_growing(ir::Place               lv,
         const ir::Place filled = make_arg_temp(aty, b, l);
         b.dyn_array_new(filled, b.convert(count, i32, false, l), std::nullopt, aty, l);
         fill_elements(filled, count, it.element, src, b, l);
-        b.container_move(lv, filled, l);
+        b.write(lv, ir::WriteFrom::move(filled), l);
         return;
     }
     if (it.kind == ir::Type::Kind::DynArray) {
@@ -249,9 +249,9 @@ void Lowerer::fill_growing(ir::Place               lv,
         // The bound applies once the queue is filled (LRM 7.10.5).
         const ir::Place whole = make_arg_temp(unbounded, b, l);
         const ir::Place again = src.cursor().rest.lv(b, l);
-        b.assign(again, rest, l);
+        b.write(again, rest, l);
         fill_growing(whole, unbounded, t, src, b, l);
-        b.container_copy(lv, whole, l);
+        b.write(lv, ir::WriteFrom::copy(whole), l);
         return;
     }
     b.container_reset(lv, l);
@@ -401,7 +401,7 @@ void Lowerer::fill_partly(ir::Place               lv,
         fill_from_stream(next, it.element, et, src, b, l);
         push_stream_element(whole, queue, next, it.element, b, l);
     });
-    b.container_move(lv, whole, l);
+    b.write(lv, ir::WriteFrom::move(whole), l);
 }
 
 // `lv = {>>{...}}` for a variable of any type but a packed one (LRM 11.4.14): what grows in it is
@@ -544,7 +544,7 @@ Lowerer::Fits Lowerer::copy_cast_elements(ir::Place                   lv,
                    b,
                    l);
     emit_where_fits(from.fits, b, l, [&] {
-        if (when.at == hir::When::Now && when.timing == nullptr) {
+        if (when.at == ir::WriteWhen::Now && when.timing == nullptr) {
             copy_elements_to_array(lv, ty, from.value, from_ty, b, l);
             return;
         }
@@ -690,7 +690,7 @@ void Lowerer::bind_stream_items(std::span<StreamItem> items, hir::Builder& b) {
         if (item.operand->type->isClass()) {
             // The object is written, and the handle is read, once.
             const ir::Place handle = make_arg_temp(lower_type(*item.operand->type), b, loc(*item.operand));
-            b.assign(handle, lower_expr(*item.operand, b), loc(*item.operand));
+            b.write(handle, lower_expr(*item.operand, b), loc(*item.operand));
             item.target = AssignTarget{ .expr = item.operand, .storage = handle };
             continue;
         }
@@ -972,7 +972,7 @@ void Lowerer::fill_value(const StreamItem& item, StreamSource& src, hir::Builder
         if (std::holds_alternative<ir::Place>(item.target->storage)) {
             fill_from_stream(*item.value, ty, t, src, b, l);
         } else {
-            b.assign(*item.value, next_stream_bits(src, static_cast<uint32_t>(item.shape.bits), ty, b, l), l);
+            b.write(*item.value, next_stream_bits(src, static_cast<uint32_t>(item.shape.bits), ty, b, l), l);
         }
         return;
     }
@@ -1072,8 +1072,8 @@ void Lowerer::store_part(const StreamItem&   item,
     if (&part == &*item.target && std::holds_alternative<ir::Place>(part.storage)) {
         if (!last_use || storage_class(ty) != StorageClass::Container) {
             emit_agg_copy(at, *item.value, ty, b, l, when);
-        } else if (when.at == hir::When::Now && when.timing == nullptr) {
-            b.container_move(at, *item.value, l);
+        } else if (when.at == ir::WriteWhen::Now && when.timing == nullptr) {
+            b.write(at, ir::WriteFrom::move(*item.value), l);
         } else {
             copy_container(at, *item.value, b, l, when, /*last_use=*/true);
         }
@@ -1148,9 +1148,9 @@ void Lowerer::store_stream_range(const StreamItem& item,
         const std::optional<StreamSource> start = src != nullptr ? std::optional(*src) : std::nullopt;
         emit_when(over, b, l, [&] {
             const ir::Place whole = make_arg_temp(unbounded, b, l);
-            b.container_copy(whole, lv, l);
+            b.write(whole, ir::WriteFrom::copy(lv), l);
             store_stream_range(item, whole, unbounded, src, b, l, when);
-            b.container_copy(lv, whole, l);
+            b.write(lv, ir::WriteFrom::copy(whole), l);
         });
         // A value's position is counted here, so the second form starts where the first did.
         if (src != nullptr) {
@@ -1210,7 +1210,7 @@ void Lowerer::write_stream_range(const StreamItem& item,
         return;
     }
     const auto fill = [&](ir::Index k) { fill_from_stream(elem(k), it.element, et, *src, b, l, when); };
-    if (src->in_buffer() && et.isIntegral() && when.at == hir::When::Now && when.timing == nullptr) {
+    if (src->in_buffer() && et.isIntegral() && when.at == ir::WriteWhen::Now && when.timing == nullptr) {
         if (it.kind != ir::Type::Kind::UnpackedArray) {
             // A queue or dynamic array takes its bits where its elements are.
             emit_when(some, b, l, [&] {
@@ -1423,7 +1423,7 @@ void Lowerer::unpack_buffer(std::span<StreamItem>                   items,
         const ir::Ref bit1 = make_int_type(1, false);
         return b.binary(T::Band, b.convert(x, bit1, false, l), b.convert(y, bit1, false, l), l);
     };
-    if (when.at != hir::When::Now && taken.objects) {
+    if (when.at != ir::WriteWhen::Now && taken.objects) {
         // TODO: a class property as the target of a nonblocking assignment.
         unsupported(E(64), "nonblocking assignment to a class property is not supported");
     }

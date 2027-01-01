@@ -65,8 +65,8 @@ scoped to the statically known forceable set.
   sees `force_site != its id` and stops writing (LRM last-wins). No `assign_val`
   is stored: `release` re-wakes an active `assign`'s own re-eval process, which
   recomputes the RHS.
-- Override writes are `assign`s named by `hir::Builder::mark_override`, which the
-  gate passes: each becomes a plain `store` (there is no `OverrideStore` op) and
+- Override writes are writes that lowering marks with an `ir::OverrideWrite`, which the
+  gate passes: each becomes a plain `write` (there is no `OverrideStore` op) and
   adds no wake on `force_site`. Per site: `force v = rhs` sets `force_site = k` then
   stores; the re-eval process (sensitive to the RHS reads) stores `if
   (force_site == k)`. `assign` stores `if (force_site == 0)` and its re-eval
@@ -74,7 +74,7 @@ scoped to the statically known forceable set.
   `release` reestablish it. `release` clears `force_site`; `deassign` clears
   `assign_site`.
 - Ordinary writers are gated on `force_site == 0 && assign_site == 0`. Lowering
-  emits an HIR `assign`, and `hir::Builder::finish` gates it where the **root**
+  emits `hir::Builder::write`, and `hir::Builder::finish` gates it where the **root**
   signal of its place has state (`ir::Module::force_states`), so whole writes,
   selects, packed-struct members, RMW, concat-lvalue operands and call copy-out
   take one path. Release-hold falls out: while forced the write drops, after
@@ -84,7 +84,7 @@ scoped to the statically known forceable set.
   made `force_site`-sensitive (`add_continuous_process`, for every variable the
   body assigns, `hir::Builder::force_sites`), so `release` reverts to them.
 - A nonblocking write is gated at commit time, in the NBA region. Its instruction
-  names the state signals (`ir::StoreNbHold`), also when it waits for a delay or an
+  names the state signals (`ir::WriteHold`), also when it waits for a delay or an
   event first (LRM 9.4.5): a `force` drops an update staged before it; one staged
   while forced lands if a `release` comes first. Block commits load the state in
   `emit_block_commit_body`; a member written through a virtual interface

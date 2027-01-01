@@ -52,6 +52,17 @@ bool has_tag(const ir::Ir& ir, ir::Inst::Tag tag) {
     return false;
 }
 
+// True if some instruction writes a value at `when`.
+bool has_write(const ir::Ir& ir, ir::WriteWhen when) {
+    for (size_t i = 0; i < ir.inst_count(); ++i) {
+        if (const auto w = ir::write_of(ir, static_cast<ir::Index>(i)); w && w->when == when) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 // True if the process is edge-triggered: some wait event is a clock edge rather
 // than a level-sensitive (any-change) entry.
 bool is_edge_triggered(const ir::Process& p) {
@@ -116,7 +127,7 @@ TEST_CASE("the edge-triggered process carries its wait event and nonblocking sto
     CHECK(seq->wait_events[0].edge == ir::Edge::Positive);
     CHECK(r.module->signal(seq->wait_events[0].signal).name == "clk");
     CHECK(has_tag(seq->ir, ir::Inst::Tag::Cond));
-    CHECK(has_tag(seq->ir, ir::Inst::Tag::StoreNb));
+    CHECK(has_write(seq->ir, ir::WriteWhen::Nba));
 }
 
 TEST_CASE("a level-sensitive process lowers the operator/select datapath") {
@@ -129,7 +140,7 @@ TEST_CASE("a level-sensitive process lowers the operator/select datapath") {
         if (!is_edge_triggered(p) && has_tag(p.ir, ir::Inst::Tag::Select)) {
             found_datapath = true;
             CHECK(has_tag(p.ir, ir::Inst::Tag::Add));
-            CHECK(has_tag(p.ir, ir::Inst::Tag::Store));
+            CHECK(has_write(p.ir, ir::WriteWhen::Now));
         }
     }
     CHECK(found_datapath);
@@ -574,7 +585,7 @@ TEST_CASE("whole unpacked array blocking assignment lowers (memcpy)") {
 }
 
 TEST_CASE("nonblocking whole unpacked array assignment lowers") {
-    // A whole-array `a <= b` decomposes to per-element StoreNb, each riding the
+    // A whole-array `a <= b` decomposes to per-element nonblocking writes, each riding the
     // backend's deferred array-NBA queue. Value semantics are pinned in
     // assign_pattern_test.cpp against verilator.
     const LowerResult r = lower_text(R"(

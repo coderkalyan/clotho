@@ -951,13 +951,13 @@ struct ValueSweep {
         copy_z(place(ir, fn, dst), place(ir, fn, src), storage_z(ir, fn, src));
     }
 
-    // A deferred write of `value` to `dst` copies the elements of a container, or else stores.
-    void defer_into(const Ir& ir, FnState* fn, Index dst, Index value) {
-        if (types::is_container(m.pool, place_type(m, fn != nullptr ? fn->func : nullptr, ir, dst))) {
-            copy_elements_z(ir, fn, dst, value);
+    // A deferred write copies the elements of a container, or else stores.
+    void defer_into(const Ir& ir, FnState* fn, const Write& w) {
+        if (w.source != WriteSource::Value) {
+            copy_elements_z(ir, fn, w.place, w.value);
             return;
         }
-        store_into(ir, fn, dst, z_of(value) != 0, x_of(value) != 0);
+        store_into(ir, fn, w.place, z_of(w.value) != 0, x_of(w.value) != 0);
     }
 
     // An element of the value `value` is added to the container `dst` of type `container`.
@@ -1085,7 +1085,7 @@ struct ValueSweep {
             case WriteWhen::Now:
                 if (w.source == WriteSource::Value) {
                     store_into(ir, fn, w.place, z_of(w.value) != 0, x_of(w.value) != 0);
-                } else if (w.type != Ref::Invalid) {
+                } else if (w.source == WriteSource::CopyAggregate) {
                     // An invalid source select (an out-of-range or x index, LRM 7.4.5)
                     // copies the type's power-on image, which is x for a 4-state leaf.
                     copy_z(place(ir, fn, w.place), place(ir, fn, w.value), storage_z(ir, fn, w.value));
@@ -1108,7 +1108,7 @@ struct ValueSweep {
             case WriteWhen::NbaAfter:
             case WriteWhen::NbaOn:
             case WriteWhen::Inertial:
-                defer_into(ir, fn, w.place, w.value);
+                defer_into(ir, fn, w);
                 break;
         }
     }
@@ -1125,16 +1125,7 @@ struct ValueSweep {
             // OR of their operands call operand_x.
 
             switch (ir.tag(i)) {
-                case Inst::Tag::Store:
-                case Inst::Tag::StoreNb:
-                case Inst::Tag::StoreNbGated:
-                case Inst::Tag::StoreNbDelay:
-                case Inst::Tag::StoreNbEvent:
-                case Inst::Tag::StoreInertialDelay:
-                case Inst::Tag::AggCopy:
-                case Inst::Tag::HandleCopyNb:
-                case Inst::Tag::ContainerCopy:
-                case Inst::Tag::ContainerMove:
+                case Inst::Tag::Write:
                     sweep_write(ir, fn, write_of(ir, i).value());
                     break;
                 case Inst::Tag::Constant:
@@ -1651,7 +1642,7 @@ struct ValueSweep {
                     // is treated exactly like a Call's In actual. The shared variable's
                     // own x/z does not travel here at all: it lives in the box's single
                     // field, and a child's write to it is an ordinary store through a
-                    // class member, which the Store cases already sweep. Every child
+                    // class member, which the write cases already sweep. Every child
                     // takes the same capture list, so arg k feeds formal k of every
                     // child.
                     const ForkInfo               fi   = ir.extra_data<ForkInfo>(p.extra);
@@ -1673,7 +1664,7 @@ struct ValueSweep {
 
                 // Valueless or always-known, as known_result decides by the result
                 // type. Region bodies are swept flatly by this same loop (their
-                // stores land through the Store cases), so only the node itself is
+                // writes land through the write cases), so only the node itself is
                 // classified here.
                 case Inst::Tag::Cond:
                 case Inst::Tag::Switch:
@@ -1815,8 +1806,8 @@ bool body_arms_wake(const Ir& ir) {
     return false;
 }
 
-// Shape eligible for coroutine elision. A BLACKLIST: `tag_info().blocks_thunk`
-// covers the unconditional disqualifiers, and the two payload-dependent ones are
+// Shape eligible for coroutine elision. A BLACKLIST: `effects_of().blocks_thunk`
+// covers the unconditional disqualifiers, and the payload-dependent ones are
 // spelled out here. Note the polarity -- an unclassified opcode stays eligible,
 // unlike the comb-fusion whitelist. See TagInfo in Analysis.h.
 bool is_simple_always(const Process& p) {
@@ -1826,7 +1817,7 @@ bool is_simple_always(const Process& p) {
     for (uint32_t k = 0; k < p.ir.inst_count(); ++k) {
         const Index     idx = static_cast<Index>(k);
         const Inst::Tag t   = p.ir.tag(idx);
-        if (tag_info(t).blocks_thunk) {
+        if (effects_of(p.ir, idx).blocks_thunk) {
             return false;
         }
         // A blocking write to a signal in the process's own sensitivity

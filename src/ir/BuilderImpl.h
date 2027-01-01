@@ -219,29 +219,30 @@ Index BasicBuilder<I>::str_write(Tag tag, Place dst, Index value, SourceLoc loc)
 }
 
 template<class I>
-Index BasicBuilder<I>::store_nb_delay(Place lvalue, Index value, Index delay, SourceLoc loc, bool last_use) {
-    const ExtraIndex extra = add_extra(StoreNbDelayInfo{ {}, value, delay, last_use });
+Index BasicBuilder<I>::write(Place dst, WriteFrom from, SourceLoc loc, WriteTime time, WriteHold hold) {
+    WriteSource source = WriteSource::Value;
+    Ref         type   = Ref::Invalid;
+    if (from.take != WriteFrom::Take::Value) {
+        const Ref to = place_type(mod_, nullptr, *this, dst.i_);
+        switch (types::storage_class(pool_, to)) {
+            case types::StorageClass::Aggregate:
+                assert(from.take == WriteFrom::Take::Copy && time.when == WriteWhen::Now &&
+                       "a struct or array is copied whole only by a blocking write");
+                source = WriteSource::CopyAggregate;
+                type   = to;
+                break;
+            case types::StorageClass::Container:
+                source = from.take == WriteFrom::Take::Move ? WriteSource::MoveContainer : WriteSource::CopyContainer;
+                break;
+            default:
+                assert(false && "only a struct, array or container is copied");
+                std::abort();
+        }
+    }
+    const ExtraIndex extra =
+      add_extra(WriteInfo{ hold, from.value, source, time.when, time.timing, time.triggers, type });
 
-    return emit({ Tag::StoreNbDelay, InstPayload{ .op_extra = { lvalue.i_, extra } } }, loc);
-}
-
-template<class I>
-Index BasicBuilder<I>::store_inertial_delay(Place lvalue, Index value, Index delay, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(StoreNbDelayInfo{ {}, value, delay });
-
-    return emit({ Tag::StoreInertialDelay, InstPayload{ .op_extra = { lvalue.i_, extra } } }, loc);
-}
-
-template<class I>
-Index BasicBuilder<I>::store_nb_event(Place                  lvalue,
-                                      Index                  value,
-                                      Index                  count,
-                                      ExtraRun<IntraTrigger> trigs,
-                                      SourceLoc              loc,
-                                      bool                   last_use) {
-    const ExtraIndex extra = add_extra(StoreNbEventInfo{ {}, value, count, trigs, last_use });
-
-    return emit({ Tag::StoreNbEvent, InstPayload{ .op_extra = { lvalue.i_, extra } } }, loc);
+    return emit({ Tag::Write, InstPayload{ .op_extra = { dst.i_, extra } } }, loc);
 }
 
 template<class I>
@@ -555,13 +556,6 @@ Index BasicBuilder<I>::class_implements(Index handle, Ref iface_type, SourceLoc 
 }
 
 template<class I>
-Index BasicBuilder<I>::agg_copy(Place dst, Place src, Ref type, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(AggCopyInfo{ src.i_, type });
-
-    return emit({ Tag::AggCopy, InstPayload{ .op_extra = { dst.i_, extra } } }, loc);
-}
-
-template<class I>
 Index BasicBuilder<I>::agg_eq(Place lhs, Place rhs, Ref type, AggEqMode mode, SourceLoc loc) {
     const ExtraIndex extra = add_extra(AggEqInfo{ rhs.i_, type, mode });
 
@@ -610,13 +604,6 @@ Index BasicBuilder<I>::queue_delete(Place q, Index idx, Ref queue_type, SourceLo
 }
 
 template<class I>
-Index BasicBuilder<I>::handle_copy_nb(Place dst, Place src, SourceLoc loc, bool last_use) {
-    const ExtraIndex extra = add_extra(HandleCopyNbInfo{ src.i_, last_use });
-
-    return emit({ Tag::HandleCopyNb, InstPayload{ .op_extra = { dst.i_, extra } } }, loc);
-}
-
-template<class I>
 Index BasicBuilder<I>::queue_append_range(Place dst, Place src, Index lo, Index hi, Ref queue_type, SourceLoc loc) {
     const ExtraIndex extra = add_extra(QueueSliceInfo{ src.i_, lo, hi, queue_type });
 
@@ -631,16 +618,6 @@ Index BasicBuilder<I>::container_size(Place box, SourceLoc loc) {
 template<class I>
 Index BasicBuilder<I>::container_delete(Place box, SourceLoc loc) {
     return emit({ Tag::ContainerDelete, builder_detail::pay(&InstPayload::unary, box.i_) }, loc);
-}
-
-template<class I>
-Index BasicBuilder<I>::container_copy(Place dst, Place src, SourceLoc loc) {
-    return emit({ Tag::ContainerCopy, InstPayload{ .binary = { dst.i_, src.i_ } } }, loc);
-}
-
-template<class I>
-Index BasicBuilder<I>::container_move(Place dst, Place src, SourceLoc loc) {
-    return emit({ Tag::ContainerMove, InstPayload{ .binary = { dst.i_, src.i_ } } }, loc);
 }
 
 template<class I>
