@@ -7994,11 +7994,12 @@ private:
     // ir::Function::dpi_scope spells it: free of the instance that holds it.
     static std::string dpi_scope_text(const Scope& scope);
 
-    // One `export "DPI-C"` directive found in a scope: the subroutine it names and the
-    // c_identifier it exports it as.
+    // One `export "DPI-C"` directive found in a scope: the subroutine it names, the
+    // c_identifier it exports it as, and where the directive gives that name.
     struct DpiExportDecl {
         const SubroutineSymbol* sub;
         std::string             cid;
+        slang::SourceRange      range;
     };
 
     // The export directives of `scope`, resolved to the subroutines they name. slang
