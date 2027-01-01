@@ -10,16 +10,18 @@
 // DPI-C helper API (IEEE 1800-2023 Annex H) — the subset Clotho's runtime
 // implements: the canonical value types, the packed-vector bit/part-select
 // accessors, the single-instance scope API, and the 1-D open-array accessors. The
-// disable API and svGetCallerInfo are not yet provided; calling one is an
-// unresolved-symbol error, from the JIT or from the system's loader. Any conforming svdpi.h is equally usable —
-// these signatures are standardized.
+// other functions of Annex I, such as the disable API and svGetCallerInfo, are not yet
+// provided; calling one is an unresolved-symbol error, from the JIT or from the
+// system's loader. Any conforming svdpi.h is equally usable — these signatures are
+// standardized.
 //
 // Compile DPI C against this header (or any svdpi.h) and pass the object, archive or
 // shared library with `--dpi-lib`; in each the accessors resolve to the Clotho
-// runtime (src/runtime/CApi.def lists them). A Windows DLL links libclotho_api.a, which
-// Clotho ships in lib/, to call them. The accessors operate purely on the
-// canonical layout, which is exactly what Clotho marshals for `bit[N]` / `logic[N]` DPI
-// arguments.
+// runtime (src/runtime/CApi.def lists them). Their names are the simulator's: C code
+// and `export "DPI-C"` may not define them (docs/lrm/1016.md). A Windows DLL links
+// libclotho_api.a, which Clotho ships in lib/, to call them. The accessors operate
+// purely on the canonical layout, which is exactly what Clotho marshals for `bit[N]` /
+// `logic[N]` DPI arguments.
 
 #include <stdint.h>
 

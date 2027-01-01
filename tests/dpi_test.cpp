@@ -766,6 +766,34 @@ TEST_CASE("DPI export: unsupported forms are rejected") {
     }
 }
 
+// docs/lrm/1016.md: a function of svdpi.h is the simulator's, so an export may not take its
+// C name, whether written or taken from the subroutine's; an import of one is legal.
+TEST_CASE("an export may not take the C name of an svdpi.h function") {
+    for (const std::string_view directive : { "export \"DPI-C\" svSize = function f;",
+                                              "export \"DPI-C\" function svGetScope;",
+                                              // One that Clotho does not provide.
+                                              "export \"DPI-C\" svIsDisabledState = function f;" }) {
+        CAPTURE(directive);
+        const std::string err = lower_fail(std::format(R"(
+            module m;
+              {}
+              function int f(); return 1; endfunction
+              function int svGetScope(); return 1; endfunction
+            endmodule)",
+                                                       directive));
+        INFO(err);
+        CHECK(err.find("is a function of the simulator's C interface") != std::string::npos);
+    }
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+          import "DPI-C" function string svDpiVersion();
+          function int svSize(); return 7; endfunction
+          export "DPI-C" my_size = function svSize;
+          initial $display("%0d %0d", svDpiVersion().len() > 0, svSize());
+        endmodule)");
+    CHECK(run.out == "1 7\n");
+}
+
 // LRM 35.5.4, 35.7: an export takes no property and an import takes at most one.
 // Extra properties are diagnosed and skipped on the declaration line instead of
 // cascading into a function-body parse error on following lines.
