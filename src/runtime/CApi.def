@@ -9,7 +9,7 @@
 // too. The JIT defines each for the objects it links (Jit.cpp), and `clotho` and the
 // executables that `clotho build` links with a DPI library export each from their
 // dynamic symbol table, where the loader finds them (CMakeLists.txt, Link.cpp). A
-// Windows DLL cannot refer to an executable's symbols.
+// Windows DLL finds them through libclotho_api.a (CApiImport.c.in).
 
 CLOTHO_C_API(svDpiVersion)
 CLOTHO_C_API(svGetBitselBit)

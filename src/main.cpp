@@ -557,7 +557,8 @@ void register_options(Registry& r, Options& o) {
           "--dpi-lib",
           o.dpi_libs,
           "Library holding the C functions this design imports through DPI-C. Give a .o or .a "
-          "if C also calls back into the design; a .so is enough for imports alone",
+          "if C also calls back into the design; a .so is enough for imports alone. A "
+          "Windows DLL that calls svdpi.h functions links libclotho_api.a, from Clotho's lib/",
           "<path>",
           slang::CommandLineFlags::FilePath);
     r.add(kBuildRun,

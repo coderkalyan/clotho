@@ -168,6 +168,12 @@ changes first.
   accessors (all directions) are pure C over the canonical layout — no
   compiler/IR coupling — so DPI C that `#include`s `svdpi.h` and calls the
   real API now links, not just C that pokes the raw layout.
+- The functions C may call are listed in `src/runtime/CApi.def`. The JIT
+  defines them for the objects it links, and the program exports them for
+  shared libraries. A Windows DLL binds an import to a module by name, which
+  the program running the design does not have a fixed one of, so it links
+  `libclotho_api.a`: one slot and jump per function, filled from the program's
+  exports when the DLL is loaded.
 - Open arrays: a formal takes its actual's type and range (35.6.1.1) and is
   passed as an ordinary argument, through a temporary and an assignment on
   return. The backend only describes storage and marshals elements.

@@ -16,7 +16,8 @@
 //
 // Compile DPI C against this header (or any svdpi.h) and pass the object, archive or
 // shared library with `--dpi-lib`; in each the accessors resolve to the Clotho
-// runtime (src/runtime/CApi.def lists them), except in a Windows DLL. The accessors operate purely on the
+// runtime (src/runtime/CApi.def lists them). A Windows DLL links libclotho_api.a, which
+// Clotho ships in lib/, to call them. The accessors operate purely on the
 // canonical layout, which is exactly what Clotho marshals for `bit[N]` / `logic[N]` DPI
 // arguments.
 

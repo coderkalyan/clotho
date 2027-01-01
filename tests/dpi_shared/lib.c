@@ -4,10 +4,6 @@
 
 extern int dep_high(const svOpenArrayHandle h);
 
-int cnt(const svOpenArrayHandle h) {
-    return svSize(h, 1);
-}
-
 int high(const svOpenArrayHandle h) {
     return dep_high(h);
 }

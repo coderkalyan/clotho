@@ -135,6 +135,9 @@ A few options worth knowing:
 | `--dpi-lib <path>` | Link C code the design imports through DPI-C |
 | `--time` | Show how long parsing, compiling and simulating took |
 
+C code calls the `svdpi.h` functions from an object, static library or shared library. On
+Windows, link a DLL that calls them against `lib/libclotho_api.a` from the installation.
+
 Clotho keeps the code it compiles in your cache directory (`~/.cache/clotho` on Linux), so
 running an unchanged design again starts faster. `--no-cache` turns this off, and
 the environment variable `CLOTHO_CACHE_DIR` moves the directory. Clotho runs the code it finds
