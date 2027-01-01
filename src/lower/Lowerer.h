@@ -2633,9 +2633,7 @@ private:
     };
 
     ir::Index bit_like(ir::Index like, uint64_t value, hir::Builder& b, ir::SourceLoc l);
-    ir::Index in_lvalue_domain(ir::Place lv, ir::Index v, hir::Builder& b, ir::SourceLoc l);
-    // Writes `value` to the single place `lv`, converted to the domain of its storage
-    // (in_lvalue_domain).
+    // Writes `value` to the single place `lv`, at the time `when` gives.
     void assign_place(ir::Place lv, ir::Index value, hir::Builder& b, ir::SourceLoc l, WriteWhen when = {});
     // The update of `lv` that `t` releases: `value` is a scalar or a string, or a copy or move of
     // a container, sampled now (LRM 9.4.5).
