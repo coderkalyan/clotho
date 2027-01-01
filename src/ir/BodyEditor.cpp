@@ -246,7 +246,8 @@ std::array<Index, 3> BodyEditor::set_flag(Signal flag) {
     const Index place = emit(Inst::Tag::Signal, Inst::Payload{ .signal = flag }, SourceLoc{ 0 });
     const Index one =
       emit(Inst::Tag::Constant, Inst::Payload{ .ref = pool_->put_int(pool_->bit_type, 1) }, SourceLoc{ 0 });
-    const Index store = emit(Inst::Tag::Store, Inst::Payload{ .binary = { place, one } }, SourceLoc{ 0 });
+    const ExtraIndex extra = add_extra(extra_, WriteInfo{ {}, one });
+    const Index      store = emit(Inst::Tag::Write, Inst::Payload{ .op_extra = { place, extra } }, SourceLoc{ 0 });
     return { place, one, store };
 }
 

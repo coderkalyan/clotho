@@ -225,7 +225,7 @@ TEST_CASE("wait on a chandle class property is notifiable and sees no false chan
 //      with method declaration order. The walk now declares the signal itself.
 //
 //   2. A container mutation op (push_back, an assoc element write, new[n], ...)
-//      is not a Store, so the store-side service bracket never saw it, and the
+//      is not a write, so the store-side service bracket never saw it, and the
 //      property notifier is null for a signal -- no wake at all. The mutation
 //      sites now fire the signal's any-change bucket unconditionally, exactly as
 //      the property notifier fires: `wait` re-tests, so an extra fire costs one

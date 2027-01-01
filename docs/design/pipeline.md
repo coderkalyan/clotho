@@ -62,13 +62,13 @@ process[0] always @posedge s0
 %0 = signal(s1)
 %1 = load(%0)
 %2 = signal(s2)
-%3 = store_nb(%2, %1)
+%3 = write(%2, %1, nba)
 
 process[1] initial
 %0 = constant(bit[7:0] 0x5a)
 %1 = to_four(%0 -> logic[7:0])
 %2 = signal(s1)
-%3 = store(%2, %1)
+%3 = write(%2, %1)
 %4 = constant(bit[31:0] 0x00000001)
 %5 = sext(%4 -> bit[63:0])
 %6 = delay(%5)
@@ -79,13 +79,13 @@ process[2] preinit
 %1 = constant(bit[31:0] 0x00000000)
 %2 = to_four(%1 -> logic[31:0])
 %3 = trunc(%2 -> logic)
-%4 = store(%0, %3)
+%4 = write(%0, %3)
 ```
 
 A design is a list of variables, `s0` to `s2`, and a list of processes. In a process,
 each line is an instruction, and `%0` refers to the result of instruction 0. In
-`process[0]`, `signal(s1)` refers to the variable `d`, `load` reads it, and `store_nb`
-is the nonblocking assignment to `q`.
+`process[0]`, `signal(s1)` refers to the variable `d`, `load` reads it, and `write`
+with `nba` is the nonblocking assignment to `q`.
 
 Three things differ from the source:
 

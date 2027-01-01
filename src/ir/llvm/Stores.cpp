@@ -359,7 +359,7 @@ llvm::Value* BodyEmitter::nba_hold_active(const NbaHold& hold) {
 }
 
 NbaHold Emitter::nba_hold_of(const Ir& ir, Index store) {
-    const StoreNbHold sites = write_of(ir, store).value().hold;
+    const WriteHold   sites = write_of(ir, store).value().hold;
     const auto        state = [&](Index lv) {
         if (lv == kNoIndex) {
             return NbaHold::no_hold;
@@ -1158,6 +1158,186 @@ void BodyEmitter::emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ti
     b_.CreateCall(RUNTIME_FN(rt_inertial_after), { wheel_, rec, ticks, idxv, ep });
     b_.CreateBr(contb);
     b_.SetInsertPoint(contb);
+}
+
+void BodyEmitter::lower_write(Index i, const Write& w) {
+    switch (w.when) {
+        case WriteWhen::Now:
+            if (w.source == WriteSource::Value) {
+                write_value(i, w);
+            } else if (w.source == WriteSource::CopyAggregate) {
+                copy_aggregate(i, w);
+            } else {
+                lower_container_copy(i, w);
+            }
+            return;
+        case WriteWhen::Nba:
+            if (w.source == WriteSource::Value) {
+                write_nba_value(i, w);
+            } else {
+                write_nba_container(i, w);
+            }
+            return;
+        case WriteWhen::NbaAfter:
+            write_after(i, w);
+            return;
+        case WriteWhen::NbaOn:
+            write_on(i, w);
+            return;
+        case WriteWhen::Inertial:
+            write_inertial(i, w);
+            return;
+    }
+    internal_error("internal: a write of an unknown form");
+}
+
+// `place = value`.
+void BodyEmitter::write_value(Index i, const Write& w) {
+    const Guarded lv = place(w.place, Access::Create);
+    CtxOverride   ov(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
+    emit_bounds_reports(lv, /*is_write=*/true);
+    if (lv.is_handle) {
+        internal_error("internal: plane store to a container handle");
+    }
+    if (lv.is_string) {
+        // A forwarded concat already built its result in the target.
+        // Only a Signal or Local target can be forwarded, so an assoc element never is.
+        // LRM 9.4.2, 6.16. A waited-on string notifies only when characters differ.
+        const auto store = [&] {
+            llvm::Value* snap = str_chg_snapshot(lv);
+            assign_value(
+              mod_.pool.string_type, lv_string_ptr(lv, StringUse::Write), str_of(w.value), { .at = loc_text(i) });
+            str_chg_after(lv, snap);
+        };
+        if (lv.announced || !forwarded_string_store(i)) {
+            store();
+        } else if (lv.watch.ref_wake_fn != nullptr) {
+            if_ref_called(lv.watch.ref_wake_fn, store);
+        }
+        return;
+    }
+    // Placed before the store because a guarded store may branch away.
+    // Nothing between the barrier and the store allocates.
+    emit_gc_barrier_for(lv);
+    if (lv.announced) {
+        // The array's waiters were told when the entry was found. Invalid writes are no-ops (LRM 7.4.5, 7.8.6).
+        lv.when_valid(b_, [&](const LValue& v) { lower_store(v, value_of(w.value)); });
+        return;
+    }
+    // Invalid element writes are no-ops including wait servicing (LRM 7.5.1).
+    store_guarded(lv, value_of(w.value));
+    // A store of a force or a procedural `assign` is reported after it, when the trace is planted.
+    if (ir_->has_override_marks()) {
+        if (const OverrideMark* mark = ir_->override_mark(i)) {
+            emit_trace_override(i, *mark, lv);
+        }
+    }
+}
+
+// `dst = src` of a whole struct or array.
+void BodyEmitter::copy_aggregate(Index i, const Write& w) {
+    const Guarded dlv = place(w.place, Access::Create);
+    const Guarded slv = place(w.value, Access::Read);
+    emit_bounds_reports(dlv, /*is_write=*/true);
+    emit_bounds_reports(slv, /*is_write=*/false);
+    // Emit before the guard so whole-record copies of handles are logged.
+    emit_gc_barrier_for(dlv, std::max<uint64_t>(storage_.extent(copied_type(w.type, dlv)).bytes, 2 * sizeof(void*)));
+    // LRM 7.4.5.
+    dlv.when_valid(b_, [&](const LValue& d) { emit_agg_copy(w.type, d, slv, loc_text(i)); });
+}
+
+// `place <= value`. A write that a force can hold hands the target's force / assign state to its
+// commit, which drops the update while force or assign is set.
+void BodyEmitter::write_nba_value(Index i, const Write& w) {
+    const Guarded              lv = place(w.place, Access::Create);
+    std::optional<CtxOverride> ov;
+    ov.emplace(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
+    emit_bounds_reports(lv, /*is_write=*/true);
+    if (w.held() && lv.is_string) {
+        internal_error("internal: a force or assign target is a string");
+    }
+    if (lv.is_string) {
+        // Must precede value_of because a string operand has no plane form.
+        lv.when_valid(b_, [&](const LValue& v) {
+            fill_owned(v, w.value, /*last_use=*/false, i, [&](const LogLeaf& leaf) { return log_append(leaf); });
+        });
+        return;
+    }
+    Plane rhs = value_of(w.value);
+    if (type_of(w.value).is_real) {
+        rhs = real_to_planes(fp_of(rhs));
+    }
+    // Every nonblocking route below stages the value in a shadow or a record
+    // the NBA region replays by copy, so this is the one place to check it.
+    emit_encoding_check(rhs, type_of(w.value).four_state, i);
+    // Emit at staging because the commit knows a leaf's address and not its owner.
+    // Staged handles stay rooted across any collection before commit.
+    emit_gc_barrier_for(lv, design_.gc_store_bytes(lv));
+    assert(lv.is_signal && "a nonblocking assignment targets a signal");
+    const uint32_t leaf   = design_.nba_.leaf_of(*ir_, w.place);
+    const bool     shadow = design_.nba_.of(lv.sig)[leaf].route == NbaRoute::Shadow;
+    const NbaHold  hold   = nba_hold_of(*ir_, i);
+    lv.when_valid(b_, [&](const LValue& v) {
+        if (shadow) {
+            // block_register enqueues once per segment at the insert point, so it must dominate the rest of the
+            // segment: never inside a conditional when_valid arm.
+            assert(lv.valid() == nullptr && "block NBA staged inside a conditional valid arm");
+            lower_store_nb(v, rhs, leaf, hold);
+        } else {
+            log_bits(v, rhs, hold);
+        }
+    });
+}
+
+// `dst <= src` of a whole container.
+void BodyEmitter::write_nba_container(Index i, const Write& w) {
+    const Guarded lv = place(w.place, Access::Create);
+    emit_bounds_reports(lv, /*is_write=*/true);
+    assert(lv.gc_owner == nullptr && "a whole-container NBA targets a signal");
+    emit_gc_container_barrier(lv);
+    lv.when_valid(b_, [&](const LValue& v) {
+        fill_owned(
+          v, w.value, w.source == WriteSource::MoveContainer, i, [&](const LogLeaf& leaf) { return log_append(leaf); });
+    });
+}
+
+// `x <= #d y` (LRM 9.4.5): the value is sampled now, and its update created in `d`.
+void BodyEmitter::write_after(Index i, const Write& w) {
+    const auto [lv, value] = deferred_store(i, w.place, w.value, w.source == WriteSource::MoveContainer);
+    llvm::Value* ticks     = cast(must_of(w.timing), 64, false);
+    // LRM 7.4.5, 11.5.1. Do not arm an invalid index.
+    lv.when_valid(b_, [&](const LValue& v) { store_nb_after(v, value, ticks, nba_hold_of(*ir_, i)); });
+}
+
+// `x <= repeat (n) @e y` (LRM 9.4.5).
+void BodyEmitter::write_on(Index i, const Write& w) {
+    const auto [lv, value] = deferred_store(i, w.place, w.value, w.source == WriteSource::MoveContainer);
+    llvm::Value*                        count = cast(must_of(w.timing), 64, false);
+    llvm::SmallVector<llvm::Value*, 4>  ids;
+    const std::span<const IntraTrigger> trigs = ir_->intra_trigs(w.triggers);
+    for (const IntraTrigger& tr : trigs) {
+        ids.push_back(trigger_id_value(tr.signal, tr.edge));
+    }
+    llvm::SmallVector<TraceTrigger, 4> traced;
+    if (trace_on()) {
+        for (const IntraTrigger& tr : trigs) {
+            const bool is_event = mod_.signal(tr.signal).is_event;
+            traced.push_back({ is_event ? event_obj_for(tr.signal) : storage_ptr(design_.slot_of(tr.signal)),
+                               is_event ? static_cast<uint32_t>(RT_TRACE_OBJ) : static_cast<uint32_t>(tr.edge) });
+        }
+    }
+    // Out-of-range variable index: register nothing.
+    lv.when_valid(b_, [&](const LValue& v) { store_nb_on(v, value, count, ids, traced, nba_hold_of(*ir_, i)); });
+}
+
+// The update of a delayed continuous assignment (LRM 10.3.3).
+void BodyEmitter::write_inertial(Index i, const Write& w) {
+    const Guarded lv = place(w.place, Access::Create);
+    assert(lv.gc_owner == nullptr && "a deferred store targets a signal");
+    const Plane rhs = value_of(w.value);
+    emit_encoding_check(rhs, type_of(w.value).four_state, i);
+    llvm::Value* ticks = cast(must_of(w.timing), 64, false);
+    lv.when_valid(b_, [&](const LValue& v) { emit_inertial_arm(v, rhs, ticks); });
 }
 
 } // namespace clotho::ir::backend

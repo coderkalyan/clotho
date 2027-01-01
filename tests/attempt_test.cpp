@@ -50,7 +50,7 @@ struct Body {
         return b.load(at(s), kLoc);
     }
     void set(Signal s, Index value) {
-        b.store(at(s), value, kLoc);
+        b.write(at(s), value, kLoc);
     }
     Index op(Inst::Tag tag, Index l, Index r) {
         return b.binary(tag, l, r, kLoc);
@@ -149,11 +149,11 @@ TEST_CASE("attempt: an out-of-range element ends the body and keeps what it stor
     });
     const Index constant = t.attempt([&] { t.set(y, t.b.load(t.elem(a, at, t.num(9)), kLoc)); });
     const Index write    = t.attempt([&] {
-        t.b.store(t.elem(a, at, t.get(i)), t.num(7), kLoc);
+        t.b.write(t.elem(a, at, t.get(i)), t.num(7), kLoc);
         t.set(z, t.num(1));
     });
     const Index inside   = t.attempt([&] {
-        t.b.store(t.elem(a, at, t.num(3)), t.num(5), kLoc);
+        t.b.write(t.elem(a, at, t.num(3)), t.num(5), kLoc);
         t.set(y, t.b.load(t.elem(a, at, t.num(3)), kLoc));
     });
     t.print({ run_time, constant, write, inside });
@@ -232,11 +232,11 @@ TEST_CASE("attempt: a legal write of a missing element is no fault") {
       t.m.pool.put(Type{ .kind = Type::Kind::Assoc, .element = t.i32, .fields_id = static_cast<uint32_t>(t.i32) });
     const Signal q = t.var(q_ty), a = t.var(map), y = t.var();
     t.b.queue_push(t.at(q), t.num(3), false, q_ty, kLoc);
-    const Index k_past = t.attempt([&] { t.b.store(t.b.elem_select(t.at(q), t.num(5), q_ty, kLoc), t.num(4), kLoc); });
+    const Index k_past = t.attempt([&] { t.b.write(t.b.elem_select(t.at(q), t.num(5), q_ty, kLoc), t.num(4), kLoc); });
     const Index k_insert =
       t.attempt([&] { t.b.queue_insert(t.at(q), t.b.container_size(t.at(q), kLoc), t.num(7), q_ty, kLoc); });
     const Index k_key = t.attempt([&] {
-        t.b.store(t.b.assoc_select(t.at(a), t.num(2), map, kLoc), t.num(9), kLoc);
+        t.b.write(t.b.assoc_select(t.at(a), t.num(2), map, kLoc), t.num(9), kLoc);
         t.set(y, t.b.load(t.b.assoc_select(t.at(a), t.num(2), map, kLoc), kLoc));
     });
     t.print({ k_past, k_insert, k_key });
@@ -278,7 +278,7 @@ TEST_CASE("attempt: the kinds of invalid index") {
         t.attempt([&] { t.set(nib, t.b.load(t.b.part_select(t.at(v), 15, 12, kLoc), kLoc)); }),
         t.attempt([&] { t.set(nib, t.b.load(t.b.dyn_part_select(t.at(v), t.num(8), 4, kLoc), kLoc)); }),
         t.attempt(
-          [&] { t.b.store(t.b.part_select(t.at(v), 9, 6, kLoc), t.b.constant(t.m.pool.put_int(u4, 15), kLoc), kLoc); }),
+          [&] { t.b.write(t.b.part_select(t.at(v), 9, 6, kLoc), t.b.constant(t.m.pool.put_int(u4, 15), kLoc), kLoc); }),
     };
     for (const Index one : k) {
         t.print({ one });
@@ -291,7 +291,7 @@ TEST_CASE("attempt: the kinds of invalid index") {
         t.attempt([&] { t.b.queue_delete(t.at(q), t.get(x), q_ty, kLoc); }),
         t.attempt([&] { t.b.queue_delete(t.at(q), partly(), q_ty, kLoc); }),
         t.attempt([&] { t.b.queue_delete(t.at(q), minus(), q_ty, kLoc); }),
-        t.attempt([&] { t.b.store(t.b.assoc_select(t.at(m), t.get(x), l_map, kLoc), t.num(1), kLoc); }),
+        t.attempt([&] { t.b.write(t.b.assoc_select(t.at(m), t.get(x), l_map, kLoc), t.num(1), kLoc); }),
     };
     for (const Index one : methods) {
         t.print({ one });
@@ -336,8 +336,8 @@ TEST_CASE("attempt: a dynamic array element that does not exist is an index faul
     const Index k[] = {
         t.attempt([&] { t.set(y, t.b.load(at(t.num(2)), kLoc)); }),
         t.attempt([&] { t.set(y, t.b.load(at(t.get(x)), kLoc)); }),
-        t.attempt([&] { t.b.store(at(t.num(2)), t.num(9), kLoc); }),
-        t.attempt([&] { t.b.store(at(t.get(x)), t.num(9), kLoc); }),
+        t.attempt([&] { t.b.write(at(t.num(2)), t.num(9), kLoc); }),
+        t.attempt([&] { t.b.write(at(t.get(x)), t.num(9), kLoc); }),
     };
     t.print({ k[0], k[1], k[2], k[3] });
     t.print(
@@ -394,8 +394,8 @@ TEST_CASE("attempt: an absent associative array entry is a fault unless the user
     const Ref map =
       t.m.pool.put(Type{ .kind = Type::Kind::Assoc, .element = t.i32, .fields_id = static_cast<uint32_t>(t.i32) });
     const Signal a = t.var(map), d = t.var(map), y = t.var();
-    t.b.store(t.b.assoc_select(t.at(a), t.num(1), map, kLoc), t.num(10), kLoc);
-    t.b.store(t.b.assoc_default(t.at(d), map, kLoc), t.num(20), kLoc);
+    t.b.write(t.b.assoc_select(t.at(a), t.num(1), map, kLoc), t.num(10), kLoc);
+    t.b.write(t.b.assoc_default(t.at(d), map, kLoc), t.num(20), kLoc);
     const Index k_absent = t.attempt([&] { t.set(y, t.b.load(t.b.assoc_select(t.at(a), t.num(2), map, kLoc), kLoc)); });
     const Index k_present =
       t.attempt([&] { t.set(y, t.b.load(t.b.assoc_select(t.at(a), t.num(1), map, kLoc), kLoc)); });
@@ -465,7 +465,7 @@ TEST_CASE("attempt: a null class handle is a null fault, also on a virtual call"
     t.print({ k_read, k_call, t.get(after) });
     t.set(h, t.b.class_new(cls, kLoc));
     const Index k_live = t.attempt([&] {
-        t.b.store(x(), t.num(4), kLoc);
+        t.b.write(x(), t.num(4), kLoc);
         t.set(y, t.b.load(x(), kLoc));
         call();
     });
@@ -511,8 +511,8 @@ TEST_CASE("attempt: the runtime's checks in a called function are not the body's
         fn.name        = "f";
         fn.return_type = t.m.pool.void_type;
         // LRM 7.10.2.4, 6.16.3: both give 0.
-        fb.store(fb.signal(a, kLoc), as_value(fb.queue_pop(fb.signal(q, kLoc), true, q_ty, kLoc)), kLoc);
-        fb.store(
+        fb.write(fb.signal(a, kLoc), as_value(fb.queue_pop(fb.signal(q, kLoc), true, q_ty, kLoc)), kLoc);
+        fb.write(
           fb.signal(b, kLoc),
           fb.binary(
             Inst::Tag::StrGetc, fb.load(fb.signal(s, kLoc), kLoc), fb.constant(t.m.pool.put_int(t.i32, 3), kLoc), kLoc),
@@ -573,9 +573,9 @@ TEST_CASE("attempt: a nonblocking assignment after the fault does not happen") {
     const Ref    at = t.array(t.i32, 4);
     const Signal a = t.var(at), y = t.var(), q = t.var(), r = t.var();
     const Index  k = t.attempt([&] {
-        t.b.store_nb(t.at(q), t.num(1), kLoc);
+        t.b.write(t.at(q), t.num(1), kLoc, WriteWhen::Nba);
         t.set(y, t.b.load(t.elem(a, at, t.num(9)), kLoc));
-        t.b.store_nb(t.at(r), t.num(1), kLoc);
+        t.b.write(t.at(r), t.num(1), kLoc, WriteWhen::Nba);
     });
     t.b.unary(Inst::Tag::Delay, t.num(1), kLoc);
     t.print({ k, t.get(q), t.get(r) });
@@ -821,7 +821,7 @@ int run_attempt_callee() {
         fn.name            = "f";
         fn.return_type     = t.m.pool.void_type;
         const Index handle = fb.load(fb.signal(h, kLoc), kLoc);
-        fb.store(
+        fb.write(
           fb.signal(y, kLoc), fb.load(fb.member_select(fb.handle_deref(handle, cls, kLoc), 0, cls, kLoc), kLoc), kLoc);
         fb.ret_void(kLoc);
         fn.ir = fb.finish();

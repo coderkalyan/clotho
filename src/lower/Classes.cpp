@@ -1334,9 +1334,9 @@ void Lowerer::emit_class_property_inits(const slang::ast::ClassType& clt, ir::In
             // {ptr,len}-shaped handle, instead of building it.
             emit_agg_store(Dest::New, lv, lower_type(prop.getType()), *init, b, il);
         } else if (prop.getType().getCanonicalType().isString()) {
-            b.assign(lv, lower_expr(*init, b), il);
+            b.write(lv, lower_expr(*init, b), il);
         } else {
-            b.assign(lv, coerce(lower_expr(*init, b), *init->type, lower_type(prop.getType()), b, il), il);
+            b.write(lv, coerce(lower_expr(*init, b), *init->type, lower_type(prop.getType()), b, il), il);
         }
     }
 }

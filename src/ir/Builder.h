@@ -48,7 +48,7 @@ using Operand = std::variant<Index, Place>;
 // a member, a slice or bit of one, the body of a class object, an interface member, an
 // associative entry. Distinct from `Index`, the result of an instruction that computes
 // a value, in both directions and without a conversion: a place is read with
-// Builder::load and written with Builder::store, never combined arithmetically, and
+// Builder::load and written with Builder::write, never combined arithmetically, and
 // only the Builder can name one, because only an instruction that makes one does.
 // Costs nothing at run time.
 class Place {
@@ -86,6 +86,77 @@ private:
     assert(v != nullptr && "an operand used as a value is a place");
     return *v;
 }
+
+// What a write gives its place: a value, or what another place holds.
+struct WriteFrom {
+    WriteFrom(Index v)
+      : value(v) {}
+
+    // A copy of what the struct, array or container at `src` holds. The type of the place
+    // written says which of them it is (Builder::write).
+    static WriteFrom copy(Place src) {
+        return { place_as_value(src), Take::Copy };
+    }
+
+    // What the container at `src` holds, a temporary with no further use: its elements may move
+    // instead, which leaves it empty.
+    static WriteFrom move(Place src) {
+        return { place_as_value(src), Take::Move };
+    }
+
+    // What is taken from `value`: the value itself, or from the place it is, a copy or the
+    // contents.
+    enum class Take { Value, Copy, Move };
+
+    Index value;
+    Take  take = Take::Value;
+
+private:
+    WriteFrom(Index v, Take t)
+      : value(v)
+      , take(t) {}
+};
+
+// A write that a `force`, a procedural `assign` or a net resolver makes of its own, with the
+// places its mark names (OverrideMark).
+struct OverrideWrite {
+    OverrideKind         kind;
+    std::optional<Place> state  = std::nullopt;
+    std::optional<Place> shadow = std::nullopt;
+};
+
+// When the update of a write happens (WriteWhen), with what that needs.
+struct WriteTime {
+    WriteTime(WriteWhen w = WriteWhen::Now)
+      : when(w) {
+        assert((w == WriteWhen::Now || w == WriteWhen::Nba) && "a deferred update says how long it waits");
+    }
+
+    // `<= #delay` (LRM 9.4.5): `delay` in scaled ticks.
+    static WriteTime after(Index delay) {
+        return { WriteWhen::NbaAfter, delay, {} };
+    }
+
+    // `<= repeat (count) @(triggers)` (LRM 9.4.5); `count` is a constant 1 for a plain `@e`.
+    static WriteTime on(Index count, ExtraRun<IntraTrigger> triggers) {
+        return { WriteWhen::NbaOn, count, triggers };
+    }
+
+    // `assign #delay` (LRM 10.3.3): a change supersedes a still-pending update.
+    static WriteTime inertial(Index delay) {
+        return { WriteWhen::Inertial, delay, {} };
+    }
+
+    WriteWhen              when;
+    Index                  timing = kNoIndex;
+    ExtraRun<IntraTrigger> triggers{};
+
+private:
+    WriteTime(WriteWhen w, Index t, ExtraRun<IntraTrigger> r)
+      : when(w)
+      , timing(t)
+      , triggers(r) {}
+};
 
 // A body of either IR while it grows (`I` is its Inst), with the emit functions of the
 // opcodes both have.
@@ -199,32 +270,15 @@ public:
     // (StrItoa, StrHextoa, StrOctoa, StrBintoa, StrRealtoa, StrAppendByte).
     Index str_write(Tag tag, Place dst, Index value, SourceLoc loc);
 
-    // Nonblocking intra-assignment delay `lvalue <= #delay value` (LRM 9.4.5):
-    // sample `value` now, store it to `lvalue` after `delay` ticks. As for hir::Builder::assign,
-    // the update is dropped if a `force` or procedural `assign` owns the variable then.
-    // `last_use` is StoreNbDelayInfo's.
-    Index store_nb_delay(Place lvalue, Index value, Index delay, SourceLoc loc, bool last_use = false);
+    // Write `from` to `dst` (WriteInfo): `=`, `<=`, with intra-assignment timing or as the update
+    // of a delayed continuous assignment. In MIR nothing tests the variable's `force` or
+    // `assign` state but what `hold` names; lowering writes with hir::Builder::write.
+    Index write(Place dst, WriteFrom from, SourceLoc loc, WriteTime time = {}, WriteHold hold = {});
 
-    // Inertial continuous-assignment delay `assign #delay lvalue = value` (LRM
-    // 10.3.3): arm a detached epoch-stamped store of `value` for `now + delay`,
-    // cancelling any pending store a change supersedes (pulse rejection).
-    Index store_inertial_delay(Place lvalue, Index value, Index delay, SourceLoc loc);
-
-    // Nonblocking intra-assignment event `lvalue <= repeat(count) @(edge trig) value`
-    // (LRM 9.4.5): sample `value` and `count` now, store to `lvalue` after `count`
-    // occurrences of `trig`'s `edge`, unless the variable is then owned, as for store_nb_delay.
-    // `count` is a constant 1 for a plain `@e`.
-    Index store_nb_event(Place                  lvalue,
-                         Index                  value,
-                         Index                  count,
-                         ExtraRun<IntraTrigger> trigs,
-                         SourceLoc              loc,
-                         bool                   last_use = false);
-
-    // Record that the write `store` (as store() or hir::Builder::assign() returns it) is one
+    // Record that the write `store` (as write() returns it) is one
     // of the writes of a force, of a procedural `assign` or of a net's resolver, with the
     // places the mark names (OverrideMark). It adds no instruction, and the places it names
-    // are ones the statement emitted anyway. An `assign` so marked is not tested against
+    // are ones the statement emitted anyway. A write so marked is not tested against
     // the variable's `force` or `assign` state; the mark also reaches the scheduler trace.
     void mark_override(Index                store,
                        OverrideKind         kind,
@@ -237,7 +291,7 @@ public:
     }
 
     // Pack a run of (signal, edge) triggers into the extra buffer for
-    // store_nb_event. Packed ONCE per statement and shared by every leaf a
+    // a write that waits on events. Packed ONCE per statement and shared by every leaf a
     // decomposing target expands to, so an N-leaf `{a,b} <= @(x or y) v` interns
     // one trigger list, not N.
     ExtraRun<IntraTrigger> intra_trigger_run(std::span<const IntraTrigger> trigs) {
@@ -367,9 +421,6 @@ public:
     // interface class `iface_type` (LRM 8.26.5)? -> 1-bit 2-state; a null handle
     // answers 1, like class_is_a.
     Index class_implements(Index handle, Ref iface_type, SourceLoc loc);
-    // Whole-object blocking copy `dst = src` of two aggregate places of `type`
-    // (lowered to llvm.memcpy of the storage; caller ensures no string leaf).
-    Index agg_copy(Place dst, Place src, Ref type, SourceLoc loc);
     // 1-bit equality of two whole unpacked aggregates or containers of `type`, `==` or
     // `===` by `mode`.
     Index agg_eq(Place lhs, Place rhs, Ref type, AggEqMode mode, SourceLoc loc);
@@ -387,10 +438,6 @@ public:
     Index queue_insert(Place q, Index idx, Operand elem, Ref queue_type, SourceLoc loc);
     // q.delete(idx): remove the element at `idx`.
     Index queue_delete(Place q, Index idx, Ref queue_type, SourceLoc loc);
-    // dst <= src: nonblocking deep copy (staged in Active, moved into dst in the
-    // NBA region).
-    // `last_use` is HandleCopyNbInfo's.
-    Index handle_copy_nb(Place dst, Place src, SourceLoc loc, bool last_use = false);
     // Append src[lo:hi] (inclusive, i64 values; full-queue append passes lo = 0,
     // hi = INT64_MAX) onto the dst handle — a queue slice / concatenation operand.
     Index queue_append_range(Place dst, Place src, Index lo, Index hi, Ref queue_type, SourceLoc loc);
@@ -402,11 +449,6 @@ public:
     // Empty `box` as the target of an assignment, which unlike `delete` allocates it where it
     // is a missing entry of an associative array, and drops its own pattern default.
     Index container_reset(Place box, SourceLoc loc);
-    // dst = src: deep copy (value semantics). A queue and a dynamic array can be copied to
-    // each other (LRM 7.5.1, 7.10.2).
-    Index container_copy(Place dst, Place src, SourceLoc loc);
-    // The same from a temporary with no further use, whose elements may move.
-    Index container_move(Place dst, Place src, SourceLoc loc);
     // Reverse the elements of a queue or dynamic array (LRM 7.12.2).
     Index container_reverse(Place box, SourceLoc loc);
     // Shuffle them with the thread's RNG.
@@ -424,7 +466,7 @@ public:
     Index assoc_exists(Place a, Operand key, Ref assoc_type, SourceLoc loc);
     // a.delete(key): remove one key if present.
     Index assoc_delete(Place a, Operand key, Ref assoc_type, SourceLoc loc);
-    // The `'{default: v}` slot as a place (LRM 7.9.11): a Store into it sets the
+    // The `'{default: v}` slot as a place (LRM 7.9.11): a write into it sets the
     // value a read of an absent key yields.
     Place assoc_default(Place a, Ref assoc_type, SourceLoc loc);
     // a.first(k)/last(k)/next(k)/prev(k) (LRM 7.9.3): ordered traversal. `key`
@@ -661,7 +703,7 @@ public:
     Index reactive_pend(FunctionId func, SourceLoc loc);
     // `expect` (LRM 16.17): park the executing process in `monitor`'s waiter queue
     // until the attempt it just requested resolves, then resume it in the Reactive
-    // region. The request itself is a Store the caller emits first. A statement.
+    // region. The request itself is a write the caller emits first. A statement.
     Index expect_wait(uint32_t monitor, SourceLoc loc);
     // Whether a thread is still parked in `monitor`'s queue. A 1-bit value.
     Index expect_waiting(uint32_t monitor, SourceLoc loc);
@@ -1030,15 +1072,6 @@ public:
 
     // The value of a formal. Only MIR has it: lowering reads the formal's Local.
     Index arg(uint32_t position, Ref type, SourceLoc loc);
-
-    // `place = value`, or `place <= value` with the update applied in the NBA region, whatever
-    // force or procedural `assign` owns the variable. Only MIR has them: lowering writes with
-    // hir::Builder::assign.
-    Index store(Place place, Index value, SourceLoc loc);
-    Index store_nb(Place place, Index value, SourceLoc loc);
-
-    // Nonblocking assignment `lvalue <= value` to a variable that `hold` can hold (LRM 10.6).
-    Index store_nb_gated(Place lvalue, Index value, StoreNbHold hold, SourceLoc loc);
 
     using BasicBuilder::finish; // $finish
     // Freeze the built state into an Ir, sealing the root region. The builder is

@@ -218,7 +218,7 @@ private:
                 break;
             case WriteWhen::NbaAfter:
             case WriteWhen::NbaOn:
-                if (types::is_container(m_.pool, type_of(w.place))) {
+                if (w.source != WriteSource::Value) {
                     copy_nb(w.place, w.value);
                 } else {
                     open_operands();

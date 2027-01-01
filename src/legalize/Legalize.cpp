@@ -247,7 +247,7 @@ private:
                     break;
                 }
                 default:
-                    if (!ir::tag_info(tag).synthesizable) {
+                    if (!ir::effects_of(ir, i).synthesizable) {
                         return false;
                     }
                     break;
@@ -510,7 +510,7 @@ private:
             }
             // A signal whose TYPE has no hardware form makes the process
             // unsynthesizable however it is touched. The tag gate below cannot see
-            // it: Signal / Load / Store are ordinary opcodes, and it is the type
+            // it: Signal / Load / Write are ordinary opcodes, and it is the type
             // that has no meaning. Without this, `q[0] = x` over a queue passed
             // legalization (ElemSelect is a perfectly good hardware select) and the
             // writer emitted a bit-select of a 1-bit `logic q`.
@@ -627,7 +627,7 @@ private:
                     // The legality gate. `synthesizable` defaults to false in
                     // TagInfo, so an unclassified opcode rejects its process rather
                     // than being silently legalized as something it is not.
-                    if (!ir::tag_info(tag).synthesizable) {
+                    if (!ir::effects_of(ir, i).synthesizable) {
                         Finding f = Finding::UnsynthesizableOp;
                         switch (tag) {
                             case ir::Inst::Tag::Delay:

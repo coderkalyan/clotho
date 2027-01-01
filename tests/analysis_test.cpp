@@ -6,6 +6,7 @@
 
 #include "Lower.h"
 #include "ir/Analysis.h"
+#include "ir/Builder.h"
 
 using namespace clotho;
 
@@ -70,15 +71,43 @@ TEST_CASE("tag_info keeps the whitelist and blacklist polarities apart") {
         CHECK_FALSE(ir::tag_info(t).pure);
     }
     // Effectful ops are neither: not fusable, but they do not stop elision.
-    for (const ir::Inst::Tag t :
-         { ir::Inst::Tag::Display, ir::Inst::Tag::Store, ir::Inst::Tag::StoreNb, ir::Inst::Tag::Call }) {
+    for (const ir::Inst::Tag t : { ir::Inst::Tag::Display, ir::Inst::Tag::Call }) {
         CHECK_FALSE(ir::tag_info(t).pure);
         CHECK_FALSE(ir::tag_info(t).blocks_thunk);
     }
+    // A write's answers depend on its form, which the row of the opcode cannot tell.
+    CHECK_FALSE(ir::tag_info(ir::Inst::Tag::Write).pure);
+    CHECK(ir::tag_info(ir::Inst::Tag::Write).blocks_thunk);
+    CHECK_FALSE(ir::tag_info(ir::Inst::Tag::Write).synthesizable);
     // $random stays thunk-eligible while $urandom does not -- the distinction is
     // where the stream lives, not that both are random.
     CHECK_FALSE(ir::tag_info(ir::Inst::Tag::Random).blocks_thunk);
     CHECK(ir::tag_info(ir::Inst::Tag::Urandom).blocks_thunk);
+}
+
+TEST_CASE("effects_of blocks thunk elision for the writes that wait before they update") {
+    ir::Module      m;
+    ir::Builder     b(m);
+    const ir::Ref   t      = m.pool.int_type(8, true);
+    const ir::Place q      = b.signal(m.add_signal({ .name = "q", .type = t }), ir::SourceLoc{ 1 });
+    const ir::Index v      = b.constant(m.pool.put_int(t, 1), ir::SourceLoc{ 1 });
+    const ir::Index now    = b.write(q, v, ir::SourceLoc{ 1 });
+    const ir::Index nba    = b.write(q, v, ir::SourceLoc{ 1 }, ir::WriteWhen::Nba);
+    const ir::Index after  = b.write(q, v, ir::SourceLoc{ 1 }, ir::WriteTime::after(v));
+    const ir::Index on     = b.write(q, v, ir::SourceLoc{ 1 }, ir::WriteTime::on(v, {}));
+    const ir::Index driven = b.write(q, v, ir::SourceLoc{ 1 }, ir::WriteTime::inertial(v));
+    const ir::Ir    ir     = b.finish();
+
+    for (const ir::Index i : { now, nba }) {
+        CHECK_FALSE(ir::effects_of(ir, i).pure);
+        CHECK_FALSE(ir::effects_of(ir, i).blocks_thunk);
+        CHECK(ir::effects_of(ir, i).synthesizable);
+    }
+    for (const ir::Index i : { after, on, driven }) {
+        CHECK_FALSE(ir::effects_of(ir, i).pure);
+        CHECK(ir::effects_of(ir, i).blocks_thunk);
+        CHECK_FALSE(ir::effects_of(ir, i).synthesizable);
+    }
 }
 
 // The park that arms the wake word is a property of the opcode, and it is what takes an always
@@ -98,7 +127,7 @@ TEST_CASE("tag_info names the parks that arm the wake word") {
                                    ir::Inst::Tag::Fork,
                                    ir::Inst::Tag::ExpectWake,
                                    ir::Inst::Tag::SyncCtl,
-                                   ir::Inst::Tag::Store,
+                                   ir::Inst::Tag::Write,
                                    ir::Inst::Tag::Add }) {
         CHECK_FALSE(ir::tag_info(t).arms_wake);
     }

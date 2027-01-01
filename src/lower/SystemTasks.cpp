@@ -1127,7 +1127,7 @@ ir::Index Lowerer::lower_bit_query(std::string_view      name,
             return b.count_bits(val, mask, l);
         }
         const TempCell acc = make_temp_cell(i32, "count_bits");
-        b.assign(acc.lv(b, l), int_const(0, 32, b, l), l);
+        b.write(acc.lv(b, l), int_const(0, 32, b, l), l);
         if (held) {
             for (const auto& [part, width] : { std::pair{ (*held)[0], 64u }, std::pair{ (*held)[1], 1u } }) {
                 emit_elem_loop(part, dyn_array_type(make_int_type(width, true), false), b, l, [&](ir::Place word) {
@@ -1315,11 +1315,11 @@ ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, hir:
     const auto add_into = [&](const TempCell& acc, ir::Index w) {
         const ir::Place slot = acc.lv(b, l);
         const ir::Index cur  = b.load(acc.lv(b, l), l);
-        b.assign(slot, b.binary(T::Add, cur, w, l), l);
+        b.write(slot, b.binary(T::Add, cur, w, l), l);
     };
     const auto zeroed = [&](const TempCell& acc) {
         const ir::Place slot = acc.lv(b, l);
-        b.assign(slot, count(0), l);
+        b.write(slot, count(0), l);
     };
 
     const slang::ast::Type& ct = t.getCanonicalType();
@@ -1376,9 +1376,9 @@ ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, hir:
     const TempCell bound = make_temp_cell(i32, "bits_n");
     zeroed(acc);
     const ir::Place bound_lv = bound.lv(b, l);
-    b.assign(bound_lv, b.convert(count32, i32, true, l), l);
+    b.write(bound_lv, b.convert(count32, i32, true, l), l);
     const ir::Place idx_lv = idx.lv(b, l);
-    b.assign(idx_lv, b.constant(module_.pool.put_int(i32, 0), l), l);
+    b.write(idx_lv, b.constant(module_.pool.put_int(i32, 0), l), l);
 
     b.open_region();
     const ir::Index      cur  = b.load(idx.lv(b, l), l);
@@ -1401,7 +1401,7 @@ ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, hir:
     const ir::Place idx_slot = idx.lv(b, l);
     const ir::Index sc       = b.load(idx.lv(b, l), l);
     const ir::Index one      = b.constant(module_.pool.put_int(i32, 1), l);
-    b.assign(idx_slot, b.binary(T::Add, sc, one, l), l);
+    b.write(idx_slot, b.binary(T::Add, sc, one, l), l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test=*/false, l);
@@ -3306,7 +3306,7 @@ ir::Index Lowerer::byte_array_string(const Expression& e, hir::Builder& b) {
     const ir::Place     from = lower_agg_eq_operand(e, b).value;
     const TempCell      out  = make_temp_cell(module_.pool.string_type, "byte_text");
     const ir::Place     text = out.lv(b, l);
-    b.assign(text, b.constant(string_value_ref(""), l), l);
+    b.write(text, b.constant(string_value_ref(""), l), l);
     emit_elem_loop(from, ty, b, l, [&](ir::Place elem) {
         b.str_write(hir::Inst::Tag::StrAppendByte, out.lv(b, l), b.load(elem, l), l);
     });

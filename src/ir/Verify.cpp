@@ -285,7 +285,29 @@ private:
 
     // -- Stores --
 
+    bool source_fits(const Write& w) const {
+        if (w.source == WriteSource::Value) {
+            return w.type == Ref::Invalid;
+        }
+        if (!valid(w.place)) {
+            return false;
+        }
+        const Ref                 to       = place_type(m_, nullptr, ir_, w.place);
+        const types::StorageClass to_class = types::storage_class(m_.pool, to);
+        if (w.source == WriteSource::CopyAggregate) {
+            return to_class == types::StorageClass::Aggregate && w.type == to && w.when == WriteWhen::Now;
+        }
+        return to_class == types::StorageClass::Container && w.type == Ref::Invalid;
+    }
+
     void check_write(Index i, const Write& w) {
+        // Only a deferred update takes a time, only a wait on events has triggers, and a copy is of
+        // the kind of the place written. Only a blocking one is of a whole struct or array: a
+        // deferred one is decomposed into leaves.
+        if (w.timed() != (w.timing != kNoIndex) ||
+            (w.when != WriteWhen::NbaOn && !ir_.intra_trigs(w.triggers).empty()) || !source_fits(w)) {
+            report(Rule::OperandKind, i);
+        }
         if (w.source == WriteSource::Value) {
             check_store(i, w.place, w.value);
         }
@@ -322,7 +344,7 @@ private:
     }
 
     // Whether the lvalue designates one plane-packed integer or real, which is
-    // all a Store's width and domain rules speak about.
+    // all a write's width and domain rules speak about.
     bool plane_lvalue(Index lv) const {
         switch (ir_.tag(lv)) {
             case Tag::BitSelect:
@@ -361,7 +383,7 @@ private:
 
     // The commit reads the state signals themselves, so they have to be whole signals: the
     // target's own, or through a virtual interface handle the representative's.
-    void check_hold(Index i, const StoreNbHold& hold) {
+    void check_hold(Index i, const WriteHold& hold) {
         const auto state = [&](Index s) {
             return valid(s) && (ir_.tag(s) == Tag::Signal || ir_.tag(s) == Tag::IfaceSignal);
         };
@@ -563,8 +585,9 @@ private:
 
     // -- Override marks --
 
-    // The mark of a store of a force or a procedural `assign`: the store is a Store, and the
-    // lvalues the mark's kind names are signals an earlier instruction made.
+    // The mark of a store of a force or a procedural `assign`: the store is a blocking write of
+    // a value, or for a resolver a copy of a whole net, and the lvalues the mark's kind names are
+    // signals an earlier instruction made.
     void check_override(Index at, const OverrideMark& mark) {
         if (static_cast<uint32_t>(at) >= ir_.inst_count()) {
             if (ir_.inst_count() != 0) {
@@ -576,7 +599,7 @@ private:
             return x != kNoIndex && static_cast<uint32_t>(x) < static_cast<uint32_t>(at) && ir_.tag(x) == Tag::Signal;
         };
         const std::optional<Write> w    = write_of(ir_, at);
-        const bool                 copy = w && w->when == WriteWhen::Now && w->type != Ref::Invalid;
+        const bool                 copy = w && w->when == WriteWhen::Now && w->source == WriteSource::CopyAggregate;
         bool                       ok   = (w && w->blocking_value()) || (mark.kind == OverrideKind::Resolve && copy);
         switch (mark.kind) {
             case OverrideKind::ForceState:

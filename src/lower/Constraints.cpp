@@ -1254,8 +1254,8 @@ private:
         } else {
             count = out_.convert(out_.container_size(of.place(out_), l), i32, false, l);
         }
-        out_.assign(bound.lv(out_, l), count, l);
-        out_.assign(k.lv(out_, l), integer(0), l);
+        out_.write(bound.lv(out_, l), count, l);
+        out_.write(k.lv(out_, l), integer(0), l);
 
         out_.open_region();
         const ir::Index more = out_.binary(T::SLt, out_.load(k.lv(out_, l), l), out_.load(bound.lv(out_, l), l), l);
@@ -1264,7 +1264,7 @@ private:
         out_.open_region();
         const ir::Index position = out_.load(k.lv(out_, l), l);
         const ir::Index index    = l_.decl_index_at(map, position, i32, out_, l);
-        out_.assign(at.lv(out_, l), index, l);
+        out_.write(at.lv(out_, l), index, l);
         const slang::ast::Type& type = *of.type->getArrayElementType();
         Element                 element{ .random = {}, .place = {}, .type = &type };
         if (of.random) {
@@ -1280,7 +1280,7 @@ private:
         const ir::ExtraSlice each = out_.close_region();
 
         out_.open_region();
-        out_.assign(k.lv(out_, l), out_.binary(T::Add, out_.load(k.lv(out_, l), l), integer(1), l), l);
+        out_.write(k.lv(out_, l), out_.binary(T::Add, out_.load(k.lv(out_, l), l), integer(1), l), l);
         const ir::ExtraSlice step = out_.close_region();
         out_.loop(cond, more, each, step, /*bottom_test*/ false, l);
     }
@@ -2135,7 +2135,7 @@ private:
         if (type->isUnpackedArray()) {
             (void)out_.container_size(place, l);
         } else {
-            out_.assign(l_.make_temp_cell(ref, "foreach_read").lv(out_, l), out_.load(place, l), l);
+            out_.write(l_.make_temp_cell(ref, "foreach_read").lv(out_, l), out_.load(place, l), l);
         }
     }
 
@@ -2194,8 +2194,8 @@ private:
         // Where the block is off, the array is not read and the fault is none.
         const ir::Ref           i32   = l_.make_int_type(32, false);
         const Lowerer::TempCell fault = l_.make_temp_cell(i32, cell);
-        out_.assign(fault.lv(out_, l), none_fault(l), l);
-        when_on(l, [&] { out_.assign(fault.lv(out_, l), attempt(l, code), l); });
+        out_.write(fault.lv(out_, l), none_fault(l), l);
+        when_on(l, [&] { out_.write(fault.lv(out_, l), attempt(l, code), l); });
         return out_.load(fault.lv(out_, l), l);
     }
 
@@ -3792,8 +3792,8 @@ private:
             // In a cell, since nothing outside an attempt uses a value of its body.
             const ir::Ref               i1   = l_.make_int_type(1, false);
             const Lowerer::TempCell     same = l_.make_temp_cell(i1, "rand_same");
-            out_.assign(same.lv(out_, l), out_.constant(l_.module_.pool.put_int(i1, 0), l), l);
-            attempt(l, [&] { out_.assign(same.lv(out_, l), same_indexes(arg, l), l); });
+            out_.write(same.lv(out_, l), out_.constant(l_.module_.pool.put_int(i1, 0), l), l);
+            attempt(l, [&] { out_.write(same.lv(out_, l), same_indexes(arg, l), l); });
             const ir::Index cond = out_.load(same.lv(out_, l), l);
             out_.open_region();
             std::vector<Index> selects;
@@ -4789,15 +4789,15 @@ ir::Index Lowerer::solve_until_done(bool                             may_repeat,
     // has only chosen sizes).
     const TempCell first  = make_temp_cell(u64, "crv_first");
     const TempCell status = make_temp_cell(u64, "crv_status");
-    b.assign(first.lv(b, l), word(1), l);
+    b.write(first.lv(b, l), word(1), l);
     b.open_region();
     const ir::Index      again = b.binary(hir::Inst::Tag::Eq, b.load(status.lv(b, l), l), word(2), l);
     const ir::ExtraSlice cond  = b.close_region();
     b.open_region();
     begin(b.load(first.lv(b, l), l));
     const ir::Index ok = run();
-    b.assign(first.lv(b, l), word(0), l);
-    b.assign(status.lv(b, l), ok, l);
+    b.write(first.lv(b, l), word(0), l);
+    b.write(status.lv(b, l), ok, l);
     const ir::ExtraSlice each = b.close_region();
     b.open_region();
     const ir::ExtraSlice step = b.close_region();
@@ -4829,7 +4829,7 @@ Lowerer::ConstraintSolve Lowerer::emit_scope_solve(const slang::ast::Constraint&
                               .key      = k });
         if (rand_shape(*arguments[k]->type).dynamic()) {
             sizes[k] = make_temp_cell(u64, "rand_size");
-            b.assign(sizes[k]->lv(b, l), b.convert(b.container_size(places[k], l), u64, false, l), l);
+            b.write(sizes[k]->lv(b, l), b.convert(b.container_size(places[k], l), u64, false, l), l);
         }
         // The queue a `ref` formal stands for has the bound of the actual (LRM_NOTES 225).
         const auto* value  = arguments[k]->as_if<slang::ast::NamedValueExpression>();
@@ -4846,7 +4846,7 @@ Lowerer::ConstraintSolve Lowerer::emit_scope_solve(const slang::ast::Constraint&
               [&](ir::Index v, ir::Index zero, ir::Index other) {
                   return b.select(b.binary(hir::Inst::Tag::Eq, v, word(0), l), zero, other, l);
               });
-            b.assign(most[k]->lv(b, l), b.convert(size, u32, false, l), l);
+            b.write(most[k]->lv(b, l), b.convert(size, u32, false, l), l);
         }
     }
     ScopeItems                          items;
@@ -5148,7 +5148,7 @@ Lowerer::NamedVariables Lowerer::describe_parts(const ConstraintParts& of, hir::
             }
             const ConstraintBuilder::Condition& condition = sheet.conditions[k];
             const TempCell                      cell      = make_temp_cell(u64, "foreach_condition");
-            b.assign(cell.lv(b, l), word(0), l);
+            b.write(cell.lv(b, l), word(0), l);
             const auto ask = [&] {
                 const DeclScope                 decl(*this, scope_of(*condition.from));
                 ConstraintBuilder               guard(*this, variables, b, naming, nullptr, call);
@@ -5156,7 +5156,7 @@ Lowerer::NamedVariables Lowerer::describe_parts(const ConstraintParts& of, hir::
                 guard.only(condition);
                 // The guard and the members of its lists are parts, which this solves and drops.
                 const std::array<ir::Operand, 1> first{ with_members(guard, word(0), word(0), nullptr, false) };
-                b.assign(cell.lv(b, l), b.rand_query(ir::RandOp::CrvHeld, first, u64, l), l);
+                b.write(cell.lv(b, l), b.rand_query(ir::RandOp::CrvHeld, first, u64, l), l);
             };
             if (condition.outer) {
                 where(holding(*cells[*condition.outer]), ask);
@@ -5192,7 +5192,7 @@ Lowerer::NamedVariables Lowerer::describe_parts(const ConstraintParts& of, hir::
                             sheet.body(loop);
                             const ir::Index at = b.load(count.lv(b, l), l);
                             const ir::Index number = with_members(sheet, at, parent, nullptr, true);
-                            b.assign(count.lv(b, l), b.binary(hir::Inst::Tag::Add, at, word(1), l), l);
+                            b.write(count.lv(b, l), b.binary(hir::Inst::Tag::Add, at, word(1), l), l);
                             const Cells inner = evaluate(sheet, nullptr);
                             for (const ConstraintBuilder::Loop& nested : sheet.loops) {
                                 run(nested, inner, number, nullptr);
@@ -5209,7 +5209,7 @@ Lowerer::NamedVariables Lowerer::describe_parts(const ConstraintParts& of, hir::
               runs               = b.binary(hir::Inst::Tag::Band, runs, on, l);
           }
           where(runs, [&] {
-              b.assign(count.lv(b, l), word(0), l);
+              b.write(count.lv(b, l), word(0), l);
               // An array that may be resized is iterated to the size it has in this solve.
               if (loop.resized) {
                   over.length = naming.extent(*loop.resized, true);

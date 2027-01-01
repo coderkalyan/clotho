@@ -5246,8 +5246,8 @@ TEST_CASE("real signal storage round-trips, defaults to 0.0, and wakes waiters")
         const ir::Place sig  = b.signal(r, kLoc);
         const ir::Index ld0  = b.load(sig, kLoc);
         display_int(b, b.float_cvt(ir::Inst::Tag::FtoI, ld0, i32, kLoc)); // 0 (default 0.0)
-        b.store(sig, real(2.25), kLoc);                                   // wakes watcher: 2
-        b.store_nb(sig, real(4.5), kLoc);                                 // commits later: 5 (4.5 rounds)
+        b.write(sig, real(2.25), kLoc);                                   // wakes watcher: 2
+        b.write(sig, real(4.5), kLoc, ir::WriteWhen::Nba);                // commits later: 5 (4.5 rounds)
         m.add_process(ir::Process{ .activation = ir::Activation::Initial, .span = { kLoc, kLoc }, .ir = b.finish() });
     }
 

@@ -16,9 +16,6 @@ namespace clotho::hir {
 namespace fx = ir::fx;
 namespace ty = ir::ty;
 
-// When the update of an `assign` happens: at once (LRM 10.4.1) or in the NBA region (10.4.2).
-enum class When : uint32_t { Now, Nonblocking };
-
 // The record of `make`.
 struct MakeInfo {
     // The values of the members in declaration order, or of the elements from the left bound.

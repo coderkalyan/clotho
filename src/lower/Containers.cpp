@@ -32,7 +32,7 @@ Lowerer::Fits Lowerer::emit_dyn_array_new_expr(ir::Place                        
         const ir::Place build = make_arg_temp(aty, b, l);
         b.dyn_array_new(build, size, std::nullopt, aty, l);
         const Fits fits = emit_dyn_pattern_fill(build, aty, *as_assignment_pattern(*init), b, l);
-        emit_where_fits(fits, b, l, [&] { b.container_move(dst, build, l); });
+        emit_where_fits(fits, b, l, [&] { b.write(dst, ir::WriteFrom::move(build), l); });
         return fits;
     }
     if (init != nullptr) {
@@ -92,7 +92,7 @@ void Lowerer::emit_fixed_place_into_container(ir::Place     dst,
         const ir::Place tmp  = make_arg_temp(daty, b, l);
         b.dyn_array_new(tmp, b.constant(module_.pool.put_int(i32, n), l), std::nullopt, daty, l);
         emit_fixed_place_into_dynarr(tmp, src_lv, src_ty, daty, n, b, l);
-        b.container_copy(dst, tmp, l);
+        b.write(dst, ir::WriteFrom::copy(tmp), l);
         return;
     }
     b.dyn_array_new(dst, b.constant(module_.pool.put_int(i32, n), l), std::nullopt, dst_ty, l);
@@ -231,7 +231,7 @@ Lowerer::Fits Lowerer::emit_dyn_array_store(ir::Place         dst,
         return emit_fixed_array_into_container(dst, aty, rhs, b, l);
     }
     // arr = other: deep copy the source handle (value semantics).
-    b.container_copy(dst, lower_lvalue(rhs_expr, b, Access::Read), l);
+    b.write(dst, ir::WriteFrom::copy(lower_lvalue(rhs_expr, b, Access::Read)), l);
     return {};
 }
 
@@ -432,7 +432,7 @@ void Lowerer::emit_fixed_mirror_copy(ir::Place           arr,
     const TempCell  pos      = make_temp_cell(i32, "fxord_pos");
     const ir::Place pos_lv   = pos.lv(b, l);
     const ir::Index pos_init = iconst(i32, 0, b, l);
-    b.assign(pos_lv, pos_init, l);
+    b.write(pos_lv, pos_init, l);
 
     b.open_region();
     const ir::Index      at    = b.load(pos.lv(b, l), l);
@@ -454,7 +454,7 @@ void Lowerer::emit_fixed_mirror_copy(ir::Place           arr,
     const ir::Index cur  = b.load(pos.lv(b, l), l);
     const ir::Index one  = iconst(i32, 1, b, l);
     const ir::Index next = b.binary(T::Add, cur, one, l);
-    b.assign(slot, next, l);
+    b.write(slot, next, l);
     const ir::ExtraSlice step = b.close_region();
     b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
 }
@@ -542,7 +542,7 @@ Lowerer::ElementWalk Lowerer::open_element_walk(const CallExpression& call,
                          .bound     = make_temp_cell(i32, "arrm_bound") };
     const ir::Index   size =
       w.map.fixed ? iconst(i32, w.map.fixed_count, b, l) : b.convert(b.container_size(arr, l), i32, true, l);
-    b.assign(w.bound.lv(b, l), size, l);
+    b.write(w.bound.lv(b, l), size, l);
     if (iter_var != nullptr) {
         declare_storage(iter_var->as<slang::ast::VariableSymbol>(), /*force_frame*/ true);
     }
@@ -583,7 +583,7 @@ void Lowerer::emit_element_walk(const ElementWalk&                    w,
     using T               = hir::Inst::Tag;
     const ir::Ref   i32   = make_int_type(32, false);
     const ir::Place start = w.idx.lv(b, l);
-    b.assign(start, iconst(i32, 0, b, l), l);
+    b.write(start, iconst(i32, 0, b, l), l);
     iter_stack_.push_back(IterBinding{ .var = w.iter_var, .index = w.idx, .map = w.map });
 
     b.open_region();
@@ -600,7 +600,7 @@ void Lowerer::emit_element_walk(const ElementWalk&                    w,
     b.open_region();
     const ir::Place slot = w.idx.lv(b, l);
     const ir::Index at   = b.load(w.idx.lv(b, l), l);
-    b.assign(slot, b.binary(T::Add, at, iconst(i32, 1, b, l), l), l);
+    b.write(slot, b.binary(T::Add, at, iconst(i32, 1, b, l), l), l);
     const ir::ExtraSlice step = b.close_region();
     b.loop(cond, pred, each, step, /*bottom_test*/ false, l);
     iter_stack_.pop_back();
@@ -684,7 +684,7 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
         // the elements, which for one element is that element. The zero is read only by the
         // empty-array return below; a non-empty array overwrites it on its first element.
         acc = make_temp_cell(rty, "arrm_acc");
-        b.assign(acc.lv(b, l), b.constant(module_.pool.put_int(rty, 0), l), l);
+        b.write(acc.lv(b, l), b.constant(module_.pool.put_int(rty, 0), l), l);
     } else {
         res = make_arg_temp(rty, b, l);
         b.container_delete(*res, l);
@@ -695,7 +695,7 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
         // `best` is only read once `have` is set, so it needs no initializer.
         best = make_temp_cell(lower_type(kty), "arrm_best");
         have = make_temp_cell(bit1, "arrm_have");
-        b.assign(have.lv(b, l), zero1, l);
+        b.write(have.lv(b, l), zero1, l);
     }
     if (uniq) {
         key_cell = make_temp_cell(lower_type(kty), "arrm_key");
@@ -716,7 +716,7 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
             const ir::Index widened = b.convert(v, rty, call.type->isSigned(), l);
             const ir::Index folded  = b.binary(op, acc_now, widened, l);
             const ir::Index first   = b.binary(T::Eq, k, b.constant(module_.pool.put_int(i32, 0), l), l);
-            b.assign(acc_lv, b.select(first, widened, folded, l), l);
+            b.write(acc_lv, b.select(first, widened, folded, l), l);
         } else if (minmax) {
             const ir::Index key        = walk_key(w, k, b, l);
             const bool      key_signed = kty.isSigned();
@@ -727,8 +727,8 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
             // A tie keeps the earlier element: 7.12.1 returns just one of them, and
             // an x-bearing 4-state compare is not a definite 1, so it loses too.
             b.open_region();
-            b.assign(have.lv(b, l), one1, l);
-            b.assign(best.lv(b, l), key, l);
+            b.write(have.lv(b, l), one1, l);
+            b.write(best.lv(b, l), key, l);
             b.container_delete(*res, l);
             b.queue_push(*res, push_val(k), /*front=*/false, rty, l);
             const ir::ExtraSlice take_r = b.close_region();
@@ -743,11 +743,11 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
             // makes a clause with side effects unpredictable.
             const ir::Place key_lv  = key_cell.lv(b, l);
             const ir::Index key_val = walk_key(w, k, b, l);
-            b.assign(key_lv, key_val, l);
-            b.assign(dup.lv(b, l), zero1, l);
+            b.write(key_lv, key_val, l);
+            b.write(dup.lv(b, l), zero1, l);
             const ir::Place scan_lv   = scan.lv(b, l);
             const ir::Index scan_init = b.constant(module_.pool.put_int(i32, 0), l);
-            b.assign(scan_lv, scan_init, l);
+            b.write(scan_lv, scan_init, l);
 
             b.open_region();
             const ir::Index      at    = b.load(scan.lv(b, l), l);
@@ -766,7 +766,7 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
             const T         eq   = key_real ? T::FEq : (key_str ? T::Eq : T::CaseEq);
             const ir::Index same = b.binary(eq, other, b.load(key_cell.lv(b, l), l), l);
             b.open_region();
-            b.assign(dup.lv(b, l), one1, l);
+            b.write(dup.lv(b, l), one1, l);
             const ir::ExtraSlice mark_r = b.close_region();
             b.open_region();
             const ir::ExtraSlice nomark_r = b.close_region();
@@ -777,7 +777,7 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
             const ir::Index scan_at   = b.load(scan.lv(b, l), l);
             const ir::Index scan_one  = b.constant(module_.pool.put_int(i32, 1), l);
             const ir::Index next_scan = b.binary(T::Add, scan_at, scan_one, l);
-            b.assign(scan.lv(b, l), next_scan, l);
+            b.write(scan.lv(b, l), next_scan, l);
             const ir::ExtraSlice sstep = b.close_region();
             b.loop(scond, spred, sbody, sstep, /*bottom_test*/ false, l);
 
@@ -970,7 +970,7 @@ ir::Operand Lowerer::capture_assoc_key(ir::Operand key, ir::Ref assoc_ty, hir::B
             return key; // a string the expression built, or an array of strings
         }
         const ir::Place copy = make_arg_temp(kr, b, l);
-        b.assign(copy, *text, l);
+        b.write(copy, *text, l);
         return b.load(copy, l);
     }
     if (!is_agg_abi_ref(kr) && !is_handle_ref(kr)) {
@@ -998,9 +998,9 @@ Lowerer::Fits Lowerer::store_queue_rvalue(ir::Place dst, const Expression& rhs, 
     const Checked<ir::Place> from = materialize_queue_rvalue(rhs, b);
     emit_where_fits(from.fits, b, l, [&] {
         if (is_stored_queue(unwrap_conversion(rhs))) {
-            b.container_copy(dst, from.value, l);
+            b.write(dst, ir::WriteFrom::copy(from.value), l);
         } else {
-            b.container_move(dst, from.value, l);
+            b.write(dst, ir::WriteFrom::move(from.value), l);
         }
     });
     return from.fits;
@@ -1156,7 +1156,7 @@ Lowerer::Fits Lowerer::append_array_elements(ir::Place               dst,
                 if (std::get<ir::Type>(module_.pool.get(st.element)).kind == ir::Type::Kind::UnpackedArray) {
                     emit_fixed_place_into_container(copy, er, elem, st.element, b, l);
                 } else {
-                    b.container_copy(copy, elem, l);
+                    b.write(copy, ir::WriteFrom::copy(elem), l);
                 }
                 value = copy;
             }
@@ -1164,7 +1164,7 @@ Lowerer::Fits Lowerer::append_array_elements(ir::Place               dst,
             // Into the layout `rt_elem_ops::stride` is computed from
             // (lower_container_element_value).
             const ir::Place copy = make_canonical_agg_temp(er, b, l);
-            b.assign(copy, b.load(elem, l), l);
+            b.write(copy, b.load(elem, l), l);
             value = copy;
         } else {
             ir::Index v = b.load(elem, l);
@@ -1317,7 +1317,7 @@ Lowerer::Fits Lowerer::emit_queue_store(ir::Place         dst,
             // materialized into a temp dynarray handle first.
             unsupported(E(96), "queue assignment from this dynamic-array expression is not supported");
         }
-        b.container_copy(dst, lower_lvalue(rhs, b, Access::Read), l);
+        b.write(dst, ir::WriteFrom::copy(lower_lvalue(rhs, b, Access::Read)), l);
         return {};
     }
     if (is_unpacked_array(rhs)) {
@@ -1370,7 +1370,7 @@ void Lowerer::emit_assoc_store(ir::Place         dst,
         // guard rather than a known gap.
         unsupported(E(99), "associative array assignment from a non-variable value is not supported");
     }
-    b.container_copy(dst, lower_lvalue(rhs_expr, b, Access::Read), l);
+    b.write(dst, ir::WriteFrom::copy(lower_lvalue(rhs_expr, b, Access::Read)), l);
 }
 
 // One element value on its way into a container, in the form the backend wants:

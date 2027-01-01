@@ -36,19 +36,14 @@ private:
 };
 
 // The place `i` writes only after the process has stopped running: the target of a
-// nonblocking or delayed assignment.
+// nonblocking or delayed assignment. That of a nonblocking copy of a whole container with no
+// delay or event control is counted as written now, which only keeps processes apart.
 Index deferred_target(const Ir& ir, Index i) {
-    switch (ir.tag(i)) {
-        case Inst::Tag::StoreNb:
-            return ir.payload(i).binary.l;
-        case Inst::Tag::StoreNbDelay:
-        case Inst::Tag::StoreNbEvent:
-        case Inst::Tag::StoreNbGated:
-        case Inst::Tag::StoreInertialDelay:
-            return ir.payload(i).op_extra.op;
-        default:
-            return kNoIndex;
+    const std::optional<Write> w = write_of(ir, i);
+    if (!w || w->when == WriteWhen::Now || (w->when == WriteWhen::Nba && w->source != WriteSource::Value)) {
+        return kNoIndex;
     }
+    return w->place;
 }
 
 // select_base, and the element select of an associative array, which lvalue_root does not walk.
@@ -70,18 +65,15 @@ bool only_reads(Inst::Tag t) {
     }
 }
 
-// The place that a copy only reads.
+// The place that a copy only reads. A move changes its source, so it is not one.
 Index copy_source(const Ir& ir, Index i) {
-    switch (ir.tag(i)) {
-        case Inst::Tag::AggCopy:
-            return ir.extra_data<AggCopyInfo>(ir.payload(i).op_extra.extra).src;
-        case Inst::Tag::ContainerCopy:
-            return ir.payload(i).binary.r;
-        case Inst::Tag::QueueAppendRange:
-            return ir.extra_data<QueueSliceInfo>(ir.payload(i).op_extra.extra).src;
-        default:
-            return kNoIndex;
+    if (const std::optional<Write> w = write_of(ir, i)) {
+        const bool copies = w->source == WriteSource::CopyAggregate || w->source == WriteSource::CopyContainer;
+        return w->when == WriteWhen::Now && copies ? w->value : kNoIndex;
     }
+    return ir.tag(i) == Inst::Tag::QueueAppendRange
+             ? ir.extra_data<QueueSliceInfo>(ir.payload(i).op_extra.extra).src
+             : kNoIndex;
 }
 
 class Scanner {

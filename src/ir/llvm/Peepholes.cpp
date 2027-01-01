@@ -156,7 +156,7 @@ llvm::Value* replicate(LlvmBuilder& b, llvm::Value* v, uint32_t pw, uint32_t cou
 
 namespace clotho::ir::backend {
 
-// Emission-time IR-triple peephole: match `[Concat, lvalue leaf, Store]` to build
+// Emission-time IR-triple peephole: match `[Concat, lvalue leaf, write]` to build
 // directly into the target (alias-safe). Essential for linear string appends:
 // makes dst == src so rt_string_concat appends in place with amortized growth
 // (str_append: 896 ms O(n^2) -> 1.2 ms O(n)). Skip waited-on strings because the

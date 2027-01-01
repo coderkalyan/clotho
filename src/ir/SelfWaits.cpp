@@ -66,7 +66,7 @@ struct Scratch {
 
 // Record into `w` how body `ir` writes the unit's storage. A use of a signal is a
 // read only as a Load's place or as the base of a select that is itself so used;
-// a blocking Store's target is a write by `proc` (kForeign for a function body,
+// the target of a blocking write of a value is a write by `proc` (kForeign for a function body,
 // whose callers are not known here); every other use, and every handle a side
 // table names, is kForeign. A whitelist: an unclassified use loses a pruning,
 // never a wake. `canon` maps a handle to its storage's.

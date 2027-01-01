@@ -134,7 +134,7 @@ ir::Index Lowerer::read_target(const AssignTarget& target, hir::Builder& b, ir::
         return b.binary(hir::Inst::Tag::StrGetc, b.load(c->str, l), c->index, l);
     }
     if (const auto* sb = std::get_if<AssignTarget::StringBits>(&target.storage)) {
-        b.assign(sb->chr, b.binary(hir::Inst::Tag::StrGetc, b.load(sb->str, l), sb->index, l), l);
+        b.write(sb->chr, b.binary(hir::Inst::Tag::StrGetc, b.load(sb->str, l), sb->index, l), l);
         return b.load(sb->bits, l);
     }
     const auto* concat = std::get_if<AssignTarget::Concat>(&target.storage);
@@ -161,7 +161,7 @@ void Lowerer::write_target(const AssignTarget& target,
         return;
     }
     if (const auto* c = std::get_if<AssignTarget::StringChar>(&target.storage)) {
-        if (when.at != hir::When::Now) {
+        if (when.at != ir::WriteWhen::Now) {
             // TODO: nonblocking assignment to strings (needs a string-aware NBA staging path).
             throw LowerError{ ErrorReason::Unsupported,
                               E(73),
@@ -173,14 +173,14 @@ void Lowerer::write_target(const AssignTarget& target,
         return;
     }
     if (const auto* sb = std::get_if<AssignTarget::StringBits>(&target.storage)) {
-        if (when.at != hir::When::Now) {
+        if (when.at != ir::WriteWhen::Now) {
             throw LowerError{ ErrorReason::Unsupported,
                               E(73),
                               "nonblocking assignment to a string is not supported",
                               to_source_span(target.expr->sourceRange) };
         }
         // Copy the character, set the bits in the copy, and store the copy back (LRM 6.16.2).
-        b.assign(sb->chr, b.binary(hir::Inst::Tag::StrGetc, b.load(sb->str, l), sb->index, l), l);
+        b.write(sb->chr, b.binary(hir::Inst::Tag::StrGetc, b.load(sb->str, l), sb->index, l), l);
         assign_place(sb->bits, value, b, l, when);
         b.str_putc(sb->str, sb->index, b.load(sb->chr, l), l);
         return;
@@ -236,12 +236,12 @@ void Lowerer::write_target_from(const AssignTarget&     target,
         if (!is_handle_ref(to_ty)) {
             unsupported(E(80), std::string(kMixedArrayArgument));
         }
-        assert(when.at == hir::When::Now);
+        assert(when.at == ir::WriteWhen::Now);
         const ir::Place to = std::get<ir::Place>(target.storage);
         if (last_use) {
-            b.container_move(to, from, l);
+            b.write(to, ir::WriteFrom::move(from), l);
         } else {
-            b.container_copy(to, from, l);
+            b.write(to, ir::WriteFrom::copy(from), l);
         }
         return;
     }
@@ -251,7 +251,7 @@ void Lowerer::write_target_from(const AssignTarget&     target,
         return;
     }
     if (const auto* slice = std::get_if<AssignTarget::Slice>(&target.storage)) {
-        assert(when.at == hir::When::Now);
+        assert(when.at == ir::WriteWhen::Now);
         // A position out of range takes no write (LRM 7.4.5).
         emit_indexed_slice_copy(*slice->expr, from, /*into_slice=*/true, b, l);
         return;
@@ -262,7 +262,7 @@ void Lowerer::write_target_from(const AssignTarget&     target,
     }
     const ir::Place to = std::get<ir::Place>(target.storage);
     if (is_handle_ref(to_ty)) {
-        assert(when.at == hir::When::Now);
+        assert(when.at == ir::WriteWhen::Now);
         // A dynamic array or queue takes the size of the array it is assigned (LRM 7.5.1, 7.10.2).
         emit_fixed_place_into_container(to, to_ty, from, from_ty, b, l);
     } else {
@@ -355,8 +355,8 @@ void Lowerer::emit_string_array_store(ir::Place lhs, ir::Ref type, ir::Index str
     const TempCell  size  = make_temp_cell(i32, "text_size");
     const auto      load  = [&](const TempCell& cell) { return b.load(cell.lv(b, l), l); };
     const ir::Index chars = b.convert(b.unary(T::StrLen, str, l), i32, /*sign_extend=*/true, l);
-    b.assign(size.lv(b, l), chars, l);
-    b.assign(pos.lv(b, l), int_const(0, 32, b, l), l);
+    b.write(size.lv(b, l), chars, l);
+    b.write(pos.lv(b, l), int_const(0, 32, b, l), l);
 
     b.open_region();
     const ir::Index      more = b.binary(T::SLt, load(pos), int_const(ir::types::array_dim(t), 32, b, l), l);
@@ -369,16 +369,16 @@ void Lowerer::emit_string_array_store(ir::Place lhs, ir::Ref type, ir::Index str
     const ir::Place elem    = b.elem_select(lhs, index, type, l);
     const ir::Index in_text = b.binary(T::SLt, load(pos), load(size), l);
     b.open_region();
-    b.assign(elem, b.convert(b.binary(T::StrGetc, str, load(pos), l), t.element, false, l), l);
+    b.write(elem, b.convert(b.binary(T::StrGetc, str, load(pos), l), t.element, false, l), l);
     const ir::ExtraSlice text_r = b.close_region();
     b.open_region();
-    b.assign(elem, b.constant(module_.pool.put_int(t.element, 0), l), l);
+    b.write(elem, b.constant(module_.pool.put_int(t.element, 0), l), l);
     const ir::ExtraSlice rest_r = b.close_region();
     b.cond(in_text, text_r, rest_r, l);
     const ir::ExtraSlice body = b.close_region();
 
     b.open_region();
-    b.assign(pos.lv(b, l), b.binary(T::Add, load(pos), int_const(1, 32, b, l), l), l);
+    b.write(pos.lv(b, l), b.binary(T::Add, load(pos), int_const(1, 32, b, l), l), l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, more, body, step, /*bottom_test=*/false, l);
