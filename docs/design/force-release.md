@@ -59,8 +59,9 @@ scoped to the statically known forceable set.
   its type under every top, forced or not (`join_pca_targets`); a package,
   `$unit` or class-static variable's state is owned by its own unit
   (`alloc_unscoped_pca_states`). Instances share code, so the gate reads each
-  instance's own state; a write through a handle reads the state of the
-  instance it names through `IfaceSignal(handle, representative's force_site)`.
+  instance's own state; a write through a handle reads that of what the member
+  is in the instance it names, itself a member of that instance
+  (`ir::VifSlot::force_slot`).
 - Each textual site gets a unique per-signal id; a stale site's re-eval process
   sees `force_site != its id` and stops writing (LRM last-wins). No `assign_val`
   is stored: `release` re-wakes an active `assign`'s own re-eval process, which

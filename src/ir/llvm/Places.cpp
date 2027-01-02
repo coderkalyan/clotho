@@ -374,6 +374,8 @@ Guarded BodyEmitter::container_elem_place(const Guarded&    box,
         el.slot_ty       = e.slot_ty;
         el.is_signal     = box.is_signal;
         el.sig           = box.sig;
+        el.vif_ctx       = box.vif_ctx;
+        el.vif_slot      = box.vif_slot;
         el.bounds_checks = box.bounds_checks;
         el.is_string     = e.is_string;
         if (!e.is_string) {
@@ -537,6 +539,7 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
     el.mut_sig_valid = map.is_signal || map.mut_sig_valid;
     el.mut_sig       = map.is_signal ? map.sig : map.mut_sig;
     el.vif_ctx       = map.vif_ctx;
+    el.vif_slot      = map.vif_slot;
     el.ref_wake_fn   = map.ref_wake_fn;
     el.ref_wake_ctx  = map.ref_wake_ctx;
     if (e.is_agg) {

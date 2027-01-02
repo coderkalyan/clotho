@@ -230,6 +230,10 @@ private:
 
     const PortLayout* port_of(const SignalSlot& s) const;
 
+    // The accesses through a handle are emitted once: every signal the member is has a port
+    // of one layout.
+    void check_member_ports(const VifSlot& slot) const;
+
     llvm::StructType* port_ty(const PortLayout& port) const;
 
     // The wake bits of a signal itself (PortLayout::mask_sta...).
@@ -246,7 +250,6 @@ private:
 
     uint32_t process_anchor(const Process& p) const;
 
-    uint32_t lvalue_ctx_anchor(const LValueInfo& lv) const;
 
     llvm::GlobalVariable* shadow_base_gv();
 
@@ -603,6 +606,12 @@ private:
     ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> iface_table_ids_;
     // For each of Module::vif_methods, which of its RecordPart::IfaceMethod fields holds it.
     std::vector<uint32_t>                                   method_fields_;
+    // For each of Module::vif_slots, which of its record's members (RecordPart::MemberBind)
+    // it is, or no_member when every instance defines its own.
+    static constexpr uint32_t no_member = ~0u;
+    std::vector<uint32_t>     member_field_;
+    // The ports of the signals of no instance that have one, by signal.
+    std::map<uint32_t, llvm::GlobalVariable*> root_ports_;
     StateTypes                                              state_tys_;
     std::vector<llvm::GlobalVariable*>                      state_gvs_; // by instance
     // The NBA shadow struct (valid iff non-null) and its standalone global.
@@ -634,6 +643,10 @@ private:
     // Port-bound scalar signals use a uniform shape and port layout across all units.
     std::vector<uint8_t> uniform_;
     bool                 uniform(Signal sig) const;
+    // A member a handle reaches in some instance as another's signal (DesignFacts::handle_bound).
+    bool handle_bound(Signal sig) const;
+    // Its port holds everything about it, for code that cannot tell which signal it reaches.
+    bool full_port(Signal sig) const;
 
     // -1 when the signal is not a touched scalar.
     bool design_uses_vcd_ = false;

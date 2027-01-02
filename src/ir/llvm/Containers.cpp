@@ -290,10 +290,10 @@ void BodyEmitter::notify_container_mutation(const LValueInfo& lv) {
     if (lv.chg == nullptr) {
         // LRM 9.4.3.
         if (lv.is_signal) {
-            CtxOverride ov(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
+            CtxOverride ov(*this, lv);
             service_level_change(lv.sig, b_.getTrue());
         } else if (lv.mut_sig_valid) {
-            CtxOverride ov(*this, lv.vif_ctx, design_.slot_of(lv.mut_sig).anchor);
+            CtxOverride ov(*this, lv);
             service_level_change(lv.mut_sig, b_.getTrue());
         }
         return;
@@ -369,7 +369,7 @@ void BodyEmitter::str_chg_after(const Guarded& lv, llvm::Value* snap) {
     } else {
         // Table 9-2.
         lv.when_valid(b_, [&](const LValue& v) {
-            CtxOverride ov(*this, v.vif_ctx, design_.lvalue_ctx_anchor(v));
+            CtxOverride ov(*this, v);
             service_level_change(v.sig, b_.getTrue());
         });
     }
@@ -466,6 +466,8 @@ LValue BodyEmitter::dyn_agg_elem_lvalue(const LValueInfo& container,
     }
     sel.is_signal     = container.is_signal;
     sel.sig           = container.sig;
+    sel.vif_ctx       = container.vif_ctx;
+    sel.vif_slot      = container.vif_slot;
     sel.bounds_checks = container.bounds_checks;
     carry_gc_place(sel, container);
     return sel;

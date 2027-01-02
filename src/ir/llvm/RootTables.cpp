@@ -49,6 +49,23 @@ void DesignEmitter::fill_instance_records(const std::vector<llvm::Function*>& pr
         }
     }
 
+    // The instances whose members a handle reaches in another one, and those.
+    for (uint32_t k = 0; k < mod_.vif_slots.size(); ++k) {
+        if (member_field_[k] == no_member) {
+            continue;
+        }
+        for (const VifSlot::Target& t : mod_.vif_slots[k].targets) {
+            const uint32_t    at = tree_.of_scope(t.scope);
+            const SignalSlot& s  = slot_of(t.signal);
+            if (at != InstanceTree::none && record_gvs_[at] != nullptr) {
+                if (s.anchor != SignalSlot::no_anchor) {
+                    ensure_ctx(s.anchor);
+                }
+                port_address(s);
+            }
+        }
+    }
+
     struct Record {
         std::vector<llvm::Constant*>              fields;
         std::vector<std::vector<llvm::Constant*>> ports;
@@ -109,6 +126,86 @@ void DesignEmitter::fill_instance_records(const std::vector<llvm::Function*>& pr
         }
     }
 
+    // The cells of the port of `sj`, handed to `put`.
+    const auto fill_port = [&](Signal sj, llvm::function_ref<void(uint32_t, llvm::Constant*)> put) {
+        const auto        si    = static_cast<uint32_t>(sj);
+        const SignalSlot& s     = slots_[si];
+        const PortLayout* pl    = port_of(s);
+        const bool        canon = full_port(sj);
+        for (uint32_t f = 0; f < kIdFamilies; ++f) {
+            if (pl->id[f] != no_port_elem && id_val_[si][f] != no_id) {
+                put(pl->id[f], b_.getInt32(id_val_[si][f]));
+            } else if (pl->id[f] != no_port_elem && canon) {
+                put(pl->id[f], b_.getInt32(no_id));
+            }
+        }
+        if (pl->vcd != no_port_elem && vcd_index_[si] >= 0) {
+            put(pl->vcd, b_.getInt32(static_cast<uint32_t>(vcd_index_[si])));
+        } else if (pl->vcd != no_port_elem && canon) {
+            put(pl->vcd, b_.getInt32(~0u));
+        }
+        if (pl->card != no_port_elem && queries_->reaches_class_handle(s.ir_type)) {
+            const StateRegion& region = region_of(s.anchor);
+            const uint64_t     card =
+              region.fields.offset(region.cards) + (region.fields.offset(s.field) >> kGcCardShift);
+            put(pl->card,
+                llvm::ConstantExpr::getInBoundsGetElementPtr(b_.getInt8Ty(), sym(state_gv(s.anchor)), b_.getInt64(card)));
+        }
+        if (pl->flag != no_port_elem && s.cflag_base != StateLayout::none) {
+            const StateRegion& region = region_of(s.anchor);
+            put(pl->flag,
+                llvm::ConstantExpr::getInBoundsGetElementPtr(
+                  b_.getInt8Ty(), sym(state_gv(s.anchor)), b_.getInt64(region.fields.offset(region.flags) + s.cflag_base)));
+        }
+        if (pl->mask != no_port_elem) {
+            const uint32_t mask = wake_mask(si);
+            assert((mask & ~pl->need) == 0 && (pl->all & ~mask) == 0 &&
+                   "an instance's wake mask lies within its port's joined bits");
+            put(pl->mask, b_.getInt32(mask));
+        }
+        if (s.sh_count != 0 && pl->n_shadow != 0) {
+            llvm::StructType* const     ty = s.anchor == SignalSlot::no_anchor ? shadow_ty_ : shadows_[s.anchor].ty;
+            llvm::GlobalVariable* const gv = s.anchor == SignalSlot::no_anchor ? shadow_global_ : shadows_[s.anchor].gv;
+            for (uint32_t k = 0; k < s.sh_count && k < pl->n_shadow; ++k) {
+                put(pl->shadow + k, gep(ty, sym(gv), { 0, s.sh_first + k }));
+            }
+        }
+        for (uint32_t e = 0; e < 3; ++e) {
+            if (pl->sta[e] != no_port_elem) {
+                put(pl->sta[e], gep(sched_state_.sta_table_gv->getValueType(), sym(sched_state_.sta_table_gv), { 0, sched_state_.sta_list[si][e] }));
+            }
+            if (pl->dyn[e].base != no_port_elem && sched_state_.wait_dyn_gv[si][e] != nullptr) {
+                put(pl->dyn[e].base, sym(sched_state_.wait_dyn_gv[si][e]));
+                put(pl->dyn[e].len, sym(sched_state_.wait_dyn_len_gv[si][e]));
+                put(pl->dyn[e].cap, b_.getInt32(static_cast<uint32_t>(sched_state_.wait_dyn_ty[si][e]->getNumElements())));
+            }
+            if (pl->vif[e] != no_port_elem && layout_->head(sj, e) != StateLayout::none) {
+                llvm::StructType* const ty = state_ty(s.anchor);
+                put(pl->vif[e], gep(ty, sym(state_gv(s.anchor)), { 0, element_of(ty, layout_->head(sj, e)) }));
+            }
+        }
+    };
+
+    for (uint32_t k = 0; k < mod_.vif_slots.size(); ++k) {
+        if (member_field_[k] == no_member) {
+            continue;
+        }
+        for (const VifSlot::Target& t : mod_.vif_slots[k].targets) {
+            const uint32_t at = tree_.of_scope(t.scope);
+            if (at == InstanceTree::none || record_gvs_[at] == nullptr) {
+                continue;
+            }
+            const SignalSlot& s = slot_of(t.signal);
+            const auto        put = [&](BindField f, llvm::Constant* v) {
+                set(at, RecordPart::MemberBind, bind_field(member_field_[k], f), v);
+            };
+            put(BindField::Storage, storage_address(s));
+            put(BindField::Record,
+                s.anchor != SignalSlot::no_anchor ? static_cast<llvm::Constant*>(sym(record_gvs_[s.anchor])) : null);
+            put(BindField::Port, port_address(s));
+        }
+    }
+
     for (uint32_t ai = 0; ai < tree_.size(); ++ai) {
         if (record_gvs_[ai] == nullptr) {
             continue;
@@ -157,62 +254,22 @@ void DesignEmitter::fill_instance_records(const std::vector<llvm::Function*>& pr
             set(ai, RecordPart::FunctionRecord, k, sym(record_gvs_[owner]));
         }
         for (const Signal sj : anchor_signals_[ai]) {
-            if (sj == Signal{ ~0u }) {
-                continue;
-            }
-            const auto        si = static_cast<uint32_t>(sj);
-            const SignalSlot& s  = slots_[si];
-            const PortLayout* pl = port_of(s);
-            if (pl == nullptr) {
+            if (sj == Signal{ ~0u } || port_of(slot_of(sj)) == nullptr) {
                 continue;
             }
             const uint32_t rank = ports_->position(sj);
-            const auto     put  = [&](uint32_t elem, llvm::Constant* v) { set_port(ai, rank, elem, v); };
-            const bool canon = uniform(sj);
-            for (uint32_t f = 0; f < kIdFamilies; ++f) {
-                if (pl->id[f] != no_port_elem && id_val_[si][f] != no_id) {
-                    put(pl->id[f], b_.getInt32(id_val_[si][f]));
-                } else if (pl->id[f] != no_port_elem && canon) {
-                    put(pl->id[f], b_.getInt32(no_id));
-                }
-            }
-            if (pl->vcd != no_port_elem && vcd_index_[si] >= 0) {
-                put(pl->vcd, b_.getInt32(static_cast<uint32_t>(vcd_index_[si])));
-            } else if (pl->vcd != no_port_elem && canon) {
-                put(pl->vcd, b_.getInt32(~0u));
-            }
-            if (pl->card != no_port_elem && queries_->reaches_class_handle(s.ir_type)) {
-                const StateRegion& region = region_of(s.anchor);
-                const uint64_t     card =
-                  region.fields.offset(region.cards) + (region.fields.offset(s.field) >> kGcCardShift);
-                put(pl->card,
-                    llvm::ConstantExpr::getInBoundsGetElementPtr(
-                      b_.getInt8Ty(), sym(state_gvs_[s.anchor]), b_.getInt64(card)));
-            }
-            if (pl->mask != no_port_elem) {
-                const uint32_t mask = wake_mask(si);
-                assert((mask & ~pl->need) == 0 && (pl->all & ~mask) == 0 &&
-                       "an instance's wake mask lies within its port's joined bits");
-                put(pl->mask, b_.getInt32(mask));
-            }
-            for (uint32_t k = 0; k < s.sh_count && k < pl->n_shadow; ++k) {
-                put(pl->shadow + k, gep(shadow.ty, sym(shadow.gv), { 0, s.sh_first + k }));
-            }
-            for (uint32_t e = 0; e < 3; ++e) {
-                if (pl->sta[e] != no_port_elem) {
-                    put(pl->sta[e], gep(sched_state_.sta_table_gv->getValueType(), sym(sched_state_.sta_table_gv), { 0, sched_state_.sta_list[si][e] }));
-                }
-                if (pl->dyn[e].base != no_port_elem && sched_state_.wait_dyn_gv[si][e] != nullptr) {
-                    put(pl->dyn[e].base, sym(sched_state_.wait_dyn_gv[si][e]));
-                    put(pl->dyn[e].len, sym(sched_state_.wait_dyn_len_gv[si][e]));
-                    put(pl->dyn[e].cap, b_.getInt32(static_cast<uint32_t>(sched_state_.wait_dyn_ty[si][e]->getNumElements())));
-                }
-                if (pl->vif[e] != no_port_elem && layout_->head(sj, e) != StateLayout::none) {
-                    put(pl->vif[e],
-                        gep(state_ty(ai), sym(state_gvs_[ai]), { 0, element_of(state_ty(ai), layout_->head(sj, e)) }));
-                }
-            }
+            fill_port(sj, [&](uint32_t elem, llvm::Constant* v) { set_port(ai, rank, elem, v); });
         }
+    }
+    // A signal of no instance that a handle reaches has its port in a global of its own.
+    for (const auto& [si, port] : root_ports_) {
+        llvm::StructType* const     ty = llvm::cast<llvm::StructType>(port->getValueType());
+        std::vector<llvm::Constant*> cells;
+        for (llvm::Type* const t : ty->elements()) {
+            cells.push_back(llvm::Constant::getNullValue(t));
+        }
+        fill_port(Signal{ si }, [&](uint32_t elem, llvm::Constant* v) { cells[elem] = v; });
+        port->setInitializer(llvm::ConstantStruct::get(ty, cells));
     }
     for (const auto& [aid, field, first_id] : ctx_blk_fills_) {
         assert(record_gvs_[aid] != nullptr && "a block id is filled into a record that exists");

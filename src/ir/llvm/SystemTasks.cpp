@@ -1399,7 +1399,7 @@ void BodyEmitter::finish_mem_load(const MemTarget& t, llvm::Value* changed, cons
         return;
     }
     const LValueInfo& p = t.place;
-    CtxOverride ov(*this, p.vif_ctx, design_.lvalue_ctx_anchor(p));
+    CtxOverride ov(*this, p);
     const bool waited_signal = p.is_signal && design_.signal_has_waiters(p.sig);
     const bool wakes = p.ref_wake_fn != nullptr ||
                        ((t.container && p.chg != nullptr) ? p.chg->container : waited_signal);

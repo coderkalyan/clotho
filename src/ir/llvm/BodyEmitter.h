@@ -232,7 +232,19 @@ private:
 
     // `no_bind` when the signal is addressed directly.
     static constexpr uint32_t no_bind = ~0u;
-    uint32_t                  binding_of(const SignalSlot& s);
+
+    // Where the record that holds a signal's binding is, and which binding of it.
+    struct Binding {
+        RecordPart part;
+        uint32_t   k      = 0;
+        uint32_t   anchor = SignalSlot::no_anchor; // of `record`
+        llvm::Value* record = nullptr;             // null: the code's own record
+    };
+    // Nullopt when the signal is addressed directly.
+    std::optional<Binding> binding_of(const SignalSlot& s);
+    llvm::Value*           binding_field(const Binding& binding, BindField field);
+    // Whether a write through `sig`'s storage here can be to a dumped variable.
+    bool may_dump(Signal sig);
 
     // Loads a field of the record of the body's own instance.
     llvm::Value* own_field(RecordPart part, uint32_t k = 0);
@@ -260,31 +272,86 @@ private:
 
     llvm::Value* record_ptr(const SignalSlot& s, llvm::Value* vif_ctx);
 
-    // The record may serve only signals of that anchor: a different anchor's record_ty is a
-    // different layout, and GEP off the wrong record gives a plausible but wrong offset.
+    // A member that is another signal in each instance, reached through a handle.
+    struct BoundMember {
+        const SignalSlot* rep = nullptr;
+        Binding           binding;
+    };
+    struct HandleState {
+        llvm::Value* ctx    = nullptr;
+        uint32_t     anchor = SignalSlot::no_anchor;
+        BoundMember  member;
+        llvm::Value* record = nullptr; // what the handle names
+    };
+
+    // The instance record a virtual interface handle names (LRM 25.9), for the accesses of
+    // the member an access through it means. It takes the member and not only a signal: a
+    // member that is a connected port is another signal in each instance, which only the
+    // record tells (RecordPart::MemberBind). Of a member every instance defines itself,
+    // the record serves the signals of the representative's anchor: another anchor's
+    // record_ty is a different layout.
     class CtxOverride {
     public:
-        CtxOverride(BodyEmitter& be, llvm::Value* ctx, uint32_t anchor)
+        // The place `lv`, where a handle names it.
+        CtxOverride(BodyEmitter& be, const LValueInfo& lv)
+          : CtxOverride(be, lv.vif_ctx, lv) {}
+        // `lv` in the instance of the record `ctx`, null for no handle.
+        CtxOverride(BodyEmitter& be, llvm::Value* ctx, const LValueInfo& lv)
           : be_(be)
-          , saved_(be.ctx_override_)
-          , saved_anchor_(be.ctx_override_anchor_) {
-            if (ctx != nullptr && anchor != SignalSlot::no_anchor) {
-                be_.ctx_override_        = ctx;
-                be_.ctx_override_anchor_ = anchor;
+          , saved_(be.save_handle()) {
+            if (ctx != nullptr && lv.vif_ctx != nullptr) {
+                assert((lv.is_signal || lv.mut_sig_valid) && "a handle names a signal");
+                be_.enter_handle(ctx, lv.vif_slot, lv.is_signal ? lv.sig : lv.mut_sig);
             }
         }
+        // The member a wait means, of which `rep` is the representative.
+        CtxOverride(BodyEmitter& be, llvm::Value* ctx, uint32_t slot, Signal rep)
+          : be_(be)
+          , saved_(be.save_handle()) {
+            be_.enter_handle(ctx, slot, rep);
+        }
         ~CtxOverride() {
-            be_.ctx_override_        = saved_;
-            be_.ctx_override_anchor_ = saved_anchor_;
+            be_.restore_handle(saved_);
         }
         CtxOverride(const CtxOverride&)            = delete;
         CtxOverride& operator=(const CtxOverride&) = delete;
 
     private:
         BodyEmitter& be_;
-        llvm::Value* saved_;
-        uint32_t     saved_anchor_;
+        HandleState  saved_;
     };
+
+    // For a function emitted from within a body, which shares none of the body's values.
+    class NoHandle {
+    public:
+        explicit NoHandle(BodyEmitter& be)
+          : be_(be)
+          , saved_(be.save_handle()) {
+            be_.restore_handle({});
+        }
+        ~NoHandle() {
+            be_.restore_handle(saved_);
+        }
+        NoHandle(const NoHandle&)            = delete;
+        NoHandle& operator=(const NoHandle&) = delete;
+
+    private:
+        BodyEmitter& be_;
+        HandleState  saved_;
+    };
+
+    HandleState save_handle() const {
+        return { ctx_override_, ctx_override_anchor_, handle_member_, handle_ctx_ };
+    }
+    void restore_handle(const HandleState& state) {
+        ctx_override_        = state.ctx;
+        ctx_override_anchor_ = state.anchor;
+        handle_ctx_          = state.record;
+        handle_member_              = state.member;
+    }
+    // Makes `ctx` the record for the accesses of the member `slot` (Module::vif_slots),
+    // represented by `rep`. kNoVifSlot is for a signal every instance defines itself.
+    void enter_handle(llvm::Value* ctx, uint32_t slot, Signal rep);
 
     bool ctx_override_for(const SignalSlot& owner) const;
 
@@ -874,6 +941,10 @@ private:
 
     // A port's storage woken through one shared function per LLVM module and port
     // layout (the decls_.bound_notify_fns / decls_.bound_store_fns caches).
+    // The edge bits of PortLayout::mask's first group, and the same edges in the groups of the
+    // other waiters a port of layout `pl` can have.
+    llvm::Value* spread_wake_edges(const PortLayout& pl, llvm::Value* edges);
+
     llvm::Function* bound_notify_fn(const PortLayout& pl);
     llvm::Function* bound_store_fn(const PortLayout& pl, bool four);
     void            emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm::Value* want, llvm::Value* x);
@@ -2519,6 +2590,9 @@ private:
     // Another instance's record that place accesses go through (CtxOverride).
     llvm::Value*           ctx_override_        = nullptr;
     uint32_t               ctx_override_anchor_ = SignalSlot::no_anchor;
+    // Set for a member that some instance binds; ctx_override_ is then null.
+    BoundMember            handle_member_;
+    llvm::Value*           handle_ctx_ = nullptr; // the record of the handle access being emitted
     std::optional<VcdFold> vcd_fold_;
     // The snapshots str_chg_snapshot took that str_chg_after has yet to release. Missing that
     // bracket around a waited-on string write fails the build instead of hanging waiters.

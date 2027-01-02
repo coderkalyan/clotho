@@ -116,7 +116,7 @@ llvm::Constant* Emitter::trace_control(llvm::Module& m, uint32_t kind, const std
 // part after the last dot; a signal the body reaches through a binding has none.
 llvm::Constant* BodyEmitter::trace_signal_name(Signal sig) {
 #ifdef CLOTHO_EXTRA_ASSERTS
-    if (binding_of(design_.slot_of(sig)) != no_bind) {
+    if (binding_of(design_.slot_of(sig))) {
         return llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
     }
     const std::string& full = mod_.signal(sig).name;
@@ -134,7 +134,7 @@ BodyEmitter::TraceEntry BodyEmitter::trace_entry(const WaitEdge& e) {
     llvm::Module&  m    = *b_.GetInsertBlock()->getModule();
     if (e.inst != kNoWaitHandle) {
         llvm::Value* ctx = b_.CreateIntToPtr(must_of(e.inst), raw_ptr_ty());
-        CtxOverride  ov(*this, ctx, design_.slot_of(e.signal).anchor);
+        CtxOverride  ov(*this, ctx, e.slot, e.signal);
         return { storage_ptr(design_.slot_of(e.signal)), trace_signal_name(e.signal), e.edge, design_.trace_shape(m, e.signal) };
     }
     if (e.handle != kNoWaitHandle) {
@@ -616,7 +616,7 @@ BodyEmitter::TraceNba BodyEmitter::trace_nba_of(const LValue& lv, Plane rhs, boo
     t.flags = gated ? RT_TRACE_NBA_GATED : 0;
     // A write through a handle names the member, whatever the code binds of the instance whose
     // signal stands for it.
-    const CtxOverride ov(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
+    const CtxOverride ov(*this, lv);
     t.name  = lv.is_signal ? trace_signal_name(lv.sig) : nullptr;
     t.dst0  = lv_mm_ptr(lv);
     constexpr uint32_t max_bits = 1024;

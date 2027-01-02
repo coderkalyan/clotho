@@ -710,6 +710,7 @@ protected:
         Signal sig{ 0 };
         // The records' owner is the instance a virtual interface handle named, not the writer's.
         bool                 by_handle = false;
+        uint32_t             vif_slot  = kNoVifSlot; // of a write through a handle, its member
         NbaHold              hold;
         uint32_t             anchor = SignalSlot::no_anchor; // the writer's instance
         llvm::Function*      fn     = nullptr;               // rt_nba_kind::commit

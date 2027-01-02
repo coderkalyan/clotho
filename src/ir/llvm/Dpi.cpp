@@ -552,7 +552,7 @@ void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f,
                 emit_dpi_oa_unpack_ir(m.buf, o.data, m.slot, m.n, m.ew, m.nch, m.has_z, m.is_logic, m.reverse);
             }
         }
-        const CtxOverride ov(*this, o.actual.vif_ctx, design_.lvalue_ctx_anchor(o.actual));
+        const CtxOverride ov(*this, o.actual);
         if (o.old) {
             llvm::Value* changed = b_.CreateICmpNE(
               b_.CreateCall(RUNTIME_FN(rt_dpi_oa_differs), { *o.old, o.data, o.bytes }), b_.getInt32(0));

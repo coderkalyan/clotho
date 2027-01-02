@@ -219,13 +219,15 @@ void BodyEmitter::lower_inst(Index i) {
             return;
         }
         case Inst::Tag::IfaceSignal: {
-            const auto   rep    = ir_->extra_data<IfaceMember>(p.op_extra.extra).signal;
+            const auto   member = ir_->extra_data<IfaceMember>(p.op_extra.extra);
+            const auto   rep    = member.signal;
             llvm::Value* handle = must_of(p.op_extra.op);
             emit_null_handle_check(handle, i, NullKind::Iface);
             llvm::Value* ctx = b_.CreateIntToPtr(handle, raw_ptr_ty());
-            CtxOverride  ov(*this, ctx, design_.slot_of(rep).anchor);
+            CtxOverride  ov(*this, ctx, member.slot, rep);
             LValue       lv = signal_lvalue(rep);
             lv.vif_ctx      = ctx;
+            lv.vif_slot     = member.slot;
             set_lvalue(i, lv);
             return;
         }
@@ -308,7 +310,7 @@ void BodyEmitter::lower_inst(Index i) {
             const Guarded lv = place(p.unary, Access::Read);
             // A place reached through a virtual interface resolves every
             // def-relative base against the instance the handle named.
-            CtxOverride ov(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
+            CtxOverride ov(*this, lv);
             emit_bounds_reports(lv, /*is_write=*/false);
             if (lv.is_handle) {
                 // A container handle has no plane value; every legal consumer uses the dedicated ops.
@@ -334,7 +336,7 @@ void BodyEmitter::lower_inst(Index i) {
             return;
         case Inst::Tag::Store: {
             const Guarded lv = place(p.binary.l, Access::Create);
-            CtxOverride   ov(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
+            CtxOverride   ov(*this, lv);
             emit_bounds_reports(lv, /*is_write=*/true);
             if (lv.is_handle) {
                 internal_error("internal: plane store to a container handle");
@@ -381,7 +383,7 @@ void BodyEmitter::lower_inst(Index i) {
             Index      rhs_i = gated ? ir_->extra_data<StoreNbGatedInfo>(p.op_extra.extra).value : p.binary.r;
             const Guarded              lv = place(lv_i, Access::Create);
             std::optional<CtxOverride> ov;
-            ov.emplace(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
+            ov.emplace(*this, lv);
             emit_bounds_reports(lv, /*is_write=*/true);
             if (gated && lv.is_string) {
                 internal_error("internal: a force or assign target is a string");

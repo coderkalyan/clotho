@@ -91,6 +91,9 @@ struct LValueInfo {
     // Virtual interface context record (LRM 25.9). `sig` is a representative of the member;
     // this pointer gives the instance that actually owns the storage. Null for ordinary signals.
     llvm::Value* vif_ctx = nullptr;
+    // With vif_ctx: the member in Module::vif_slots, kNoVifSlot for a state signal every
+    // instance defines itself.
+    uint32_t vif_slot = kNoVifSlot;
     // String target: widths, bit_off, and has_z are meaningless.
     bool is_string = false;
     // Handle leaf in an aggregate or class body; plane Load/Store traps.

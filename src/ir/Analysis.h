@@ -248,9 +248,18 @@ struct DesignFacts {
     // write into every instance's signal of the member.
     std::vector<bool> vif_reachable;
 
+    // By Module::vif_slots: whether some instance's member is a signal another instance
+    // defines, as a connected inout or ref port is (LRM 23.3.3). Each instance's record then
+    // holds where its member is.
+    std::vector<uint8_t> bound_slots;
+
+    // By signal, empty without such a slot: a signal of alike() that a bound slot reaches.
+    // Code that reaches it through a handle is shared by instances it lies differently in, so
+    // its port holds everything about it.
+    std::vector<bool> handle_bound;
+
     // LRM 25.9, 10.4.2. Some handle nonblocking-writes the signal, and LRM 25.9:
-    // some handle waits on it, per Edge. The first is spread over alike(), the second over
-    // Module::vif_members.
+    // some handle waits on it, per Edge. Both are spread over alike().
     std::vector<bool>                vif_nba;
     std::vector<std::array<bool, 3>> vif_wait;
 
@@ -260,7 +269,7 @@ struct DesignFacts {
     // mark_never_z gives each set one answer.
     std::vector<std::vector<Signal>> unit_twins;
 
-    // `unit_twins` and Module::vif_members closed over both (alike()). Empty in a design
+    // `unit_twins`, Module::vif_members and Module::vif_slots closed over all (alike()). Empty in a design
     // without virtual interfaces, where that closure is `unit_twins`.
     std::vector<std::vector<Signal>> with_handles;
 

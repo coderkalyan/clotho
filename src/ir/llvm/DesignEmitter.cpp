@@ -99,7 +99,29 @@ void DesignEmitter::run() {
             ++methods[a];
         }
     }
-    records_.emplace(tree_, *layout_, *ports_, sched_state_.n_owned, methods, record_uses());
+    // The instances of one type have the same bound members, numbered alike.
+    std::vector<uint32_t> members(tree_.size(), 0);
+    member_field_.assign(mod_.vif_slots.size(), no_member);
+    for (uint32_t k = 0; k < mod_.vif_slots.size(); ++k) {
+        if (facts_.bound_slots[k] == 0) {
+            continue;
+        }
+        check_member_ports(mod_.vif_slots[k]);
+        for (const VifSlot::Target& t : mod_.vif_slots[k].targets) {
+            const uint32_t a = tree_.of_scope(t.scope);
+            if (a == InstanceTree::none) {
+                continue;
+            }
+            if (member_field_[k] == no_member) {
+                member_field_[k] = members[a];
+            }
+            if (members[a] != member_field_[k]) {
+                internal_error("internal: a bound member lies differently in the records of one type");
+            }
+            ++members[a];
+        }
+    }
+    records_.emplace(tree_, *layout_, *ports_, sched_state_.n_owned, methods, members, record_uses());
     record_tys_ = record_types(*layout_, state_tys_, *ports_, *records_);
     record_gvs_.resize(tree_.size());
     used_imports_.resize(tree_.size());
@@ -309,7 +331,15 @@ std::vector<uint64_t> DesignEmitter::code_key(uint32_t anchor) const {
             continue;
         }
         if (uniform(inst.externs[k])) {
+            // Bound ports share one layout, but for the waiter lists of handles, which only a
+            // member that is waited on through one has.
+            const PortLayout* const port = port_of(s);
+            uint64_t                vif  = 0;
+            for (uint32_t e = 0; port != nullptr && e < 3; ++e) {
+                vif |= uint64_t{ port->vif[e] != no_port_elem } << e;
+            }
             key.push_back(~uint64_t{ 1 });
+            key.push_back(vif);
             continue;
         }
         key.push_back(s.anchor == SignalSlot::no_anchor ? ~uint64_t{ 0 } : records_->of(s.anchor));

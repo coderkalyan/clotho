@@ -49,7 +49,7 @@ void BodyEmitter::emit_dynamic_register(Signal sig, uint32_t edge) {
     auto*             i32     = b_.getInt32Ty();
     llvm::Value*      len     = b_.CreateLoad(i32, len_ptr);
     llvm::Value*      cap =
-      port_reachable(s) && binding_of(s) != no_bind
+      port_reachable(s) && binding_of(s)
         ? static_cast<llvm::Value*>(b_.CreateLoad(i32, port_elem_ptr(s, design_.port_of(s)->dyn[edge].cap)))
         : b_.getInt32(static_cast<uint32_t>(design_.sched_state_.wait_dyn_ty[i][edge]->getNumElements()));
     emit_len_full_check(b_, len, cap, RT_RING_EVENT_WAIT);
@@ -354,8 +354,12 @@ int32_t DesignEmitter::trigger_id(Signal sig, uint32_t edge) const {
 
 bool DesignEmitter::signal_has_waiters(Signal sig) const {
     const auto i = static_cast<uint32_t>(sig);
-    if (uniform(sig)) {
-        return true;
+    if (full_port(sig)) {
+        // The wake bits of a connected variable's port are joined over all that the code using
+        // it can reach. Without one nothing waits, and a write need not tell whether it changed
+        // a string or an aggregate.
+        const PortLayout* const pl = handle_bound(sig) ? port_of(slot_of(sig)) : nullptr;
+        return pl == nullptr || (pl->need & ~(1u << PortLayout::mask_vcd)) != 0;
     }
     for (uint32_t e = 0; e < 3; ++e) {
         // A `<= @e` trigger has no coroutine waiter but its edge must still be
@@ -371,13 +375,13 @@ bool DesignEmitter::signal_has_waiters(Signal sig) const {
 bool DesignEmitter::signal_has_level_waiters(Signal sig) const {
     const auto i = static_cast<uint32_t>(sig);
     const auto e = static_cast<uint32_t>(Edge::Any);
-    return uniform(sig) || sched_state_.sta_has[i][e] || sched_state_.wait_dyn_gv[i][e] != nullptr;
+    return full_port(sig) || sched_state_.sta_has[i][e] || sched_state_.wait_dyn_gv[i][e] != nullptr;
 }
 
 bool DesignEmitter::signal_has_bucket(Signal sig, Edge e) const {
     const auto i = static_cast<uint32_t>(sig);
     const auto k = static_cast<uint32_t>(e);
-    return uniform(sig) || sched_state_.sta_has[i][k] || sched_state_.wait_dyn_gv[i][k] != nullptr ||
+    return full_port(sig) || sched_state_.sta_has[i][k] || sched_state_.wait_dyn_gv[i][k] != nullptr ||
            facts_.vif_wait[i][k] || trigger_id(sig, k) >= 0;
 }
 
@@ -462,7 +466,7 @@ BodyEmitter::ServiceSnapshot BodyEmitter::service_snapshot(const Guarded& g) {
 
 void BodyEmitter::service_after_write(const Guarded& g, ServiceSnapshot old) {
     g.when_valid(b_, [&](const LValue& lv) {
-        CtxOverride ov(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
+        CtxOverride ov(*this, lv);
         if (old.ref_fn != nullptr) {
             llvm::Value* new_mm = load_lv_mm(lv);
             llvm::Value* new_z  = old.z != nullptr ? load_lv_z(lv) : nullptr;
@@ -707,12 +711,14 @@ bool BodyEmitter::service_wait_queue(Signal       sig,
         return false;
     }
     const SignalSlot& slot = design_.slot_of(sig);
-    if (design_.uniform(sig) && port_reachable(slot)) {
+    if (design_.full_port(sig) && port_reachable(slot)) {
         // Bound storage: hand the shared bound_store_fn the LSB planes to classify.
+        // The shared function marks the signal's own dump variable; which element of an array
+        // changed only the caller knows.
         const PortLayout&  pl = *design_.port_of(slot);
         llvm::Value* const x  = trace_on() ? storage_ptr(slot) : nullptr;
         if (pl.need == 0 && x == nullptr) {
-            return true;
+            return !slot.is_array;
         }
         const EdgeFacts f =
           emit_edge_facts(old_mm, new_mm, slot.width, slot.four_state, old_z, new_z, false, false, true);
@@ -721,7 +727,7 @@ bool BodyEmitter::service_wait_queue(Signal       sig,
             t.any       = f.changed;
             emit_trace_change(path, sig, x, t);
             if (pl.need == 0) {
-                return true;
+                return !slot.is_array;
             }
         }
         auto* const i32  = b_.getInt32Ty();
@@ -755,7 +761,7 @@ bool BodyEmitter::service_wait_queue(Signal       sig,
         b_.CreateCall(bound_store_fn(pl, slot.four_state), args);
         b_.CreateBr(cont);
         b_.SetInsertPoint(cont);
-        return true;
+        return !slot.is_array;
     }
     const EdgeFacts   f =
       emit_edge_facts(old_mm, new_mm, slot.width, slot.four_state, old_z, new_z,
@@ -770,7 +776,7 @@ bool BodyEmitter::service_wait_queue(Signal       sig,
     }
     // Saved, not asserted empty: a wake this one emits may service another signal's queues.
     const std::optional<VcdFold> outer = std::exchange(vcd_fold_, std::nullopt);
-    if (fold_vcd >= 0 && !design_.uniform(sig)) {
+    if (fold_vcd >= 0 && !design_.full_port(sig)) {
         vcd_fold_ = VcdFold{ .sig = sig, .base = fold_vcd };
     }
     service_wake_buckets(sig, f);
@@ -781,7 +787,7 @@ bool BodyEmitter::service_wait_queue(Signal       sig,
 
 void BodyEmitter::service_wake_buckets(Signal sig, const EdgeFacts& f) {
     const auto i     = static_cast<uint32_t>(sig);
-    const bool canon = design_.uniform(sig) && port_reachable(design_.slot_of(sig));
+    const bool canon = design_.full_port(sig) && port_reachable(design_.slot_of(sig));
     if (canon) {
         emit_bound_notify(sig, f, nullptr);
         return;
@@ -829,6 +835,15 @@ void BodyEmitter::service_wake_buckets(Signal sig, const EdgeFacts& f) {
     }
 }
 
+llvm::Value* BodyEmitter::spread_wake_edges(const PortLayout& pl, llvm::Value* edges) {
+    llvm::Value* kinds = b_.CreateOr(b_.CreateShl(edges, b_.getInt32(PortLayout::mask_dyn)),
+                                     b_.CreateShl(edges, b_.getInt32(PortLayout::mask_trig)));
+    if (pl.handle_waits()) {
+        kinds = b_.CreateOr(kinds, b_.CreateShl(edges, b_.getInt32(PortLayout::mask_vif)));
+    }
+    return b_.CreateOr(edges, kinds);
+}
+
 void BodyEmitter::emit_bound_notify(Signal sig, const EdgeFacts& f, llvm::Value* mask) {
     assert(f.changed != nullptr && f.pos != nullptr && f.neg != nullptr && "bound storage classifies every edge");
     const SignalSlot& s  = design_.slot_of(sig);
@@ -841,8 +856,7 @@ void BodyEmitter::emit_bound_notify(Signal sig, const EdgeFacts& f, llvm::Value*
       b_.CreateZExt(f.pos, i32),
       b_.CreateOr(b_.CreateShl(b_.CreateZExt(f.neg, i32), b_.getInt32(1)),
                   b_.CreateShl(b_.CreateZExt(f.changed, i32), b_.getInt32(2))));
-    edges = b_.CreateOr(edges, b_.CreateOr(b_.CreateShl(edges, b_.getInt32(PortLayout::mask_dyn)),
-                                           b_.CreateShl(edges, b_.getInt32(PortLayout::mask_trig))));
+    edges = spread_wake_edges(pl, edges);
     if (mask == nullptr) {
         mask = b_.CreateLoad(i32, port_elem_ptr(s, pl.mask));
     }
@@ -903,6 +917,7 @@ llvm::Function* BodyEmitter::bound_notify_fn(const PortLayout& pl) {
     design_.module_helpers_.insert(f);
 
     const llvm::IRBuilderBase::InsertPointGuard guard(b_);
+    const NoHandle                              none(*this);
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", f));
     emit_bound_wake(pl, f->getArg(0), f->getArg(1), trace_on() ? f->getArg(2) : nullptr);
     b_.CreateRetVoid();
@@ -947,6 +962,11 @@ void BodyEmitter::emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm:
             emit_dynamic_scan_rt(
               elem(pl.dyn[e].base), elem(pl.dyn[e].len), { .kind = RT_TRACE_DYNAMIC, .fact = e, .obj = x });
         });
+        if (pl.vif[e] != no_port_elem) {
+            wake(1u << (PortLayout::mask_vif + e), any, "vif", [&] {
+                emit_event_wake_list(elem(pl.vif[e]), { .kind = RT_TRACE_VIF, .fact = e, .obj = x });
+            });
+        }
         if (!design_.trigger_id_.empty()) {
             wake(1u << (PortLayout::mask_trig + e), any, "trig", [&] {
                 emit_trigger_fire(elem(pl.id[static_cast<uint32_t>(IdFamily::TrigPos) + e]));
@@ -977,6 +997,7 @@ llvm::Function* BodyEmitter::bound_store_fn(const PortLayout& pl, bool four) {
     design_.module_helpers_.insert(f);
 
     const llvm::IRBuilderBase::InsertPointGuard guard(b_);
+    const NoHandle                              none(*this);
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", f));
     llvm::Value* const port = f->getArg(0);
     llvm::Value* const mask = f->getArg(1);
@@ -987,8 +1008,7 @@ llvm::Function* BodyEmitter::bound_store_fn(const PortLayout& pl, bool four) {
                                               nullptr, nullptr, true, true, false);
     llvm::Value* edges = b_.CreateOr(b_.CreateOr(b_.CreateZExt(e.pos, i32), b_.CreateShl(b_.CreateZExt(e.neg, i32), 1)),
                                      b_.getInt32(1u << static_cast<uint32_t>(Edge::Any)));
-    edges = b_.CreateOr(edges, b_.CreateOr(b_.CreateShl(edges, PortLayout::mask_dyn),
-                                           b_.CreateShl(edges, PortLayout::mask_trig)));
+    edges                   = spread_wake_edges(pl, edges);
     llvm::Value* const want = b_.CreateAnd(edges, mask);
     const auto         when = [&](llvm::Value* cond, const char* label, auto&& emit) {
         auto* const body = llvm::BasicBlock::Create(ctx_, label, f);
@@ -1003,7 +1023,8 @@ llvm::Function* BodyEmitter::bound_store_fn(const PortLayout& pl, bool four) {
     // nonzero. What no binding has is not emitted (PortLayout::need, all).
     const uint32_t any_bits = (1u << (PortLayout::mask_sta + static_cast<uint32_t>(Edge::Any))) |
                               (1u << (PortLayout::mask_dyn + static_cast<uint32_t>(Edge::Any))) |
-                              (1u << (PortLayout::mask_trig + static_cast<uint32_t>(Edge::Any)));
+                              (1u << (PortLayout::mask_trig + static_cast<uint32_t>(Edge::Any))) |
+                              (1u << (PortLayout::mask_vif + static_cast<uint32_t>(Edge::Any)));
     const uint32_t vcd_bit  = 1u << PortLayout::mask_vcd;
     if ((pl.all & any_bits) != 0) {
         emit_bound_wake(pl, port, want, x);
@@ -1175,7 +1196,7 @@ void BodyEmitter::service_static_queue(Signal sig, uint32_t edge) {
         args.push_back(storage_ptr(design_.slot_of(sig)));
     }
     llvm::Function* const scan = static_scan_fn(vcd, edge);
-    if (!design_.uniform(sig) || !port_reachable(s)) {
+    if (!design_.full_port(sig) || !port_reachable(s)) {
         b_.CreateCall(scan, args);
         return;
     }

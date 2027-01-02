@@ -193,6 +193,13 @@ type of handle can name (definition and parameter values) share one layout, so
 base address taken from the handle. What a design connects to an instance is no
 part of that type, so the layout has a field for every signal any of them has, and
 their signals correspond by name (`Module::vif_members`).
+A member can also be a port that the design connects (`inout`, `ref`), which in
+that instance is the connected signal and has no storage in the interface's own
+state (23.3.3). An access names the member (`Module::vif_slots`), and where some
+instance's is connected, each record holds the storage, owner record and port of
+its instance's signal (`RecordPart::MemberBind`). Every signal such a member is
+has a port of one layout with everything in it, since the one compiled access
+reaches any of them.
 Slang resolves `vif.sig` against a placeholder copy of the interface body, not a
 real instance, so Clotho matches the placeholder to a real instance of the same
 definition and parameters, which supplies everything that is the same for every

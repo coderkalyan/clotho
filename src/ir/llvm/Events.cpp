@@ -72,7 +72,7 @@ void BodyEmitter::lower_wait_edges(std::span<const WaitEdge> events, const Sourc
             llvm::Value* node = event_wait_node(ev_k++);
             emit_where_bound(e, [&] {
                 llvm::Value* ctx = b_.CreateIntToPtr(must_of(e.inst), raw_ptr_ty());
-                CtxOverride  ov(*this, ctx, design_.slot_of(e.signal).anchor);
+                CtxOverride  ov(*this, ctx, e.slot, e.signal);
                 emit_event_link(vif_head_ptr(e.signal, e.edge), node, parked_handle(b_, coro().handle), sched_ptr_);
             });
         } else if (e.handle != kNoWaitHandle) {
@@ -177,7 +177,7 @@ void BodyEmitter::emit_ref_wake_body(llvm::Function* th, const LValueInfo& lv, u
         own_ctx_    = ctx_arg;
     }
     {
-        CtxOverride ov(*this, lv.vif_ctx != nullptr ? ctx_arg : nullptr, design_.lvalue_ctx_anchor(lv));
+        CtxOverride ov(*this, lv.vif_ctx != nullptr ? ctx_arg : nullptr, lv);
         llvm::Value* const changed = th->getArg(1);
         llvm::Value* const pos     = th->getArg(2);
         llvm::Value* const neg     = th->getArg(3);

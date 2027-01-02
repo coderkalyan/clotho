@@ -779,7 +779,11 @@ private:
         }
         for (const Design::VifSlot& slot : d_.vif_slots) {
             VifSlot& flat = m_.vif_slots.emplace_back();
-            flat.member   = slot.member;
+            flat.member      = slot.member;
+            flat.force_slot  = slot.force_slot;
+            flat.assign_slot = slot.assign_slot;
+            flat.state_of     = slot.state_of;
+            flat.assign_state = slot.assign_state;
             for (const Design::VifSlot::Target& t : slot.targets) {
                 for (const uint32_t ii : instances_of_[static_cast<uint32_t>(t.unit)]) {
                     const FlatInstance& fi = insts_[ii];
@@ -791,11 +795,40 @@ private:
                 }
             }
         }
+        expand_vif_states();
         std::map<MemberName, size_t> members;
         for (const Design::VifUnit& u : d_.vif_units) {
             for (const uint32_t ii : instances_of_[static_cast<uint32_t>(u.unit)]) {
                 m_.vif_scopes.push_back({ .scope = insts_[ii].scope, .type = u.type });
                 add_vif_members(insts_[ii], u.type, members);
+            }
+        }
+    }
+
+    // The targets of the state slots: in each instance, the state of the signal its member
+    // is there. One without that state reads 0 for good.
+    void expand_vif_states() {
+        ankerl::unordered_dense::map<uint64_t, Signal> state_of;
+        const auto key = [](Signal s, bool assign) { return uint64_t{ static_cast<uint32_t>(s) } << 1 | assign; };
+        for (const Design::VifState& s : d_.vif_states) {
+            for (const uint32_t ii : instances_of_[static_cast<uint32_t>(s.unit)]) {
+                state_of.insert_or_assign(key(insts_[ii].signals[s.signal], s.assign), insts_[ii].signals[s.state]);
+            }
+        }
+        std::optional<Signal> none;
+        for (VifSlot& slot : m_.vif_slots) {
+            if (slot.state_of == kNoVifSlot) {
+                continue;
+            }
+            for (const VifSlot::Target& t : m_.vif_slots[slot.state_of].targets) {
+                const auto it = state_of.find(key(t.signal, slot.assign_state));
+                if (it == state_of.end() && !none) {
+                    SignalInfo info;
+                    info.name = "$no_force_state";
+                    info.type = m_.pool.int_type(32, false);
+                    none      = m_.add_signal(std::move(info));
+                }
+                slot.targets.push_back({ .scope = t.scope, .signal = it != state_of.end() ? it->second : *none });
             }
         }
     }

@@ -1679,6 +1679,8 @@ enum class VifPart : uint8_t {
     Sampled,
     DriveValue,
     DrivePending,
+    ForceState, // of a Signal member (ir::VifSlot::force_slot)
+    AssignState,
 };
 
 // A member reached through a handle: its slot in Module::vif_slots, and the signal of the
@@ -1844,6 +1846,9 @@ public:
     std::optional<VifRef> vif_slot(const slang::ast::Symbol&             m,
                                    const slang::ast::InstanceBodySymbol& placeholder,
                                    VifPart                               part);
+    // The slots of the force and procedural `assign` state of the member `slot`, where some
+    // instance's signal has any (ir::VifSlot::force_slot).
+    void add_vif_state_slots(uint32_t slot);
     // The signal of member `m` in one elaborated instance, at `path` in its body.
     std::optional<ir::Signal> vif_instance_signal(const VifInstance&           inst,
                                                   const slang::ast::Symbol&    m,

@@ -25,6 +25,14 @@ protected:
 };
 
 // Builds the body of one process or subroutine in HIR, and hands it on as MIR.
+// The force state a write is gated on. Through a virtual interface handle it is that of what
+// the member is in the instance the handle names, so its signals are members too
+// (ir::VifSlot::force_slot).
+struct Gate : ir::ForceState {
+    uint32_t force_slot  = ir::kNoVifSlot;
+    uint32_t assign_slot = ir::kNoVifSlot;
+};
+
 class Builder : public ir::BasicBuilder<Inst> {
 public:
     // `storage` is that of the body being lowered. A body in which finish() copies no value
@@ -98,10 +106,10 @@ private:
     // What finish() adds for the values that are not one MIR value.
     class Values;
 
-    // The force state that gates instruction `k`, or null: for an assignment, also one with
+    // The force state that gates instruction `k`, if any: for an assignment, also one with
     // intra-assignment timing, that of the variable its place is rooted at, unless mark_override names the write.
     // `handle` gets the virtual interface handle the place reaches the variable through, or kNoIndex.
-    [[nodiscard]] const ir::ForceState* gate_of(size_t k, ir::Index& handle) const;
+    [[nodiscard]] std::optional<Gate> gate_of(size_t k, ir::Index& handle) const;
     // The type of `place` if it holds a struct, a fixed-size array or a container, else
     // Ref::Invalid.
     [[nodiscard]] ir::Ref whole_type(ir::Index place) const;

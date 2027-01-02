@@ -343,7 +343,12 @@ void BodyEmitter::emit_block_commit_body(const BlockCommit& block) {
 
 // Read through the writer's binding when the state lives in another instance.
 llvm::Value* BodyEmitter::nba_hold_active(const NbaHold& hold) {
-    const auto nonzero = [&](Signal sig) {
+    const auto nonzero = [&](Signal sig, uint32_t slot) {
+        std::optional<CtxOverride> state_of_handle;
+        if (slot != kNoVifSlot) {
+            assert(handle_ctx_ != nullptr && "a member is tested in the instance a handle names");
+            state_of_handle.emplace(*this, handle_ctx_, slot, sig);
+        }
         const SignalSlot& g = design_.slot_of(sig);
         if (g.four_state) {
             internal_error("internal: a force or assign state signal is 4-state");
@@ -351,23 +356,28 @@ llvm::Value* BodyEmitter::nba_hold_active(const NbaHold& hold) {
         llvm::Value* v = b_.CreateLoad(int_ty(g.width), b_.CreateStructGEP(g.slot_ty, storage_ptr(g), 0));
         return b_.CreateICmpNE(v, zero(g.width));
     };
-    llvm::Value* active = nonzero(hold.force);
+    llvm::Value* active = nonzero(hold.force, hold.force_slot);
     if (hold.assign != NbaHold::no_hold) {
-        active = b_.CreateOr(active, nonzero(hold.assign));
+        active = b_.CreateOr(active, nonzero(hold.assign, hold.assign_slot));
     }
     return active;
 }
 
 NbaHold Emitter::nba_hold_of(const Ir& ir, Index store) {
     const StoreNbHold sites = ir.nb_hold(store);
-    const auto        state = [&](Index lv) {
+    const auto state = [&](Index lv) -> std::pair<Signal, uint32_t> {
         if (lv == kNoIndex) {
-            return NbaHold::no_hold;
+            return { NbaHold::no_hold, kNoVifSlot };
         }
-        return ir.tag(lv) == Inst::Tag::IfaceSignal ? ir.extra_data<IfaceMember>(ir.payload(lv).op_extra.extra).signal
-                                                    : ir.payload(lv).signal;
+        if (ir.tag(lv) == Inst::Tag::IfaceSignal) {
+            const auto member = ir.extra_data<IfaceMember>(ir.payload(lv).op_extra.extra);
+            return { member.signal, member.slot };
+        }
+        return { ir.payload(lv).signal, kNoVifSlot };
     };
-    return { .force = state(sites.force_site), .assign = state(sites.assign_site) };
+    const auto [force, force_slot]   = state(sites.force_site);
+    const auto [assign, assign_slot] = state(sites.assign_site);
+    return { .force = force, .assign = assign, .force_slot = force_slot, .assign_slot = assign_slot };
 }
 
 void BodyEmitter::finalize_block_nba() {
@@ -648,8 +658,10 @@ uint32_t Emitter::log_rec_size(const LogLeaf& leaf) {
 Emitter::LogLeaf BodyEmitter::log_leaf(const LValueInfo& lv, LogLeaf leaf, const NbaHold& hold) {
     std::vector<LogCommit>& logged    = design_.recording().logged;
     const bool              by_handle = written_by_handle(lv);
-    auto                    log       = std::ranges::find_if(
-      logged, [&](const LogCommit& l) { return l.sig == lv.sig && l.by_handle == by_handle && l.hold == hold; });
+    // Two members can have one representative.
+    auto log = std::ranges::find_if(logged, [&](const LogCommit& l) {
+        return l.sig == lv.sig && l.by_handle == by_handle && l.vif_slot == lv.vif_slot && l.hold == hold;
+    });
     if (log == logged.end()) {
         auto* ptr = raw_ptr_ty();
         auto* fn  = llvm::Function::Create(
@@ -657,8 +669,13 @@ Emitter::LogLeaf BodyEmitter::log_leaf(const LValueInfo& lv, LogLeaf leaf, const
         design_.uses_nba_log_ = true;
         log                   = logged.insert(
           logged.end(),
-          LogCommit{
-            .sig = lv.sig, .by_handle = by_handle, .hold = hold, .anchor = own_anchor_, .fn = fn, .leaves = {} });
+          LogCommit{ .sig       = lv.sig,
+                     .by_handle = by_handle,
+                     .vif_slot  = lv.vif_slot,
+                     .hold      = hold,
+                     .anchor    = own_anchor_,
+                     .fn        = fn,
+                     .leaves    = {} });
     }
     if (const auto at = std::ranges::find_if(log->leaves, [&](const LogLeaf& l) { return l.same_records(leaf); });
         at != log->leaves.end()) {
@@ -865,8 +882,7 @@ void BodyEmitter::begin_log_fn(llvm::Function* fn) {
 
 void BodyEmitter::enter_log_owner(const LogCommit& log, llvm::Value* owner) {
     if (log.by_handle) {
-        ctx_override_        = owner;
-        ctx_override_anchor_ = design_.slot_of(log.sig).anchor;
+        enter_handle(owner, log.vif_slot, log.sig);
     } else if (log.anchor != SignalSlot::no_anchor) {
         own_anchor_ = log.anchor;
         own_ctx_    = owner;

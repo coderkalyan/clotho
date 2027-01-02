@@ -684,7 +684,7 @@ bool BodyEmitter::write_wakes(const LValueInfo& lv) const {
 }
 
 void BodyEmitter::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv, const SourceText& at) {
-    const CtxOverride  ov(*this, dlv.vif_ctx, design_.lvalue_ctx_anchor(dlv));
+    const CtxOverride  ov(*this, dlv);
     llvm::Value* const dst = slot_ptr(dlv);
     llvm::Value* const src = agg_read_ptr(slv, dlv.type);
     const bool   waited  = write_wakes(dlv);

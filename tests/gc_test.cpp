@@ -6938,3 +6938,54 @@ TEST_CASE("gc: a pending update that is never performed frees what it owns") {
     CHECK(ss.collections > 0u);
     CHECK(ss.owned_bytes == 0u);
 }
+
+// A store through a virtual interface into a connected queue, associative array or class handle
+// (LRM 23.3.3, 25.9) is logged for the variable of the instance the handle names, through which
+// alone the stored object is held.
+TEST_CASE("gc: a store through a virtual interface into a connected variable is logged") {
+    constexpr std::string_view src = R"(
+        class item;
+            int v;
+        endclass
+        interface bus(ref item q [$], ref item m [int], ref item h);
+        endinterface
+        module top;
+            item q0 [$], q1 [$];
+            item m0 [int], m1 [int];
+            item h0, h1;
+            // Ones around the queues: a barrier that takes its flag from another place
+            // finds it set and logs nothing.
+            logic [4095:0] fill = '1;
+            bit [7:0] after [4096];
+            bus i0(q1, m1, h1);
+            bus i1(q0, m0, h0);
+            virtual bus v;
+            function automatic item make(input int n);
+                automatic item o = new;
+                o.v = n;
+                return o;
+            endfunction
+            function automatic void put(input int n);
+                v.q.push_back(make(n));
+                v.m[n] = make(n);
+                v.h = make(n);
+            endfunction
+            initial begin
+                automatic int bad = 0;
+                foreach (after[i]) after[i] = '1;
+                v = i1;
+                for (int n = 0; n < 300; n++) begin
+                    put(n);
+                    repeat (200) void'(make(-1));
+                    if (h0.v != n) bad++;
+                end
+                foreach (q0[n]) if (q0[n].v != n) bad++;
+                foreach (m0[n]) if (m0[n].v != n) bad++;
+                $display("%0d %0d %0d %0d %0d", q0.size(), m0.num(), bad, fill[0], after[7]);
+            end
+        endmodule
+    )";
+    const std::string expected = "300 300 0 1 255\n";
+    const rt_gc_stats st       = run_stats(src, expected, cadence_ordinary, nursery_bytes_small, full_every_never);
+    CHECK(st.young_collections > 0u);
+}

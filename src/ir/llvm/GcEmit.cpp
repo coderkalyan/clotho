@@ -954,6 +954,8 @@ void BodyEmitter::emit_gc_note_ref_store(llvm::Value* slot, llvm::Value* chain, 
 // State slots use card bytes; containers use their own flag byte.
 void BodyEmitter::emit_gc_state_barrier(const LValue& v, uint64_t bytes, GcWrite what) {
     assert(v.gc_state_base != nullptr && "a state barrier needs the signal's storage");
+    // A container method forms the place and enters no handle of its own.
+    const CtxOverride  ov(*this, v);
     const SignalSlot&  s      = design_.slot_of(v.gc_state_sig);
     const StateRegion& region = design_.region_of(s.anchor);
     const bool     in_payload = !v.epoch_chain.empty();
@@ -979,8 +981,13 @@ void BodyEmitter::emit_gc_state_barrier(const LValue& v, uint64_t bytes, GcWrite
         const int64_t flags_off = static_cast<int64_t>(region.fields.offset(region.flags)) + s.cflag_base;
         llvm::Value* rel = b_.CreateSub(addr_int, base_int);
         llvm::Value* idx = b_.CreateLShr(rel, b_.getInt64(RT_GC_CFLAG_SHIFT));
-        llvm::Value* ptr = nullptr;
-        if (by_ptr) {
+        llvm::Value*            ptr = nullptr;
+        const PortLayout* const pl  = design_.port_of(s);
+        if (llvm::Value* bound = pl != nullptr && pl->flag != no_port_elem ? bound_port(s) : nullptr;
+            bound != nullptr) {
+            llvm::Value* flags = b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(design_.port_ty(*pl), bound, pl->flag));
+            ptr                = b_.CreateGEP(b_.getInt8Ty(), flags, idx);
+        } else if (by_ptr) {
             ptr = b_.CreateGEP(b_.getInt8Ty(),
                                load_static_ptr(design_.static_flag_ptrs_[static_cast<uint32_t>(v.gc_state_sig)]), idx);
         } else {
