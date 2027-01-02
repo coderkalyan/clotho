@@ -47,6 +47,48 @@ struct PathStep {
     llvm::Value* index; // never null; position 0 is a step like any other
 };
 
+// What an access or a wake acts on: a signal the code reaches itself, or a member reached
+// through a virtual interface handle (LRM 25.9), with the instance record the handle names.
+// A member can be another signal in each instance, which only the record tells, so the
+// routines that form an address or wake a waiter take a Target and not a Signal.
+class Target {
+public:
+    Target() = default;
+    explicit Target(Signal sig)
+      : rep_(sig) {}
+
+    // The signal, or the representative of the member: for facts about the type and the
+    // analyses, which every signal a member can be has alike.
+    Signal rep() const {
+        return rep_;
+    }
+    // Null when not through a handle.
+    llvm::Value* record() const {
+        return record_;
+    }
+    // With a record: the member in Module::vif_slots, kNoVifSlot for a state signal every
+    // instance defines itself.
+    uint32_t slot() const {
+        return slot_;
+    }
+    // The same member of the handle whose record `record` is in another function.
+    Target in(llvm::Value* record) const {
+        assert(record_ != nullptr && record != nullptr && "only a handle's record is replaced");
+        return { record, slot_, rep_ };
+    }
+
+private:
+    friend class BodyEmitter; // BodyEmitter::handle_target checks the slot
+    Target(llvm::Value* record, uint32_t slot, Signal rep)
+      : rep_(rep)
+      , record_(record)
+      , slot_(slot) {}
+
+    Signal       rep_{ 0 };
+    llvm::Value* record_ = nullptr;
+    uint32_t     slot_   = kNoVifSlot;
+};
+
 // A resolved assignment target without the pointer it is rooted at. Nothing here
 // can be dereferenced: an LValue adds the root pointer and a Guarded keeps it private.
 struct LValueInfo {
@@ -87,13 +129,7 @@ struct LValueInfo {
     llvm::Value* sel_unknown = nullptr;
     // A module signal (not a frame local). `sig` is meaningful only then.
     bool   is_signal = false;
-    Signal sig{ 0 };
-    // Virtual interface context record (LRM 25.9). `sig` is a representative of the member;
-    // this pointer gives the instance that actually owns the storage. Null for ordinary signals.
-    llvm::Value* vif_ctx = nullptr;
-    // With vif_ctx: the member in Module::vif_slots, kNoVifSlot for a state signal every
-    // instance defines itself.
-    uint32_t vif_slot = kNoVifSlot;
+    Target sig;
     // String target: widths, bit_off, and has_z are meaningless.
     bool is_string = false;
     // Handle leaf in an aggregate or class body; plane Load/Store traps.
@@ -125,7 +161,7 @@ struct LValueInfo {
     // Design-state signal whose storage this place is inside; stores log a GC card.
     // Never set together with gc_owner or gc_ref_slot.
     llvm::Value* gc_state_base = nullptr;
-    Signal       gc_state_sig{ 0 };
+    Target       gc_state_sig;
     // -- Class-property change notifier (LRM 9.4.2) ------
     //
     // Set at exactly one place (agg_member). Property is one variable (LRM 9.4.2.2).
@@ -135,7 +171,7 @@ struct LValueInfo {
     // Signal whose Any bucket a change of the associative array this place is inside must wake.
     // Cannot use is_signal: an entry is not plane-addressable signal storage.
     bool   mut_sig_valid = false;
-    Signal mut_sig{ 0 };
+    Target mut_sig;
     // Wake thunk a `ref` write calls. Null when the actual has no waiters or VCD (design_ref_wake_).
     llvm::Value* ref_wake_fn  = nullptr;
     llvm::Value* ref_wake_ctx = nullptr;

@@ -163,7 +163,7 @@ void BodyEmitter::build_str_temps() {
             // Guard names the access at k + 1, not a stale cur_inst_.
             cur_inst_ = static_cast<Index>(k + 1);
             const LValue lv = ir_->tag(static_cast<Index>(k + 1)) == Inst::Tag::Signal
-                                ? signal_lvalue(lp.signal)
+                                ? signal_lvalue(Target{ lp.signal })
                                 : local_lvalue(lp.local.index);
             set_str(i, lv_string_ptr(lv, StringUse::Place));
             continue;
@@ -192,7 +192,7 @@ void BodyEmitter::lower_inst(Index i) {
     switch (ir_->tag(i)) {
         // Lvalue derivation: record a descriptor, emit no value.
         case Inst::Tag::Signal:
-            set_lvalue(i, signal_lvalue(p.signal));
+            set_lvalue(i, signal_lvalue(Target{ p.signal }));
             return;
         case Inst::Tag::Local:
             set_lvalue(i, local_lvalue(p.local.index));
@@ -224,11 +224,7 @@ void BodyEmitter::lower_inst(Index i) {
             llvm::Value* handle = must_of(p.op_extra.op);
             emit_null_handle_check(handle, i, NullKind::Iface);
             llvm::Value* ctx = b_.CreateIntToPtr(handle, raw_ptr_ty());
-            CtxOverride  ov(*this, ctx, member.slot, rep);
-            LValue       lv = signal_lvalue(rep);
-            lv.vif_ctx      = ctx;
-            lv.vif_slot     = member.slot;
-            set_lvalue(i, lv);
+            set_lvalue(i, signal_lvalue(handle_target(ctx, member.slot, rep)));
             return;
         }
         case Inst::Tag::ClassNew:
@@ -308,9 +304,6 @@ void BodyEmitter::lower_inst(Index i) {
 
         case Inst::Tag::Load: {
             const Guarded lv = place(p.unary, Access::Read);
-            // A place reached through a virtual interface resolves every
-            // def-relative base against the instance the handle named.
-            CtxOverride ov(*this, lv);
             emit_bounds_reports(lv, /*is_write=*/false);
             if (lv.is_handle) {
                 // A container handle has no plane value; every legal consumer uses the dedicated ops.
@@ -336,7 +329,6 @@ void BodyEmitter::lower_inst(Index i) {
             return;
         case Inst::Tag::Store: {
             const Guarded lv = place(p.binary.l, Access::Create);
-            CtxOverride   ov(*this, lv);
             emit_bounds_reports(lv, /*is_write=*/true);
             if (lv.is_handle) {
                 internal_error("internal: plane store to a container handle");
@@ -381,9 +373,7 @@ void BodyEmitter::lower_inst(Index i) {
             const bool gated = ir_->tag(i) == Inst::Tag::StoreNbGated;
             Index      lv_i  = gated ? p.op_extra.op : p.binary.l;
             Index      rhs_i = gated ? ir_->extra_data<StoreNbGatedInfo>(p.op_extra.extra).value : p.binary.r;
-            const Guarded              lv = place(lv_i, Access::Create);
-            std::optional<CtxOverride> ov;
-            ov.emplace(*this, lv);
+            const Guarded lv    = place(lv_i, Access::Create);
             emit_bounds_reports(lv, /*is_write=*/true);
             if (gated && lv.is_string) {
                 internal_error("internal: a force or assign target is a string");
@@ -407,7 +397,7 @@ void BodyEmitter::lower_inst(Index i) {
             emit_gc_barrier_for(lv, design_.gc_store_bytes(lv));
             assert(lv.is_signal && "a nonblocking assignment targets a signal");
             const uint32_t leaf   = design_.nba_.leaf_of(*ir_, lv_i);
-            const bool     shadow = design_.nba_.of(lv.sig)[leaf].route == NbaRoute::Shadow;
+            const bool     shadow = design_.nba_.of(lv.sig.rep())[leaf].route == NbaRoute::Shadow;
             const NbaHold  hold   = nba_hold_of(*ir_, i);
             lv.when_valid(b_, [&](const LValue& v) {
                 if (shadow) {
@@ -464,14 +454,15 @@ void BodyEmitter::lower_inst(Index i) {
             llvm::Value*                       count = cast(must_of(info.count), 64, false);
             llvm::SmallVector<llvm::Value*, 4> ids;
             for (const IntraTrigger& tr : ir_->intra_trigs(p.op_extra.extra)) {
-                ids.push_back(trigger_id_value(tr.signal, tr.edge));
+                ids.push_back(trigger_id_value(Target{ tr.signal }, tr.edge));
             }
             llvm::SmallVector<TraceTrigger, 4> traced;
             if (trace_on()) {
                 for (const IntraTrigger& tr : ir_->intra_trigs(p.op_extra.extra)) {
                     const bool is_event = mod_.signal(tr.signal).is_event;
-                    traced.push_back({ is_event ? event_obj_for(tr.signal) : storage_ptr(design_.slot_of(tr.signal)),
-                                       is_event ? static_cast<uint32_t>(RT_TRACE_OBJ) : static_cast<uint32_t>(tr.edge) });
+                    traced.push_back(
+                      { is_event ? event_obj_for(Target{ tr.signal }) : storage_ptr(Target{ tr.signal }),
+                        is_event ? static_cast<uint32_t>(RT_TRACE_OBJ) : static_cast<uint32_t>(tr.edge) });
                 }
             }
             // Out-of-range variable index: register nothing.
@@ -1104,7 +1095,7 @@ void BodyEmitter::lower_inst(Index i) {
             const auto info = ir_->extra_data<EventDetachInfo>(p.op_extra.extra);
             b_.CreateCall(
               RUNTIME_FN(rt_nba_event_on),
-              { must_of(p.op_extra.op), b_.getInt64(info.count), trigger_id_value(info.signal, info.edge) });
+              { must_of(p.op_extra.op), b_.getInt64(info.count), trigger_id_value(Target{ info.signal }, info.edge) });
             return;
         }
 
@@ -1577,18 +1568,18 @@ llvm::ConstantInt* Emitter::const_from_bytes(std::span<const uint8_t> bytes, uin
     return llvm::ConstantInt::get(ctx_, apint_from_bytes(bytes, width));
 }
 
-LValue BodyEmitter::signal_lvalue(Signal sig) {
-    const SignalSlot& s = design_.slot_of(sig);
+LValue BodyEmitter::signal_lvalue(const Target& sig) {
+    const SignalSlot& s = design_.slot_of(sig.rep());
     LValue            lv{};
     lv.type = s.ir_type;
     if (s.is_agg) {
-        lv.base      = storage_ptr(s);
+        lv.base      = storage_ptr(sig);
         lv.root_ty   = s.storage_ty;
         lv.is_agg    = true;
         lv.is_signal = true;
         lv.sig       = sig;
     } else {
-        lv.base        = storage_ptr(s);
+        lv.base        = storage_ptr(sig);
         lv.root_ty     = s.storage_ty;
         lv.slot_ty     = s.slot_ty;
         lv.four_state  = s.four_state;
@@ -1643,7 +1634,6 @@ LValue BodyEmitter::local_lvalue(uint32_t index) {
     lv.bit_off     = b_.getInt64(0);
     lv.width       = s.width;
     lv.is_signal   = false;
-    lv.sig         = Signal{ 0 };
     lv.is_string   = s.is_string;
     if (s.is_ref && design_.design_ref_wake_) {
         lv.ref_wake_fn  = ref_ptr_[index].wake_fn;

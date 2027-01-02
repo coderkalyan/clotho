@@ -72,8 +72,10 @@ void BodyEmitter::lower_wait_edges(std::span<const WaitEdge> events, const Sourc
             llvm::Value* node = event_wait_node(ev_k++);
             emit_where_bound(e, [&] {
                 llvm::Value* ctx = b_.CreateIntToPtr(must_of(e.inst), raw_ptr_ty());
-                CtxOverride  ov(*this, ctx, e.slot, e.signal);
-                emit_event_link(vif_head_ptr(e.signal, e.edge), node, parked_handle(b_, coro().handle), sched_ptr_);
+                emit_event_link(vif_head_ptr(handle_target(ctx, e.slot, e.signal), e.edge),
+                                node,
+                                parked_handle(b_, coro().handle),
+                                sched_ptr_);
             });
         } else if (e.handle != kNoWaitHandle) {
             emit_event_link(
@@ -82,7 +84,7 @@ void BodyEmitter::lower_wait_edges(std::span<const WaitEdge> events, const Sourc
             // Resolve the variable's CURRENT handle: after `a = b`, `@(a)` must
             // park on b's object (LRM 15.5.5).
             emit_event_link(
-              event_obj_for(e.signal), event_wait_node(ev_k++), parked_handle(b_, coro().handle), sched_ptr_);
+              event_obj_for(Target{ e.signal }), event_wait_node(ev_k++), parked_handle(b_, coro().handle), sched_ptr_);
         } else {
             emit_dynamic_register(e.signal, e.edge);
         }
@@ -158,7 +160,8 @@ llvm::Function* BodyEmitter::emit_ref_wake_thunk(const LValueInfo& lv) {
                                                     llvm::Function::InternalLinkage, name, env_->llmod);
 
     // The writer's own signal is named through its record, any other by its symbol.
-    const bool own = lv.chg == nullptr && lv.vif_ctx == nullptr && own_ctx_ != nullptr;
+    const Target& to  = lv.is_signal ? lv.sig : lv.mut_sig;
+    const bool    own = lv.chg == nullptr && to.record() == nullptr && own_ctx_ != nullptr;
     BodyEmitter wake(design_);
     // Its reports name the instruction that passes the reference.
     wake.ir_       = ir_;
@@ -177,7 +180,6 @@ void BodyEmitter::emit_ref_wake_body(llvm::Function* th, const LValueInfo& lv, u
         own_ctx_    = ctx_arg;
     }
     {
-        CtxOverride ov(*this, lv.vif_ctx != nullptr ? ctx_arg : nullptr, lv);
         llvm::Value* const changed = th->getArg(1);
         llvm::Value* const pos     = th->getArg(2);
         llvm::Value* const neg     = th->getArg(3);
@@ -204,20 +206,21 @@ void BodyEmitter::emit_ref_wake_body(llvm::Function* th, const LValueInfo& lv, u
                 b_.SetInsertPoint(cont);
             }
         } else {
-            const Signal sig = lv.is_signal ? lv.sig : lv.mut_sig;
-            EdgeFacts    f;
-            f.changed = design_.signal_has_bucket(sig, Edge::Any) ? changed : nullptr;
-            f.pos     = design_.signal_has_bucket(sig, Edge::Positive) ? pos : nullptr;
-            f.neg     = design_.signal_has_bucket(sig, Edge::Negative) ? neg : nullptr;
+            const Target& to  = lv.is_signal ? lv.sig : lv.mut_sig;
+            const Target  sig = to.record() != nullptr ? to.in(ctx_arg) : to;
+            EdgeFacts     f;
+            f.changed = design_.signal_has_bucket(sig.rep(), Edge::Any) ? changed : nullptr;
+            f.pos     = design_.signal_has_bucket(sig.rep(), Edge::Positive) ? pos : nullptr;
+            f.neg     = design_.signal_has_bucket(sig.rep(), Edge::Negative) ? neg : nullptr;
             if (trace_on()) {
                 TraceSeen t;
                 t.pos = f.pos;
                 t.neg = f.neg;
                 t.any = f.changed;
-                emit_trace_change(RT_TRACE_CHG_REF, sig, storage_ptr(design_.slot_of(sig)), t);
+                emit_trace_change(RT_TRACE_CHG_REF, sig, storage_ptr(sig), t);
             }
             service_wake_buckets(sig, f);
-            if (design_.slot_of(sig).is_array) {
+            if (design_.slot_of(sig.rep()).is_array) {
                 vcd_touch_array(sig);
             } else {
                 vcd_touch_signal(sig);
@@ -256,17 +259,18 @@ bool BodyEmitter::pass_wake(CallArgs& call, const Formal& formal, const Guarded&
     }
     auto* const null      = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
     const auto  wakes     = [&](Signal s) { return design_.signal_has_waiters(s) || design_.signal_dumped(s); };
-    const bool  by_signal = (lv.is_signal && wakes(lv.sig)) || (!lv.is_signal && lv.mut_sig_valid && wakes(lv.mut_sig));
+    const Target& to        = lv.is_signal ? lv.sig : lv.mut_sig;
+    const bool    by_signal = (lv.is_signal || lv.mut_sig_valid) && wakes(to.rep());
     if (silent_stores_ || lv.in_entry || (lv.chg == nullptr && !by_signal)) {
         pass(null, null);
         return false;
     }
     llvm::Function* const thunk = emit_ref_wake_thunk(lv);
     pass(thunk,
-         lv.chg != nullptr       ? lv.chg_body
-         : lv.vif_ctx != nullptr ? lv.vif_ctx
-         : own_ctx_ != nullptr   ? own_ctx_
-                                 : static_cast<llvm::Value*>(null));
+         lv.chg != nullptr        ? lv.chg_body
+         : to.record() != nullptr ? to.record()
+         : own_ctx_ != nullptr    ? own_ctx_
+                                  : static_cast<llvm::Value*>(null));
     return true;
 }
 

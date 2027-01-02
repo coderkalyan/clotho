@@ -283,12 +283,12 @@ llvm::GlobalVariable* DesignEmitter::sym(llvm::GlobalVariable* g) {
     return llvm::cast<llvm::GlobalVariable>(it->second);
 }
 
-llvm::Value* BodyEmitter::id_value(Signal sig, IdFamily family, uint32_t id) {
-    const SignalSlot& s = design_.slot_of(sig);
-    if (port_reachable(s)) {
+llvm::Value* BodyEmitter::id_value(const Target& sig, IdFamily family, uint32_t id) {
+    const SignalSlot& s = design_.slot_of(sig.rep());
+    if (port_reachable(sig)) {
         const uint32_t elem = design_.port_of(s)->id[static_cast<uint32_t>(family)];
         if (elem != no_port_elem) {
-            return b_.CreateLoad(b_.getInt32Ty(), port_elem_ptr(s, elem));
+            return b_.CreateLoad(b_.getInt32Ty(), port_elem_ptr(sig, elem));
         }
     }
     if (s.anchor != SignalSlot::no_anchor) {
@@ -304,12 +304,13 @@ uint32_t DesignEmitter::inertial_idx(Signal sig) const {
 }
 
 // LRM 15.5.5.1. Assigned on first use for declared events.
-llvm::Value* BodyEmitter::trigger_id_value(Signal sig, uint32_t edge) {
-    if (mod_.signal(sig).is_event) {
+llvm::Value* BodyEmitter::trigger_id_value(const Target& sig, uint32_t edge) {
+    if (mod_.signal(sig.rep()).is_event) {
         return b_.CreateCall(RUNTIME_FN(rt_event_trig_id), { event_obj_for(sig) });
     }
-    return id_value(sig, static_cast<IdFamily>(static_cast<uint32_t>(IdFamily::TrigPos) + edge),
-                    static_cast<uint32_t>(design_.trigger_id(sig, edge)));
+    return id_value(sig,
+                    static_cast<IdFamily>(static_cast<uint32_t>(IdFamily::TrigPos) + edge),
+                    static_cast<uint32_t>(design_.trigger_id(sig.rep(), edge)));
 }
 
 void DesignEmitter::taint(const char* why) {

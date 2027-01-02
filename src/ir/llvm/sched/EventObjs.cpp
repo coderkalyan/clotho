@@ -30,12 +30,11 @@ llvm::Value* BodyEmitter::event_obj_live(llvm::Value* handle) {
     return b_.CreateIntToPtr(handle, llvm::PointerType::getUnqual(ctx_));
 }
 
-llvm::Value* BodyEmitter::load_event_handle(Signal sig) {
-    return b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(design_.slot_of(sig).slot_ty,
-                                                             storage_ptr(design_.slot_of(sig)), 0));
+llvm::Value* BodyEmitter::load_event_handle(const Target& sig) {
+    return b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(design_.slot_of(sig.rep()).slot_ty, storage_ptr(sig), 0));
 }
 
-llvm::Value* BodyEmitter::event_obj_for(Signal sig) {
+llvm::Value* BodyEmitter::event_obj_for(const Target& sig) {
     return event_obj_of(load_event_handle(sig));
 }
 

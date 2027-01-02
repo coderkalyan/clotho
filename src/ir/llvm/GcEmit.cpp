@@ -932,7 +932,7 @@ uint64_t DesignEmitter::gc_store_bytes(const LValueInfo& lv) const {
     if (lv.gc_state_base == nullptr || !lv.is_signal || !lv.path.empty()) {
         return sizeof(void*);
     }
-    return std::max<uint64_t>(storage_.extent(slot_of(lv.gc_state_sig).ir_type).bytes, sizeof(void*));
+    return std::max<uint64_t>(storage_.extent(slot_of(lv.gc_state_sig.rep()).ir_type).bytes, sizeof(void*));
 }
 
 void Emitter::carry_gc_place(LValueInfo& to, const LValueInfo& from) {
@@ -954,9 +954,7 @@ void BodyEmitter::emit_gc_note_ref_store(llvm::Value* slot, llvm::Value* chain, 
 // State slots use card bytes; containers use their own flag byte.
 void BodyEmitter::emit_gc_state_barrier(const LValue& v, uint64_t bytes, GcWrite what) {
     assert(v.gc_state_base != nullptr && "a state barrier needs the signal's storage");
-    // A container method forms the place and enters no handle of its own.
-    const CtxOverride  ov(*this, v);
-    const SignalSlot&  s      = design_.slot_of(v.gc_state_sig);
+    const SignalSlot&  s          = design_.slot_of(v.gc_state_sig.rep());
     const StateRegion& region = design_.region_of(s.anchor);
     const bool     in_payload = !v.epoch_chain.empty();
     const bool     container  = in_payload || what == GcWrite::Container;
@@ -983,13 +981,14 @@ void BodyEmitter::emit_gc_state_barrier(const LValue& v, uint64_t bytes, GcWrite
         llvm::Value* idx = b_.CreateLShr(rel, b_.getInt64(RT_GC_CFLAG_SHIFT));
         llvm::Value*            ptr = nullptr;
         const PortLayout* const pl  = design_.port_of(s);
-        if (llvm::Value* bound = pl != nullptr && pl->flag != no_port_elem ? bound_port(s) : nullptr;
+        if (llvm::Value* bound = pl != nullptr && pl->flag != no_port_elem ? bound_port(v.gc_state_sig) : nullptr;
             bound != nullptr) {
             llvm::Value* flags = b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(design_.port_ty(*pl), bound, pl->flag));
             ptr                = b_.CreateGEP(b_.getInt8Ty(), flags, idx);
         } else if (by_ptr) {
             ptr = b_.CreateGEP(b_.getInt8Ty(),
-                               load_static_ptr(design_.static_flag_ptrs_[static_cast<uint32_t>(v.gc_state_sig)]), idx);
+                               load_static_ptr(design_.static_flag_ptrs_[static_cast<uint32_t>(v.gc_state_sig.rep())]),
+                               idx);
         } else {
             llvm::Value* off = b_.CreateAdd(idx, b_.getInt64(static_cast<uint64_t>(flags_off - sig_off)));
             ptr              = b_.CreateGEP(b_.getInt8Ty(), v.gc_state_base, off);
@@ -999,7 +998,7 @@ void BodyEmitter::emit_gc_state_barrier(const LValue& v, uint64_t bytes, GcWrite
         assert(region.cards != StateRegion::none && "a signal that holds a handle is in a region with card bytes");
         const int64_t cards_off = static_cast<int64_t>(region.fields.offset(region.cards));
         const PortLayout* const pl        = design_.port_of(s);
-        llvm::Value*            bound     = pl != nullptr && pl->card != no_port_elem ? bound_port(s) : nullptr;
+        llvm::Value* bound = pl != nullptr && pl->card != no_port_elem ? bound_port(v.gc_state_sig) : nullptr;
         llvm::Value*            ptr       = nullptr;
         if (bound != nullptr) {
             // Bound storage: where it lies, and so its card, is the binding's. The record and

@@ -114,12 +114,12 @@ llvm::Constant* Emitter::trace_control(llvm::Module& m, uint32_t kind, const std
 
 // A signal's name carries its instance path, which shared code must not bake, so the name is the
 // part after the last dot; a signal the body reaches through a binding has none.
-llvm::Constant* BodyEmitter::trace_signal_name(Signal sig) {
+llvm::Constant* BodyEmitter::trace_signal_name(const Target& sig) {
 #ifdef CLOTHO_EXTRA_ASSERTS
-    if (binding_of(design_.slot_of(sig))) {
+    if (binding_of(sig)) {
         return llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
     }
-    const std::string& full = mod_.signal(sig).name;
+    const std::string& full = mod_.signal(sig.rep()).name;
     const size_t       dot  = full.rfind('.');
     return trace_string(*b_.GetInsertBlock()->getModule(), dot == std::string::npos ? full : full.substr(dot + 1));
 #else
@@ -134,16 +134,18 @@ BodyEmitter::TraceEntry BodyEmitter::trace_entry(const WaitEdge& e) {
     llvm::Module&  m    = *b_.GetInsertBlock()->getModule();
     if (e.inst != kNoWaitHandle) {
         llvm::Value* ctx = b_.CreateIntToPtr(must_of(e.inst), raw_ptr_ty());
-        CtxOverride  ov(*this, ctx, e.slot, e.signal);
-        return { storage_ptr(design_.slot_of(e.signal)), trace_signal_name(e.signal), e.edge, design_.trace_shape(m, e.signal) };
+        const Target at  = handle_target(ctx, e.slot, e.signal);
+        return { storage_ptr(at), trace_signal_name(at), e.edge, design_.trace_shape(m, e.signal) };
     }
     if (e.handle != kNoWaitHandle) {
         return { event_obj_of(must_of(e.handle)), none, RT_TRACE_OBJ, none };
     }
     if (mod_.signal(e.signal).is_event) {
-        return { event_obj_for(e.signal), trace_signal_name(e.signal), RT_TRACE_OBJ, none };
+        return { event_obj_for(Target{ e.signal }), trace_signal_name(Target{ e.signal }), RT_TRACE_OBJ, none };
     }
-    return { storage_ptr(design_.slot_of(e.signal)), trace_signal_name(e.signal), e.edge, design_.trace_shape(m, e.signal) };
+    return {
+        storage_ptr(Target{ e.signal }), trace_signal_name(Target{ e.signal }), e.edge, design_.trace_shape(m, e.signal)
+    };
 #else
     (void)e;
     return {};
@@ -225,7 +227,7 @@ BodyEmitter::TraceSeen BodyEmitter::trace_seen_words(llvm::Value* old_mm, llvm::
     return t;
 }
 
-void BodyEmitter::emit_trace_change(uint32_t path, std::optional<Signal> sig, llvm::Value* x, const TraceSeen& t) {
+void BodyEmitter::emit_trace_change(uint32_t path, std::optional<Target> sig, llvm::Value* x, const TraceSeen& t) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
         return;
@@ -362,7 +364,7 @@ void BodyEmitter::emit_trace_wake(LlvmBuilder& b, llvm::Value* a, const TraceCau
     llvm::Value* x   = llvm::ConstantPointerNull::get(ptr);
     if (why.sig.has_value()) {
         assert(&b == &b_ && "a signal cause is emitted by the body's own builder");
-        x = storage_ptr(design_.slot_of(*why.sig));
+        x = storage_ptr(*why.sig);
     } else if (why.obj != nullptr) {
         x = why.obj;
     }
@@ -613,10 +615,7 @@ BodyEmitter::TraceNba BodyEmitter::trace_nba_of(const LValue& lv, Plane rhs, boo
         return t;
     }
     t.on    = true;
-    t.flags = gated ? RT_TRACE_NBA_GATED : 0;
-    // A write through a handle names the member, whatever the code binds of the instance whose
-    // signal stands for it.
-    const CtxOverride ov(*this, lv);
+    t.flags                     = gated ? RT_TRACE_NBA_GATED : 0;
     t.name  = lv.is_signal ? trace_signal_name(lv.sig) : nullptr;
     t.dst0  = lv_mm_ptr(lv);
     constexpr uint32_t max_bits = 1024;
@@ -743,7 +742,7 @@ void BodyEmitter::emit_trace_override(Index store, const OverrideMark& mark, con
     (void)store;
     const bool apply = mark.kind == OverrideKind::ForceApply || mark.kind == OverrideKind::AssignApply;
     const bool plain = g.valid() == nullptr && !g.never_valid() && g.is_signal && !g.is_agg && !g.is_string &&
-                       g.path.empty() && !design_.slot_of(g.sig).is_array;
+                       g.path.empty() && !design_.slot_of(g.sig.rep()).is_array;
     if (!trace_on() || (!plain && !apply)) {
         return;
     }
@@ -777,7 +776,7 @@ void BodyEmitter::emit_trace_override(Index store, const OverrideMark& mark, con
                             slot_ptr(state),
                             slot_ptr(lv),
                             trace_signal_name(lv.sig),
-                            design_.trace_shape(m, lv.sig),
+                            design_.trace_shape(m, lv.sig.rep()),
                             b_.CreateTrunc(lv.bit_off, i32),
                             b_.getInt32(lv.width) });
             return;
@@ -790,10 +789,10 @@ void BodyEmitter::emit_trace_override(Index store, const OverrideMark& mark, con
                           { site,
                             slot_ptr(lv),
                             trace_signal_name(lv.sig),
-                            design_.trace_shape(m, lv.sig),
+                            design_.trace_shape(m, lv.sig.rep()),
                             slot_ptr(flag),
                             slot_ptr(forced),
-                            design_.trace_shape(m, forced.sig) });
+                            design_.trace_shape(m, forced.sig.rep()) });
             return;
         }
     }

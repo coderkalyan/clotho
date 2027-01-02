@@ -223,6 +223,10 @@ private:
     void nba_classify();
 
     const SignalSlot& slot_of(Signal s) const;
+    // The signal of one of slots_.
+    Signal signal_of(const SignalSlot& s) const {
+        return static_cast<Signal>(&s - slots_.data());
+    }
 
     llvm::Constant* storage_address(const SignalSlot& s);
 
