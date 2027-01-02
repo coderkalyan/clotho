@@ -10,6 +10,14 @@
 // executables that `clotho build` links with a DPI library export each from their
 // dynamic symbol table, where the loader finds them (CMakeLists.txt, Link.cpp). A
 // Windows DLL finds them through libclotho_api.a (CApiImport.c.in).
+//
+// CLOTHO_C_API_RESERVED(name) lists a function of Annex I, but for the deprecated ones,
+// that the runtime does not provide yet: its name is the simulator's all the same
+// (docs/lrm/1016.md). Move a name up when it is implemented.
+
+#ifndef CLOTHO_C_API_RESERVED
+#define CLOTHO_C_API_RESERVED(name)
+#endif
 
 CLOTHO_C_API(svDpiVersion)
 CLOTHO_C_API(svGetBitselBit)
@@ -40,3 +48,43 @@ CLOTHO_C_API(svGetBitArrElem1VecVal)
 CLOTHO_C_API(svPutBitArrElem1VecVal)
 CLOTHO_C_API(svGetLogicArrElem1VecVal)
 CLOTHO_C_API(svPutLogicArrElem1VecVal)
+
+CLOTHO_C_API_RESERVED(svGetArrElemPtr)
+CLOTHO_C_API_RESERVED(svGetArrElemPtr2)
+CLOTHO_C_API_RESERVED(svGetArrElemPtr3)
+CLOTHO_C_API_RESERVED(svPutBitArrElemVecVal)
+CLOTHO_C_API_RESERVED(svPutBitArrElem2VecVal)
+CLOTHO_C_API_RESERVED(svPutBitArrElem3VecVal)
+CLOTHO_C_API_RESERVED(svPutLogicArrElemVecVal)
+CLOTHO_C_API_RESERVED(svPutLogicArrElem2VecVal)
+CLOTHO_C_API_RESERVED(svPutLogicArrElem3VecVal)
+CLOTHO_C_API_RESERVED(svGetBitArrElemVecVal)
+CLOTHO_C_API_RESERVED(svGetBitArrElem2VecVal)
+CLOTHO_C_API_RESERVED(svGetBitArrElem3VecVal)
+CLOTHO_C_API_RESERVED(svGetLogicArrElemVecVal)
+CLOTHO_C_API_RESERVED(svGetLogicArrElem2VecVal)
+CLOTHO_C_API_RESERVED(svGetLogicArrElem3VecVal)
+CLOTHO_C_API_RESERVED(svGetBitArrElem)
+CLOTHO_C_API_RESERVED(svGetBitArrElem1)
+CLOTHO_C_API_RESERVED(svGetBitArrElem2)
+CLOTHO_C_API_RESERVED(svGetBitArrElem3)
+CLOTHO_C_API_RESERVED(svGetLogicArrElem)
+CLOTHO_C_API_RESERVED(svGetLogicArrElem1)
+CLOTHO_C_API_RESERVED(svGetLogicArrElem2)
+CLOTHO_C_API_RESERVED(svGetLogicArrElem3)
+CLOTHO_C_API_RESERVED(svPutLogicArrElem)
+CLOTHO_C_API_RESERVED(svPutLogicArrElem1)
+CLOTHO_C_API_RESERVED(svPutLogicArrElem2)
+CLOTHO_C_API_RESERVED(svPutLogicArrElem3)
+CLOTHO_C_API_RESERVED(svPutBitArrElem)
+CLOTHO_C_API_RESERVED(svPutBitArrElem1)
+CLOTHO_C_API_RESERVED(svPutBitArrElem2)
+CLOTHO_C_API_RESERVED(svPutBitArrElem3)
+CLOTHO_C_API_RESERVED(svGetCallerInfo)
+CLOTHO_C_API_RESERVED(svIsDisabledState)
+CLOTHO_C_API_RESERVED(svAckDisabledState)
+CLOTHO_C_API_RESERVED(svGetTime)
+CLOTHO_C_API_RESERVED(svGetTimeUnit)
+CLOTHO_C_API_RESERVED(svGetTimePrecision)
+
+#undef CLOTHO_C_API_RESERVED

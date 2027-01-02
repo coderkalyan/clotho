@@ -1,90 +1,11 @@
 // Subroutines: calls, argument passing, capture boxes, task and function bodies, and DPI.
 
 #include "lower/Lowerer.h"
+#include "runtime/CApi.h"
 
 #include <algorithm>
 
 namespace clotho::lower {
-
-namespace {
-// The functions of svdpi.h (LRM Annex I) but for its deprecated ones, whether or not
-// Clotho provides them.
-constexpr std::string_view kSvdpiFunctions[] = {
-    "svDpiVersion",
-    "svGetBitselBit",
-    "svGetBitselLogic",
-    "svPutBitselBit",
-    "svPutBitselLogic",
-    "svGetPartselBit",
-    "svGetPartselLogic",
-    "svPutPartselBit",
-    "svPutPartselLogic",
-    "svLeft",
-    "svRight",
-    "svLow",
-    "svHigh",
-    "svIncrement",
-    "svSize",
-    "svDimensions",
-    "svGetArrayPtr",
-    "svSizeOfArray",
-    "svGetArrElemPtr",
-    "svGetArrElemPtr1",
-    "svGetArrElemPtr2",
-    "svGetArrElemPtr3",
-    "svPutBitArrElemVecVal",
-    "svPutBitArrElem1VecVal",
-    "svPutBitArrElem2VecVal",
-    "svPutBitArrElem3VecVal",
-    "svPutLogicArrElemVecVal",
-    "svPutLogicArrElem1VecVal",
-    "svPutLogicArrElem2VecVal",
-    "svPutLogicArrElem3VecVal",
-    "svGetBitArrElemVecVal",
-    "svGetBitArrElem1VecVal",
-    "svGetBitArrElem2VecVal",
-    "svGetBitArrElem3VecVal",
-    "svGetLogicArrElemVecVal",
-    "svGetLogicArrElem1VecVal",
-    "svGetLogicArrElem2VecVal",
-    "svGetLogicArrElem3VecVal",
-    "svGetBitArrElem",
-    "svGetBitArrElem1",
-    "svGetBitArrElem2",
-    "svGetBitArrElem3",
-    "svGetLogicArrElem",
-    "svGetLogicArrElem1",
-    "svGetLogicArrElem2",
-    "svGetLogicArrElem3",
-    "svPutLogicArrElem",
-    "svPutLogicArrElem1",
-    "svPutLogicArrElem2",
-    "svPutLogicArrElem3",
-    "svPutBitArrElem",
-    "svPutBitArrElem1",
-    "svPutBitArrElem2",
-    "svPutBitArrElem3",
-    "svGetScope",
-    "svSetScope",
-    "svGetNameFromScope",
-    "svGetScopeFromName",
-    "svPutUserData",
-    "svGetUserData",
-    "svGetCallerInfo",
-    "svIsDisabledState",
-    "svAckDisabledState",
-    "svGetTime",
-    "svGetTimeUnit",
-    "svGetTimePrecision",
-};
-
-// The functions of the runtime's C API (src/runtime/CApi.def).
-constexpr std::string_view kCApi[] = {
-#define CLOTHO_C_API(name) #name,
-#include "runtime/CApi.def"
-#undef CLOTHO_C_API
-};
-} // namespace
 
 void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
     if (!call.isSystemCall()) {
@@ -1164,9 +1085,8 @@ void Lowerer::collect_dpi_exports(const slang::ast::Compilation& comp, bool coll
     for (const DpiExportDecl& d : decls) {
         const SubroutineSymbol& sub     = *d.sub;
         const bool              is_task = sub.subroutineKind == SubroutineKind::Task;
-        // The names of svdpi.h and of the C API are the simulator's functions (docs/lrm/1016.md).
-        if (std::ranges::find(kSvdpiFunctions, d.cid) != std::end(kSvdpiFunctions) ||
-            std::ranges::find(kCApi, d.cid) != std::end(kCApi)) {
+        // The names of svdpi.h are the simulator's functions (docs/lrm/1016.md).
+        if (std::ranges::find(kCApiNames, d.cid) != std::end(kCApiNames)) {
             cur_range_ = d.range;
             illegal(E(423),
                     "DPI export c_identifier '" + d.cid +

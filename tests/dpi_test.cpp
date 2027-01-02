@@ -771,6 +771,7 @@ TEST_CASE("DPI export: unsupported forms are rejected") {
 TEST_CASE("an export may not take the C name of an svdpi.h function") {
     for (const std::string_view directive : { "export \"DPI-C\" svSize = function f;",
                                               "export \"DPI-C\" function svGetScope;",
+                                              "export \"DPI-C\" svSize = task t;",
                                               // One that Clotho does not provide.
                                               "export \"DPI-C\" svIsDisabledState = function f;" }) {
         CAPTURE(directive);
@@ -778,6 +779,7 @@ TEST_CASE("an export may not take the C name of an svdpi.h function") {
             module m;
               {}
               function int f(); return 1; endfunction
+              task t(); endtask
               function int svGetScope(); return 1; endfunction
             endmodule)",
                                                        directive));
