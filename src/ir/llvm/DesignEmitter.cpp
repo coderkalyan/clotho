@@ -48,6 +48,9 @@ void DesignEmitter::run() {
     if (stat_on(config_.stats, Stat::CombFuse)) {
         report_comb_fuse_stat();
     }
+    if (stat_on(config_.stats, Stat::ProcessPlan)) {
+        report_process_plan_stat();
+    }
     if (std::any_of(facts_.fn_gen.begin(), facts_.fn_gen.end(), [](uint8_t v) { return v != 0; }) ||
         std::any_of(facts_.processes.begin(), facts_.processes.end(),
                     [](const auto& p) { return p.gen_counter; })) {

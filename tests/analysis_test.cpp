@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -603,3 +604,137 @@ TEST_CASE("a task output argument drives the actual and the temp behind it") {
 // (the walk must reach the selector, both members and both range endpoints) and
 // by the whole suite staying green; it becomes observable when a consumer reads
 // per-value x, which is S5's abstract interpreter rather than anything today.
+
+namespace {
+
+// The facts of the design's one `initial` or `always` procedure.
+const ir::ProcessFacts& procedure(const Analyzed& a) {
+    const ir::ProcessFacts* found = nullptr;
+    for (size_t k = 0; k < a.mod().processes().size(); ++k) {
+        if (a.mod().processes()[k].caller_kind == ir::CallerKind::Allowed) {
+            REQUIRE(found == nullptr);
+            found = &a.facts.processes[k];
+        }
+    }
+    REQUIRE(found != nullptr);
+
+    return *found;
+}
+
+struct Waiting {
+    ir::WaitSites sites       = ir::WaitSites::Never;
+    bool          live_across = false;
+};
+
+// Of the one procedure of a module with these items and the variables `clk`, `d` and `q`.
+Waiting waiting(std::string_view items) {
+    const Analyzed a =
+      run(std::string("module top; logic clk = 0, d = 0, q = 0;\n") + std::string(items) + "\nendmodule\n");
+    const ir::ProcessFacts& p = procedure(a);
+
+    return { p.wait_sites, p.live_across };
+}
+
+} // namespace
+
+TEST_CASE("a process that waits at one place has one wait site, in a loop too") {
+    using Sites = ir::WaitSites;
+    for (const std::string_view items : {
+           "always @(posedge clk) q <= d;",
+           "always @(posedge clk) begin q = d; end",
+           "always begin @(posedge clk); q = d; end",
+           "initial forever begin @(posedge clk); q = d; end",
+           "initial forever begin @(posedge clk or negedge d); q = d; end",
+           "initial begin @(posedge clk); q = d; end",
+           "initial begin wait (d); q = 1; end",
+           "initial begin #10; q = d; end",
+           "always #5 clk = ~clk;",
+           "initial fork #1 q = 1; #2 q = 0; join",
+           "initial begin process p; p = process::self(); p.suspend(); end",
+         }) {
+        CAPTURE(items);
+        const Waiting w = waiting(items);
+        CHECK(w.sites == Sites::One);
+        CHECK_FALSE(w.live_across);
+    }
+}
+
+// LRM 9.3.2, 9.4.5. Neither a `join_none` nor a nonblocking assignment holds up the process, and
+// the waits of a forked process are that process's own.
+TEST_CASE("what does not hold up a process is no wait site of it") {
+    using Sites = ir::WaitSites;
+    CHECK(waiting("initial q = d;").sites == Sites::Never);
+    CHECK(waiting("initial begin fork #5 q = 1; join_none q = 0; end").sites == Sites::Never);
+    CHECK(waiting("initial begin q <= @(posedge clk) d; q <= #3 d; end").sites == Sites::Never);
+    CHECK(waiting("always @(posedge clk) fork @(posedge d) q = 1; join_none").sites == Sites::One);
+}
+
+TEST_CASE("a process that waits at two places has several wait sites") {
+    for (const std::string_view items : {
+           "always @(posedge clk) begin @(posedge d); q = 1; end",
+           "always @(posedge clk) #3 q = d;",
+           "initial begin #5; forever #10 clk = ~clk; end",
+           "always @(posedge clk) fork q = 1; join",
+           // LRM 14.11. `##0` waits only if the clocking event has not occurred in the time
+           // step, and `##n` for n events, so the two are separate places.
+           "default clocking cb @(posedge clk); endclocking\n"
+           "initial begin ##2; q = 1; end",
+         }) {
+        CAPTURE(items);
+        CHECK(waiting(items).sites == ir::WaitSites::Several);
+    }
+}
+
+// LRM 13.3. A task may wait; a call of one that cannot wait does not.
+TEST_CASE("a call of a task is a wait site only where the task can wait") {
+    using Sites             = ir::WaitSites;
+    const std::string quick = "task automatic quick; q = d; endtask\n";
+    const std::string slow  = "task automatic slow; @(posedge clk); endtask\n";
+    CHECK(waiting(quick + "initial quick;").sites == Sites::Never);
+    CHECK(waiting(quick + "always @(posedge clk) quick;").sites == Sites::One);
+    CHECK(waiting(quick + "initial forever begin @(posedge clk); quick; end").sites == Sites::One);
+    CHECK(waiting(slow + "initial slow;").sites == Sites::InCallee);
+    CHECK(waiting(slow + "task automatic outer; slow; endtask\ninitial outer;").sites == Sites::InCallee);
+    CHECK(waiting(slow + "always @(posedge clk) slow;").sites == Sites::Several);
+    // The fork is the task's own; the caller waits for the task, which does not wait.
+    CHECK(waiting("task automatic spawn; fork #1 q = 1; join_none endtask\ninitial spawn;").sites == Sites::Never);
+}
+
+// LRM 8.20. The call can run any override of the receiver's class.
+TEST_CASE("a virtual task call waits where an override can") {
+    const Analyzed a = run(R"(
+        module top;
+          class base; virtual task step(); endtask endclass
+          class slow extends base; virtual task step(); #1; endtask endclass
+          base h;
+          initial begin h = slow::new; h.step(); end
+        endmodule
+    )");
+    CHECK(procedure(a).wait_sites == ir::WaitSites::InCallee);
+}
+
+TEST_CASE("what a process computed before its one wait and uses after it is live across") {
+    for (const std::string_view items : {
+           // LRM 9.4.5. The right side is evaluated before the wait and assigned after it.
+           "initial q = @(posedge clk) d;",
+           "always begin q = @(posedge clk) d; end",
+           "initial q = #5 d;",
+           "initial begin automatic logic t = d; @(posedge clk); q = t; end",
+           // LRM 12.7.3. The count is evaluated once and counted down over the waits.
+           "initial repeat (3) @(posedge clk);",
+           "initial begin repeat (3) @(posedge clk); q = 1; end",
+         }) {
+        CAPTURE(items);
+        const Waiting w = waiting(items);
+        CHECK(w.sites == ir::WaitSites::One);
+        CHECK(w.live_across);
+    }
+}
+
+// LRM 6.21. A variable of a static procedure keeps its value in storage of its own, and an
+// `automatic` one that each activation writes anew after the wait holds nothing across it.
+TEST_CASE("static variables and locals made after the wait are not live across it") {
+    CHECK_FALSE(waiting("initial begin logic t; t = d; @(posedge clk); q = t; end").live_across);
+    CHECK_FALSE(
+      waiting("initial forever begin @(posedge clk); begin automatic logic t = d; q = t; end end").live_across);
+}

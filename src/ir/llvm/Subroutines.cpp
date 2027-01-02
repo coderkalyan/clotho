@@ -395,6 +395,7 @@ void BodyEmitter::release_body_values() {
 void BodyEmitter::begin_subroutine(FunctionId id) {
     const Function& f = mod_.function(id);
     cur_fn_           = &f;
+    body_facts_       = &design_.facts_.functions[static_cast<uint32_t>(id)];
     sig_              = &design_.signature(id);
     own_anchor_       = design_.subroutine_anchor(f);
     cur_sub_ordinal_  = design_.tree_.function_home(id).ordinal;

@@ -27,10 +27,6 @@ constexpr uint64_t kEventNetInPass = uint64_t{ 1 } << 61; // evaluated during a 
 
 } // namespace
 
-bool DesignEmitter::needs_no_thread(uint32_t k) const {
-    return facts_.processes[k].simple_always && !queries_->proc_needs_thread(mod_.processes()[k]);
-}
-
 void DesignEmitter::classify_event_nets() {
     const auto all = mod_.processes();
     sched_state_.event_net.assign(all.size(), false);
@@ -39,14 +35,7 @@ void DesignEmitter::classify_event_nets() {
     sched_state_.n_event_nets       = 0;
     sched_state_.event_net_triggers = false;
     for (uint32_t k = 0; k < all.size(); ++k) {
-        // A body that draws a random number needs a frame for the stream, and a named event has
-        // a waiter list of its own. Such a net is an ordinary continuous process.
-        const bool in_place =
-          all[k].event_net && needs_no_thread(k) && !queries_->proc_draws_rng(k) &&
-          std::ranges::none_of(all[k].wait_events, [&](const WaitEvent& w) {
-              return w.handle != kNoWaitHandle || w.inst != kNoWaitHandle || mod_.signal(w.signal).is_event;
-          });
-        if (!in_place) {
+        if (plan_->of(k).reason != ThunkReason::EventNet) {
             continue;
         }
         sched_state_.event_net[k] = true;

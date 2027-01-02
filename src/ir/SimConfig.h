@@ -63,6 +63,9 @@ enum class Stat : uint32_t {
     // Eager values: which combinational values their readers need only on some
     // paths (docs/design/comb-logic.md). A report on the units, before flatten.
     Eager = 1u << 9,
+    // Which processes are thunks and why the others are not (ir/plan/ProcessPlan.h), and where
+    // the processes wait (ir::WaitSites).
+    ProcessPlan = 1u << 10,
 };
 
 [[nodiscard]] inline bool stat_on(uint32_t stats, Stat s) {
@@ -178,7 +181,7 @@ struct SimulationConfig {
     // Lower a suspension-free always-process (no #delay / intra-body wait / task
     // call, and no blocking write to its own sensitivity) to a plain thunk
     // called once per activation instead of an LLVM coroutine — eliding the
-    // frame, the suspend state machine, and CoroSplit (see is_simple_always /
+    // frame, the suspend state machine, and CoroSplit (see ProcessFacts::simple_always /
     // the thunk path in src/ir/llvm/). Disable for bisection / debugging;
     // semantics are byte-identical (same sched-flag timeline, same FIFO order).
     bool thunk = true;

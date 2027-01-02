@@ -254,6 +254,8 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
     }
     ir_       = &proc.ir;
     cur_inst_ = Index{ 0 };
+    // A group of several parks only at its shared leading list.
+    body_facts_ = &design_.facts_.processes[proc_index].body;
     // Goes on with members[i], in order: the last one's temporaries are what the final suspend releases.
     const auto resume_member = [&](size_t i) {
         ir_             = &all[members[i]].ir;

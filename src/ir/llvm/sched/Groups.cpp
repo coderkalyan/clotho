@@ -337,14 +337,8 @@ void DesignEmitter::compute_fusion_groups() {
     for (uint32_t i = 0; i < nprocs; ++i) {
         pos[sched_state_.sub_order[i]] = i;
     }
+    plan_.emplace(mod_, facts_, *queries_, config_.thunk);
     classify_event_nets();
-
-    // Bodies reaching $urandom cannot be thunks (no frame for RNG state).
-    // Reactive-home processes cannot be thunks (bit 0 and bit 1 tags are mutually exclusive).
-    const auto thunkable = [&](uint32_t k) {
-        return sched_state_.event_net[k] || (config_.thunk && needs_no_thread(k) && !all[k].reactive_home &&
-                                             !queries_->proc_draws_rng(k));
-    };
 
     // Group size is capped; schedule group row counts are not.
     constexpr size_t group_cap = 256;
@@ -429,9 +423,9 @@ void DesignEmitter::compute_fusion_groups() {
             for (const auto& pj : u.procs) {
                 // A member that writes its own list would not wake the members that ran before
                 // it (ir/ListWrites.h).
-                simple = simple && needs_no_thread(pj[o]) && !facts_.processes[pj[o]].gen_counter &&
+                simple = simple && plan_->of(pj[o]).no_thread && !facts_.processes[pj[o]].gen_counter &&
                          !facts_.processes[pj[o]].writes_own_list;
-                thunk  = thunk && thunkable(pj[o]);
+                thunk  = thunk && plan_->of(pj[o]).thunk();
             }
             u.thunk[o] = thunk ? 1 : 0;
             if (simple) {
