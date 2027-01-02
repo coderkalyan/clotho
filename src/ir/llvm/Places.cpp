@@ -433,6 +433,8 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
     auto* const  null  = llvm::ConstantPointerNull::get(raw_ptr_ty());
     llvm::Value* slot  = nullptr;
     llvm::Value* found = nullptr;
+    const bool told_now = !map.announced && (map.watch.ref_wake_fn != nullptr || map.watch.chg != nullptr ||
+                                             (map.watch.signal && design_.signal_has_waiters(*map.watch.signal)));
     if (creates) {
         // A new entry holds its key while its element is built, and that collects where
         // the element holds events: the array is recorded before the call too, so that the
@@ -441,7 +443,9 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
             barrier();
         }
         // Before the write, with no suspension in between (LRM 9.4.3).
-        if (access == Access::Reference && key && write_wakes(map)) {
+        if (access == Access::Reference && !told_now) {
+            // Nothing waits on the array, or an enclosing entry told those that do.
+        } else if (access == Access::Reference && key) {
             // Passing an entry by `ref` changes the array only if it creates the entry (LRM 7.8.7).
             llvm::Value* const exists = key_call(
               k, k.raw ? RUNTIME_FN(rt_assoc_exists_raw) : RUNTIME_FN(rt_assoc_exists), { handle, k.ptr, k.desc });
@@ -527,7 +531,9 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
     LValue el;
     el.type        = elem;
     el.base        = slot;
-    el.announced    = true;
+    // An entry found for a `ref` may have been there, and then nobody was told; a selection below
+    // it that creates something must still tell them.
+    el.announced    = !(access == Access::Reference && key && told_now);
     el.epoch_chain = map.epoch_chain;
     el.epoch_chain.push_back(b_.CreateStructGEP(assoc_slot_ty(), handle, handle_epoch_field(assoc_type)));
     carry_gc_place(el, map);

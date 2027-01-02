@@ -297,7 +297,7 @@ TEST_CASE("a function writing a ref string serves a waited-on actual and another
 TEST_CASE("passing an existing entry by ref evaluates a waiting event control only at the write") {
     constexpr std::string_view src = R"(
         module m;
-            int q[$] = '{0, 0}; int aa[int]; int n; int m;
+            int q[$] = '{0, 0}; int aa[int]; int nest[int][int]; int n; int m;
             // Reading the count makes a write of it an operand change too, so it is never reset.
             function automatic int seen(int x); n++; return x; endfunction
             function automatic void keep(ref int r); endfunction
@@ -307,10 +307,13 @@ TEST_CASE("passing an existing entry by ref evaluates a waiting event control on
                 #1 m = n; keep(q[0]); $display("queue %0d", n - m);
                 #1 m = n; keep(aa[0]); $display("entry %0d", n - m);
                 #1 m = n; keep(aa[5]); $display("new entry %0d", n != m);
+                nest[1][0] = 0;
+                #1 keep(nest[1][5]);
             end
+            initial begin wait (nest[1].num() == 2); $display("nested %0t", $time); end
         endmodule
     )";
-    CHECK(run_capture_finish(src) == "queue 0\nentry 0\nnew entry 1\n");
+    CHECK(run_capture_finish(src) == "queue 0\nentry 0\nnew entry 1\nnested 4\n");
 }
 
 // -- Waits on fork-captured automatics (LRM 9.3.2 over 9.4.3) -----------------
