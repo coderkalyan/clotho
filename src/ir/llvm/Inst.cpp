@@ -165,7 +165,14 @@ void BodyEmitter::build_str_temps() {
             const LValue lv = ir_->tag(static_cast<Index>(k + 1)) == Inst::Tag::Signal
                                 ? signal_lvalue(lp.signal)
                                 : local_lvalue(lp.local.index);
-            set_str(i, lv_string_ptr(lv, StringUse::Place));
+            llvm::Value* into = lv_string_ptr(lv, StringUse::Place);
+            if (lv.watch.ref_wake_fn != nullptr) {
+                // A call that passed a callback needs the value before the write, so it
+                // concatenates into a temporary.
+                into = b_.CreateSelect(b_.CreateIsNotNull(lv.watch.ref_wake_fn),
+                                       own_temp(mod_.pool.string_type, "str.tmp"), into);
+            }
+            set_str(i, into);
             continue;
         }
         set_str(i, own_temp(mod_.pool.string_type, "str.tmp"));
@@ -342,16 +349,20 @@ void BodyEmitter::lower_inst(Index i) {
             if (lv.is_string) {
                 // A forwarded concat already built its result in the target.
                 // Only a Signal or Local target can be forwarded, so an assoc element never is.
-                if (!lv.announced && forwarded_string_store(i)) {
-                    return;
-                }
                 // LRM 9.4.2, 6.16. A waited-on string notifies only when characters differ.
-                llvm::Value* snap = str_chg_snapshot(lv);
-                assign_value(mod_.pool.string_type,
-                             lv_string_ptr(lv, StringUse::Write),
-                             str_of(p.binary.r),
-                             { .at = loc_text(i) });
-                str_chg_after(lv, snap);
+                const auto store = [&] {
+                    llvm::Value* snap = str_chg_snapshot(lv);
+                    assign_value(mod_.pool.string_type,
+                                 lv_string_ptr(lv, StringUse::Write),
+                                 str_of(p.binary.r),
+                                 { .at = loc_text(i) });
+                    str_chg_after(lv, snap);
+                };
+                if (lv.announced || !forwarded_string_store(i)) {
+                    store();
+                } else if (lv.watch.ref_wake_fn != nullptr) {
+                    if_ref_called(lv.watch.ref_wake_fn, store);
+                }
                 return;
             }
             // Placed before the store because a guarded store may branch away.

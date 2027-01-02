@@ -341,10 +341,19 @@ llvm::Value* BodyEmitter::str_chg_snapshot(const Guarded& lv) {
     auto* snap = entry_alloca(str_slot_ty(), "chg.str");
     snap->setAlignment(llvm::Align(alignof(rt_string)));
     str_chg_open_.push_back(snap);
-    copy_value(mod_.pool.string_type,
-               snap,
-               lv_string_ptr(lv, StringUse::Read),
-               { .at = SourceText{ .where = "<change notifier>" } });
+    const auto copy = [&] {
+        copy_value(mod_.pool.string_type,
+                   snap,
+                   lv_string_ptr(lv, StringUse::Read),
+                   { .at = SourceText{ .where = "<change notifier>" } });
+    };
+    if (lv.watch.ref_wake_fn == nullptr) {
+        copy();
+    } else {
+        // An actual nothing waits on passes no callback, and its write costs no copy. The slot
+        // holds a string either way, since leaving the write early releases it.
+        if_ref_called(lv.watch.ref_wake_fn, copy, [&] { b_.CreateStore(str_empty_const(), snap); });
+    }
     return snap;
 }
 
@@ -353,6 +362,15 @@ void BodyEmitter::str_chg_after(const Guarded& lv, llvm::Value* snap) {
         return;
     }
     llvm::erase(str_chg_open_, snap);
+    if (lv.watch.ref_wake_fn != nullptr) {
+        if_ref_called(lv.watch.ref_wake_fn, [&] { str_chg_notify(lv, snap); });
+    } else {
+        str_chg_notify(lv, snap);
+    }
+    destroy_value(mod_.pool.string_type, snap);
+}
+
+void BodyEmitter::str_chg_notify(const Guarded& lv, llvm::Value* snap) {
     llvm::Value* changed = value_changes(mod_.pool.string_type, snap, lv_string_ptr(lv, StringUse::Read));
     auto* fn   = b_.GetInsertBlock()->getParent();
     auto* body = llvm::BasicBlock::Create(ctx_, "chgs.body", fn);
@@ -372,7 +390,6 @@ void BodyEmitter::str_chg_after(const Guarded& lv, llvm::Value* snap) {
     }
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
-    destroy_value(mod_.pool.string_type, snap);
 }
 
 void BodyEmitter::build_dynarr_temps() {

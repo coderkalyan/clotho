@@ -260,6 +260,38 @@ TEST_CASE("a signal container mutated through a ref formal wakes its waiter") {
     CHECK(run_capture_finish(src) == "refq 10\nrefa 21\n");
 }
 
+// A `ref string` formal's writes are compared, to wake waiters, only for a call whose actual is
+// waited on, and appended in place for any other. Both calls run the same function.
+TEST_CASE("a function writing a ref string serves a waited-on actual and another in one design") {
+    constexpr std::string_view src = R"(
+        module m;
+            string waited, plain;
+            function automatic void add(ref string s, input string tail);
+                s = {s, tail};
+            endfunction
+            function automatic void twice(ref string s);
+                s = {s, s};
+            endfunction
+            function automatic void put(ref string s);
+                s.putc(0, "z");
+            endfunction
+            initial forever @(waited) $display("waited %0t %s", $time, waited);
+            initial begin
+                #1 add(waited, "ab");
+                   add(plain, "cd");
+                #1 twice(waited);
+                   twice(plain);
+                #1 add(waited, "");
+                   put(waited);
+                   put(plain);
+                #1 put(waited);
+                #1 $display("plain %s", plain);
+            end
+        endmodule
+    )";
+    CHECK(run_capture_finish(src) == "waited 1 ab\nwaited 2 abab\nwaited 3 zbab\nplain zdcd\n");
+}
+
 // -- Waits on fork-captured automatics (LRM 9.3.2 over 9.4.3) -----------------
 //
 // A fork-captured automatic is ONE variable shared by parent and children
