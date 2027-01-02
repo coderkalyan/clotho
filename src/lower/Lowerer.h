@@ -3543,7 +3543,7 @@ private:
 
     void join_pca_targets();
 
-    ir::Signal new_pca_state(const char* tag, ir::Signal target, ir::InstanceScope* node);
+    ir::Signal new_pca_state(const char* tag, ir::Signal target);
 
     void register_pca_site(const ProceduralAssignStatement& s);
 
