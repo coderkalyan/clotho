@@ -196,7 +196,6 @@ milestones its shapes fall in:
   is split into per-net or per-bit stores.
   - [ ] **Concatenation or assignment-pattern operand driver of a multiply-driven net** (6.6,
     10.9) — needs a split into per-net stores.
-  - [ ] **Delayed gate with a bit-addressed output on a single-driver net** (28.16).
   - [ ] **Concatenation or part-select gate output terminal**.
 - [~] **Unpacked-array and unpacked-struct nets** (6.6, 28.16; M2) — resolution folds packed
   planes only.
