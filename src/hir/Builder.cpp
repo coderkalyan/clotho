@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
+#include <cstdlib>
 #include <iterator>
 #include <optional>
 #include <span>
@@ -737,7 +738,11 @@ const ir::ForceState* Builder::gate_of(size_t k, ir::Index& handle) const {
     // `=` and `<=` of a value and the writes with intra-assignment timing. A copy of a whole
     // container is none of them: nothing can hold one.
     const std::optional<ir::Write> w = ir::write_of(*this, static_cast<ir::Index>(k));
-    if (!w || !(assigns_value(*w) || (w->timed() && w->nonblocking()))) {
+    if (!w) {
+        return nullptr;
+    }
+    const bool delayed = w->when == ir::WriteWhen::Inertial;
+    if (!delayed && !(assigns_value(*w) || (w->timed() && w->nonblocking()))) {
         return nullptr;
     }
     // A write a `force`, a procedural `assign` or a net resolver marks as its own passes.
@@ -745,15 +750,20 @@ const ir::ForceState* Builder::gate_of(size_t k, ir::Index& handle) const {
         return nullptr;
     }
     const auto at = static_cast<uint32_t>(root(place_at(w->place)));
+    const ir::ForceState* state = nullptr;
     if (tags_[at] == Tag::Signal) {
-        return mod_.force_state(payloads_[at].signal);
-    }
-    if (tags_[at] == Tag::IfaceSignal) {
+        state = mod_.force_state(payloads_[at].signal);
+    } else if (tags_[at] == Tag::IfaceSignal) {
         const auto [op, member] = payloads_[at].op_extra;
         handle                  = op;
-        return mod_.force_state(ir::decode_extra<ir::IfaceMember>(extra_, member).signal);
+        state                   = mod_.force_state(ir::decode_extra<ir::IfaceMember>(extra_, member).signal);
     }
-    return nullptr;
+    // The delayed store commits from the timing wheel, where nothing tests the state.
+    if (delayed && state != nullptr) {
+        assert(false && "internal: a delayed store to a variable that a force can hold");
+        std::abort();
+    }
+    return state;
 }
 
 std::vector<ir::Signal> Builder::force_sites() const {

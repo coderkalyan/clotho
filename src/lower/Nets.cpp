@@ -1047,7 +1047,7 @@ void Lowerer::reject_concat_resolved_driver(const Expression& lhs) {
 // changes. Delaying the resolved net instead would smear every driver's
 // timing together, so the delay always rides this slot store.
 void Lowerer::store_driver_slot(ir::Signal        net,
-                                const Expression& left,
+                                const Expression* left,
                                 ir::Signal        slot,
                                 ir::Index         val,
                                 const Expression* delay_expr,
@@ -1058,7 +1058,7 @@ void Lowerer::store_driver_slot(ir::Signal        net,
         b.write(lv, val, l);
         return;
     }
-    if (!is_whole_net_lvalue(left)) {
+    if (left != nullptr && !is_whole_net_lvalue(*left)) {
         // A partial driver's slot carries a Z background in the bits it does not
         // drive, but a slot powers up all-x and a delayed driver does not write it
         // until `now + d`, so the undriven bits would fold as x for the whole
@@ -1067,9 +1067,9 @@ void Lowerer::store_driver_slot(ir::Signal        net,
         // initial output, x, in its bits and z elsewhere, stored by the run-once
         // initializers before any process runs. build_driver_slot_value has already
         // refused every region that is not a constant packed one.
-        const ValueSymbol* root = lvalue_root(left);
+        const ValueSymbol* root = lvalue_root(*left);
         assert(root != nullptr && "a partial driver slot is rooted at a net");
-        const NetBits             reg      = net_bits(left, *root);
+        const NetBits             reg      = net_bits(*left, *root);
         const uint32_t            net_w    = module_.pool.layout(module_.signal(net).type).width;
         const auto                lo       = static_cast<uint32_t>(reg.lo);
         const auto                region_w = static_cast<uint32_t>(reg.width); // 0 for a select outside the net
@@ -1106,7 +1106,7 @@ void Lowerer::emit_resolved_driver(ir::Signal                  net,
                                    const Expression*           delay_expr) {
     const ir::Index  val  = build_driver_slot_value(net, left, lower_expr(a.right(), b), b, l);
     const ir::Signal slot = driver_slot(net, left, l, strength);
-    store_driver_slot(net, left, slot, val, delay_expr, b, l);
+    store_driver_slot(net, &left, slot, val, delay_expr, b, l);
     add_continuous_process(continuous_events(a), l, b);
 }
 
@@ -1555,6 +1555,33 @@ void Lowerer::add_delayed_assign(const Expression&       rhs,
     add_continuous_process({ on(evals), on(due) }, l, ob);
 }
 
+// A delayed driver (LRM 10.3.3, 28.16) of a target that no net resolver takes. The delayed
+// store writes a whole packed signal; any other target takes the value from a hidden signal
+// that the delayed store can write.
+void Lowerer::add_delayed_driver(const DelayedTarget& target,
+                                 DelayedSource        source,
+                                 const Expression&    delay,
+                                 ir::SourceLoc        l) {
+    DrivenValue* const driven = std::get_if<DrivenValue>(&source);
+    if (target.whole) {
+        std::optional<hir::Builder> own;
+        hir::Builder&               b     = driven != nullptr ? driven->builder : own.emplace(module_, this);
+        const AssignTarget          place = target.bind(b);
+        const Expression* const*    rhs   = std::get_if<const Expression*>(&source);
+        const ir::Index             value = rhs != nullptr ? lower_expr(**rhs, b) : driven->value;
+        const ir::Index             ticks = scaled_delay(delay, b);
+        b.write(std::get<ir::Place>(place.storage), value, target.at, ir::WriteTime::inertial(ticks));
+        add_continuous_process(rhs != nullptr ? continuous_events(**rhs) : std::move(driven->events), l, b);
+        return;
+    }
+    if (driven != nullptr) {
+        const std::string name = prefix_ + "$delay" + std::to_string(next_temp_id());
+        add_delayed_bits(name, driven->builder, driven->value, std::move(driven->events), delay, l, target.bind);
+        return;
+    }
+    add_delayed_assign(*std::get<const Expression*>(source), *target.type, delay, l, target.bind);
+}
+
 void Lowerer::lower_continuous_assign(const ContinuousAssignSymbol& sym) {
     const uint16_t    strength = pack_strength(sym.getDriveStrength());
     const Expression& e        = sym.getAssignment();
@@ -1624,23 +1651,17 @@ void Lowerer::lower_continuous_assign(const ContinuousAssignSymbol& sym) {
             // resolver folds under the force.
             unsupported(E(199), "continuous assignment delay on a force-target variable is not supported");
         }
-        // The delayed store writes a whole packed signal. Every other target takes the value
-        // from a hidden signal that the delayed store can write.
-        const bool whole_scalar =
+        const bool whole =
           (left.kind == ExpressionKind::NamedValue || left.kind == ExpressionKind::HierarchicalValue) &&
           left.type->isIntegral() && !left.type->isUnpackedArray() && !is_aggregate(*left.type);
-        if (!whole_scalar) {
-            const bool stream = left.kind == ExpressionKind::Streaming;
-            add_delayed_assign(a.right(), stream ? *a.right().type : *left.type, *delay, l, [&](hir::Builder& tb) {
-                return bind_target(left, tb);
-            });
-            return;
-        }
-        const AssignTarget target = bind_target(left, b);
-        const ir::Index rhs   = lower_expr(a.right(), b);
-        const ir::Index ticks = scaled_delay(*delay, b);
-        b.write(std::get<ir::Place>(target.storage), rhs, l, ir::WriteTime::inertial(ticks));
-        add_continuous_process(continuous_events(e), l, b);
+        const bool stream = left.kind == ExpressionKind::Streaming;
+        add_delayed_driver({ .type  = stream ? a.right().type.get() : left.type.get(),
+                             .whole = whole,
+                             .bind  = [&](hir::Builder& tb) { return bind_target(left, tb); },
+                             .at    = l },
+                           &a.right(),
+                           *delay,
+                           l);
         return;
     }
 
@@ -2877,6 +2898,14 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
         }
         delay = *single;
     }
+    const auto net_target = [&] {
+        return DelayedTarget{
+            .type  = &ns.getType(),
+            .whole = !is_aggregate(ns.getType()) && !is_unpacked_array_type(ns.getType()),
+            .bind  = [&](hir::Builder& tb) { return AssignTarget{ init, value_lvalue(ns, tb, loc(*init)) }; },
+            .at = loc(*init)
+        };
+    };
     // The delayed store writes packed bits, so a delayed unpacked array takes the path of
     // the other unpacked values.
     if (is_aggregate(ns.getType()) || (delay && is_unpacked_array_type(ns.getType()))) {
@@ -2886,9 +2915,7 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
             unsupported(E(186), "multiple drivers on an aggregate net are not supported");
         }
         if (delay) {
-            add_delayed_assign(*init, ns.getType(), delay->get(), to_source_loc(ns.location), [&](hir::Builder& tb) {
-                return AssignTarget{ init, value_lvalue(ns, tb, loc(*init)) };
-            });
+            add_delayed_driver(net_target(), init, delay->get(), to_source_loc(ns.location));
             return;
         }
         // A whole unpacked-struct / aggregate net initializer is a whole-object
@@ -2913,22 +2940,12 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
         // initializer into this driver's slot (emit_wire_resolvers folds it).
         const ir::Signal slot = alloc_driver_slot(signal_of(ns), l, pack_strength(ns.getDriveStrength()));
         const ir::Index  val  = b.convert(lower_expr(*init, b), lower_type(ns.getType()), ns.getType().isSigned(), l);
-        if (delay) {
-            const ir::Place dst   = b.signal(slot, l);
-            const ir::Index ticks = scaled_delay(delay->get(), b);
-            b.write(dst, val, l, ir::WriteTime::inertial(ticks));
-        } else {
-            b.write(b.signal(slot, l), val, l);
-        }
+        store_driver_slot(signal_of(ns), nullptr, slot, val, delay ? &delay->get() : nullptr, b, l);
         add_continuous_process(continuous_events(*init), to_source_loc(ns.location), b);
         return;
     }
     if (delay) {
-        const ir::Place dst   = value_lvalue(ns, b, l);
-        const ir::Index rhs   = lower_expr(*init, b);
-        const ir::Index ticks = scaled_delay(delay->get(), b);
-        b.write(dst, rhs, l, ir::WriteTime::inertial(ticks));
-        add_continuous_process(continuous_events(*init), to_source_loc(ns.location), b);
+        add_delayed_driver(net_target(), init, delay->get(), to_source_loc(ns.location));
         return;
     }
     const ir::Place dst = value_lvalue(ns, b, l);
@@ -3769,7 +3786,7 @@ void Lowerer::lower_gate(const PrimitiveInstanceSymbol& gi) {
                 // signal lvalue. TODO: bit-addressed gate output with a delay.
                 unsupported(E(219), "gate delay is only supported for a whole scalar output");
             }
-            emit_gate_as_process(output, val, std::move(wait_events), b, loc, gate_delay);
+            emit_gate_as_process(left, output, val, std::move(wait_events), b, loc, gate_delay);
         }
     }
 }
@@ -3939,10 +3956,9 @@ ir::Index Lowerer::gate_tristate_value(TriGate                     tg,
 
 // Lower one gate output as a continuous-assign process: store the pre-folded
 // 1-bit value `val` to the output bit, subscribing to `wait_events`. A non-null
-// `delay_expr` (`and #d (...)`, LRM 28.16) makes the store inertial — the same
-// epoch-cancelled deferred record a delayed continuous assign uses (caller has
-// already guarded a whole-scalar output).
-void Lowerer::emit_gate_as_process(GateTerm                   output,
+// `delay_expr` (`and #d (...)`, LRM 28.16) delays it as a delayed continuous assignment is.
+void Lowerer::emit_gate_as_process(const Expression&          left,
+                                   GateTerm                   output,
                                    ir::Index                  val,
                                    std::vector<ir::WaitEvent> wait_events,
                                    hir::Builder&              b,
@@ -3952,12 +3968,19 @@ void Lowerer::emit_gate_as_process(GateTerm                   output,
     // domain of the storage.
     const bool four = module_.pool.layout(module_.signal(output.sig).type).domain == ir::Domain::Four;
     val             = b.convert(val, make_int_type(1, four), false, l);
-    const ir::Place lv = gate_bit_lvalue(output.sig, output.bit, b, l);
     if (delay_expr != nullptr) {
-        b.write(lv, val, l, ir::WriteTime::inertial(scaled_delay(*delay_expr, b)));
-    } else {
-        b.write(lv, val, l);
+        add_delayed_driver(
+          { .type  = left.type.get(),
+            .whole = module_.pool.layout(module_.signal(output.sig).type).width == 1,
+            .bind =
+              [&](hir::Builder& tb) { return AssignTarget{ &left, gate_bit_lvalue(output.sig, output.bit, tb, l) }; },
+            .at = l },
+          DrivenValue{ b, val, std::move(wait_events) },
+          *delay_expr,
+          l);
+        return;
     }
+    b.write(gate_bit_lvalue(output.sig, output.bit, b, l), val, l);
     add_continuous_process(std::move(wait_events), l, b);
 }
 
@@ -3980,7 +4003,7 @@ void Lowerer::emit_gate_resolved_driver(const Expression&          left,
                                         const Expression*          delay_expr) {
     const ir::Index  slot_val = build_driver_slot_value(net, left, val, b, l);
     const ir::Signal slot     = driver_slot(net, left, l, strength);
-    store_driver_slot(net, left, slot, slot_val, delay_expr, b, l);
+    store_driver_slot(net, &left, slot, slot_val, delay_expr, b, l);
     add_continuous_process(std::move(wait_events), l, b);
 }
 
