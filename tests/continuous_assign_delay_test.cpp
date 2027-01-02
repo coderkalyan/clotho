@@ -289,13 +289,6 @@ endmodule
 )") == "12 xx '{1, 2} '{x, x}\n12 34 '{1, 2} '{3, 4}\n");
 }
 
-// The delayed store has no force gate (LRM 10.6.2), for any operand of the target.
-TEST_CASE("inertial CA delay: a force of an operand of the target is rejected") {
-    const std::string err = lower_error(R"(
-        module m; logic a, b; logic [1:0] x; assign #5 {a, b} = x; initial force b = 1'b0; endmodule)");
-    CHECK(err.find("continuous assignment delay on a force-target variable") != std::string::npos);
-}
-
 // TODO: a delayed value whose size is computed, which the hidden signals do not hold.
 TEST_CASE("inertial CA delay: a stream of dynamically sized operands into a stream is rejected") {
     const std::string err = lower_error(R"(

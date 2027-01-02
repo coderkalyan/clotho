@@ -3273,21 +3273,37 @@ private:
     // A hidden signal `name` + `suffix` of a delayed driver.
     ir::Signal delay_signal(const std::string& name, std::string_view suffix, ir::Ref type, ir::SourceLoc l);
 
-    template<typename Bind>
-    void add_delayed_bits(const std::string&         name,
-                          hir::Builder&              ib,
-                          ir::Index                  value,
-                          std::vector<ir::WaitEvent> events,
-                          const Expression&          delay,
-                          ir::SourceLoc              l,
-                          Bind                       bind);
+    // The targets of `lhs` that a `force` can hold.
+    std::vector<const Expression*> force_held_targets(const Expression& lhs);
+
+    void add_release_events(std::span<const Expression* const> held, std::vector<ir::WaitEvent>& events);
+
+    void write_defaults(std::span<const Expression* const> targets, hir::Builder& b, ir::SourceLoc l);
+
+    template<typename Copy>
+    void copy_delivered(ir::Index                          arrived,
+                        std::span<const Expression* const> held,
+                        hir::Builder&                      b,
+                        ir::SourceLoc                      l,
+                        Copy                               copy);
 
     template<typename Bind>
-    void add_delayed_assign(const Expression&       rhs,
-                            const slang::ast::Type& type,
-                            const Expression&       delay,
-                            ir::SourceLoc           l,
-                            Bind                    bind);
+    void add_delayed_bits(const std::string&                 name,
+                          hir::Builder&                      ib,
+                          ir::Index                          value,
+                          std::vector<ir::WaitEvent>         events,
+                          const Expression&                  delay,
+                          ir::SourceLoc                      l,
+                          std::span<const Expression* const> held,
+                          Bind                               bind);
+
+    template<typename Bind>
+    void add_delayed_assign(const Expression&                  rhs,
+                            const slang::ast::Type&            type,
+                            const Expression&                  delay,
+                            ir::SourceLoc                      l,
+                            std::span<const Expression* const> held,
+                            Bind                               bind);
 
     std::vector<ir::WaitEvent> continuous_events(const Expression& e);
 
@@ -5977,6 +5993,8 @@ private:
 
     // The target of a delayed driver that no net resolver takes.
     struct DelayedTarget {
+        // The lvalue, or null for a target that no `force` can hold.
+        const Expression* lvalue;
         // Of the whole target. Void for a stream of targets that takes a stream as it is.
         const slang::ast::Type* type;
         // Whether `bind` gives a whole packed signal, which the delayed store can write.
@@ -5998,9 +6016,6 @@ private:
                             DelayedSource        source,
                             const Expression&    delay,
                             ir::SourceLoc        l);
-
-    // Whether a `force` statement names a variable that the target `lhs` writes.
-    bool writes_force_target(const Expression& lhs);
 
     // The bits of `value` from `at` that an operand of type `type` of a concatenation takes.
     ir::Index operand_bits(ir::Index               value,

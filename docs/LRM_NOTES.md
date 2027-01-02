@@ -291,7 +291,7 @@ neither clause says the net delay applies to it: 10.6.2 has it override all driv
 until a release, and 4.9.2 makes it an active update event. Clotho puts the force on
 the net value, past the net delay, so a force and a release take effect at once, a
 driver change that is on its way lands under an active force, and a release shows
-what the drivers have delivered. A force that the net delay itself delayed would
+what the drivers determine, as below. A force that the net delay itself delayed would
 keep a release from taking effect "immediately", which 10.6.2 requires. 38.34 reads
 the same way: `vpiForceFlag` forces the object "with no delay (same as the
 SystemVerilog procedural force)".
@@ -946,20 +946,6 @@ Decided by the project owner. Code: `src/lower/Lower.cpp` (`style_of`). Tests: `
 5.12 specifies the `(* ... *)` syntax "without standardizing on any particular attributes": the properties are ones "that can be used by various tools, including simulators, to control the operation or behavior of the tool", so what an attribute means is left to each tool. Clotho's reading: no attribute changes simulation. Attributes are parsed and otherwise ignored, until one exists that Clotho gives a simulation meaning, which is then listed here. `full_case` and `parallel_case` are read as designer claims, for the case-coverage warnings and the optional synthesis legalizer only; they do not change what a simulation computes.
 
 Decided by the project owner. Code: `src/lower/Statements.cpp` (`case_pragma_bits`, `check_case_pragmas`).
-
-## 79. Releasing a forced variable that a gate drives (10.6.2, 10.3.2, 6.5)
-
-10.6.2 says what `release` does to a variable driven by a continuous assignment and
-to one written by procedures, but not to one driven by a gate or switch output, which
-10.3.2 allows. Clotho's reading: a force masks a continuous driver and does not remove
-it, so the gate counts as one, as an instance output does (6.5). On release the
-variable takes the gate's present output, through an update in the Active region of the
-same time step. The release starts no new gate delay, and an output change already in
-flight lands at its own time. The other reading, that the variable holds its forced value
-until the next procedural assignment, would hold it forever, because 10.3.2 forbids
-such an assignment.
-
-Decided by the project owner. Not implemented: such a design is refused (#107).
 
 ## 80. A repeat count of a `->>` that is not positive (15.5.1, 9.4.5)
 
