@@ -7,7 +7,7 @@ execute_process(COMMAND "${NM}" --defined-only "${LIBRARY}" OUTPUT_VARIABLE symb
 # Mach-O names have a leading underscore.
 string(REGEX MATCHALL " T _?sv[A-Z][A-Za-z0-9_]*" defined "${symbols}")
 list(TRANSFORM defined REPLACE "^ T _?" "")
-file(STRINGS "${LIST}" listed REGEX "^CLOTHO_C_API")
+file(STRINGS "${LIST}" listed REGEX "^CLOTHO_C_API\\(")
 list(TRANSFORM listed REPLACE "^CLOTHO_C_API\\((.+)\\)$" "\\1")
 list(SORT defined)
 list(SORT listed)

@@ -11,6 +11,7 @@
 // that C code opens later is not. In its own file, so that only an executable with DPI
 // libraries links it.
 
+#include "CApi.h"
 #include "Runtime.h"
 
 #include <cstdint>
@@ -36,16 +37,10 @@
 
 namespace {
 
-constexpr const char* kCApi[] = {
-#define CLOTHO_C_API(name) #name,
-#include "CApi.def"
-#undef CLOTHO_C_API
-};
-
 void warn(const char* library, const char* name) {
     std::fprintf(stderr,
                  "clotho: warning: DPI library '%s' defines '%s', a function the simulator provides (svdpi.h); "
-                 "a call to it may reach either one\n",
+                 "a call to it may reach either one, with a wrong result or a crash\n",
                  library,
                  name);
 }
@@ -57,7 +52,8 @@ void check_library(const char* path) {
     if (library == nullptr) {
         return;
     }
-    for (const char* const name : kCApi) {
+    for (const std::string_view symbol : clotho::kCApiProvided) {
+        const char* const name = symbol.data(); // a literal, so terminated
         // dlsym also searches what the library depends on.
         void* const function = dlsym(library, name);
         Dl_info     info;
@@ -89,7 +85,8 @@ extern "C" void rt_svdpi_check_libraries() {
         if (module == program) {
             continue;
         }
-        for (const char* const name : kCApi) {
+        for (const std::string_view symbol : clotho::kCApiProvided) {
+            const char* const name = symbol.data(); // a literal, so terminated
             // A linker does not export from a DLL the functions it took from
             // libclotho_api.a, so one that is exported is the DLL's own.
             if (GetProcAddress(module, name) == nullptr) {

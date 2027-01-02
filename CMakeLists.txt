@@ -1022,7 +1022,7 @@ endif()
 # (src/runtime/CApi.def) among the program's exports: an ELF shared library through the
 # dynamic symbol table, a Windows DLL through libclotho_api.a (below). A Mach-O executable
 # exports its global symbols as it is.
-file(STRINGS src/runtime/CApi.def clotho_c_api REGEX "^CLOTHO_C_API")
+file(STRINGS src/runtime/CApi.def clotho_c_api REGEX "^CLOTHO_C_API\\(")
 list(TRANSFORM clotho_c_api REPLACE "^CLOTHO_C_API\\((.+)\\)$" "\\1")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/runtime/CApi.def)
 if(NOT APPLE)
@@ -2029,8 +2029,8 @@ set_tests_properties(dpi_own_name_run exe_dpi_own_name
 set_tests_properties(dpi_shared_run dpi_shared_loaded_run exe_dpi_svdpi exe_dpi_svdpi_loaded
                      PROPERTIES FAIL_REGULAR_EXPRESSION "defines 'sv")
 
-# An executable links a DPI archive as `run` does, taking the members the design needs: one
-# that nothing calls may define a name of the C API, as a copy of another simulator's
+# An executable takes the members of a DPI archive that the design needs: one that nothing
+# calls may define a name of the C API, as a copy of another simulator's
 # svdpi functions does.
 add_library(clotho_dpi_unused_member STATIC tests/dpi_shared/used.c tests/dpi_shared/unused.c)
 set_target_properties(clotho_dpi_unused_member PROPERTIES POSITION_INDEPENDENT_CODE ON)

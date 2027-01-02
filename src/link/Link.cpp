@@ -1,4 +1,5 @@
 #include "link/Link.h"
+#include "runtime/CApi.h"
 
 #include <string>
 #include <vector>
@@ -65,12 +66,6 @@ bool is_shared_library(std::string_view lib) {
 // runtime's reports call into the file that defines them (Svdpi.cpp), so the export is all
 // that is asked for: `-u` would also take a member of a DPI archive that defines one of
 // the names and that nothing calls. A Mach-O executable exports its globals as it is.
-constexpr std::string_view kCApi[] = {
-#define CLOTHO_C_API(name) #name,
-#include "runtime/CApi.def"
-#undef CLOTHO_C_API
-};
-
 void export_c_api(std::vector<std::string>& args, std::span<const std::string> dpi_libs) {
     if (dpi_libs.empty()) {
         return;
@@ -80,7 +75,7 @@ void export_c_api(std::vector<std::string>& args, std::span<const std::string> d
 #else
     constexpr const char* option = "--export-dynamic-symbol=";
 #endif
-    for (const std::string_view name : kCApi) {
+    for (const std::string_view name : kCApiProvided) {
         args.push_back(option + std::string(name));
     }
 }
