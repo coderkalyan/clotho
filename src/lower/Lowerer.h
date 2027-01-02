@@ -3315,6 +3315,18 @@ private:
 
     void lower_continuous_assign(const ContinuousAssignSymbol& sym);
 
+    // A hidden signal `name` + `suffix` of a delayed driver.
+    ir::Signal delay_signal(const std::string& name, std::string_view suffix, ir::Ref type, ir::SourceLoc l);
+
+    template<typename Bind>
+    void add_delayed_bits(const std::string&         name,
+                          hir::Builder&              ib,
+                          ir::Index                  value,
+                          std::vector<ir::WaitEvent> events,
+                          const Expression&          delay,
+                          ir::SourceLoc              l,
+                          Bind                       bind);
+
     template<typename Bind>
     void add_delayed_assign(const Expression&       rhs,
                             const slang::ast::Type& type,

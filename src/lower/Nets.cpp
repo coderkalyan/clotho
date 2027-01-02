@@ -1424,6 +1424,48 @@ bool Lowerer::writes_force_target(const Expression& lhs) {
     return forced;
 }
 
+// Delay packed bits (LRM 10.3.3, 28.16): `value`, which `ib` computes on `events`, goes through
+// the delayed store into a hidden signal, and what has arrived there is written to the target
+// that `bind` binds. The signal holds the value above a bit that is 1 in every value that has
+// arrived. That bit differs from the signal's initial value, so the first evaluation is always
+// scheduled.
+template<typename Bind>
+void Lowerer::add_delayed_bits(const std::string&         name,
+                               hir::Builder&              ib,
+                               ir::Index                  value,
+                               std::vector<ir::WaitEvent> events,
+                               const Expression&          delay,
+                               ir::SourceLoc              l,
+                               Bind                       bind) {
+    using T                               = hir::Inst::Tag;
+    const ir::ValueType            vt     = ib.type_of(value);
+    const ir::Ref                  bit    = make_int_type(1, vt.four_state);
+    const std::array<ir::Index, 2> parts  = { iconst(bit, 1, ib, l), value };
+    const ir::Index                tagged = ib.concat(parts, l);
+    const ir::Signal delayed = delay_signal(name, "", make_int_type(vt.width + 1, vt.four_state), l);
+    const ir::Index  ticks   = scaled_delay(delay, ib);
+    ib.write(ib.signal(delayed, l), tagged, l, ir::WriteTime::inertial(ticks));
+    add_continuous_process(std::move(events), l, ib);
+
+    hir::Builder    ob(module_, this);
+    const ir::Index top     = iconst(make_int_type(32, false), vt.width, ob, l);
+    const ir::Index arrived = ob.load(ob.bit_select(ob.signal(delayed, l), top, l), l);
+    emit_when(ob.binary(T::CaseEq, arrived, iconst(bit, 1, ob, l), l), ob, l, [&] {
+        const AssignTarget target = bind(ob);
+        const ir::Index    bits   = ob.load(ob.part_select(ob.signal(delayed, l), vt.width - 1, 0, l), l);
+        write_target(target, bits, ob, l);
+    });
+    add_continuous_process({ ir::WaitEvent{ .signal = delayed, .edge = ir::Edge::Any } }, l, ob);
+}
+
+ir::Signal Lowerer::delay_signal(const std::string& name, std::string_view suffix, ir::Ref type, ir::SourceLoc l) {
+    ir::SignalInfo info;
+    info.name = name + std::string(suffix);
+    info.type = type;
+    info.dir  = ir::SignalInfo::Direction::Internal;
+    return register_hidden_signal(std::move(info));
+}
+
 // A delayed continuous assignment (LRM 10.3.3) of `rhs`, of type `type`, to a target that the
 // delayed store cannot write, which `bind` binds: a select, a concatenation, a stream, or a
 // value that is not packed bits. The delay is inertial and of the whole right-hand side: only
@@ -1437,13 +1479,7 @@ void Lowerer::add_delayed_assign(const Expression&       rhs,
                                  Bind                    bind) {
     using T                  = hir::Inst::Tag;
     const std::string name   = prefix_ + "$delay" + std::to_string(next_temp_id());
-    const auto        hidden = [&](const char* suffix, ir::Ref ty) {
-        ir::SignalInfo info;
-        info.name = name + suffix;
-        info.type = ty;
-        info.dir  = ir::SignalInfo::Direction::Internal;
-        return register_hidden_signal(std::move(info));
-    };
+    const auto        hidden = [&](const char* suffix, ir::Ref ty) { return delay_signal(name, suffix, ty, l); };
     const auto on = [](ir::Signal s) { return ir::WaitEvent{ .signal = s, .edge = ir::Edge::Any }; };
 
     // A stream of targets takes a stream as it is, which has no type.
@@ -1454,9 +1490,6 @@ void Lowerer::add_delayed_assign(const Expression&       rhs,
                     "dynamically sized operands to a streaming concatenation");
     }
     if (stream_source || type.isIntegral()) {
-        // Packed bits go through the delay themselves, above a bit that is 1 in every value
-        // that has arrived. It differs from the hidden signal's initial value, so the first
-        // evaluation is always scheduled.
         hir::Builder ib(module_, this);
         ir::Index    value;
         if (stream_source) {
@@ -1466,24 +1499,7 @@ void Lowerer::add_delayed_assign(const Expression&       rhs,
         } else {
             value = lower_expr(rhs, ib);
         }
-        const ir::ValueType            vt      = ib.type_of(value);
-        const ir::Ref                  bit     = make_int_type(1, vt.four_state);
-        const std::array<ir::Index, 2> parts   = { iconst(bit, 1, ib, l), value };
-        const ir::Index                tagged  = ib.concat(parts, l);
-        const ir::Signal               delayed = hidden("", make_int_type(vt.width + 1, vt.four_state));
-        const ir::Index                ticks   = scaled_delay(delay, ib);
-        ib.write(ib.signal(delayed, l), tagged, l, ir::WriteTime::inertial(ticks));
-        add_continuous_process(continuous_events(rhs), l, ib);
-
-        hir::Builder    ob(module_, this);
-        const ir::Index top     = iconst(make_int_type(32, false), vt.width, ob, l);
-        const ir::Index arrived = ob.load(ob.bit_select(ob.signal(delayed, l), top, l), l);
-        emit_when(ob.binary(T::CaseEq, arrived, iconst(bit, 1, ob, l), l), ob, l, [&] {
-            const AssignTarget target = bind(ob);
-            const ir::Index    bits   = ob.load(ob.part_select(ob.signal(delayed, l), vt.width - 1, 0, l), l);
-            write_target(target, bits, ob, l);
-        });
-        add_continuous_process({ on(delayed) }, l, ob);
+        add_delayed_bits(name, ib, value, continuous_events(rhs), delay, l, bind);
         return;
     }
 
