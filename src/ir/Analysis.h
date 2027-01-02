@@ -119,6 +119,9 @@ struct ProcessFacts {
     // list, no suspension point, no task call, no deferred store, no $strobe, and
     // no blocking write to a signal in its own sensitivity list.
     bool simple_always = false;
+    // May write a signal of its own list, or trigger an event its list can name, while it runs
+    // (ir/ListWrites.h), so it must not share a wake flag. Answered for simple_always processes.
+    bool writes_own_list = false;
     // Holds an op with TagInfo::arms_wake: the process parks at a control where its own wake
     // word is armed. An `always` with a leading list and this shape is not subscribed
     // statically; it waits at its head (DesignEmitter::waits_at_head).

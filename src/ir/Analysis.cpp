@@ -1,6 +1,7 @@
 #include "Analysis.h"
 #include "CallGraph.h"
 #include "FindRoot.h"
+#include "ListWrites.h"
 
 #include <algorithm>
 #include <array>
@@ -1846,7 +1847,9 @@ bool is_simple_always(const Process& p) {
 // simple-always test must come first, which is what keeps the deferred-store arms
 // of `body_verdict` unreachable and the verdict histogram stable.
 CombFuse comb_fuse_verdict(const Process& p, const ProcessFacts& pf, CombFuse body_verdict) {
-    if (!pf.simple_always) {
+    // A member of a group runs under the others' wake flag, so one that writes its own list
+    // counts as not simple here.
+    if (!pf.simple_always || pf.writes_own_list) {
         return CombFuse::NotSimpleAlways;
     }
     // Level-only: comb fusion reasons about settled values, so an edge-triggered
@@ -2394,9 +2397,15 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
     facts.undriven_off[nsig] = static_cast<uint32_t>(facts.undriven_bits.size());
 
     // ---- Per-process shape and fusion verdicts. ----
+    std::vector<bool> shaped(nproc);
     for (size_t k = 0; k < nproc; ++k) {
-        const Process& p                 = m.processes()[k];
-        facts.processes[k].simple_always = is_simple_always(p);
+        shaped[k] = is_simple_always(m.processes()[k]);
+    }
+    const std::vector<bool> self_writes = writes_own_list(m, calls, shaped);
+    for (size_t k = 0; k < nproc; ++k) {
+        const Process& p                   = m.processes()[k];
+        facts.processes[k].simple_always   = shaped[k];
+        facts.processes[k].writes_own_list = self_writes[k];
         facts.processes[k].arms_wake     = body_arms_wake(p.ir);
         facts.processes[k].comb_fuse     = comb_fuse_verdict(p, facts.processes[k], body_verdict[k]);
     }

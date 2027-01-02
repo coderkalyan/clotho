@@ -1073,6 +1073,26 @@ TEST_CASE("DPI scope: svSetScope selects the instance a shared export runs in") 
     CHECK(run_capture(src, linking(CLOTHO_DPI_SCOPE_OBJECT)) == "u1 11\nu0 10\nu1 11\n");
 }
 
+// LRM 35.7, 9.4.2. A write an export makes wakes the other processes waiting on the list of the
+// process whose import called it.
+TEST_CASE("DPI export: its write wakes processes sharing the caller's list") {
+    constexpr std::string_view src = R"(
+        module top;
+          import "DPI-C" context function int c_who_here();
+          export "DPI-C" function who;
+          int a, b, x, r;
+          function int who(); b = a; return 0; endfunction
+          always @(a or b) x = a + b;
+          always @(a or b) r = c_who_here();
+          initial begin
+            #1 b = 7;
+            #1 a = 3;
+            #1 $display("%0d", x);
+          end
+        endmodule)";
+    CHECK(run_capture(src, linking(CLOTHO_DPI_SCOPE_OBJECT)) == "6\n");
+}
+
 // Without svSetScope the export runs where the import is declared, so each instance's
 // own import reaches its own export. A call chain that leaves for another scope (the
 // export calls a package's context import) returns to the scope it left: the C sees
