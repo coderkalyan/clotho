@@ -17,6 +17,7 @@
 #include "Analysis.h"
 #include "Design.h"
 #include "Ir.h"
+#include "Uses.h"
 
 namespace clotho::ir::eager {
 namespace {
@@ -332,17 +333,11 @@ private:
             } else if (t != Inst::Tag::Load && t != Inst::Tag::MemberSelect && !tag_info(t).pure) {
                 out.comb_shape = false;
             }
-            ir.for_each_operand(i, [&](Index op) {
-                if (ir.tag(op) != Inst::Tag::Signal && select_base(ir, op) == kNoIndex) {
-                    return;
-                }
-                const bool place = (t == Inst::Tag::Load && op == ir.payload(i).unary) ||
-                                   (store && op == ir.payload(i).binary.l) || op == select_base(ir, i);
+            for_each_signal_use(ir, i, [&](Index op, uint32_t signal) {
+                const bool place =
+                  (t == Inst::Tag::Load && op == ir.payload(i).unary) || (store && op == ir.payload(i).binary.l);
                 if (!place) {
-                    const Index root = lvalue_root(ir, op).root;
-                    if (ir.tag(root) == Inst::Tag::Signal) {
-                        out.uncond.push_back(canon_[static_cast<uint32_t>(ir.payload(root).signal)]);
-                    }
+                    out.uncond.push_back(canon_[signal]);
                 }
             });
         }
@@ -422,7 +417,7 @@ public:
       : count_(count) {}
 
     uint32_t map(HandleFamily family, uint32_t handle) override {
-        if (family == HandleFamily::Signal || family == HandleFamily::Layout) {
+        if (names_signal(family, LayoutNames::Count)) {
             ++count_[handle];
         }
         return handle;

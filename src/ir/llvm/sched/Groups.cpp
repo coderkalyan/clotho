@@ -1,4 +1,5 @@
 
+#include "ir/Uses.h"
 #include "ir/llvm/BodyEmitter.h"
 
 #include <functional>
@@ -882,7 +883,7 @@ std::vector<uint8_t> DesignEmitter::classify_local_nets() {
     struct Names final : HandleMapper {
         std::function<void(uint32_t)> on;
         uint32_t map(HandleFamily family, uint32_t handle) override {
-            if (family == HandleFamily::Signal || family == HandleFamily::Layout) {
+            if (names_signal(family, LayoutNames::Count)) {
                 on(handle);
             }
             return handle;
