@@ -679,7 +679,8 @@ Ref BodyEmitter::copied_type(const AggCopyInfo& info, const LValueInfo& lv) cons
 bool BodyEmitter::write_wakes(const LValueInfo& lv) const {
     // The array that holds an entry told its waiters when the entry was found.
     return !silent_stores_ && !lv.announced &&
-           (lv.watch.ref_wake_fn != nullptr || lv.watch.chg != nullptr || (lv.is_signal && design_.signal_has_waiters(lv.sig)));
+           (lv.watch.ref_wake_fn != nullptr || lv.watch.chg != nullptr ||
+            (lv.watch.signal && design_.signal_has_waiters(*lv.watch.signal)));
 }
 
 void BodyEmitter::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv, const SourceText& at) {
