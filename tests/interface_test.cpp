@@ -67,6 +67,34 @@ TEST_CASE("virtual interface: a null handle dereference is a located fatal") {
     CHECK(run.err.find("source:9:9") != std::string::npos);
 }
 
+// LRM 25.9 again, for a port that some instance connects: its address is read from the
+// instance's record, and a null handle names none.
+TEST_CASE("virtual interface: a null handle to a connected port is a located fatal") {
+    for (const std::string_view member : { "r", "io" }) {
+        CAPTURE(member);
+        const std::string src = "interface ibus(ref int r, inout wire io);\n"
+                                "endinterface\n"
+                                "module top;\n"
+                                "    int x;\n"
+                                "    wire w;\n"
+                                "    ibus bus(x, w);\n"
+                                "    virtual ibus vif;\n"
+                                "    initial begin\n"
+                                "        $display(\"before\");\n"
+                                "        $display(vif." + std::string(member) + ");\n"
+                                "        $display(\"after\");\n"
+                                "    end\n"
+                                "endmodule\n";
+
+        const test::DesignRun run = test::run_design_captured(src);
+
+        CHECK(run.out == "before\n");
+        CHECK(test::design_exit_code(run) != 0);
+        CHECK(run.err.find("fatal: use of a null virtual interface") != std::string::npos);
+        CHECK(run.err.find("source:10:") != std::string::npos);
+    }
+}
+
 // An event list over expressions of members (LRM 9.4.2.1, 25.9) is the OR of its terms, in
 // either order, and a term over an expression is a change of its value, so a write that
 // leaves `a & b` alone is no event. A property can sit in the same list.
@@ -660,6 +688,47 @@ TEST_CASE("virtual interface: a member is what each instance connects to it") {
     CHECK(a[0] == a[1]);
     CHECK(b[0] == a[0]);
     CHECK(b[1] != a[0]);
+}
+
+// LRM 23.3.3, 25.9: a port read through a handle is what is connected to that instance, so
+// `always_comb` and `@*`, which follow members read through a handle (docs/lrm/1013.md),
+// run again when it changes. `open` leaves its inout port unconnected.
+TEST_CASE("virtual interface: inferred sensitivity to a connected port") {
+    CHECK(run_capture(R"(
+        interface ifc(inout wire n, ref int r);
+          logic d = 'z;
+          assign n = d;
+        endinterface
+        module top;
+          logic a = 0, b = 0;
+          int x = 1, y = 2, z = 3;
+          wire na = a, nb = b;
+          ifc i0(.n(na), .r(x)), i1(.n(nb), .r(y)), open(.n(), .r(z));
+          virtual ifc v0 = i0, v1 = i1, vo = open;
+          logic c0, c1, co;
+          int s0, s1, so;
+          always_comb c0 = v0.n;
+          always @* c1 = v1.n;
+          always_comb co = vo.n;
+          always_comb s0 = v0.r;
+          always @* s1 = v1.r;
+          always_comb so = vo.r;
+          initial begin
+            // One net changes at a time, so a process that follows another instance's
+            // net is not woken by chance.
+            #1 a = 1;
+            #1 $display("%b %b %b", c0, c1, co);
+            b = 1;
+            #1 $display("%b %b %b", c0, c1, co);
+            vo.d = 1;
+            #1 $display("%b %b %b", c0, c1, co);
+            x = 10; y = 11; z = 12;
+            #1 $display("%0d %0d %0d", s0, s1, so);
+            v1.r = 20; vo.r = 30;
+            #1 $display("%0d %0d %0d", s0, s1, so);
+          end
+        endmodule
+    )") == "1 0 z\n1 1 z\n1 1 1\n10 11 12\n10 20 30\n");
 }
 
 // A member read behind a test of its handle is not evaluated while the handle is null (LRM

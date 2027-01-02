@@ -1,0 +1,39 @@
+0 load 01 01
+ blocking 10 10
+ compound a0
+ before nba a0
+ after nba 30 30
+ intra 40 at 3
+ delayed 40
+ delayed 50
+ task 60 60
+1 load 02 02
+ blocking 11 11
+ compound a1
+ before nba a1
+ after nba 31 31
+ intra 41 at 9
+ delayed 41
+ delayed 51
+ task 61 61
+2 load 03 03
+ blocking 12 12
+ compound a2
+ before nba a2
+ after nba 32 32
+ intra 42 at 15
+ delayed 42
+ delayed 52
+ task 62 62
+3 load 04 04
+ blocking 13 13
+ compound a3
+ before nba a3
+ after nba 33 33
+ intra 43 at 21
+ delayed 43
+ delayed 53
+ task 63 63
+direct 70 61 72 63
+calls 1 1 1 1
+vars 70 61 72 63
