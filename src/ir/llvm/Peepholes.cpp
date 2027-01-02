@@ -156,31 +156,31 @@ llvm::Value* replicate(LlvmBuilder& b, llvm::Value* v, uint32_t pw, uint32_t cou
 
 namespace clotho::ir::backend {
 
-// Emission-time IR-triple peephole: match `[Concat, lvalue leaf, Store]` to build
+// Emission-time IR-triple peephole: match `[Concat, lvalue leaf, write]` to build
 // directly into the target (alias-safe). Essential for linear string appends:
 // makes dst == src so rt_string_concat appends in place with amortized growth
 // (str_append: 896 ms O(n^2) -> 1.2 ms O(n)). Skip waited-on strings because the
 // before-value is needed to detect changes.
 bool BodyEmitter::forwarded_string_store(Index j) {
-    if (ir_->tag(j) != Inst::Tag::Store) {
+    const std::optional<Write> w = write_of(*ir_, j);
+    if (!w || !w->blocking_value()) {
         return false;
     }
-    const Inst::Payload& p  = ir_->payload(j);
-    const auto           ji = static_cast<uint32_t>(j);
-    if (static_cast<uint32_t>(p.binary.r) + 2 != ji || static_cast<uint32_t>(p.binary.l) + 1 != ji) {
+    const auto ji = static_cast<uint32_t>(j);
+    if (static_cast<uint32_t>(w->value) + 2 != ji || static_cast<uint32_t>(w->place) + 1 != ji) {
         return false;
     }
-    if (ir_->tag(p.binary.r) != Inst::Tag::Concat || !type_of(p.binary.r).is_string) {
+    if (ir_->tag(w->value) != Inst::Tag::Concat || !type_of(w->value).is_string) {
         return false;
     }
-    switch (ir_->tag(p.binary.l)) {
+    switch (ir_->tag(w->place)) {
         case Inst::Tag::Signal: {
-            const Signal      sig = ir_->payload(p.binary.l).signal;
+            const Signal      sig = ir_->payload(w->place).signal;
             const SignalSlot& s   = design_.slot_of(sig);
             return s.is_string && !s.is_array && !design_.signal_has_waiters(sig);
         }
         case Inst::Tag::Local: {
-            const uint32_t idx = ir_->payload(p.binary.l).local.index;
+            const uint32_t idx = ir_->payload(w->place).local.index;
             // A `ref` formal's actual may be waited on. The call then passes a callback, and
             // build_str_temps and the store choose on it at run time.
             return idx < frame_slots_.size() && frame_slots_[idx].is_string;

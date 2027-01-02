@@ -760,7 +760,7 @@ void Lowerer::emit_const_seed(ir::Place                   lhs,
             b.queue_push(build, b.constant(lower_constant(e, et), l), /*front=*/false, build_ty, l);
         }
         if (overflows) {
-            b.container_copy(lhs, build, l);
+            b.write(lhs, ir::WriteFrom::copy(build), l);
         }
         return;
     }
@@ -798,7 +798,7 @@ void Lowerer::emit_const_seed(ir::Place                   lhs,
         if (!dflt.bad()) {
             const ir::Place slot = b.assoc_default(lhs, ty, l);
             const ir::Index val  = b.constant(lower_constant(dflt, at.elementType), l);
-            b.assign(slot, val, l);
+            b.write(slot, val, l);
         }
         for (const auto& [key, val] : *cv.map()) {
             // P4c: `lower_constant` cannot pool a
@@ -816,15 +816,15 @@ void Lowerer::emit_const_seed(ir::Place                   lhs,
             const ir::Index k        = b.constant(key_ref(key), l);
             const ir::Place slot     = b.assoc_select(lhs, k, ty, l);
             const ir::Index elem_val = b.constant(lower_constant(val, at.elementType), l);
-            b.assign(slot, elem_val, l);
+            b.write(slot, elem_val, l);
         }
         return;
     }
 
-    // A leaf: a plane value, a real, or a string handle — an `assign` of the
+    // A leaf: a plane value, a real, or a string handle — a `write` of the
     // pooled constant, which the backend routes to a deep string assign when
     // the destination is a string.
-    b.assign(lhs, b.constant(lower_constant(cv, sv_type), l), l);
+    b.write(lhs, b.constant(lower_constant(cv, sv_type), l), l);
 }
 
 // Register the Variable members of a package or `$unit` scope as signals
@@ -2206,11 +2206,11 @@ void Lowerer::lower_static_prop_init(const ClassPropertySymbol& prop, ir::Signal
             // conversion rejects a string value outright. Mirrors emit_class_property_inits' string case.
             const ir::Place dst = pb.signal(sig, il);
             const ir::Index val = lower_expr(*init, pb);
-            pb.assign(dst, val, il);
+            pb.write(dst, val, il);
         } else {
             const ir::Place dst = pb.signal(sig, il);
             const ir::Index val = coerce(lower_expr(*init, pb), *init->type, pty, pb, il);
-            pb.assign(dst, val, il);
+            pb.write(dst, val, il);
         }
     } else if (aggregate_has_field_defaults(prop.getType())) {
         // No initializer of its own: the field-level defaults its struct type

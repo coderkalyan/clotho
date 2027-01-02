@@ -795,16 +795,16 @@ ir::Index Lowerer::lower_handle_ref(const HandleRef& handle, hir::Builder& b, ir
     for (const HandleRef::Step& step : handle.path) {
         const ir::Ref  cls  = lower_type(*step.object);
         const TempCell cell = make_temp_cell(lower_type(step.prop->getType()), "park_handle");
-        b.assign(cell.lv(b, l), zero, l);
+        b.write(cell.lv(b, l), zero, l);
         const ir::Index live = b.binary(hir::Inst::Tag::Ne, value, zero, l);
         b.open_region();
-        b.assign(cell.lv(b, l), b.load(class_member_lvalue(value, *step.prop, cls, b, l), l), l);
+        b.write(cell.lv(b, l), b.load(class_member_lvalue(value, *step.prop, cls, b, l), l), l);
         const ir::ExtraSlice present = b.close_region();
         b.open_region();
         const ir::ExtraSlice absent = b.close_region();
         b.cond(live, present, absent, l);
         value = b.load(cell.lv(b, l), l);
-        b.assign(cell.lv(b, l), zero, l);
+        b.write(cell.lv(b, l), zero, l);
     }
     return value;
 }
@@ -1679,7 +1679,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 const ir::Index  child_val = lower_port_output(a, port_rvalue(), b);
                 const ir::Index  val  = build_driver_slot_value(*net, a.left(), child_val, b, l);
                 const ir::Signal slot = driver_slot(*net, a.left(), l, /*strength=*/0x0303, child_is_program);
-                b.assign(b.signal(slot, l), val, l);
+                b.write(b.signal(slot, l), val, l);
                 sens.push_back(ir::WaitEvent{ .signal = child_sig, .edge = ir::Edge::Any });
                 add_continuous_process(std::move(sens), l, b, child_is_program);
                 continue;
@@ -1749,7 +1749,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 // resolution identity, in the rest.
                 const ir::Index  val = sel != nullptr ? build_driver_slot_value(child_sig, *sel, driven, b, l) : driven;
                 const ir::Signal slot = alloc_driver_slot(child_sig, l, /*strength=*/0x0303, child_is_program);
-                b.assign(b.signal(slot, l), val, l);
+                b.write(b.signal(slot, l), val, l);
                 if (const CallExpression* call = collect_expr_reads(*expr, sens)) {
                     refuse_mode_read(*call);
                 }
@@ -1779,7 +1779,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
             } else {
                 const ir::Place dst = port_lvalue(Access::Write);
                 const ir::Index val = coerce(lower_expr(*expr, b), *expr->type, ty, b, l);
-                b.assign(dst, val, l);
+                b.write(dst, val, l);
             }
             if (const CallExpression* call = collect_expr_reads(*expr, sens)) {
                 refuse_mode_read(*call);

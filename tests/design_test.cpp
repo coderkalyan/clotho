@@ -55,7 +55,7 @@ Index byte_const(Builder& b, InternPool& pool, uint64_t value) {
 
 // dst = value.
 void store_const(Builder& b, InternPool& pool, Signal dst, uint64_t value) {
-    b.store(b.signal(dst, kLoc), byte_const(b, pool, value), kLoc);
+    b.write(b.signal(dst, kLoc), byte_const(b, pool, value), kLoc);
 }
 
 void delay(Builder& b, InternPool& pool, uint64_t ticks) {
@@ -76,7 +76,7 @@ void display(Builder& b, std::string_view fmt, std::span<const Signal> sigs) {
 // continuous assignment or a port copy.
 Process copy_process(Module& scratch, Signal dst, Signal src) {
     Builder b(scratch);
-    b.store(b.signal(dst, kLoc), b.load(b.signal(src, kLoc), kLoc), kLoc);
+    b.write(b.signal(dst, kLoc), b.load(b.signal(src, kLoc), kLoc), kLoc);
     return Process{ .activation  = Activation::Always,
                     .wait_events = { WaitEvent{ .signal = src, .edge = Edge::Any } },
                     .self_start  = true,
@@ -134,7 +134,7 @@ TEST_CASE("flatten copies a unit once per instance and resolves child member imp
         const Signal in   = local(leaf, "d", byte, SignalInfo::Direction::Input);
         const Signal out  = local(leaf, "q", byte, SignalInfo::Direction::Output);
         Builder      b(scratch.module());
-        b.store(b.signal(out, kLoc), b.load(b.signal(in, kLoc), kLoc), kLoc);
+        b.write(b.signal(out, kLoc), b.load(b.signal(in, kLoc), kLoc), kLoc);
         leaf.processes.push_back(Process{ .activation  = Activation::Always,
                                           .wait_events = { WaitEvent{ .signal = in, .edge = Edge::Any } },
                                           .ir          = b.finish() });
@@ -266,7 +266,7 @@ TEST_CASE("flatten resolves package members through a static root") {
         top.functions.push_back({ .fn = Function{ .name = "f", .return_type = byte },
                                   .import = static_cast<uint32_t>(top.imports.size() - 1) });
         Builder b(scratch.module());
-        b.store(b.signal(x, kLoc), as_value(b.call(FunctionId{ 0 }, {}, kLoc)), kLoc);
+        b.write(b.signal(x, kLoc), as_value(b.call(FunctionId{ 0 }, {}, kLoc)), kLoc);
         const Signal shown[] = { x, pv };
         display(b, "%0d %0d", shown);
         top.processes.push_back(Process{ .activation = Activation::Initial, .ir = b.finish() });
@@ -327,8 +327,8 @@ TEST_CASE("flatten lists each instance's functions and the ones its declarations
         store_const(b, pool, a0, 3);
         store_const(b, pool, a1, 5);
         delay(b, pool, 1);
-        b.store(b.signal(x0, kLoc), as_value(b.call(FunctionId{ 0 }, {}, kLoc)), kLoc);
-        b.store(b.signal(x1, kLoc), as_value(b.call(FunctionId{ 1 }, {}, kLoc)), kLoc);
+        b.write(b.signal(x0, kLoc), as_value(b.call(FunctionId{ 0 }, {}, kLoc)), kLoc);
+        b.write(b.signal(x1, kLoc), as_value(b.call(FunctionId{ 1 }, {}, kLoc)), kLoc);
         const Signal shown[] = { x0, x1 };
         display(b, "%0d %0d", shown);
         top.processes.push_back(Process{ .activation = Activation::Initial, .ir = b.finish() });
@@ -428,7 +428,7 @@ TEST_CASE("rebased maps every cross-table handle and leaves the rest alone") {
                                { .signal = Signal{ 0 }, .edge = 0, .handle = val } };
     const Index    wait    = b.wait(edges, kLoc);
     const IntraTrigger trigs[] = { { .signal = Signal{ 1 }, .edge = 0 } };
-    const Index        nbe     = b.store_nb_event(sig, val, val, b.intra_trigger_run(trigs), kLoc);
+    const Index        nbe     = b.write(sig, val, kLoc, WriteTime::on(val, b.intra_trigger_run(trigs)));
     const Index        detach  = b.event_trigger_nb_event(val, Signal{ 1 }, 0, 1, kLoc);
     b.open_region();
     const Index dis = b.disable(2, kLoc);
@@ -484,7 +484,7 @@ TEST_CASE("rebased maps every cross-table handle and leaves the rest alone") {
     CHECK(we[0].signal == Signal{ 11 });
     // A handle wait's placeholder signal names nothing and is left as built.
     CHECK(we[1].signal == Signal{ 0 });
-    CHECK(out.intra_trigs(out.payload(nbe).op_extra.extra)[0].signal == Signal{ 11 });
+    CHECK(out.intra_trigs(write_of(out, nbe).value().triggers)[0].signal == Signal{ 11 });
     CHECK(out.extra_data<EventDetachInfo>(out.payload(detach).op_extra.extra).signal == Signal{ 11 });
 
     CHECK(out.payload(dis).label == 302);

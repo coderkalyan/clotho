@@ -428,7 +428,7 @@ ir::Place Lowerer::select_base_lvalue(const Expression& base, hir::Builder& b, i
         const slang::ConstantValue cv = fold_const(base, Fold::Runtime);
         if (!cv.bad()) {
             const ir::Place tmp = make_arg_temp(lower_type(*base.type), b, l);
-            b.assign(tmp, b.constant(lower_constant(cv, *base.type), l), l);
+            b.write(tmp, b.constant(lower_constant(cv, *base.type), l), l);
             return tmp;
         }
     }
@@ -441,7 +441,7 @@ ir::Place Lowerer::select_base_lvalue(const Expression& base, hir::Builder& b, i
     if ((base.kind == ExpressionKind::Concatenation || base.kind == ExpressionKind::Replication) &&
         base.type->getCanonicalType().isIntegral()) {
         const ir::Place tmp = make_arg_temp(lower_type(*base.type), b, l);
-        b.assign(tmp, lower_expr(base, b), l);
+        b.write(tmp, lower_expr(base, b), l);
         return tmp;
     }
 
@@ -1055,7 +1055,7 @@ void Lowerer::store_driver_slot(ir::Signal        net,
                                 ir::SourceLoc     l) {
     const ir::Place lv = b.signal(slot, l);
     if (delay_expr == nullptr) {
-        b.assign(lv, val, l);
+        b.write(lv, val, l);
         return;
     }
     if (!is_whole_net_lvalue(left)) {
@@ -1088,9 +1088,9 @@ void Lowerer::store_driver_slot(ir::Signal        net,
             preinit_.emplace(module_, this);
         }
         hir::Builder& pb = *preinit_;
-        pb.assign(pb.signal(slot, l), pb.constant(svint_to_ref(seed, make_int_type(net_w, true)), l), l);
+        pb.write(pb.signal(slot, l), pb.constant(svint_to_ref(seed, make_int_type(net_w, true)), l), l);
     }
-    b.store_inertial_delay(lv, val, scaled_delay(*delay_expr, b), l);
+    b.write(lv, val, l, ir::WriteTime::inertial(scaled_delay(*delay_expr, b)));
 }
 
 // Emit one continuous-assign driver of a resolved net: stage its value (whole
@@ -1275,21 +1275,21 @@ void Lowerer::emit_wire_resolvers() {
             const NetDelayShadow& sh    = *fn->delay;
             const ir::Place       dst   = b.signal(sh.delayed, l);
             const ir::Index       ticks = scaled_net_delay(nd_it->second, b);
-            b.assign(b.signal(sh.fold, l), acc, l);
-            b.store_inertial_delay(dst, acc, ticks, l);
+            b.write(b.signal(sh.fold, l), acc, l);
+            b.write(dst, acc, l, ir::WriteTime::inertial(ticks));
             value = b.load(b.signal(sh.delayed, l), l);
         } else if (delayed) {
             const ir::Place dst   = b.signal(net, l);
             const ir::Index ticks = scaled_net_delay(nd_it->second, b);
-            b.store_inertial_delay(dst, acc, ticks, l);
+            b.write(dst, acc, l, ir::WriteTime::inertial(ticks));
         }
         if (forced) {
             if (!stored) {
-                b.assign(cell(), value, l);
+                b.write(cell(), value, l);
             } else if (pi != net_pull_.end()) {
-                b.assign(cell(), every_element(net_ty, acc, b, l), l);
+                b.write(cell(), every_element(net_ty, acc, b, l), l);
             } else {
-                b.agg_copy(cell(), b.signal(driven->second, l), net_ty, l);
+                b.write(cell(), ir::WriteFrom::copy(b.signal(driven->second, l)), l);
             }
             for (const NetForceLeaf& leaf : leaves) {
                 copy_forced_bits(
@@ -1307,18 +1307,17 @@ void Lowerer::emit_wire_resolvers() {
                 flag = b.signal(leaves.front().forced, l);
                 val  = b.signal(leaves.front().val, l);
             }
-            const ir::Index store = stored ? b.agg_copy(b.signal(net, l), cell(), net_ty, l)
-                                           : b.assign(b.signal(net, l), b.load(cell(), l), l);
-            if (flag) {
-                b.mark_override(store, ir::OverrideKind::Resolve, *flag, *val);
+            const ir::OverrideWrite resolved{ ir::OverrideKind::Resolve, flag, val };
+            if (stored) {
+                b.write(b.signal(net, l), ir::WriteFrom::copy(cell()), l, {}, resolved);
             } else {
-                b.mark_override(store, ir::OverrideKind::Resolve);
+                b.write(b.signal(net, l), b.load(cell(), l), l, {}, resolved);
             }
         } else if (!delayed) {
             // An unpacked array net reaches here only when nothing drives it (a
             // driver's slot is refused for one), and the pull, or the z, of a
             // driverless net lands in every element alike.
-            b.assign(b.signal(net, l), every_element(net_ty, acc, b, l), l);
+            b.write(b.signal(net, l), every_element(net_ty, acc, b, l), l);
         }
 
         std::vector<ir::WaitEvent> wait_events;
@@ -1473,7 +1472,7 @@ void Lowerer::add_delayed_assign(const Expression&       rhs,
         const ir::Index                tagged  = ib.concat(parts, l);
         const ir::Signal               delayed = hidden("", make_int_type(vt.width + 1, vt.four_state));
         const ir::Index                ticks   = scaled_delay(delay, ib);
-        ib.store_inertial_delay(ib.signal(delayed, l), tagged, ticks, l);
+        ib.write(ib.signal(delayed, l), tagged, l, ir::WriteTime::inertial(ticks));
         add_continuous_process(continuous_events(rhs), l, ib);
 
         hir::Builder    ob(module_, this);
@@ -1508,7 +1507,7 @@ void Lowerer::add_delayed_assign(const Expression&       rhs,
     emit_where_fits(fits, sb, l, [&] {
         const ir::Index count = sb.load(sb.signal(evals, l), l);
         const ir::Index more  = sb.binary(T::Add, count, iconst(i32, 1, sb, l), l);
-        sb.assign(sb.signal(evals, l), more, l);
+        sb.write(sb.signal(evals, l), more, l);
     });
     add_continuous_process(continuous_events(rhs), l, sb);
 
@@ -1519,7 +1518,7 @@ void Lowerer::add_delayed_assign(const Expression&       rhs,
     };
     // What has arrived is written before a later value takes its place in `latest`.
     emit_when(ob.binary(T::Ne, load(due), load(done), l), ob, l, [&] {
-        ob.assign(ob.signal(done, l), load(due), l);
+        ob.write(ob.signal(done, l), load(due), l);
         const AssignTarget target = bind(ob);
         write_target_from(target, ob.signal(latest, l), type, ob, l);
         emit_agg_copy(ob.signal(driven, l), ob.signal(latest, l), ty, ob, l);
@@ -1529,13 +1528,13 @@ void Lowerer::add_delayed_assign(const Expression&       rhs,
     const ir::Index pending   = ob.binary(T::Land, ob.binary(T::Ne, load(scheduled), zero, l), same(next, latest), l);
     emit_when(ob.binary(T::Land, evaluated, ob.unary(T::Lnot, pending, l), l), ob, l, [&] {
         emit_agg_copy(ob.signal(latest, l), ob.signal(next, l), ty, ob, l);
-        ob.assign(ob.signal(scheduled, l), ob.binary(T::Add, load(scheduled), iconst(i32, 1, ob, l), l), l);
+        ob.write(ob.signal(scheduled, l), ob.binary(T::Add, load(scheduled), iconst(i32, 1, ob, l), l), l);
         // A value the target already has deschedules the pending update and schedules
         // nothing: storing the number that has arrived does that.
         const ir::Index back  = ob.binary(T::Land, ob.binary(T::Ne, load(done), zero, l), same(next, driven), l);
         const ir::Index value = ob.select(back, load(done), load(scheduled), l);
         const ir::Index ticks = scaled_delay(delay, ob);
-        ob.store_inertial_delay(ob.signal(due, l), value, ticks, l);
+        ob.write(ob.signal(due, l), value, l, ir::WriteTime::inertial(ticks));
     });
     add_continuous_process({ on(evals), on(due) }, l, ob);
 }
@@ -1624,7 +1623,7 @@ void Lowerer::lower_continuous_assign(const ContinuousAssignSymbol& sym) {
         const AssignTarget target = bind_target(left, b);
         const ir::Index rhs   = lower_expr(a.right(), b);
         const ir::Index ticks = scaled_delay(*delay, b);
-        b.store_inertial_delay(std::get<ir::Place>(target.storage), rhs, ticks, l);
+        b.write(std::get<ir::Place>(target.storage), rhs, l, ir::WriteTime::inertial(ticks));
         add_continuous_process(continuous_events(e), l, b);
         return;
     }
@@ -1706,7 +1705,7 @@ void Lowerer::add_continuous_process(std::vector<ir::WaitEvent> wait_events,
 // The whole-scalar force/release target an lvalue names (variable or net), or
 // null for a shape Phase 1 does not handle (a select, a concat, an aggregate, a
 // string). Integral and real/shortreal scalars are handled — the force
-// machinery is type-generic (the value store is a plain lower_expr + Store; the
+// machinery is type-generic (the value store is a plain lower_expr + write; the
 // force_site state is always integral). A real net is illegal (slang rejects),
 // so a real target is always a variable. Sets `*is_net` when non-null.
 const ValueSymbol* Lowerer::force_target(const Expression& lhs, bool* is_net) {
@@ -2143,7 +2142,7 @@ void Lowerer::for_each_bit(const NetForceLeaf& leaf,
                            ir::SourceLoc       l) {
     const ir::Ref i32 = make_int_type(32, false);
     const auto    bit = [&] { return b.signal(leaf.bit, l); };
-    b.assign(bit(), iconst(i32, first, b, l), l);
+    b.write(bit(), iconst(i32, first, b, l), l);
 
     b.open_region();
     const ir::Index      pred   = b.binary(hir::Inst::Tag::ULt, b.load(bit(), l), iconst(i32, first + count, b, l), l);
@@ -2154,7 +2153,7 @@ void Lowerer::for_each_bit(const NetForceLeaf& leaf,
     const ir::ExtraSlice body_r = b.close_region();
 
     b.open_region();
-    b.assign(bit(), b.binary(hir::Inst::Tag::Add, b.load(bit(), l), iconst(i32, 1, b, l), l), l);
+    b.write(bit(), b.binary(hir::Inst::Tag::Add, b.load(bit(), l), iconst(i32, 1, b, l), l), l);
     const ir::ExtraSlice step_r = b.close_region();
 
     b.loop(cond_r, pred, body_r, step_r, /*bottom_test=*/false, l);
@@ -2180,7 +2179,7 @@ void Lowerer::copy_forced_bits(const NetForceLeaf& leaf,
       b.binary(hir::Inst::Tag::CaseEq, mask, forced_mask(leaf, first, count, /*inside=*/true, b, l), l);
 
     b.open_region();
-    b.assign(part(dst()), b.load(part(src()), l), l);
+    b.write(part(dst()), b.load(part(src()), l), l);
     const ir::ExtraSlice whole_r = b.close_region();
 
     b.open_region();
@@ -2188,7 +2187,7 @@ void Lowerer::copy_forced_bits(const NetForceLeaf& leaf,
         const auto one_bit = [&](ir::Index i) {
             const ir::Index forced = b.load(b.bit_select(b.signal(leaf.forced, l), i, l), l);
             b.open_region();
-            b.assign(b.bit_select(dst(), i, l), b.load(b.bit_select(src(), i, l), l), l);
+            b.write(b.bit_select(dst(), i, l), b.load(b.bit_select(src(), i, l), l), l);
             const ir::ExtraSlice copy_r = b.close_region();
             b.open_region();
             const ir::ExtraSlice skip_r = b.close_region();
@@ -2419,7 +2418,7 @@ void Lowerer::add_override_reeval(const AssignmentExpression&     a,
         const auto [site, leaf, first, count] = run_of(*net);
         if (!found) {
             found = leaf.found;
-            rb.assign(rb.signal(*found, l), iconst(i32, 0, rb, l), l);
+            rb.write(rb.signal(*found, l), iconst(i32, 0, rb, l), l);
         }
         for_each_bit(
           leaf,
@@ -2428,7 +2427,7 @@ void Lowerer::add_override_reeval(const AssignmentExpression&     a,
           [&](ir::Index i) {
               const ir::Index forced = rb.load(rb.bit_select(rb.signal(leaf.forced, l), i, l), l);
               emit_when(rb.binary(hir::Inst::Tag::Land, owns(leaf, i, o.id), forced, l), rb, l, [&] {
-                  rb.assign(rb.signal(*found, l), iconst(i32, 1, rb, l), l);
+                  rb.write(rb.signal(*found, l), iconst(i32, 1, rb, l), l);
               });
           },
           rb,
@@ -2453,7 +2452,7 @@ void Lowerer::add_override_reeval(const AssignmentExpression&     a,
             if (const auto* net = std::get_if<Override::Net>(&o.where)) {
                 const auto [site, leaf, first, count] = run_of(*net);
                 const auto select_w                   = static_cast<uint32_t>(o.target.expr->type->getBitWidth());
-                rb.assign(rb.signal(site.rhs, l), landing_bits(bits, select_w, site.bits, rb, l), l);
+                rb.write(rb.signal(site.rhs, l), landing_bits(bits, select_w, site.bits, rb, l), l);
                 for_each_bit(
                   leaf,
                   first,
@@ -2462,7 +2461,7 @@ void Lowerer::add_override_reeval(const AssignmentExpression&     a,
                       emit_when(owns(leaf, i, o.id), rb, l, [&] {
                           const ir::Index from = rb.binary(hir::Inst::Tag::Sub, i, iconst(i32, first, rb, l), l);
                           const ir::Index bit  = rb.load(rb.bit_select(rb.signal(site.rhs, l), from, l), l);
-                          rb.assign(rb.bit_select(rb.signal(leaf.val, l), i, l), bit, l);
+                          rb.write(rb.bit_select(rb.signal(leaf.val, l), i, l), bit, l);
                       });
                   },
                   rb,
@@ -2471,9 +2470,12 @@ void Lowerer::add_override_reeval(const AssignmentExpression&     a,
             }
             const auto& v     = std::get<Override::Variable>(o.where);
             const auto  store = [&] {
-                const ir::Index mark = rb.assign(rb.signal(v.signal, l), bits, l);
-                rb.mark_override(
-                  mark, v.above ? ir::OverrideKind::AssignApply : ir::OverrideKind::ForceApply, state_lv);
+                rb.write(rb.signal(v.signal, l),
+                         bits,
+                         l,
+                         {},
+                         ir::OverrideWrite{ v.above ? ir::OverrideKind::AssignApply : ir::OverrideKind::ForceApply,
+                                            state_lv });
             };
             if (overrides.size() == 1) {
                 store();
@@ -2626,14 +2628,14 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
             const auto          select_w = static_cast<uint32_t>(o.target.expr->type->getBitWidth());
             const ir::Index     rhs      = landing_bits(bits, select_w, site.bits, b, l);
             const ir::Place     val      = b.signal(leaf.val, l);
-            b.assign(count == leaf.width ? val : b.part_select(val, first + count - 1, first, l), rhs, l);
+            b.write(count == leaf.width ? val : b.part_select(val, first + count - 1, first, l), rhs, l);
             // The force executed last has each bit.
             for_each_bit(
               leaf,
               first,
               count,
               [&](ir::Index i) {
-                  b.assign(b.elem_select(b.signal(leaf.owner, l), i, leaf.owner_type, l), site_const(o.id, b, l), l);
+                  b.write(b.elem_select(b.signal(leaf.owner, l), i, leaf.owner_type, l), site_const(o.id, b, l), l);
               },
               b,
               l);
@@ -2642,11 +2644,13 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
                                             b.load(b.signal(leaf.forced, l), l),
                                             forced_mask(leaf, first, count, /*inside=*/true, b, l),
                                             l);
-            const ir::Index mark = b.assign(flag, on, l);
             // The trace checker follows packed nets.
-            if (fn.type->isIntegral()) {
-                b.mark_override(mark, ir::OverrideKind::SiteState);
-            }
+            b.write(flag,
+                    on,
+                    l,
+                    {},
+                    fn.type->isIntegral() ? std::optional(ir::OverrideWrite{ ir::OverrideKind::SiteState })
+                                          : std::nullopt);
             if (std::ranges::find(nets, net->net) == nets.end()) {
                 nets.push_back(net->net);
             }
@@ -2657,11 +2661,14 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
         const auto&     v       = std::get<Override::Variable>(o.where);
         const ir::Place site_lv = b.signal(v.state, l);
         const ir::Index id      = site_const(o.id, b, l);
-        b.mark_override(b.assign(site_lv, id, l),
-                        v.above ? ir::OverrideKind::AssignState : ir::OverrideKind::ForceState);
+        b.write(site_lv,
+                id,
+                l,
+                {},
+                ir::OverrideWrite{ v.above ? ir::OverrideKind::AssignState : ir::OverrideKind::ForceState });
         const auto apply = [&](ir::OverrideKind kind) {
             const ir::Place dst = b.signal(v.signal, l);
-            b.mark_override(b.assign(dst, bits, l), kind, site_lv);
+            b.write(dst, bits, l, {}, ir::OverrideWrite{ kind, site_lv });
         };
         if (v.above) {
             const ir::Index pred = site_is(*v.above, 0, b, l);
@@ -2747,13 +2754,13 @@ void Lowerer::release_variable(const Expression& lv, bool release, hir::Builder&
         // reestablishes, otherwise the value holds (LRM 10.6.2).
         const ir::Place site_lv = b.signal(fs->force_site, l);
         const ir::Index none    = site_const(0, b, l);
-        b.mark_override(b.assign(site_lv, none, l), ir::OverrideKind::ForceState);
+        b.write(site_lv, none, l, {}, ir::OverrideWrite{ ir::OverrideKind::ForceState });
     } else if (fs->assign_site) {
         // deassign (LRM 10.6.1): end the procedural continuous assign; the value
         // holds. A never-assigned variable is a no-op (no assign_site).
         const ir::Place site_lv = b.signal(*fs->assign_site, l);
         const ir::Index none    = site_const(0, b, l);
-        b.mark_override(b.assign(site_lv, none, l), ir::OverrideKind::AssignState);
+        b.write(site_lv, none, l, {}, ir::OverrideWrite{ ir::OverrideKind::AssignState });
     }
 }
 
@@ -2813,10 +2820,11 @@ std::optional<uint32_t> Lowerer::release_net(const Expression&  lv,
                                         b.load(b.signal(leaf.forced, l), l),
                                         forced_mask(leaf, first, count, /*inside=*/false, b, l),
                                         l);
-        const ir::Index mark = b.assign(flag, kept, l);
-        if (fn.type->isIntegral()) {
-            b.mark_override(mark, ir::OverrideKind::SiteState);
-        }
+        b.write(flag,
+                kept,
+                l,
+                {},
+                fn.type->isIntegral() ? std::optional(ir::OverrideWrite{ ir::OverrideKind::SiteState }) : std::nullopt);
         released = true;
     }
     return released ? std::optional(net_u) : std::nullopt;
@@ -2892,9 +2900,9 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
         if (delay) {
             const ir::Place dst   = b.signal(slot, l);
             const ir::Index ticks = scaled_delay(delay->get(), b);
-            b.store_inertial_delay(dst, val, ticks, l);
+            b.write(dst, val, l, ir::WriteTime::inertial(ticks));
         } else {
-            b.assign(b.signal(slot, l), val, l);
+            b.write(b.signal(slot, l), val, l);
         }
         add_continuous_process(continuous_events(*init), to_source_loc(ns.location), b);
         return;
@@ -2903,13 +2911,13 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
         const ir::Place dst   = value_lvalue(ns, b, l);
         const ir::Index rhs   = lower_expr(*init, b);
         const ir::Index ticks = scaled_delay(delay->get(), b);
-        b.store_inertial_delay(dst, rhs, ticks, l);
+        b.write(dst, rhs, l, ir::WriteTime::inertial(ticks));
         add_continuous_process(continuous_events(*init), to_source_loc(ns.location), b);
         return;
     }
     const ir::Place dst = value_lvalue(ns, b, l);
     const ir::Index rhs = lower_expr(*init, b);
-    b.assign(dst, rhs, l);
+    b.write(dst, rhs, l);
     add_continuous_process(continuous_events(*init), to_source_loc(ns.location), b);
 }
 
@@ -3135,7 +3143,7 @@ Lowerer::GateInput Lowerer::lower_gate_input(const Expression& e, std::string_vi
     const ir::SourceLoc l   = loc(e);
     const ir::Place     dst = b.signal(tmp, l);
     const ir::Index     rhs = b.convert(lower_expr(e, b), module_.pool.logic_type, false, l);
-    b.assign(dst, rhs, l);
+    b.write(dst, rhs, l);
 
     std::vector<ir::WaitEvent> wait_events;
     const auto                 declare_static = [this](const ValueSymbol& v) { return signal_of(v); };
@@ -3310,7 +3318,7 @@ void Lowerer::emit_pull_driver(
         val                 = build_driver_slot_value(net, *part, b.constant(def_constant_ref(fill, up), l), b, l);
         slot                = driver_slot(net, *part, l, strength, program_driver);
     }
-    b.assign(b.signal(slot, l), val, l);
+    b.write(b.signal(slot, l), val, l);
     // A permanent source: self-starting, never re-evaluated (empty sensitivity).
     add_continuous_process({}, l, b, program_driver);
 }
@@ -3930,9 +3938,9 @@ void Lowerer::emit_gate_as_process(GateTerm                   output,
     val             = b.convert(val, make_int_type(1, four), false, l);
     const ir::Place lv = gate_bit_lvalue(output.sig, output.bit, b, l);
     if (delay_expr != nullptr) {
-        b.store_inertial_delay(lv, val, scaled_delay(*delay_expr, b), l);
+        b.write(lv, val, l, ir::WriteTime::inertial(scaled_delay(*delay_expr, b)));
     } else {
-        assign_place(lv, val, b, l);
+        b.write(lv, val, l);
     }
     add_continuous_process(std::move(wait_events), l, b);
 }

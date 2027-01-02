@@ -26,8 +26,8 @@ inline constexpr size_t kSharedOpcodes = 0
   ;
 
 // finish() gives every shared instruction the MIR opcode of the same number, and expresses
-// `assign` and `assign_nb`, the opcodes only HIR has, in MIR's.
-static_assert(std::size(opcode_table) == kSharedOpcodes + 4, "an opcode only HIR has needs a conversion");
+// `make` and `fill`, the opcodes only HIR has, and the writes of what they make, in MIR's.
+static_assert(std::size(opcode_table) == kSharedOpcodes + 2, "an opcode only HIR has needs a conversion");
 
 // The most leaf elements an array has for a write of each to be an instruction of its own,
 // which the analyses of MIR see; a larger one is written by a loop. A store costs a fraction
@@ -80,7 +80,7 @@ public:
     }
 
     // As above, for one that a region lists as `members` instead of as `mir` alone. `mir` is
-    // kNoIndex for a value that only assign, make and fill take, which has no instruction.
+    // kNoIndex for a value that only write, make and fill take, which has no instruction.
     void add(ir::Index mir, std::span<const ir::Index> members) {
         expanded_.try_emplace(static_cast<uint32_t>(mir_.size()), members.begin(), members.end());
         add(mir);
@@ -105,7 +105,7 @@ public:
             return i;
         }
         const ir::Index mir = find(i);
-        assert(mir != ir::kNoIndex && "only assign, make and fill take a struct, array or container value");
+        assert(mir != ir::kNoIndex && "only write, make and fill take a struct, array or container value");
         return mir;
     }
 
@@ -187,34 +187,34 @@ ir::Place state_place(ir::Builder& mir, ir::Signal s, ir::Index handle, ir::Sour
     return handle == ir::kNoIndex ? mir.signal(s, l) : mir.iface_signal(handle, s, ir::kNoVifSlot, l);
 }
 
-// What a nonblocking store of a variable with `state` is handed: its update happens in the NBA
+// What a deferred write of a variable with `state` is handed: its update happens later, in the NBA
 // region, so it is tested there (LRM 10.6.2).
-ir::StoreNbHold hold_of(ir::Builder& mir, const ir::ForceState& state, ir::Index handle, ir::SourceLoc l) {
-    const auto      place = [&](ir::Signal s) { return ir::place_as_value(state_place(mir, s, handle, l)); };
-    ir::StoreNbHold hold{ .force_site = place(state.force_site) };
+ir::WriteHold hold_of(ir::Builder& mir, const ir::ForceState& state, ir::Index handle, ir::SourceLoc l) {
+    const auto    place = [&](ir::Signal s) { return ir::place_as_value(state_place(mir, s, handle, l)); };
+    ir::WriteHold hold{ .force_site = place(state.force_site) };
     if (state.assign_site) {
         hold.assign_site = place(*state.assign_site);
     }
     return hold;
 }
 
-// `assign` in MIR, returning its store. A variable with `force` state (`state`, read through
-// `handle` when the write is through a virtual interface) keeps its value while a `force` or a
-// procedural `assign` owns it (LRM 10.6.2). A blocking update happens here, so it is tested here.
-ir::Index emit_assign(ir::Builder&          mir,
-                      ir::InternPool&       pool,
-                      ir::Place             place,
-                      ir::Index             value,
-                      When                  when,
-                      const ir::ForceState* state,
-                      ir::Index             handle,
-                      ir::SourceLoc         l) {
-    const bool nonblocking = when == When::Nonblocking;
+// `place = value` or `place <= value` in MIR, returning its write. A variable with `force` state
+// (`state`, read through `handle` when the write is through a virtual interface) keeps its value
+// while a `force` or a procedural `assign` owns it (LRM 10.6.2). A blocking update happens here, so
+// it is tested here.
+ir::Index emit_write(ir::Builder&          mir,
+                     ir::InternPool&       pool,
+                     ir::Place             place,
+                     ir::Index             value,
+                     ir::WriteTime         time,
+                     const ir::ForceState* state,
+                     ir::Index             handle,
+                     ir::SourceLoc         l) {
     if (state == nullptr) {
-        return nonblocking ? mir.store_nb(place, value, l) : mir.store(place, value, l);
+        return mir.write(place, value, l, time);
     }
-    if (nonblocking) {
-        return mir.store_nb_gated(place, value, hold_of(mir, *state, handle, l), l);
+    if (time.nonblocking()) {
+        return mir.write(place, value, l, time, hold_of(mir, *state, handle, l));
     }
     const auto is_free = [&](ir::Signal s) {
         const ir::Index cur  = mir.load(state_place(mir, s, handle, l), l);
@@ -226,13 +226,18 @@ ir::Index emit_assign(ir::Builder&          mir,
         pred = mir.binary(ir::Inst::Tag::Land, pred, is_free(*state->assign_site), l);
     }
     mir.open_region();
-    const ir::Index      store  = mir.store(place, value, l);
+    const ir::Index      store  = mir.write(place, value, l);
     const ir::ExtraSlice then_r = mir.close_region();
     mir.open_region();
     const ir::ExtraSlice else_r = mir.close_region();
     mir.cond(pred, then_r, else_r, l);
 
     return store;
+}
+
+// Whether `w` is `=` or `<=` of a value: what HIR gives a struct or fixed-size array as.
+bool assigns_value(const ir::Write& w) {
+    return w.blocking_value() || w.nonblocking_value();
 }
 
 } // namespace
@@ -261,7 +266,7 @@ std::optional<ir::Place> Builder::result_of(ir::Index value) const {
 
 // The MIR of the values that are not one MIR value: the structs, arrays and containers, and the
 // strings that are copied. A `load` of a whole value is a place, and a `make` or `fill` is
-// nothing until an `assign` takes it, which expands into writes.
+// nothing until a `write` takes it, which expands into writes of its parts.
 class Builder::Values {
 public:
     Values(Builder& hir, ir::Builder& mir, const Conversion& convert)
@@ -271,7 +276,7 @@ public:
 
     // Decide which values are copied where they are computed. A struct, array, container or
     // string that is read from a variable is copied into a temporary where it is read, unless
-    // one `assign` or `assign_nb` takes the load, nothing in between may write, and, for a
+    // one `=` or `<=` takes the load, nothing in between may write, and, for a
     // blocking assignment of a struct or array, neither place goes through a slice. A string
     // that any other instruction but `make` or `fill` takes is read as it is. A function's
     // result or a queue pop is storage of its own, which is not copied.
@@ -298,17 +303,16 @@ public:
             const Tag              tag = hir_.tags_[k];
             const ir::InstPayload& p   = hir_.payloads_[k];
             keep_from_append(k);
-            switch (tag) {
-                case Tag::Assign:
-                case Tag::AssignNb: {
-                    const auto v = static_cast<uint32_t>(p.binary.r);
-                    if (written > v ||
-                        (tag == Tag::Assign &&
-                         (in_slice(p.binary.l) || (hir_.tags_[v] == Tag::Load && in_slice(hir_.payloads_[v].unary))))) {
-                        keep(p.binary.r);
-                    }
-                    break;
+            if (const std::optional<ir::Write> w = ir::write_of(hir_, static_cast<ir::Index>(k));
+                w && assigns_value(*w)) {
+                const auto v = static_cast<uint32_t>(w->value);
+                if (written > v ||
+                    (w->when == ir::WriteWhen::Now &&
+                     (in_slice(w->place) || (hir_.tags_[v] == Tag::Load && in_slice(hir_.payloads_[v].unary))))) {
+                    keep(w->value);
                 }
+            }
+            switch (tag) {
                 case Tag::Make:
                     for (const ir::Index e : made(p.extra)) {
                         keep(e);
@@ -346,16 +350,15 @@ public:
     ir::Index keep_string(ir::Index value, ir::SourceLoc loc) {
         begin(loc);
         const ir::Place temp = temporary(hir_.pool_.string_type);
-        mir_.store(temp, value, loc);
+        mir_.write(temp, value, loc);
         return mir_.load(temp, loc);
     }
 
-    // The writes of the `assign` or `assign_nb` of a whole value at `k`.
-    void assign(uint32_t k, const ir::ForceState* state, ir::Index handle) {
-        const ir::InstPayload& p   = hir_.payloads_[k];
-        const ir::Place        dst = place_of(convert_(p.binary.l));
-        begin(hir_.locs_[k], hir_.tags_[k] == Tag::Assign ? When::Now : When::Nonblocking, state, handle);
-        put(dst, p.binary.r, hir_.whole_type(p.binary.l));
+    // The writes of the `=` or `<=` of a whole value at `k`, described by `w`.
+    void assign(uint32_t k, const ir::Write& w, const ir::ForceState* state, ir::Index handle) {
+        const ir::Place dst = place_of(convert_(w.place));
+        begin(hir_.locs_[k], ir::WriteTime(w.when), state, handle);
+        put(dst, w.value, hir_.whole_type(w.place));
     }
 
 private:
@@ -441,11 +444,11 @@ private:
 
     // The write being expanded.
     void begin(ir::SourceLoc         loc,
-               When                  when   = When::Now,
+               ir::WriteTime         time   = {},
                const ir::ForceState* state  = nullptr,
                ir::Index             handle = ir::kNoIndex) {
         loc_    = loc;
-        when_   = when;
+        time_   = time;
         state_  = state;
         handle_ = handle;
     }
@@ -502,7 +505,7 @@ private:
             return;
         }
         const ir::Place next = temporary(hir_.pool_.int_type(32, false));
-        mir_.store(next, constant_i32(0), loc_);
+        mir_.write(next, constant_i32(0), loc_);
 
         mir_.open_region();
         const ir::Index      position = mir_.load(next, loc_);
@@ -515,7 +518,7 @@ private:
 
         mir_.open_region();
         const ir::Index last = mir_.load(next, loc_);
-        mir_.store(next, mir_.binary(ir::Inst::Tag::Add, last, constant_i32(1), loc_), loc_);
+        mir_.write(next, mir_.binary(ir::Inst::Tag::Add, last, constant_i32(1), loc_), loc_);
         const ir::ExtraSlice step = mir_.close_region();
 
         mir_.loop(cond, more, run, step, /*bottom_test=*/false, loc_);
@@ -572,7 +575,7 @@ private:
     // those of the array `dst` from position `at` on.
     void join(ir::Place dst, ir::Ref type, uint32_t at, ir::Index v, ir::Ref from) {
         const ir::Place src = places_.at(static_cast<uint32_t>(v));
-        if (when_ == When::Now && has_slices(dst)) {
+        if (!time_.nonblocking() && has_slices(dst)) {
             copy(mir_.arr_slice(dst, from, at, loc_), src, from);
             return;
         }
@@ -629,8 +632,8 @@ private:
     void copy(ir::Place dst, ir::Place src, ir::Ref type) {
         switch (ir::types::storage_class(hir_.pool_, type)) {
             case ir::types::StorageClass::Aggregate: {
-                if (when_ == When::Now) {
-                    mir_.agg_copy(dst, src, type, loc_);
+                if (!time_.nonblocking()) {
+                    mir_.write(dst, ir::WriteFrom::copy(src), loc_);
                     return;
                 }
                 // By value: interning an index can move the pool's types.
@@ -654,11 +657,7 @@ private:
             }
             case ir::types::StorageClass::Container:
                 // Nothing can hold one (LRM 10.6.2), so neither write tests `state_`.
-                if (when_ == When::Now) {
-                    mir_.container_copy(dst, src, loc_);
-                } else {
-                    mir_.handle_copy_nb(dst, src, loc_);
-                }
+                mir_.write(dst, ir::WriteFrom::copy(src), loc_, time_);
                 return;
             default:
                 break;
@@ -667,14 +666,14 @@ private:
     }
 
     void leaf(ir::Place dst, ir::Index value) {
-        emit_assign(mir_, hir_.pool_, dst, value, when_, state_, handle_, loc_);
+        emit_write(mir_, hir_.pool_, dst, value, time_, state_, handle_, loc_);
     }
 
     Builder&          hir_;
     ir::Builder&      mir_;
     const Conversion& convert_;
     // The write being expanded.
-    When                  when_   = When::Now;
+    ir::WriteTime         time_;
     const ir::ForceState* state_  = nullptr;
     ir::Index             handle_ = ir::kNoIndex;
     ir::SourceLoc         loc_{};
@@ -694,10 +693,40 @@ ir::Index Builder::fill(ir::Index value, ir::Ref type, ir::SourceLoc loc) {
     return emit({ Tag::Fill, ir::InstPayload{ .op_type = { value, type } } }, loc);
 }
 
-ir::Index Builder::assign(ir::Place place, ir::Index value, ir::SourceLoc loc, When when) {
-    const Tag tag = when == When::Now ? Tag::Assign : Tag::AssignNb;
+ir::Index Builder::write(ir::Place                        dst,
+                         ir::WriteFrom                    from,
+                         ir::SourceLoc                    loc,
+                         ir::WriteTime                    time,
+                         std::optional<ir::OverrideWrite> by) {
+    assert((!time.timed() || from.take != ir::WriteFrom::Take::Value ||
+            whole_type(ir::place_as_value(dst)) == ir::Ref::Invalid) &&
+           "a timed write of a struct or array is split into its elements by the caller");
+    // A copy or move is of a place of the same type, and a struct, array or container value is
+    // written part by part.
+    if (from.take == ir::WriteFrom::Take::Value && whole_type(ir::place_as_value(dst)) == ir::Ref::Invalid) {
+        from.value = in_storage_domain(dst, from.value, loc);
+    }
+    const ir::Index at = BasicBuilder::write(dst, from, loc, time);
+    if (by) {
+        mark_override(at, by->kind, by->state, by->shadow);
+    }
+    return at;
+}
 
-    return emit({ tag, ir::InstPayload{ .binary = { ir::place_as_value(place), value } } }, loc);
+// A part of a wider container shares the container's domain (ir/Typing.cpp): a 2-state member of
+// a 4-state packed struct is stored in 4-state planes, so its value, which has the member's own
+// type (LRM 6.3.1), gains a zero x/z plane here. Only an integral value of the width of the
+// place is converted.
+ir::Index Builder::in_storage_domain(ir::Place dst, ir::Index value, ir::SourceLoc loc) {
+    const ir::ValueType to   = type_of(dst);
+    const ir::ValueType have = type_of(value);
+    if (to.is_string || to.is_real || have.is_string || have.is_real || to.width != have.width ||
+        to.four_state == have.four_state) {
+        return value;
+    }
+    const ir::Ref t = pool_.int_type(have.width, to.four_state);
+
+    return to.four_state ? to_four(value, t, loc) : to_two(value, t, loc);
 }
 
 const ir::ForceState* Builder::gate_of(size_t k, ir::Index& handle) const {
@@ -705,24 +734,17 @@ const ir::ForceState* Builder::gate_of(size_t k, ir::Index& handle) const {
     if (mod_.force_states.empty()) {
         return nullptr;
     }
-    ir::Index place;
-    switch (tags_[k]) {
-        case Tag::Assign:
-        case Tag::AssignNb:
-            place = payloads_[k].binary.l;
-            break;
-        case Tag::StoreNbDelay:
-        case Tag::StoreNbEvent:
-            place = payloads_[k].op_extra.op;
-            break;
-        default:
-            return nullptr;
+    // `=` and `<=` of a value and the writes with intra-assignment timing. A copy of a whole
+    // container is none of them: nothing can hold one.
+    const std::optional<ir::Write> w = ir::write_of(*this, static_cast<ir::Index>(k));
+    if (!w || !(assigns_value(*w) || (w->timed() && w->nonblocking()))) {
+        return nullptr;
     }
     // A write a `force`, a procedural `assign` or a net resolver marks as its own passes.
     if (override_marks_.contains(static_cast<uint32_t>(k))) {
         return nullptr;
     }
-    const auto at = static_cast<uint32_t>(root(place_at(place)));
+    const auto at = static_cast<uint32_t>(root(place_at(w->place)));
     if (tags_[at] == Tag::Signal) {
         return mod_.force_state(payloads_[at].signal);
     }
@@ -740,7 +762,8 @@ std::vector<ir::Signal> Builder::force_sites() const {
         return sites;
     }
     for (size_t k = 0; k < tags_.size(); ++k) {
-        if (tags_[k] != Tag::Assign && tags_[k] != Tag::AssignNb) {
+        const std::optional<ir::Write> w = ir::write_of(*this, static_cast<ir::Index>(k));
+        if (!w || !assigns_value(*w)) {
             continue;
         }
         ir::Index handle;
@@ -754,23 +777,14 @@ std::vector<ir::Signal> Builder::force_sites() const {
 }
 
 ir::Index Builder::redirected_write(size_t k) const {
-    ir::Index place;
-    switch (tags_[k]) {
-        case Tag::Assign:
-            place = payloads_[k].binary.l;
-            break;
-        case Tag::AggCopy:
-        case Tag::StoreInertialDelay:
-            place = payloads_[k].op_extra.op;
-            break;
-        default:
-            return ir::kNoIndex;
-    }
-    // A write a `force` or a net resolver marks as its own reaches the net itself.
-    if (override_marks_.contains(static_cast<uint32_t>(k))) {
+    // A blocking write, or the update of a delayed continuous assignment. A write a `force` or a
+    // net resolver marks as its own reaches the net itself.
+    const std::optional<ir::Write> w = ir::write_of(*this, static_cast<ir::Index>(k));
+    if (!w || !(w->blocking_store() || w->when == ir::WriteWhen::Inertial) ||
+        override_marks_.contains(static_cast<uint32_t>(k))) {
         return ir::kNoIndex;
     }
-    const ir::Index at = root(place_at(place));
+    const ir::Index at = root(place_at(w->place));
     const auto      r  = static_cast<uint32_t>(at);
     if (tags_[r] != Tag::Signal || !mod_.net_driver_storage.contains(static_cast<uint32_t>(payloads_[r].signal))) {
         return ir::kNoIndex;
@@ -845,23 +859,25 @@ ir::Ir Builder::finish() {
                 convert.add(store, emitted());
             }
         };
-        if (tag == Tag::Assign || tag == Tag::AssignNb) {
+        if (const std::optional<ir::Write> w = ir::write_of(*this, static_cast<ir::Index>(k)); w && assigns_value(*w)) {
             // A struct, array or container has no MIR value.
-            if (convert.find(p.binary.r) == ir::kNoIndex) {
-                values.assign(k, state, convert(handle));
+            if (convert.find(w->value) == ir::kNoIndex) {
+                values.assign(k, *w, state, convert(handle));
                 convert.add(mir.scratch_.back(), emitted());
                 continue;
             }
-            const auto store = emit_assign(mir,
-                                           pool_,
-                                           place_at(convert(p.binary.l)),
-                                           convert(p.binary.r),
-                                           tag == Tag::AssignNb ? When::Nonblocking : When::Now,
-                                           state,
-                                           convert(handle),
-                                           locs_[k]);
-            added(store);
-            continue;
+            // A blocking write that a force can drop is more than the one instruction.
+            if (state != nullptr && w->when == ir::WriteWhen::Now) {
+                added(emit_write(mir,
+                                 pool_,
+                                 place_at(convert(w->place)),
+                                 convert(w->value),
+                                 ir::WriteTime(w->when),
+                                 state,
+                                 convert(handle),
+                                 locs_[k]));
+                continue;
+            }
         }
         ir::for_each_payload_operand(
           kind,
@@ -870,16 +886,13 @@ ir::Ir Builder::finish() {
           [&] {
               with_record(tag, [&]<class R>(std::type_identity<R>) { convert.record<R>(ir::record_at(kind, p)); });
           });
+        // Only a write has force state, and one still here tests it when the update happens.
         if (state != nullptr) {
-            const ir::StoreNbHold hold = hold_of(mir, *state, convert(handle), locs_[k]);
-            with_record(tag, [&]<class R>(std::type_identity<R>) {
-                if constexpr (std::is_base_of_v<ir::StoreNbHold, R>) {
-                    const ir::ExtraIndex at             = ir::record_at(kind, p);
-                    R                    info           = ir::decode_extra<R>(mir.extra_, at);
-                    static_cast<ir::StoreNbHold&>(info) = hold;
-                    ir::encode_extra(std::span<uint32_t>(mir.extra_), at, info);
-                }
-            });
+            const ir::WriteHold  hold         = hold_of(mir, *state, convert(handle), locs_[k]);
+            const ir::ExtraIndex at           = p.op_extra.extra;
+            auto                 info         = ir::decode_extra<ir::WriteInfo>(mir.extra_, at);
+            static_cast<ir::WriteHold&>(info) = hold;
+            ir::encode_extra(std::span<uint32_t>(mir.extra_), at, info);
         }
         const ir::Index m = mir.emit({ static_cast<ir::Inst::Tag>(tag), p }, locs_[k]);
         if (values.copied(k)) {

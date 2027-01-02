@@ -44,8 +44,8 @@ struct BodyUses {
     // Signals the body reads: loaded, named by a side table, or used as a place
     // by anything but a load, a store's target or a select of one.
     std::vector<uint32_t> reads;
-    // Local signals the body stores into with Store / StoreNb, and the subset
-    // stored into with StoreNb.
+    // Local signals the body writes, and the subset it writes with a nonblocking
+    // assignment.
     std::vector<uint32_t> writes;
     std::vector<uint32_t> nb_writes;
     // Signals the process waits on (its wait list); filled by the caller.
@@ -75,7 +75,11 @@ public:
             if (t == Inst::Tag::Signal) {
                 ++direct_[static_cast<uint32_t>(ir.payload(i).signal)];
             }
-            const Index target = written_place(ir, i);
+            // The place of a blocking or plain nonblocking write of a value, or of a blocking copy of
+            // a struct or array. Any other write is an effect of its own, and its place a read.
+            const std::optional<Write> w      = write_of(ir, i);
+            const bool                 stored = w && (w->blocking_store() || w->plain_nonblocking());
+            const Index                target = stored ? w->place : kNoIndex;
             if (t == Inst::Tag::Load) {
                 read_root(ir, ir.payload(i).unary, out);
             } else if (target != kNoIndex) {
@@ -83,7 +87,7 @@ public:
                 if (ir.tag(root) == Inst::Tag::Signal &&
                     u_.signals[static_cast<uint32_t>(ir.payload(root).signal)].import == kLocal) {
                     out.writes.push_back(static_cast<uint32_t>(ir.payload(root).signal));
-                    if (t == Inst::Tag::StoreNb) {
+                    if (w->when == WriteWhen::Nba) {
                         out.nb_writes.push_back(static_cast<uint32_t>(ir.payload(root).signal));
                     }
                 } else if (ir.tag(root) != Inst::Tag::Local) {

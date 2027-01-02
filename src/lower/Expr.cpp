@@ -1094,13 +1094,13 @@ ir::Index Lowerer::inside_container_pred(const Expression& m,
     const ir::Index size     = b.container_size(arr, l);
     const ir::Place hit_lv   = hit.lv(b, l);
     const ir::Index hit_init = b.constant(module_.pool.put_int(log1, 0), l);
-    b.assign(hit_lv, hit_init, l);
+    b.write(hit_lv, hit_init, l);
     const ir::Place bound_lv  = bound.lv(b, l);
     const ir::Index bound_val = b.convert(size, i32, true, l);
-    b.assign(bound_lv, bound_val, l);
+    b.write(bound_lv, bound_val, l);
     const ir::Place idx_lv   = idx.lv(b, l);
     const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
-    b.assign(idx_lv, idx_init, l);
+    b.write(idx_lv, idx_init, l);
 
     b.open_region();
     const ir::Index      cur  = b.load(idx.lv(b, l), l);
@@ -1118,7 +1118,7 @@ ir::Index Lowerer::inside_container_pred(const Expression& m,
     const ir::Index seen     = b.load(hit.lv(b, l), l);
     const ir::Index match    = inside_leaf_eq(sel, elem, et, ty, real, b, l);
     const ir::Index hit_any  = b.binary(T::Lor, seen, match, l);
-    b.assign(hit_slot, hit_any, l);
+    b.write(hit_slot, hit_any, l);
     const ir::ExtraSlice body = b.close_region();
 
     b.open_region();
@@ -1126,7 +1126,7 @@ ir::Index Lowerer::inside_container_pred(const Expression& m,
     const ir::Index sc       = b.load(idx.lv(b, l), l);
     const ir::Index one      = b.constant(module_.pool.put_int(i32, 1), l);
     const ir::Index next     = b.binary(T::Add, sc, one, l);
-    b.assign(idx_slot, next, l);
+    b.write(idx_slot, next, l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test=*/false, l);
@@ -1702,7 +1702,7 @@ void Lowerer::emit_indexed_slice_copy(const RangeSelectExpression& rs,
                                       bool                         into_slice,
                                       hir::Builder&                b,
                                       ir::SourceLoc                l,
-                                      WriteWhen                    when) {
+                                      ir::WriteTime                when) {
     guard_indexed_array_slice(rs);
     const bool     simple   = rs.getSelectionKind() == RangeSelectionKind::Simple;
     const bool     dynarr   = is_dyn_array(rs.value());
@@ -1826,7 +1826,7 @@ Lowerer::Checked<ir::Place> Lowerer::lower_conversion_place(const Expression& ex
         // asked for (LRM 7.5.1, 7.10.2).
         const ir::Place temp = make_arg_temp(ty, b, l);
         if (is_handle_ref(cast_ty)) {
-            b.container_copy(temp, built.value, l);
+            b.write(temp, ir::WriteFrom::copy(built.value), l);
         } else {
             emit_fixed_place_into_container(temp, ty, built.value, cast_ty, b, l);
         }
@@ -2253,7 +2253,7 @@ ir::Index Lowerer::lower_pattern(const slang::ast::Pattern& pat,
             box_if_captured(var, /*force_frame=*/true, b);
             declare_storage(var, /*force_frame*/ true);
             const ir::Place slot = value_lvalue(var, b, l);
-            b.assign(slot, b.convert(subject, lower_type(var.getType()), var.getType().isSigned(), l), l);
+            b.write(slot, b.convert(subject, lower_type(var.getType()), var.getType().isSigned(), l), l);
             return true_const(b, l);
         }
         case PK::Constant: {
@@ -2579,7 +2579,7 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
                 }
                 const ir::Place chr = make_arg_temp(lower_type(*expr.type), b, l);
                 const ir::Index str = b.load(lower_lvalue(es.value(), b, Access::Read), l);
-                b.assign(chr, b.binary(hir::Inst::Tag::StrGetc, str, lower_string_index(es.selector(), b), l), l);
+                b.write(chr, b.binary(hir::Inst::Tag::StrGetc, str, lower_string_index(es.selector(), b), l), l);
                 return chr;
             }
             const ir::Place base = lower_lvalue(es.value(), b, access);
@@ -2849,7 +2849,7 @@ ir::Place Lowerer::value_lvalue(const ValueSymbol& vs, hir::Builder& b, ir::Sour
         }
         // A select or a method needs storage; lower_expr takes the value itself.
         const ir::Place temp = make_arg_temp(lower_type(vs.getType()), b, l);
-        b.assign(temp, std::get<ir::Index>(*arg), l);
+        b.write(temp, std::get<ir::Index>(*arg), l);
         return temp;
     }
     // An automatic variable keeps its current value in an assertion (reads_current_value).

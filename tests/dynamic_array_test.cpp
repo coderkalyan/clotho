@@ -71,7 +71,7 @@ TEST_CASE("dynamic array return value used inline") {
 // `new[n]` expression (LRM 10.4.2, 7.5): neither RHS is a copyable handle --
 // a pattern literal fills element-by-element and `new[n]` allocates -- so the
 // Active region builds it into a fresh temp handle and the NBA region moves
-// that temp into the target, the same HandleCopyNb the plain dynamic-array
+// that temp into the target, the same nonblocking copy the plain dynamic-array
 // / queue / associative-array variable case already used. `d.delete()`
 // between the `<=` and the `#1` shows the NBA commit overwrites whatever the
 // target held at NBA-region time, not what it held when the RHS was
@@ -182,7 +182,7 @@ TEST_CASE("new and new[] are rejected outside declarations and untimed blocking 
 // `always @(posedge PCLK)` -- this was refused outright before (docs/TODO.md's
 // "NBA to a dynamic array" entry): the literal builds its value in place
 // rather than deep-copying a handle the commit can move, so it could not
-// stage into HandleCopyNb without first materializing a temp handle.
+// stage into a nonblocking copy without first materializing a temp handle.
 TEST_CASE("nonblocking dynamic array register clocked from a pattern literal (LRM 10.4.2)") {
     constexpr std::string_view src = R"(
         module m;

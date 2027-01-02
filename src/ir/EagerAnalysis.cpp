@@ -296,8 +296,6 @@ private:
             case Inst::Tag::MemberSelect:
             case Inst::Tag::SelectLazy:
                 return false;
-            case Inst::Tag::Store:
-            case Inst::Tag::StoreNb:
             case Inst::Tag::Cond:
             case Inst::Tag::Switch:
             case Inst::Tag::Loop:
@@ -317,16 +315,21 @@ private:
             if (t == Inst::Tag::Loop) {
                 out.has_loop = true;
             }
-            const bool store = t == Inst::Tag::Store || t == Inst::Tag::StoreNb;
+            // A blocking or plain nonblocking write of a value. One with intra-assignment timing,
+            // one that a force can hold and a copy are effects outside the shape, and their
+            // places count as reads.
+            const std::optional<Write> w     = write_of(ir, i);
+            const bool                 store = w && (w->blocking_value() || w->plain_nonblocking());
             if (store) {
-                const Index root = lvalue_root(ir, ir.payload(i).binary.l).root;
+                const bool  nb   = w->when == WriteWhen::Nba;
+                const Index root = lvalue_root(ir, w->place).root;
                 if (ir.tag(root) == Inst::Tag::Signal) {
                     const uint32_t h = canon_[static_cast<uint32_t>(ir.payload(root).signal)];
-                    (t == Inst::Tag::StoreNb ? out.nb_writes : out.writes).push_back(h);
+                    (nb ? out.nb_writes : out.writes).push_back(h);
                 } else if (ir.tag(root) != Inst::Tag::Local) {
                     out.comb_shape = false;
                 }
-                if (t == Inst::Tag::StoreNb) {
+                if (nb) {
                     out.comb_shape = false;
                 }
             } else if (t != Inst::Tag::Load && t != Inst::Tag::MemberSelect && !tag_info(t).pure) {
@@ -336,8 +339,8 @@ private:
                 if (ir.tag(op) != Inst::Tag::Signal && select_base(ir, op) == kNoIndex) {
                     return;
                 }
-                const bool place = (t == Inst::Tag::Load && op == ir.payload(i).unary) ||
-                                   (store && op == ir.payload(i).binary.l) || op == select_base(ir, i);
+                const bool place = (t == Inst::Tag::Load && op == ir.payload(i).unary) || (store && op == w->place) ||
+                                   op == select_base(ir, i);
                 if (!place) {
                     const Index root = lvalue_root(ir, op).root;
                     if (ir.tag(root) == Inst::Tag::Signal) {

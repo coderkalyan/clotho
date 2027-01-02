@@ -670,10 +670,10 @@ llvm::Value* BodyEmitter::agg_place_ptr(const Guarded& g, Ref type) {
     return ptr;
 }
 
-// The type of what `info` copies, with the layout its end `lv` has. The place of a slice of a
-// plain array has the type of the whole.
-Ref BodyEmitter::copied_type(const AggCopyInfo& info, const LValueInfo& lv) const {
-    return needs_agg_storage(info.type) || !is_agg_abi(info.type) ? lv.type : info.type;
+// The type of what a copy of `copied` copies, with the layout its end `lv` has. The place of a
+// slice of a plain array has the type of the whole.
+Ref BodyEmitter::copied_type(Ref copied, const LValueInfo& lv) const {
+    return needs_agg_storage(copied) || !is_agg_abi(copied) ? lv.type : copied;
 }
 
 bool BodyEmitter::write_wakes(const LValueInfo& lv) const {
@@ -683,7 +683,7 @@ bool BodyEmitter::write_wakes(const LValueInfo& lv) const {
             (lv.watch.signal && design_.signal_has_waiters(*lv.watch.signal)));
 }
 
-void BodyEmitter::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv, const SourceText& at) {
+void BodyEmitter::emit_agg_copy(Ref copied, const LValue& dlv, const Guarded& slv, const SourceText& at) {
     const CtxOverride  ov(*this, dlv.vif_ctx, design_.lvalue_ctx_anchor(dlv));
     llvm::Value* const dst = slot_ptr(dlv);
     llvm::Value* const src = agg_read_ptr(slv, dlv.type);
@@ -693,15 +693,15 @@ void BodyEmitter::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, cons
         changed = entry_alloca(b_.getInt1Ty(), "aggcopy.changed");
         b_.CreateStore(b_.getFalse(), changed);
     }
-    const Ref type = copied_type(info, dlv);
+    const Ref type = copied_type(copied, dlv);
     if (has_heap_leaf(type) || needs_agg_storage(type) || !is_agg_abi(type)) {
         assign_value(type, dst, src, { .at = at, .changed = changed });
     } else {
         // A slice of a plain array, whose elements have no type of their own to copy as.
         const Extent leaf = storage_.extent(leaf_type(dlv.type));
-        emit_agg_bytes_copy(dst, src, { array_leaf_count(info.type) * leaf.bytes, leaf.align }, changed);
+        emit_agg_bytes_copy(dst, src, { array_leaf_count(copied) * leaf.bytes, leaf.align }, changed);
     }
-    vcd_touch_lvalue(dlv, array_leaf_count(info.type));
+    vcd_touch_lvalue(dlv, array_leaf_count(copied));
     if (!waited) {
         return;
     }

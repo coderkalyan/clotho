@@ -36,20 +36,14 @@ bool may_store_twice(const Ir& ir) {
     std::vector<uint32_t> roots;
     for (uint32_t k = 0; k < ir.inst_count(); ++k) {
         const auto i = static_cast<Index>(k);
-        switch (ir.tag(i)) {
-            case Inst::Tag::Loop:
-                loop = true;
-                break;
-            case Inst::Tag::Store:
-            case Inst::Tag::AggCopy: {
-                const Index root = lvalue_root(ir, written_place(ir, i)).root;
-                if (ir.tag(root) == Inst::Tag::Signal) {
-                    roots.push_back(static_cast<uint32_t>(ir.payload(root).signal));
-                }
-                break;
+        if (ir.tag(i) == Inst::Tag::Loop) {
+            loop = true;
+        }
+        if (const std::optional<Write> w = write_of(ir, i); w && w->blocking_store()) {
+            const Index root = lvalue_root(ir, w->place).root;
+            if (ir.tag(root) == Inst::Tag::Signal) {
+                roots.push_back(static_cast<uint32_t>(ir.payload(root).signal));
             }
-            default:
-                break;
         }
     }
     if (loop && !roots.empty()) {
@@ -925,9 +919,9 @@ std::vector<uint8_t> DesignEmitter::classify_local_nets() {
         const Ir&                         ir = all[k].ir;
         std::map<uint32_t, uint32_t>      store_at;
         for (const Index i : ir.root()) {
-            if (ir.tag(i) == Inst::Tag::Store && ir.tag(ir.payload(i).binary.l) == Inst::Tag::Signal) {
-                store_at.try_emplace(static_cast<uint32_t>(ir.payload(ir.payload(i).binary.l).signal),
-                                     static_cast<uint32_t>(i));
+            if (const std::optional<Write> w = write_of(ir, i);
+                w && w->blocking_value() && ir.tag(w->place) == Inst::Tag::Signal) {
+                store_at.try_emplace(static_cast<uint32_t>(ir.payload(w->place).signal), static_cast<uint32_t>(i));
             }
         }
         std::map<uint32_t, uint32_t> load_at;

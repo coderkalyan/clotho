@@ -63,10 +63,18 @@ public:
         return ir::lvalue_root(*this, ir::place_as_value(p)).root;
     }
 
-    // `place = value`, or `place <= value`; `value` has the type of `place`. While a `force` or a
-    // procedural `assign` owns the variable, the update is dropped (LRM 10.6), unless
-    // mark_override names the write as one of theirs: that one is never tested.
-    ir::Index assign(ir::Place place, ir::Index value, ir::SourceLoc loc, When when = When::Now);
+    // The one way lowering writes a whole value: `from` to `dst`, at `time`. A value has the type
+    // of `dst`, and is converted here to the domain of the storage. A struct or fixed array is
+    // written at once as a copy or a value, later in the NBA region as a value, and with
+    // intra-assignment timing or an inertial delay not at all: the caller writes its elements. While a `force` or a
+    // procedural `assign` owns the variable, an `=` or a `<=` of a value and a write with
+    // intra-assignment timing are dropped (LRM 10.6), unless `by` says the write is one of theirs:
+    // that one is never tested.
+    ir::Index write(ir::Place                        dst,
+                    ir::WriteFrom                    from,
+                    ir::SourceLoc                    loc,
+                    ir::WriteTime                    time = {},
+                    std::optional<ir::OverrideWrite> by   = std::nullopt);
 
     // The struct or array of `type` whose members or elements are `values`, in declaration
     // order or from the left bound. A value of an array may be an array of its elements, all
@@ -95,16 +103,22 @@ public:
     ir::Ir finish();
 
 private:
+    // A mark is given with its write.
+    using BasicBuilder::mark_override;
+
     // What finish() adds for the values that are not one MIR value.
     class Values;
 
     // The force state that gates instruction `k`, or null: for an assignment, also one with
-    // intra-assignment timing, that of the variable its place is rooted at, unless mark_override names the write.
+    // intra-assignment timing, that of the variable its place is rooted at, unless the write is one of theirs.
     // `handle` gets the virtual interface handle the place reaches the variable through, or kNoIndex.
     [[nodiscard]] const ir::ForceState* gate_of(size_t k, ir::Index& handle) const;
     // The type of `place` if it holds a struct, a fixed-size array or a container, else
     // Ref::Invalid.
     [[nodiscard]] ir::Ref whole_type(ir::Index place) const;
+
+    // `value` in the domain of the storage `dst` names.
+    ir::Index in_storage_domain(ir::Place dst, ir::Index value, ir::SourceLoc loc);
 
     // The signal instruction at the root of the place instruction `k` writes, when
     // that is a net whose drivers write other storage (ir::Module::net_driver_storage)

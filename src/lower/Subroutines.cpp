@@ -506,7 +506,7 @@ void Lowerer::box_one_capture(const ValueSymbol& vs, hir::Builder& b, ir::Source
     fn_ctx_->local_types.push_back(cls);
     const ir::Place dst = b.local(slot, cls, l);
     const ir::Index obj = b.class_new(cls, l);
-    b.assign(dst, obj, l);
+    b.write(dst, obj, l);
     // The formal's own Local, which the backend's prologue has filled.
     emit_place_copy(boxed_lvalue({ slot, cls }, b, l), b.local(fn_local(vs), inner, l), inner, b, l);
     fn_ctx_->boxed[&vs] = { slot, cls };
@@ -608,7 +608,7 @@ void Lowerer::emit_decl_box(const VariableSymbol& vs, hir::Builder& b, ir::Sourc
         }
         const ir::Place dst = b.local(slot, cls, l);
         const ir::Index obj = b.class_new(cls, l);
-        b.assign(dst, obj, l);
+        b.write(dst, obj, l);
         return;
     }
     const auto it = proc_fork_boxes_.find(&vs);
@@ -623,7 +623,7 @@ void Lowerer::emit_decl_box(const VariableSymbol& vs, hir::Builder& b, ir::Sourc
     const ProcForkBox& pb  = proc_fork_boxes_.at(&vs);
     const ir::Place    dst = b.signal(pb.sig, l);
     const ir::Index    obj = b.class_new(cls, l);
-    b.assign(dst, obj, l);
+    b.write(dst, obj, l);
 }
 
 // The box handle a fork child's formal takes, by value: an rvalue, so nothing the
@@ -2055,10 +2055,10 @@ void Lowerer::sync_formal_mirrors(hir::Builder& b, ir::SourceLoc l) {
     }
     for (const auto& [fa, sig] : fn_ctx_->formal_mirrors) {
         if (fa->getType().getCanonicalType().isUnpackedArray()) {
-            b.agg_copy(b.signal(sig, l), value_lvalue(*fa, b, l), lower_type(fa->getType()), l);
+            b.write(b.signal(sig, l), ir::WriteFrom::copy(value_lvalue(*fa, b, l)), l);
         } else {
             const ir::Index value = b.load(value_lvalue(*fa, b, l), l);
-            b.assign(b.signal(sig, l), value, l);
+            b.write(b.signal(sig, l), value, l);
         }
     }
 }
@@ -2550,7 +2550,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
               is_agg_abi_ref(pty) ? make_canonical_agg_temp(pty, b, l) : make_arg_temp(without_bound(pty), b, l);
             if (dir == slang::ast::ArgumentDirection::InOut) {
                 if (formal_ty->isIntegral()) {
-                    b.assign(temp, lower_streaming_concat(*sc, pty, b, l), l);
+                    b.write(temp, lower_streaming_concat(*sc, pty, b, l), l);
                 } else {
                     store_stream(temp, pty, *formal_ty, *sc, b, l);
                 }
@@ -2683,7 +2683,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             if (dir == slang::ast::ArgumentDirection::In) {
                 if (is_handle_expr(src) && !passes_own_storage(formals, actuals, i, pty)) {
                     const ir::Place temp = make_arg_temp(pty, b, l);
-                    b.container_copy(temp, lower_lvalue(src, b, Access::Read), l);
+                    b.write(temp, ir::WriteFrom::copy(lower_lvalue(src, b, Access::Read)), l);
                     args.push_back(temp);
                     continue;
                 }
@@ -2698,7 +2698,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 // reports what that cuts off.
                 const ir::Place temp = make_arg_temp(without_bound(pty), b, l);
                 if (dir == slang::ast::ArgumentDirection::InOut) {
-                    b.container_copy(temp, lower_lvalue(src, b, Access::Read), l);
+                    b.write(temp, ir::WriteFrom::copy(lower_lvalue(src, b, Access::Read)), l);
                 }
                 args.push_back(temp);
                 // LRM 35.6.2: C's array is assigned on return, and waiters see a change. An
@@ -2741,7 +2741,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             // no resize (the write deep-copies it), like the In case above.
             const ir::Index in = is_string_ref(pty) ? lower_expr(*actual, b)
                                                     : coerce(lower_expr(*actual, b), *actual->type, pty, b, l);
-            b.assign(temp, in, l);
+            b.write(temp, in, l);
         }
         args.push_back(temp);
         outs.push_back(CopyOutArg{ temp, actual, &formals[i]->getType(), default_scope_ });
@@ -2784,7 +2784,7 @@ void Lowerer::bind_earlier_args(std::span<const FormalArgumentSymbol* const> for
         }
         const ir::Place temp = is_agg_abi_ref(ty) ? make_canonical_agg_temp(ty, b, l) : make_arg_temp(ty, b, l);
         if (value != nullptr) {
-            b.assign(temp, *value, l);
+            b.write(temp, *value, l);
         } else {
             emit_place_copy(temp, std::get<ir::Place>(args[j]), ty, b, l);
         }
@@ -2980,15 +2980,15 @@ bool Lowerer::passes_own_storage(std::span<const FormalArgumentSymbol* const> fo
 }
 
 // Copy the value at place `src` into place `dst`, both of `type`, with assignment's
-// value semantics: a container or an unpacked aggregate deep-copies, anything else (a string included) is one Load and
-// Store.
+// value semantics: a container or an unpacked aggregate deep-copies, anything else (a string included) is one load and
+// write.
 void Lowerer::emit_place_copy(ir::Place dst, ir::Place src, ir::Ref type, hir::Builder& b, ir::SourceLoc l) {
     if (is_handle_ref(type)) {
-        b.container_copy(dst, src, l);
+        b.write(dst, ir::WriteFrom::copy(src), l);
     } else if (is_agg_abi_ref(type)) {
         emit_agg_copy(dst, src, type, b, l);
     } else {
-        b.assign(dst, b.load(src, l), l);
+        b.write(dst, b.load(src, l), l);
     }
 }
 

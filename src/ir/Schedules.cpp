@@ -131,26 +131,34 @@ private:
 } // namespace
 
 bool schedules_event(const Module& m, const Ir& ir, Index i) {
+    if (const std::optional<Write> w = write_of(ir, i)) {
+        switch (w->when) {
+            case WriteWhen::Nba:
+            case WriteWhen::NbaAfter:
+            case WriteWhen::NbaOn:
+                return true;
+            case WriteWhen::Now: {
+                // A clocking drive (LRM 14.16), which stores its pending flag.
+                if (!w->blocking_value()) {
+                    return false;
+                }
+                const Index dst = w->place;
+                if (ir.tag(dst) == Inst::Tag::Signal) {
+                    return m.signal(ir.payload(dst).signal).clocking_pend;
+                }
+                return ir.tag(dst) == Inst::Tag::IfaceSignal &&
+                       m.signal(ir.extra_data<IfaceMember>(ir.payload(dst).op_extra.extra).signal.rep).clocking_pend;
+            }
+            case WriteWhen::Inertial:
+                return false;
+        }
+    }
     switch (ir.tag(i)) {
         case Inst::Tag::Fork:
-        case Inst::Tag::StoreNb:
-        case Inst::Tag::StoreNbDelay:
-        case Inst::Tag::StoreNbEvent:
-        case Inst::Tag::StoreNbGated:
-        case Inst::Tag::HandleCopyNb:
         case Inst::Tag::EventTriggerNb:
         case Inst::Tag::EventTriggerNbEvent:
         case Inst::Tag::EventTriggerNbDelayed:
             return true;
-        case Inst::Tag::Store: {
-            // A clocking drive (LRM 14.16), which stores its pending flag.
-            const Index dst = ir.payload(i).binary.l;
-            if (ir.tag(dst) == Inst::Tag::Signal) {
-                return m.signal(ir.payload(dst).signal).clocking_pend;
-            }
-            return ir.tag(dst) == Inst::Tag::IfaceSignal &&
-                   m.signal(ir.extra_data<IfaceMember>(ir.payload(dst).op_extra.extra).signal.rep).clocking_pend;
-        }
         default:
             return false;
     }

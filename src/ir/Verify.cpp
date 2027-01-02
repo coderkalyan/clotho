@@ -77,6 +77,10 @@ private:
 
     void check_inst(Index i) {
         const Inst::Payload& p = ir_.payload(i);
+        if (const std::optional<Write> w = write_of(ir_, i)) {
+            check_write(i, *w);
+            return;
+        }
         switch (ir_.tag(i)) {
             case Tag::Add:
             case Tag::Sub:
@@ -144,33 +148,6 @@ private:
             case Tag::Loop:
                 check_predicate(i, ir_.extra_data<LoopInfo>(p.extra).pred);
                 return;
-            case Tag::Store:
-            case Tag::StoreNb:
-                check_store(i, p.binary.l, p.binary.r);
-                return;
-            case Tag::StoreNbDelay:
-            case Tag::StoreInertialDelay: {
-                const auto info = ir_.extra_data<StoreNbDelayInfo>(p.op_extra.extra);
-                check_store(i, p.op_extra.op, info.value);
-                check_hold(i, info);
-                // The update of a continuous assignment tests no state.
-                if (ir_.tag(i) == Tag::StoreInertialDelay && info.force_site != kNoIndex) {
-                    report(Rule::OperandKind, i);
-                }
-                return;
-            }
-            case Tag::StoreNbEvent: {
-                const auto info = ir_.extra_data<StoreNbEventInfo>(p.op_extra.extra);
-                check_store(i, p.op_extra.op, info.value);
-                check_hold(i, info);
-                return;
-            }
-            case Tag::StoreNbGated: {
-                const auto info = ir_.extra_data<StoreNbGatedInfo>(p.op_extra.extra);
-                check_store(i, p.op_extra.op, info.value);
-                check_hold(i, info);
-                return;
-            }
             case Tag::ZExt:
             case Tag::SExt:
             case Tag::Trunc:
@@ -308,6 +285,39 @@ private:
 
     // -- Stores --
 
+    bool source_fits(const Write& w) const {
+        if (w.source == WriteSource::Value) {
+            return w.type == Ref::Invalid;
+        }
+        if (!valid(w.place)) {
+            return false;
+        }
+        const Ref                 to       = place_type(m_, nullptr, ir_, w.place);
+        const types::StorageClass to_class = types::storage_class(m_.pool, to);
+        if (w.source == WriteSource::CopyAggregate) {
+            return to_class == types::StorageClass::Aggregate && w.type == to && w.when == WriteWhen::Now;
+        }
+        return to_class == types::StorageClass::Container && w.type == Ref::Invalid;
+    }
+
+    void check_write(Index i, const Write& w) {
+        // Only a deferred update takes a time, only a wait on events has triggers, and a copy is of
+        // the kind of the place written. Only a blocking one is of a whole struct or array: a
+        // deferred one is decomposed into leaves.
+        if (w.timed() != (w.timing != kNoIndex) ||
+            (w.when != WriteWhen::NbaOn && !ir_.intra_trigs(w.triggers).empty()) || !source_fits(w)) {
+            report(Rule::OperandKind, i);
+        }
+        if (w.source == WriteSource::Value) {
+            check_store(i, w.place, w.value);
+        }
+        check_hold(i, w.hold);
+        // The update of a continuous assignment tests no state.
+        if (w.when == WriteWhen::Inertial && w.held()) {
+            report(Rule::OperandKind, i);
+        }
+    }
+
     // The declared storage type of an lvalue, when it names one place directly.
     std::optional<Ref> declared_type(Index lv) const {
         const Inst::Payload& p          = ir_.payload(lv);
@@ -334,7 +344,7 @@ private:
     }
 
     // Whether the lvalue designates one plane-packed integer or real, which is
-    // all a Store's width and domain rules speak about.
+    // all a write's width and domain rules speak about.
     bool plane_lvalue(Index lv) const {
         switch (ir_.tag(lv)) {
             case Tag::BitSelect:
@@ -373,7 +383,7 @@ private:
 
     // The commit reads the state signals themselves, so they have to be whole signals: the
     // target's own, or through a virtual interface handle the representative's.
-    void check_hold(Index i, const StoreNbHold& hold) {
+    void check_hold(Index i, const WriteHold& hold) {
         const auto state = [&](Index s) {
             return valid(s) && (ir_.tag(s) == Tag::Signal || ir_.tag(s) == Tag::IfaceSignal);
         };
@@ -575,8 +585,9 @@ private:
 
     // -- Override marks --
 
-    // The mark of a store of a force or a procedural `assign`: the store is a Store, and the
-    // lvalues the mark's kind names are signals an earlier instruction made.
+    // The mark of a store of a force or a procedural `assign`: the store is a blocking write of
+    // a value, or for a resolver a copy of a whole net, and the lvalues the mark's kind names are
+    // signals an earlier instruction made.
     void check_override(Index at, const OverrideMark& mark) {
         if (static_cast<uint32_t>(at) >= ir_.inst_count()) {
             if (ir_.inst_count() != 0) {
@@ -587,21 +598,22 @@ private:
         const auto signal_before = [&](Index x) {
             return x != kNoIndex && static_cast<uint32_t>(x) < static_cast<uint32_t>(at) && ir_.tag(x) == Tag::Signal;
         };
-        bool ok = ir_.tag(at) == Tag::Store || (mark.kind == OverrideKind::Resolve && ir_.tag(at) == Tag::AggCopy);
+        const std::optional<Write> w    = write_of(ir_, at);
+        const bool                 copy = w && w->when == WriteWhen::Now && w->source == WriteSource::CopyAggregate;
+        bool                       ok   = (w && w->blocking_value()) || (mark.kind == OverrideKind::Resolve && copy);
         switch (mark.kind) {
             case OverrideKind::ForceState:
             case OverrideKind::AssignState:
             case OverrideKind::SiteState:
-                ok = ok && ir_.tag(ir_.payload(at).binary.l) == Tag::Signal && mark.state == kNoIndex &&
-                     mark.shadow == kNoIndex;
+                ok = ok && ir_.tag(w->place) == Tag::Signal && mark.state == kNoIndex && mark.shadow == kNoIndex;
                 break;
             case OverrideKind::ForceApply:
             case OverrideKind::AssignApply:
                 ok = ok && signal_before(mark.state) && mark.shadow == kNoIndex;
                 break;
             case OverrideKind::Resolve:
-                ok = ok && (ir_.tag(at) == Tag::AggCopy ? mark.state == kNoIndex && mark.shadow == kNoIndex
-                                                        : signal_before(mark.state) && signal_before(mark.shadow));
+                ok = ok && (copy ? mark.state == kNoIndex && mark.shadow == kNoIndex
+                                 : signal_before(mark.state) && signal_before(mark.shadow));
                 break;
         }
         if (!ok) {

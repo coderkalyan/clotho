@@ -142,12 +142,12 @@ void Lowerer::fill_mode_words(const ModeWords& words,
                                     b.binary(hir::Inst::Tag::Bxor, on, b.constant(module_.pool.put_int(u64, 1), l), l),
                                     l);
     for (uint32_t k = 0; k < words.count; ++k) {
-        b.assign(b.elem_select(b.member_select(body, words.field, class_ref, l),
-                               b.constant(module_.pool.put_int(make_int_type(32, false), k), l),
-                               word_array_type(words.count),
-                               l),
-                 fill,
-                 l);
+        b.write(b.elem_select(b.member_select(body, words.field, class_ref, l),
+                              b.constant(module_.pool.put_int(make_int_type(32, false), k), l),
+                              word_array_type(words.count),
+                              l),
+                fill,
+                l);
     }
 }
 
@@ -192,7 +192,7 @@ void Lowerer::set_mode(const ModeBit& m, ir::Index on, hir::Builder& b, ir::Sour
     const ir::Index keep = b.binary(
       hir::Inst::Tag::Band, word, b.unary(hir::Inst::Tag::Bnot, b.binary(hir::Inst::Tag::Sll, one, m.bit, l), l), l);
     const ir::Index next = b.binary(hir::Inst::Tag::Bor, keep, b.binary(hir::Inst::Tag::Sll, off, m.bit, l), l);
-    b.assign(m.word, b.convert(next, m.type, false, l), l);
+    b.write(m.word, b.convert(next, m.type, false, l), l);
 }
 
 // The places of one random variable of an object: its value, its randc history
@@ -351,7 +351,7 @@ Lowerer::WeightDraw Lowerer::emit_weight_draw(ir::Index sum, uint32_t width, hir
     }
     const ir::Index stitched = b.convert(b.concat(words, l), wty, false, l);
     const ir::Index masked   = b.binary(hir::Inst::Tag::Band, stitched, mask, l);
-    b.assign(cell.lv(b, l), masked, l);
+    b.write(cell.lv(b, l), masked, l);
     const ir::ExtraSlice body = b.close_region();
     b.open_region();
     const ir::Index      again = b.binary(hir::Inst::Tag::UGe, b.load(cell.lv(b, l), l), sum, l);
@@ -684,7 +684,7 @@ void Lowerer::build_production(const RsProd& p, const RandSeqCtx& rs, ir::Functi
         // the frame's X fill. Clear it before any call can read it back.
         const ir::Place dst  = b.local(ctx.randseq_abort, bit1, l);
         const ir::Index zero = b.constant(module_.pool.put_int(bit1, 0), l);
-        b.assign(dst, zero, l);
+        b.write(dst, zero, l);
         // A formal a fork child of the block captures: one variable per activation
         // (LRM 18.17.7, "arguments passed down to a production are available
         // throughout the production"), boxed as a subroutine's formal is.
@@ -767,10 +767,10 @@ void Lowerer::build_production_plan(const RsProd& p, const RandSeqCtx& rs, ir::F
         const auto store_plan = [&](int64_t rule_idx, uint32_t units) {
             const ir::Place rule_lv  = b.local(rule_out, i32, l);
             const ir::Index rule_val = b.constant(module_.pool.put_int(i32, rule_idx), l);
-            b.assign(rule_lv, rule_val, l);
+            b.write(rule_lv, rule_val, l);
             const ir::Place len_lv  = b.local(len_out, i32, l);
             const ir::Index len_val = b.constant(module_.pool.put_int(i32, units), l);
-            b.assign(len_lv, len_val, l);
+            b.write(len_lv, len_val, l);
         };
         store_plan(-1, 0);
         const std::span<const RsProd::Rule> rules = p.getRules();
@@ -878,8 +878,8 @@ void Lowerer::build_production_step(const RsProd& p, const RandSeqCtx& rs, ir::F
     std::optional<LowerError> failure;
     try {
         const ir::Index zero = b.constant(module_.pool.put_int(bit1, 0), l);
-        b.assign(b.local(ctx.randseq_abort, bit1, l), zero, l);
-        b.assign(b.local(ctx.randseq_stop, bit1, l), zero, l);
+        b.write(b.local(ctx.randseq_abort, bit1, l), zero, l);
+        b.write(b.local(ctx.randseq_stop, bit1, l), zero, l);
         const ir::Index rule_val = b.load(b.local(rule_in, i32, l), l);
         const ir::Place pos_lv   = b.local(pos_in, i32, l);
         gen_step_rules(rs, p.getRules(), 0, rule_val, pos_lv, i32, b);
@@ -1137,10 +1137,10 @@ void Lowerer::gen_rand_join(const RsProd::Rule&    rule,
         }
         const ir::Place pos_lv   = op.pos.lv(b, l);
         const ir::Index pos_init = kconst(0);
-        b.assign(pos_lv, pos_init, l);
+        b.write(pos_lv, pos_init, l);
         const ir::Place stop_lv   = op.stop.lv(b, l);
         const ir::Index stop_init = b.constant(module_.pool.put_int(bit1, 0), l);
-        b.assign(stop_lv, stop_init, l);
+        b.write(stop_lv, stop_init, l);
     }
 
     const ir::Index bias = rand_join_bias(rule, i32, b, l);
@@ -1258,9 +1258,9 @@ ir::Place Lowerer::bind_rand_join_formal(const FormalArgumentSymbol& fa,
     } else if (is_handle_ref(pty)) {
         static_cast<void>(emit_container_store(Dest::New, cell, pty, *actual, b, l));
     } else if (is_string_ref(pty)) {
-        b.assign(cell, lower_expr(*actual, b), l);
+        b.write(cell, lower_expr(*actual, b), l);
     } else {
-        b.assign(cell, coerce(lower_expr(*actual, b), *actual->type, pty, b, l), l);
+        b.write(cell, coerce(lower_expr(*actual, b), *actual->type, pty, b, l), l);
     }
     if (dir != slang::ast::ArgumentDirection::In) {
         outs.push_back(CopyOutArg{ cell, actual, &fa.getType(), default_scope_ });
@@ -1270,7 +1270,7 @@ ir::Place Lowerer::bind_rand_join_formal(const FormalArgumentSymbol& fa,
     }
     const ir::Ref   cls    = box_class_for(fa, pty);
     const ir::Place handle = make_arg_temp(cls, b, l);
-    b.assign(handle, b.class_new(cls, l), l);
+    b.write(handle, b.class_new(cls, l), l);
     emit_place_copy(box_field_lvalue(b.load(handle, l), cls, b, l), cell, pty, b, l);
     if (dir != slang::ast::ArgumentDirection::In) {
         unbox.push_back({ cell, handle, cls, pty });
@@ -1430,10 +1430,10 @@ void Lowerer::gen_prod(const RsProdBase& prod, const RandSeqCtx& rs, const RandS
             const TempCell      counter   = make_temp_cell(ty, "rs_repeat_count");
             const ir::Place     bound_lv  = bound.lv(b, el);
             const ir::Index     bound_val = lower_expr(*rp.expr, b);
-            b.assign(bound_lv, bound_val, el);
+            b.write(bound_lv, bound_val, el);
             const ir::Place counter_lv = counter.lv(b, el);
             const ir::Index zero       = b.constant(module_.pool.put_int(ty, 0), el);
-            b.assign(counter_lv, zero, el);
+            b.write(counter_lv, zero, el);
 
             b.open_region();
             const ir::Index      cur = b.load(counter.lv(b, el), el);
@@ -1451,7 +1451,7 @@ void Lowerer::gen_prod(const RsProdBase& prod, const RandSeqCtx& rs, const RandS
             const ir::Index sc   = b.load(counter.lv(b, el), el);
             const ir::Index one  = b.constant(module_.pool.put_int(ty, 1), el);
             const ir::Index next = b.binary(hir::Inst::Tag::Add, sc, one, el);
-            b.assign(slot, next, el);
+            b.write(slot, next, el);
             const ir::ExtraSlice step = b.close_region();
 
             b.loop(cond, pred, body, step, /*bottom_test*/ false, el);
@@ -1607,10 +1607,10 @@ void Lowerer::emit_result_copy(ir::Place place, ir::Place temp, ir::Ref ty, hir:
         case ir::Type::Kind::DynArray:
         case ir::Type::Kind::Queue:
         case ir::Type::Kind::Assoc:
-            b.container_copy(place, temp, l);
+            b.write(place, ir::WriteFrom::copy(temp), l);
             return;
         default:
-            b.assign(place, b.load(temp, l), l);
+            b.write(place, b.load(temp, l), l);
     }
 }
 
@@ -1836,7 +1836,7 @@ void Lowerer::emit_rand_each(ir::Ref                          any_ref,
     const ir::FunctionId sig    = iface_rand_sig(any_ref, /*ops=*/false);
     const auto           object = [&] { return b.local(1, any_ref, l); };
     b.open_region();
-    b.assign(object(), next_object(), l);
+    b.write(object(), next_object(), l);
     const ir::Index more =
       b.binary(hir::Inst::Tag::Ne, b.load(object(), l), b.constant(module_.pool.put_int(any_ref, 0), l), l);
     const ir::ExtraSlice cond = b.close_region();
@@ -1918,7 +1918,7 @@ ir::FunctionId Lowerer::rand_finish(ir::Ref any_ref) {
     const auto          word  = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
     const auto          index = [&] { return b.local(2, u64, l); };
     for (const uint64_t step : { kRandStepAssign, kRandStepPost }) {
-        b.assign(index(), word(0), l);
+        b.write(index(), word(0), l);
         emit_rand_each(
           any_ref,
           step,
@@ -1926,7 +1926,7 @@ ir::FunctionId Lowerer::rand_finish(ir::Ref any_ref) {
               const std::array<ir::Operand, 2> args{ b.load(b.local(0, u64, l), l), b.load(index(), l) };
               return b.rand_query(ir::RandOp::At, args, any_ref, l);
           },
-          [&] { b.assign(index(), b.binary(hir::Inst::Tag::Add, b.load(index(), l), word(1), l), l); },
+          [&] { b.write(index(), b.binary(hir::Inst::Tag::Add, b.load(index(), l), word(1), l), l); },
           b);
     }
     rand_finish_ = add_rand_glue("$rand.finish", { u64, any_ref, u64 }, b);
@@ -1954,7 +1954,7 @@ ir::FunctionId Lowerer::rand_solve(ir::Ref any_ref) {
     const auto           object  = [&] { return b.local(2, any_ref, l); };
     b.open_region();
     const std::array<ir::Operand, 2> at{ session(), b.load(index(), l) };
-    b.assign(object(), b.rand_query(ir::RandOp::At, at, any_ref, l), l);
+    b.write(object(), b.rand_query(ir::RandOp::At, at, any_ref, l), l);
     const ir::Index more =
       b.binary(hir::Inst::Tag::Ne, b.load(object(), l), b.constant(module_.pool.put_int(any_ref, 0), l), l);
     const ir::ExtraSlice cond = b.close_region();
@@ -1969,7 +1969,7 @@ ir::FunctionId Lowerer::rand_solve(ir::Ref any_ref) {
     b.cond(b.binary(hir::Inst::Tag::Eq, ok, result(0), l), failed, solved, l);
     const ir::ExtraSlice body = b.close_region();
     b.open_region();
-    b.assign(index(), b.binary(hir::Inst::Tag::Add, b.load(index(), l), word(1), l), l);
+    b.write(index(), b.binary(hir::Inst::Tag::Add, b.load(index(), l), word(1), l), l);
     const ir::ExtraSlice step = b.close_region();
     b.loop(cond, more, body, step, /*bottom_test=*/false, l);
     b.ret(result(1), l);
@@ -2196,9 +2196,9 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     // What the parameter is in a start step: the call's record (rt_rand_call). In every other
     // step it is the token.
     const ir::Index record = session_param;
-    b.assign(b.local(token_local, u64, l),
-             b.select(step_is(hir::Inst::Tag::ULe, kRandStepStartNamed), word(0), session_param, l),
-             l);
+    b.write(b.local(token_local, u64, l),
+            b.select(step_is(hir::Inst::Tag::ULe, kRandStepStartNamed), word(0), session_param, l),
+            l);
     // Record the static variables that the arguments of the call do not name.
     const auto leave_out_statics = [&] {
         for (const RandProp& p : rd.props) {
@@ -2216,7 +2216,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     // if it has any, do not name.
     const auto begin = [&] {
         const std::array<ir::Operand, 3> args{ record, self, rng() };
-        b.assign(b.local(token_local, u64, l), b.rand_query(ir::RandOp::Begin, args, u64, l), l);
+        b.write(b.local(token_local, u64, l), b.rand_query(ir::RandOp::Begin, args, u64, l), l);
         when(step_is(hir::Inst::Tag::Eq, kRandStepStartNamed), leave_out_statics);
     };
     const auto end = [&](ir::Index succeeded) {
@@ -2584,7 +2584,7 @@ void Lowerer::emit_assign_solved(const SolvedVariable&       var,
     const auto one = [&](ir::Place element, ir::Index number, const slang::ast::Type& type) {
         const ir::Index session = var.session();
         const ir::Index found   = result(session, number, var.solved.elements);
-        const auto take = [&] { assign_place(element, b.convert(value_of(found), lower_type(type), false, l), b, l); };
+        const auto      take    = [&] { b.write(element, b.convert(value_of(found), lower_type(type), false, l), l); };
         if (var.solved.elements == Solved::Certain) {
             take();
             return;
@@ -2624,10 +2624,10 @@ void Lowerer::emit_rand_assign(const RandProp&  p,
         const ir::Ref   to   = lower_type(p.sym->getType());
         if (ty.isEnum()) {
             const ir::Index index = b.convert(v, make_int_type(64, false), false, l);
-            b.assign(lv, emit_enum_pick(rand_domain(ty).values, to, index, b, l), l);
+            b.write(lv, emit_enum_pick(rand_domain(ty).values, to, index, b, l), l);
             return;
         }
-        b.assign(lv, b.convert(v, to, p.sym->getType().isSigned(), l), l);
+        b.write(lv, b.convert(v, to, p.sym->getType().isSigned(), l), l);
         return;
     }
     const RandDraw draw = [&] { return b.obj_random(b.member_select(body, rd.rng_field, class_ref, l), l); };
@@ -2766,7 +2766,7 @@ Lowerer::RandElement Lowerer::rand_element_at(ir::Place                  lv,
     }
     const ir::Ref  type = lower_type(*shape.leaf);
     const TempCell held = make_temp_cell(type, "rand_held");
-    b.assign(held.lv(b, l), b.constant(module_.pool.put_int(type, 0), l), l);
+    b.write(held.lv(b, l), b.constant(module_.pool.put_int(type, 0), l), l);
     if (!hold) {
         return { number, valid, b.load(held.lv(b, l), l), unknown };
     }
@@ -2781,7 +2781,7 @@ Lowerer::RandElement Lowerer::rand_element_at(ir::Place                  lv,
     for (size_t k = 0; k < indexes.size(); ++k) {
         lv = b.elem_select(lv, indexes[k], lower_type(*shape.dims[k].array), l);
     }
-    b.assign(held.lv(b, l), b.load(lv, l), l);
+    b.write(held.lv(b, l), b.load(lv, l), l);
     const ir::ExtraSlice then = b.close_region();
     b.open_region();
     const ir::ExtraSlice other = b.close_region();
@@ -2839,13 +2839,13 @@ void Lowerer::for_each_rand_element(ir::Place               lv,
         return;
     }
     const TempCell number = make_temp_cell(u64, "rand_element");
-    b.assign(number.lv(b, l), iconst(u64, 0, b, l), l);
+    b.write(number.lv(b, l), iconst(u64, 0, b, l), l);
     emit_rand_walk(
       lv,
       lower_type(ty),
       [&](ir::Place elem) {
           act(elem, b.load(number.lv(b, l), l), *shape.leaf);
-          b.assign(
+          b.write(
             number.lv(b, l), b.binary(hir::Inst::Tag::Add, b.load(number.lv(b, l), l), iconst(u64, 1, b, l), l), l);
       },
       b,
@@ -2861,7 +2861,7 @@ void Lowerer::emit_rand_value(ir::Place               lv,
                               ir::SourceLoc           l) {
     const auto draw_element = [&](ir::Place elem, ir::Index, const slang::ast::Type& et) {
         if (const std::optional<ir::Index> value = draw_rand_value(et, draw, b, l)) {
-            b.assign(elem, *value, l);
+            b.write(elem, *value, l);
         }
     };
     for_each_rand_element(lv, ty, draw_element, b, l);
@@ -3037,7 +3037,7 @@ void Lowerer::build_randops_body(const slang::ast::ClassType& clt, ir::Ref class
                                      l);
             };
             arm(kRandOpStateGet + k, [&] { b.ret(b.load(word_lv(), l), l); });
-            arm(kRandOpStateSet + k, [&] { b.assign(word_lv(), arg, l); });
+            arm(kRandOpStateSet + k, [&] { b.write(word_lv(), arg, l); });
         }
     }
     b.ret(b.constant(module_.pool.put_int(u64, 0), l), l);
@@ -3219,7 +3219,7 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
     };
     // The receiver is evaluated once, into a cell.
     const TempCell object = make_temp_cell(class_ref, "rand_object");
-    b.assign(object.lv(b, l), self, l);
+    b.write(object.lv(b, l), self, l);
     // No value is drawn from this session's own generator.
     const std::array<ir::Operand, 2> begin{ record, word(0) };
     const ir::Index                  session = b.rand_query(ir::RandOp::BeginScope, begin, u64, l);
@@ -3265,7 +3265,7 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
         ankerl::unordered_dense::map<uint64_t, TempCell> actives;
         for (const uint64_t what : asked) {
             const TempCell cell = make_temp_cell(u64, "rand_active");
-            b.assign(cell.lv(b, l), step(what), l);
+            b.write(cell.lv(b, l), step(what), l);
             actives.emplace(what, cell);
         }
 
@@ -3298,10 +3298,10 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
           [&] { return step(kRandStepSolveDescribed); });
 
         const TempCell result = make_temp_cell(i32, "rand_solved");
-        b.assign(result.lv(b, l), b.constant(module_.pool.put_int(i32, 0), l), l);
+        b.write(result.lv(b, l), b.constant(module_.pool.put_int(i32, 0), l), l);
         when(b.binary(hir::Inst::Tag::Ne, solve.ok, word(0), l), [&] {
             const std::array<ir::Operand, 2> rest{ session, word(1) };
-            b.assign(result.lv(b, l), ir::as_value(b.call(rand_solve(class_ref), rest, l)), l);
+            b.write(result.lv(b, l), ir::as_value(b.call(rand_solve(class_ref), rest, l)), l);
         });
         return b.load(result.lv(b, l), l);
     };
@@ -3371,12 +3371,12 @@ ir::Index Lowerer::emit_scope_block(std::span<const std::pair<const Expression*,
     solved.variables.resize(values.size()); // none of which a solve that does not run has
     const auto solve = [&]() -> std::optional<ir::Index> {
         const TempCell ok = make_temp_cell(u64, "rand_ok");
-        b.assign(ok.lv(b, l), word(0), l);
+        b.write(ok.lv(b, l), word(0), l);
         where(
           b.binary(hir::Inst::Tag::Ne, reached, word(0), l),
           [&] {
               solved = emit_scope_solve(block, arguments, places, session, rng.lv(b, l), b, l);
-              b.assign(ok.lv(b, l), solved.ok, l);
+              b.write(ok.lv(b, l), solved.ok, l);
           },
           [&] {
               if (!places.empty()) {

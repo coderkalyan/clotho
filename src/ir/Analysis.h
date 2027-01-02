@@ -63,7 +63,7 @@ enum class CombFuse : uint8_t {
     // Nonblocking store: commits in the NBA region, outside the group's
     // execution, which breaks the internal-signal subscription reasoning.
     NbaWrite,
-    // Store whose root is a string or unpacked array: those store paths' change
+    // A blocking write whose root is a string or unpacked array: those store paths' change
     // detection is not verified, so the no-change argument does not cover them.
     UnsupportedWrite,
     // Reads a signal absent from the sensitivity list: a spurious run would
@@ -75,7 +75,7 @@ enum class CombFuse : uint8_t {
 
 // Facts about one lowered body (a process, or a function/task).
 struct BodyFacts {
-    // Signals this body blocking-writes: `Store` roots plus out/inout task-call
+    // Signals this body blocking-writes: the roots of its blocking writes plus out/inout task-call
     // actuals (copy-out writes the actual in the caller). Roots that are not
     // signals (frame locals, formals) are skipped.
     //

@@ -369,7 +369,7 @@ void Lowerer::add_copy(ir::Place table, ir::Index object, ir::Index made, hir::B
     for (const ir::Index handle : { object, made }) {
         const ir::Index number = b.convert(b.container_size(copies.list, l), u64, false, l);
         const ir::Index key    = b.convert(handle, u64, false, l);
-        b.assign(b.assoc_select(copies.numbers, key, copies.numbers_type, l), number, l);
+        b.write(b.assoc_select(copies.numbers, key, copies.numbers_type, l), number, l);
         b.queue_push(copies.list, handle, /*front=*/false, copies.list_type, l);
     }
 }
@@ -405,7 +405,7 @@ void Lowerer::relink(ir::Place handle, ir::Place copies, bool back, hir::Builder
     const ir::Index zero  = int_const(0, 64, b, l);
     const ir::Index other = find_object(b.load(handle, l), copies, zero, back, b, l);
     emit_when(b.binary(hir::Inst::Tag::Ne, other, zero, l), b, l, [&] {
-        b.assign(handle, b.convert(other, type_of_place(handle, b), false, l), l);
+        b.write(handle, b.convert(other, type_of_place(handle, b), false, l), l);
     });
 }
 
@@ -450,7 +450,7 @@ void Lowerer::store_written(ir::Place               to,
                             const slang::ast::Type& t,
                             hir::Builder&           b,
                             ir::SourceLoc           l,
-                            WriteWhen               when) {
+                            ir::WriteTime           when) {
     const StreamShape shape = stream_shape(t);
     if (!shape.written) {
         return;
@@ -749,7 +749,7 @@ void Lowerer::build_object_function(const ObjectStreams::Function& f) {
     for (uint32_t k = 0; k < types.size(); ++k) {
         if (held_in(k) != kFirstRef + k) {
             const ir::Place ref = b.local(kFirstRef + k, types[k], l);
-            b.assign(ref, cell(k).get(b, l), l);
+            b.write(ref, cell(k).get(b, l), l);
         }
     }
     b.ret_void(l);

@@ -29,7 +29,10 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <cstdint>
+#include <cstdlib>
+#include <optional>
 #include <span>
 #include <string>
 #include <tuple>
@@ -244,51 +247,42 @@ struct Select {
     static constexpr auto fields = std::tuple{ &Select::a, &Select::b };
 };
 
-// The state signals of the variable a nonblocking store writes, if a `force` or a procedural
+// What a write gives its place: a value, or what another place holds: a copy of a struct or
+// fixed-size array, or of a container, or the contents of a container, which leaves it empty.
+enum class WriteSource : uint32_t { Value, CopyAggregate, CopyContainer, MoveContainer };
+
+// When the update happens: now (LRM 10.4.1), in the NBA region (10.4.2), in the NBA region of the
+// time an intra-assignment delay or event gives (9.4.5), or after the delay of a continuous
+// assignment, which a later change cancels (10.3.3).
+enum class WriteWhen : uint32_t { Now, Nba, NbaAfter, NbaOn, Inertial };
+
+// Whether the update of a write at `when` is in the NBA region.
+constexpr bool is_nonblocking(WriteWhen when) {
+    return when == WriteWhen::Nba || when == WriteWhen::NbaAfter || when == WriteWhen::NbaOn;
+}
+
+// Whether a write at `when` waits, for a delay or for events, before it updates.
+constexpr bool is_timed(WriteWhen when) {
+    return when == WriteWhen::NbaAfter || when == WriteWhen::NbaOn || when == WriteWhen::Inertial;
+}
+
+// The state signals of the variable a deferred write updates, if a `force` or a procedural
 // `assign` can hold it (LRM 10.6): the NBA region drops the update while one of them is nonzero.
 // Each is a Signal lvalue, or for a write through a virtual interface handle
 // IfaceSignal(handle, the representative's state). hir::Builder::finish fills them in:
 // HIR leaves them empty.
-struct StoreNbHold {
+struct WriteHold {
     // kNoIndex if nothing can hold the variable.
     Index force_site = kNoIndex;
     // kNoIndex if the variable is no `assign` target.
     Index assign_site = kNoIndex;
 };
 
-// Extra payload for `handle_copy_nb`; the destination is the enclosing op_extra `op`.
-struct HandleCopyNbInfo {
-    Index src;
-    // Non-zero if `src` is in a temporary with no further use, which the staging handle may take,
-    // leaving it empty.
-    uint32_t last_use = 0;
-
-    static constexpr auto fields = std::tuple{ &HandleCopyNbInfo::src, &HandleCopyNbInfo::last_use };
-};
-
-// Extra payload for `store_nb_delay`: the sampled RHS value and the delay in
-// ticks. The whole-signal lvalue is the enclosing op_extra `op`.
-struct StoreNbDelayInfo : StoreNbHold {
-    // Value stored after the delay (sampled in the current instant).
-    Index value;
-    // Delay in scaled ticks before the store lands.
-    Index delay;
-    // Non-zero if `value` is the place of a container in a temporary with no further use, which
-    // the deferred record may take, as in HandleCopyNbInfo.
-    uint32_t last_use = 0;
-
-    static constexpr auto fields = std::tuple{ &StoreNbDelayInfo::value,
-                                               &StoreNbDelayInfo::delay,
-                                               &StoreNbDelayInfo::last_use,
-                                               &StoreNbDelayInfo::force_site,
-                                               &StoreNbDelayInfo::assign_site };
-};
-
 // One (trigger signal, edge) of a nonblocking intra-assignment event. Two u32
 // fields, so a run of them overlays the extra buffer's words exactly -- the same
 // packing WaitEdge uses for a `wait` event list.
 struct IntraTrigger {
-    // Signal whose edge counts down the store.
+    // Signal whose edge counts down the write.
     Signal signal;
     // Edge to trigger on (ir::Edge value).
     uint32_t edge;
@@ -296,36 +290,26 @@ struct IntraTrigger {
     static constexpr auto fields = std::tuple{ &IntraTrigger::signal, &IntraTrigger::edge };
 };
 
-// Extra payload for `store_nb_event`: the sampled RHS value, the repeat count
-// (constant 1 for a plain `@e`), and the (trigger signal, edge) list the store
-// waits on. The whole-signal lvalue is the enclosing op_extra `op`.
-struct StoreNbEventInfo : StoreNbHold {
-    // Value stored when the trigger fires (sampled in the current instant).
-    Index value;
-    // Number of trigger occurrences to wait for (sampled now); 1 for plain `@e`.
-    Index count;
-    // The triggers, as back-to-back IntraTrigger records. A plain `@e` lists one;
-    // `@(a or b)` lists each, and the store matures on whichever brings the
-    // countdown to zero FIRST -- it is then removed from the others (LRM 9.4.5's
-    // "N occurrences of the event", where the event is the whole list).
-    ExtraRun<IntraTrigger> trigs;
-    // As in StoreNbDelayInfo.
-    uint32_t last_use = 0;
+// Extra payload for `write`; the place written is the enclosing op_extra `op`.
+struct WriteInfo : WriteHold {
+    // The value, sampled when the write executes, or the place it is copied or moved from.
+    Index       value;
+    WriteSource source = WriteSource::Value;
+    WriteWhen   when   = WriteWhen::Now;
+    // The delay in scaled ticks of NbaAfter and Inertial, the number of occurrences to wait for
+    // of NbaOn (1 for a plain `@e`), else kNoIndex.
+    Index timing = kNoIndex;
+    // The triggers of NbaOn, as back-to-back IntraTrigger records. `@(a or b)` lists each, and
+    // the write matures on whichever brings the countdown to zero first; it is then removed from
+    // the others (LRM 9.4.5's "N occurrences of the event", the event being the whole list).
+    ExtraRun<IntraTrigger> triggers{};
+    // The type of the place of a CopyAggregate, else Ref::Invalid. The place of a slice has the
+    // type of the slice.
+    Ref type = Ref::Invalid;
 
     static constexpr auto fields =
-      std::tuple{ &StoreNbEventInfo::value,    &StoreNbEventInfo::count,      &StoreNbEventInfo::trigs,
-                  &StoreNbEventInfo::last_use, &StoreNbEventInfo::force_site, &StoreNbEventInfo::assign_site };
-};
-
-// Extra payload for `store_nb_gated`: a nonblocking assignment to a variable a
-// procedural continuous assignment can own (LRM 10.6). The lvalue is the
-// enclosing op_extra `op`.
-struct StoreNbGatedInfo : StoreNbHold {
-    // Value staged now and committed in the NBA region.
-    Index value;
-
-    static constexpr auto fields =
-      std::tuple{ &StoreNbGatedInfo::value, &StoreNbGatedInfo::force_site, &StoreNbGatedInfo::assign_site };
+      std::tuple{ &WriteInfo::value,    &WriteInfo::source,     &WriteInfo::when,        &WriteInfo::timing,
+                  &WriteInfo::triggers, &WriteInfo::force_site, &WriteInfo::assign_site, &WriteInfo::type };
 };
 
 // Extra payload for `part_select`: a constant [msb:lsb] slice of the base.
@@ -379,20 +363,6 @@ struct ArrSlice {
     uint32_t first_pos;
 
     static constexpr auto fields = std::tuple{ &ArrSlice::slice_type, &ArrSlice::first_pos };
-};
-
-// Extra payload for `agg_copy`: a whole-object blocking copy of one aggregate
-// lvalue into another (both of `type`). The op is the destination lvalue; `src`
-// the source lvalue. Lowered to a single llvm.memcpy of the aggregate storage —
-// valid only when the aggregate has no string (heap-owning) leaf, which the
-// frontend checks before emitting it.
-struct AggCopyInfo {
-    // Source aggregate lvalue.
-    Index src;
-    // The aggregate type (gives the storage size to copy).
-    Ref type;
-
-    static constexpr auto fields = std::tuple{ &AggCopyInfo::src, &AggCopyInfo::type };
 };
 
 // Extra payload for `inside_set`: the `inside` operator's membership test of
@@ -2076,9 +2046,11 @@ static_assert(std::is_trivially_copyable_v<InstPayload>);
 // Static, unconditional per-opcode classification. Consolidates classifications
 // that were previously separate lists which could -- and did -- drift.
 //
-// Only UNCONDITIONAL properties belong here. Several real classifications are
+// Only UNCONDITIONAL properties belong here; for a write, whose `blocks_thunk` and
+// `synthesizable` depend on its form, the row of the opcode gives the refusing answers and
+// effects_of those of one instruction. Several real classifications are
 // operand- or payload-dependent (a `Severity` disqualifies a thunk only when its
-// `defer` flag is set; a `Store` only when its target is in the process's own
+// `defer` flag is set; a write only when its target is in the process's own
 // sensitivity list), and those stay as explicit code in the analysis rather than
 // being flattened into a lie here. z-absorption is not here either: the value sweep
 // (Analysis.cpp) already switches on every tag to say how each op propagates z.
@@ -2125,7 +2097,7 @@ struct TagInfo {
     // process unsynthesizable rather than silently legalizing into the wrong thing,
     // the same fail-safe polarity as `pure`.
     //
-    // A float op is `pure` and not synthesizable; `Store` is neither pure nor
+    // A float op is `pure` and not synthesizable; `Load` is neither pure nor
     // thunk-blocking and IS synthesizable.
     //
     // "Synthesizable" here is per-opcode and structural only. Shape restrictions
@@ -2487,7 +2459,7 @@ public:
 // In MIR a mark changes nothing about its store and names only instructions the body has anyway
 // (lvalues the lowering emitted for the statement), never a signal handle: no analysis reads
 // it, and a design's generated code is what it was without it. In HIR it is also what lets the
-// write pass a force (hir::Builder::assign). Only a backend that plants the
+// write pass a force (hir::Builder::write). Only a backend that plants the
 // trace (a build with CLOTHO_EXTRA_ASSERTS, SimulationConfig::trace_check) looks at one, to
 // report an event after the store.
 enum class OverrideKind : uint8_t {
@@ -2641,25 +2613,10 @@ public:
         return s;
     }
 
-    // What can hold the nonblocking store `i`: nothing, for one whose tag has no room for it.
-    StoreNbHold nb_hold(Index i) const {
-        const ExtraIndex at = payload(i).op_extra.extra;
-        switch (tag(i)) {
-            case Inst::Tag::StoreNbGated:
-                return extra_data<StoreNbGatedInfo>(at);
-            case Inst::Tag::StoreNbDelay:
-                return extra_data<StoreNbDelayInfo>(at);
-            case Inst::Tag::StoreNbEvent:
-                return extra_data<StoreNbEventInfo>(at);
-            default:
-                return {};
-        }
-    }
-
-    // The (signal, edge) triggers of a `store_nb_event` instruction's
-    // StoreNbEventInfo, viewed directly over the extra buffer (see wait_edges).
-    std::span<const IntraTrigger> intra_trigs(ExtraIndex info) const {
-        return decode_run(extra_raw(), extra_data<StoreNbEventInfo>(info).trigs);
+    // The (signal, edge) triggers of a write that waits on events, viewed directly over the extra
+    // buffer (see wait_edges).
+    std::span<const IntraTrigger> intra_trigs(ExtraRun<IntraTrigger> run) const {
+        return decode_run(extra_raw(), run);
     }
 
     // The (signal, edge) events of a `wait` instruction's WaitInfo, in order,
@@ -2799,8 +2756,106 @@ Index variable_root(const Body& ir, Index lv) {
     }
 }
 
-// The place that an assignment writes: a blocking store, a nonblocking one, or a copy of a whole
-// array or struct. kNoIndex for any other instruction.
-Index written_place(const Ir& ir, Index i);
+// An instruction that writes a whole value to a place, as write_of describes it. A write of a
+// part of a value in place (a container method, a string character) is not one.
+struct Write {
+    // The place written.
+    Index place = kNoIndex;
+    // The value, or the place it is copied or moved from.
+    Index       value  = kNoIndex;
+    WriteSource source = WriteSource::Value;
+    WriteWhen   when   = WriteWhen::Now;
+    // The delay of NbaAfter and Inertial, the count of NbaOn, else kNoIndex.
+    Index timing = kNoIndex;
+    // The triggers of NbaOn.
+    ExtraRun<IntraTrigger> triggers{};
+    // The state signals that can hold the variable when the update happens.
+    WriteHold hold{};
+    // As in WriteInfo.
+    Ref type = Ref::Invalid;
+
+    [[nodiscard]] bool held() const {
+        return hold.force_site != kNoIndex;
+    }
+
+    [[nodiscard]] bool nonblocking() const {
+        return is_nonblocking(when);
+    }
+
+    [[nodiscard]] bool timed() const {
+        return is_timed(when);
+    }
+
+    // `place = value`, of one value.
+    [[nodiscard]] bool blocking_value() const {
+        return when == WriteWhen::Now && source == WriteSource::Value;
+    }
+
+    // `place <= value`, of one value, with no intra-assignment timing.
+    [[nodiscard]] bool nonblocking_value() const {
+        return when == WriteWhen::Nba && source == WriteSource::Value;
+    }
+
+    // A blocking write of a value or of a whole struct or array: every blocking write but that of
+    // a whole container.
+    [[nodiscard]] bool blocking_store() const {
+        return when == WriteWhen::Now && (source == WriteSource::Value || source == WriteSource::CopyAggregate);
+    }
+
+    // A nonblocking_value() that no force can hold.
+    [[nodiscard]] bool plain_nonblocking() const {
+        return nonblocking_value() && !held();
+    }
+
+    // Whether hardware has the write: `=` of a value or of a whole struct or array, or `<=` of a
+    // value that no force can hold. It has no intra-assignment timing and no assignment of a
+    // whole container.
+    [[nodiscard]] bool has_hardware_form() const {
+        return blocking_store() || plain_nonblocking();
+    }
+};
+
+// The write that instruction `i` of `ir`, an Ir or the Builder of one, performs, or nullopt if it
+// writes no whole value. What a pass asks in order to find the writes of a body.
+template<class Body>
+std::optional<Write> write_of(const Body& ir, Index i) {
+    using Tag = std::remove_cvref_t<decltype(ir.tag(i))>;
+    if (ir.tag(i) != Tag::Write) {
+        return std::nullopt;
+    }
+    const InstPayload& p    = ir.payload(i);
+    const auto         info = ir.template extra_data<WriteInfo>(p.op_extra.extra);
+    // A form no pass knows must not be taken for one that they do.
+    assert(info.source <= WriteSource::MoveContainer && info.when <= WriteWhen::Inertial &&
+           "a write of an unknown form");
+    return Write{ .place    = p.op_extra.op,
+                  .value    = info.value,
+                  .source   = info.source,
+                  .when     = info.when,
+                  .timing   = info.timing,
+                  .triggers = info.triggers,
+                  .hold     = info,
+                  .type     = info.type };
+}
+
+// What TagInfo states about the instruction `i`, which for a write depends on its form.
+template<class Body>
+TagInfo effects_of(const Body& ir, Index i) {
+    const std::optional<Write> w = write_of(ir, i);
+    if (!w) {
+        return tag_info(ir.tag(i));
+    }
+    switch (w->when) {
+        // The record of a deferred update is anchored on the coroutine.
+        case WriteWhen::NbaAfter:
+        case WriteWhen::NbaOn:
+        case WriteWhen::Inertial:
+            return fx::blocks;
+        case WriteWhen::Now:
+        case WriteWhen::Nba:
+            break;
+    }
+    return w->has_hardware_form() ? fx::hw : fx::none;
+}
 
 } // namespace clotho::ir

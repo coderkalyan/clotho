@@ -19,13 +19,12 @@ oracle for every shape it can express.
   count waits zero times (signed `Lt` bound).
 - **Nonblocking (`<=`):** the process does not block; the update lands as a nonblocking
   update at `t + d` or at the event, and the statement returns. Implemented as a record of
-  the log of updates that waits for its release (`StoreNbDelay`, `StoreNbEvent`,
+  the log of updates that waits for its release (a `write` that waits for a delay or an event,
   `wait_record` in `ir/llvm/Stores.cpp`, `rt_nba_wait` in `runtime/Runtime.h`). A whole scalar
   (integral or real, a bit/part-select, an unpacked-array element, a struct field) is one
   record. Every other target takes the walk a plain `<=` takes and arms one record per leaf
-  over **one** RHS sample and **one** delay/count evaluation (9.4.5); a nullable
-  `const IntraNbTiming*` threads that walk, so ordinary assignments pay a null test, not an
-  indirect call. A string or a queue, dynamic array or associative array is one leaf.
+  over **one** RHS sample and **one** delay/count evaluation (9.4.5): the walk carries the
+  `ir::WriteTime` of the write, which every leaf takes. A string or a queue, dynamic array or associative array is one leaf.
 
 ## Records that own memory
 
@@ -40,7 +39,7 @@ oracle for every shape it can express.
 - A source that is not a variable or element of the target's type is first a temporary, built as
   a blocking assignment builds it (`lower_container_nba`), and so is a string or container operand
   of a streaming target. The record takes the elements of a container temporary
-  (`HandleCopyNbInfo::last_use`).
+  (a `write` that moves it, `WriteSource::MoveContainer`).
 - A container of handles in a waiting record is walked by the collector, like one in the log.
 
 ## Commit in the NBA region

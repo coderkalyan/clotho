@@ -57,15 +57,11 @@ OPCODE(Load,                  "load",                     Unary,       fx::hw,  
 // the element of an array that has it in its storage, and all ones if it is not there. Neither is read, and a place
 // that an invalid index selects is nowhere.
 OPCODE(FindPlace,             "find_place",               OpExtra,     fx::none,    ty::word,      FindPlaceInfo)
-// `lhs <= #d rhs` (LRM 9.4.5): samples rhs now, does not block the process. This and the other
-// deferred stores block thunk elision: their record slot is anchored on the coroutine.
-OPCODE(StoreNbDelay,          "store_nb_delay",           OpExtra,     fx::blocks,  ty::none,      StoreNbDelayInfo)
-// `lhs <= repeat (N) @e rhs` (LRM 9.4.5): samples rhs and N now, does not block the process.
-OPCODE(StoreNbEvent,          "store_nb_event",           OpExtra,     fx::blocks,  ty::none,      StoreNbEventInfo)
-// `assign #d lhs = rhs` (LRM 10.3.3): a change supersedes a still-pending store (pulse rejection).
-OPCODE(StoreInertialDelay,    "store_inertial_delay",     OpExtra,     fx::blocks,  ty::none,      StoreNbDelayInfo)
-// Copies a whole unpacked array or struct, whatever it holds.
-OPCODE(AggCopy,               "agg_copy",                 OpExtra,     fx::hw,      ty::none,      AggCopyInfo)
+// Writes a whole value to a place: `=` and `<=`, with or without intra-assignment timing, the
+// update of a delayed continuous assignment, and the copy or move of a struct, array or
+// container (WriteInfo). The row states the answer that is safe for every form; effects_of
+// gives that of one instruction.
+OPCODE(Write,                 "write",                    OpExtra,     fx::blocks,  ty::none,      WriteInfo)
 // `!=` / `!==` are a Lnot of this.
 OPCODE(AggEq,                 "agg_eq",                   OpExtra,     fx::hw,      ty::custom,    AggEqInfo)
 
@@ -85,24 +81,13 @@ OPCODE(QueuePopBack,          "queue_pop_back",           OpType,      fx::none,
 OPCODE(QueuePopFront,         "queue_pop_front",          OpType,      fx::none,    ty::custom)
 OPCODE(QueueInsert,           "queue_insert",             OpExtra,     fx::none,    ty::none,      QueueInsertInfo)
 OPCODE(QueueDeleteIdx,        "queue_delete_idx",         OpExtra,     fx::none,    ty::none,      QueueArg)
-// Nonblocking `dst <= src` of a whole queue, dynamic array or associative array (LRM 10.4.2). The
-// Active region deep-copies the source into a staging handle and the NBA region MOVES it into the
-// live one, so the commit costs no second copy and the prior elements are freed exactly once.
-OPCODE(HandleCopyNb,          "handle_copy_nb",           OpExtra,     fx::none,    ty::none,      HandleCopyNbInfo)
 OPCODE(QueueAppendRange,      "queue_append_range",       OpExtra,     fx::none,    ty::none,      QueueSliceInfo)
 
 // -- Any container: a queue, a dynamic array or an associative array --
-// The operand is the handle lvalue, whose type says which. For a copy: the destination, then the
-// source.
+// The operand is the handle lvalue, whose type says which.
 OPCODE(ContainerSize,         "container_size",           Unary,       fx::none,    ty::i32)
 // `delete()`: removes every element.
 OPCODE(ContainerDelete,       "container_delete",         Unary,       fx::none,    ty::none)
-// Assignment of a whole container. A queue and a dynamic array can be assigned to each other
-// (LRM 7.5.1, 7.10.2).
-OPCODE(ContainerCopy,         "container_copy",           Binary,      fx::none,    ty::none)
-// container_copy from a temporary with no further use, whose elements may move instead: it is
-// then left empty.
-OPCODE(ContainerMove,         "container_move",           Binary,      fx::none,    ty::none)
 // The ordering methods (LRM 7.12.2), of a queue or dynamic array only. A shuffle draws from the
 // calling thread's RNG, so like Urandom it blocks thunk elision. That covers a body that draws
 // itself; a process that reaches a draw through a call is excluded by the backend
@@ -513,7 +498,7 @@ OPCODE(ValuePlusArgs,         "value_plusargs",           OpExtra,     fx::none,
 // runs only for one: a process killed while it waited takes itself off.
 OPCODE(ExpectWaiting,         "expect_waiting",           Extra,       fx::blocks,  ty::bit,       ExpectInfo)
 // Parks the caller in the monitor's waiter queue and resumes it in the REACTIVE region, whatever
-// its home region (LRM 4.4.2.5). The attempt is requested by a Store just before this, into the
+// its home region (LRM 4.4.2.5). The attempt is requested by a write just before this, into the
 // monitor's request signal.
 OPCODE(ExpectWait,            "expect_wait",              Extra,       fx::arms,    ty::none,      ExpectInfo)
 // op is high in the cycle the attempt resolved, imm the monitor index. Drains the queue, from the
