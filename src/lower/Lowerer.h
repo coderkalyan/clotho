@@ -1787,6 +1787,12 @@ struct PcaTargets {
     std::vector<std::pair<const slang::ast::ValueSymbol*, bool>> unscoped;
     // Flat signal -> the site ids handed out so far.
     ankerl::unordered_dense::map<uint32_t, PcaSiteIds> ids;
+    // The internal variable of each `ref` port -> what it is connected to, whose storage it
+    // shares (build_inout_aliases), under every top. Found with the targets.
+    ankerl::unordered_dense::map<const Symbol*, const ValueSymbol*> shared_storage;
+
+    // The variable whose storage `v` names, through any chain of `ref` ports.
+    [[nodiscard]] const ValueSymbol& storage_of(const ValueSymbol& v) const;
 };
 
 // Walks the elaborated AST of one top module into an ir::Module.
@@ -2047,6 +2053,10 @@ public:
     // Find every variable a `force` / procedural `assign` in a procedural block of
     // the design targets, before anything lowers (PcaTargets).
     static void scan_pca_targets(const RootSymbol& root, PcaTargets& out);
+
+    // Add `v` to the members or unscoped variables of `pca`. One not yet listed is added only if
+    // `create`.
+    static void note_pca_target(PcaTargets& pca, const ValueSymbol& v, bool assign, bool create);
 
     // Diagnostics for members this Lowerer recovered past, and whether it did so
     // at all. Drained by lower_compilation once the walk finishes.

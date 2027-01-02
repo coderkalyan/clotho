@@ -87,6 +87,10 @@ scoped to the statically known forceable set.
   selects, packed-struct members, RMW, concat-lvalue operands and call copy-out
   take one path. Release-hold falls out: while forced the write drops, after
   release the next write lands.
+- A `ref` port is the variable it is connected to (LRM 23.3.3.2), so a target
+  that is one is a target of that variable. `scan_pca_targets` follows each target
+  through its `ref` ports before anything lowers, so the variable that stores it
+  has the state, and port binding does not let another variable share it.
 - A module-level continuous `assign`, a gate or switch output and a child's
   output-port copy (`wire_ports`, an implicit continuous assignment, LRM 4.9.6)
   are gated and made `releases`-sensitive (`add_continuous_process`, for every

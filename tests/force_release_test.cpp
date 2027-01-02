@@ -239,6 +239,95 @@ endmodule
 )") == "16 1 1\n");
 }
 
+// A `ref` port is the variable it is connected to (LRM 23.3.3.2), so a `force` or `assign` of
+// the port holds that variable, and only it: an interface member, among its instances, or a
+// package variable through two ports.
+TEST_CASE("force: of a ref port holds the variable it is connected to") {
+    CHECK(run_capture_finish(R"(
+interface I;
+  logic v;
+endinterface
+
+package p;
+  logic x = 1'b0;
+endpackage
+
+module forces(ref logic r);
+  initial force r = 1'b1;
+endmodule
+
+module assigns(ref logic r);
+  initial assign r = 1'b1;
+endmodule
+
+module through(ref logic r);
+  forces u(r);
+endmodule
+
+module t;
+  I a(), b(), c();
+  forces f(a.v);
+  assigns g(b.v);
+  through k(p::x);
+  initial begin
+    virtual I h;
+    #1 h = a;
+    h.v = 1'b0;
+    h.v <= 1'b0;
+    h = b;
+    h.v = 1'b0;
+    h.v <= #1 1'b0;
+    h = c;
+    h.v = 1'b0;
+    p::x = 1'b0;
+    p::x <= 1'b0;
+    #2 $display("%b %b %b %b", a.v, b.v, c.v, p::x);
+    h.v <= 1'b1;
+    #1 $display("%b %b %b %b", a.v, b.v, c.v, p::x);
+    $finish;
+  end
+endmodule
+)") == "1 1 0 1\n1 1 1 1\n");
+}
+
+// As above, where the `ref` port that says a member is forced is under a later top than a
+// write of another instance's member.
+TEST_CASE("force: of a ref port under one top, and a handle write under another") {
+    CHECK(run_capture_finish(R"(
+interface I;
+  logic v;
+endinterface
+
+module forces(ref logic r);
+  initial force r = 1'b1;
+endmodule
+
+module first;
+  I a();
+  initial begin
+    virtual I h;
+    h = a;
+    #1 h.v = 1'b0;
+    $display("first %b", a.v);
+    h.v <= 1'b1;
+    #1 $display("first %b", a.v);
+  end
+endmodule
+
+module second;
+  I b();
+  forces f(b.v);
+  initial begin
+    virtual I h;
+    h = b;
+    #3 h.v = 1'b0;
+    h.v <= 1'b0;
+    #1 $display("second %b", b.v);
+  end
+endmodule
+)") == "first 0\nfirst 1\nsecond 1\n");
+}
+
 // Releasing a variable a continuous assignment drives reestablishes the assignment (LRM
 // 10.6.2), however the assignment names it: as a member of an assignment pattern (10.9),
 // an operand of a stream (11.4.14) or, through an object handle, a static property (8.9).
@@ -1055,4 +1144,22 @@ TEST_CASE("force: static subroutine formal on the right-hand side") {
           end
         endmodule
     )") == "3 7\n");
+}
+
+// A `ref` port connected to an input port variable is that variable (LRM 23.3.3.2), so a force
+// through it is one of an input port, which is refused (#1626). It never reaches the variable
+// the input port is connected to, which the port assigns (LRM 4.9.6).
+TEST_CASE("force: of a ref port on an input port variable is rejected") {
+    const std::string err = lower_error(R"(
+        module forces(ref int p);
+            initial force p = 99;
+        endmodule
+        module m(input int i);
+            forces f(i);
+        endmodule
+        module t;
+            int v = 1;
+            m x(v);
+        endmodule)");
+    CHECK(err.find("force on an input or inout port variable is not supported") != std::string::npos);
 }
