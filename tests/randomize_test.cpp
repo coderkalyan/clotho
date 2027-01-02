@@ -1735,6 +1735,14 @@ TEST_CASE("array sizes that wait for each other through an inline block fail the
     CHECK(run.err.find("array sizes that wait for each other are not supported") != std::string::npos);
 }
 
+size_t occurrences(std::string_view text, std::string_view word) {
+    size_t n = 0;
+    for (size_t at = text.find(word); at != std::string_view::npos; at = text.find(word, at + word.size())) {
+        ++n;
+    }
+    return n;
+}
+
 #if !defined(_WIN32)
 // The solver chooses among all the sizes the constraints allow, and stops the run on one above the limit.
 TEST_CASE("a size above the limit stops the run with the array and the constraint") {
@@ -1796,14 +1804,6 @@ std::string uneven_arrays() {
 }
 
 constexpr std::string_view kUneven = "the values meet the constraints but are not equally likely";
-
-size_t occurrences(std::string_view text, std::string_view word) {
-    size_t n = 0;
-    for (size_t at = text.find(word); at != std::string_view::npos; at = text.find(word, at + word.size())) {
-        ++n;
-    }
-    return n;
-}
 
 // How often a warning about class `name` is in `err`.
 size_t warnings(const std::string& err, std::string_view name) {
