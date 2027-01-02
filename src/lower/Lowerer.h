@@ -612,6 +612,9 @@ struct CalleeReadScan : slang::ast::ASTVisitor<CalleeReadScan, VisitFlags::AllGo
     void enter(const SubroutineSymbol& sub, const CalleeScope& inner);
     void take(const slang::ast::Symbol& sym);
 
+    // `release` and `deassign` read nothing of their target (LRM 9.2.2.2.1, 9.4.2.2).
+    void handle(const slang::ast::ProceduralDeassignStatement&) {}
+
     void handle(const CallExpression& call);
     void handle(const StreamingConcatenationExpression& sc);
     void handle(const ConversionExpression& c);
@@ -949,6 +952,9 @@ struct SensitivityCollector : ASTVisitor<SensitivityCollector, VisitFlags::AllGo
     void record_write(const Expression& lhs);
 
     void read_value(const Expression& e, const ValueSymbol& sym);
+
+    // `release` and `deassign` read nothing of their target (LRM 9.2.2.2.1, 9.4.2.2).
+    void handle(const slang::ast::ProceduralDeassignStatement&) {}
 
     void handle(const NamedValueExpression& nv);
 
