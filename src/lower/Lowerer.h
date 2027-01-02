@@ -612,6 +612,9 @@ struct CalleeReadScan : slang::ast::ASTVisitor<CalleeReadScan, VisitFlags::AllGo
     void enter(const SubroutineSymbol& sub, const CalleeScope& inner);
     void take(const slang::ast::Symbol& sym);
 
+    // `release` and `deassign` read nothing of their target (LRM 9.2.2.2.1, 9.4.2.2).
+    void handle(const slang::ast::ProceduralDeassignStatement&) {}
+
     void handle(const CallExpression& call);
     void handle(const StreamingConcatenationExpression& sc);
     void handle(const ConversionExpression& c);
@@ -949,6 +952,9 @@ struct SensitivityCollector : ASTVisitor<SensitivityCollector, VisitFlags::AllGo
     void record_write(const Expression& lhs);
 
     void read_value(const Expression& e, const ValueSymbol& sym);
+
+    // `release` and `deassign` read nothing of their target (LRM 9.2.2.2.1, 9.4.2.2).
+    void handle(const slang::ast::ProceduralDeassignStatement&) {}
 
     void handle(const NamedValueExpression& nv);
 
@@ -1781,6 +1787,12 @@ struct PcaTargets {
     std::vector<std::pair<const slang::ast::ValueSymbol*, bool>> unscoped;
     // Flat signal -> the site ids handed out so far.
     ankerl::unordered_dense::map<uint32_t, PcaSiteIds> ids;
+    // The internal variable of each `ref` port -> what it is connected to, whose storage it
+    // shares (build_inout_aliases), under every top. Found with the targets.
+    ankerl::unordered_dense::map<const Symbol*, const ValueSymbol*> shared_storage;
+
+    // The variable whose storage `v` names, through any chain of `ref` ports.
+    [[nodiscard]] const ValueSymbol& storage_of(const ValueSymbol& v) const;
 };
 
 // Walks the elaborated AST of one top module into an ir::Module.
@@ -2041,6 +2053,10 @@ public:
     // Find every variable a `force` / procedural `assign` in a procedural block of
     // the design targets, before anything lowers (PcaTargets).
     static void scan_pca_targets(const RootSymbol& root, PcaTargets& out);
+
+    // Add `v` to the members or unscoped variables of `pca`. One not yet listed is added only if
+    // `create`.
+    static void note_pca_target(PcaTargets& pca, const ValueSymbol& v, bool assign, bool create);
 
     // Diagnostics for members this Lowerer recovered past, and whether it did so
     // at all. Drained by lower_compilation once the walk finishes.
@@ -3249,8 +3265,9 @@ private:
 
     void reject_concat_resolved_driver(const Expression& lhs);
 
+    // `left` is what the driver assigns, null for the whole net.
     void store_driver_slot(ir::Signal        net,
-                           const Expression& left,
+                           const Expression* left,
                            ir::Signal        slot,
                            ir::Index         val,
                            const Expression* delay_expr,
@@ -3315,19 +3332,46 @@ private:
 
     void lower_continuous_assign(const ContinuousAssignSymbol& sym);
 
+    // A hidden signal `name` + `suffix` of a delayed driver.
+    ir::Signal delay_signal(const std::string& name, std::string_view suffix, ir::Ref type, ir::SourceLoc l);
+
+    // The targets of `lhs` that a `force` can hold.
+    std::vector<const Expression*> force_held_targets(const Expression& lhs);
+
+    void write_defaults(std::span<const Expression* const> targets, hir::Builder& b, ir::SourceLoc l);
+
+    template<typename Copy>
+    void copy_delivered(ir::Index                          arrived,
+                        std::span<const Expression* const> held,
+                        hir::Builder&                      b,
+                        ir::SourceLoc                      l,
+                        Copy                               copy);
+
     template<typename Bind>
-    void add_delayed_assign(const Expression&       rhs,
-                            const slang::ast::Type& type,
-                            const Expression&       delay,
-                            ir::SourceLoc           l,
-                            Bind                    bind);
+    void add_delayed_bits(const std::string&                 name,
+                          hir::Builder&                      ib,
+                          ir::Index                          value,
+                          std::vector<ir::WaitEvent>         events,
+                          const Expression&                  delay,
+                          ir::SourceLoc                      l,
+                          std::span<const Expression* const> held,
+                          Bind                               bind);
+
+    template<typename Bind>
+    void add_delayed_assign(const Expression&                  rhs,
+                            const slang::ast::Type&            type,
+                            const Expression&                  delay,
+                            ir::SourceLoc                      l,
+                            std::span<const Expression* const> held,
+                            Bind                               bind);
 
     std::vector<ir::WaitEvent> continuous_events(const Expression& e);
 
     void add_continuous_process(std::vector<ir::WaitEvent> wait_events,
                                 ir::SourceLoc              l,
                                 hir::Builder&              b,
-                                bool                       reactive_home = false);
+                                bool                       reactive_home = false,
+                                const hir::Builder*        stores        = nullptr);
 
     // -- Procedural continuous assignment: force / release (LRM 10.6.2) --
     //
@@ -3649,7 +3693,8 @@ private:
                                   ir::SourceLoc               l,
                                   bool                        pass_z = false);
 
-    void emit_gate_as_process(GateTerm                   output,
+    void emit_gate_as_process(const Expression&          left,
+                              GateTerm                   output,
                               ir::Index                  val,
                               std::vector<ir::WaitEvent> wait_events,
                               hir::Builder&              b,
@@ -6053,8 +6098,31 @@ private:
 
     ir::Index read_target(const AssignTarget& target, hir::Builder& b, ir::SourceLoc l);
 
-    // Whether a `force` statement names a variable that the target `lhs` writes.
-    bool writes_force_target(const Expression& lhs);
+    // The target of a delayed driver that no net resolver takes.
+    struct DelayedTarget {
+        // The lvalue, or null for a target that no `force` can hold.
+        const Expression* lvalue;
+        // Of the whole target. Void for a stream of targets that takes a stream as it is.
+        const slang::ast::Type* type;
+        // Whether `bind` gives a whole packed signal, which the delayed store can write.
+        bool                                       whole;
+        std::function<AssignTarget(hir::Builder&)> bind;
+        // Where the delayed store of a whole signal is.
+        ir::SourceLoc at;
+    };
+    // A value that `builder` has computed, on a change of one of `events`.
+    struct DrivenValue {
+        hir::Builder&              builder;
+        ir::Index                  value;
+        std::vector<ir::WaitEvent> events;
+    };
+    // The right-hand side of an assignment, or a gate's output value.
+    using DelayedSource = std::variant<const Expression*, DrivenValue>;
+
+    void add_delayed_driver(const DelayedTarget& target,
+                            DelayedSource        source,
+                            const Expression&    delay,
+                            ir::SourceLoc        l);
 
     // The bits of `value` from `at` that an operand of type `type` of a concatenation takes.
     ir::Index operand_bits(ir::Index               value,

@@ -239,6 +239,95 @@ endmodule
 )") == "16 1 1\n");
 }
 
+// A `ref` port is the variable it is connected to (LRM 23.3.3.2), so a `force` or `assign` of
+// the port holds that variable, and only it: an interface member, among its instances, or a
+// package variable through two ports.
+TEST_CASE("force: of a ref port holds the variable it is connected to") {
+    CHECK(run_capture_finish(R"(
+interface I;
+  logic v;
+endinterface
+
+package p;
+  logic x = 1'b0;
+endpackage
+
+module forces(ref logic r);
+  initial force r = 1'b1;
+endmodule
+
+module assigns(ref logic r);
+  initial assign r = 1'b1;
+endmodule
+
+module through(ref logic r);
+  forces u(r);
+endmodule
+
+module t;
+  I a(), b(), c();
+  forces f(a.v);
+  assigns g(b.v);
+  through k(p::x);
+  initial begin
+    virtual I h;
+    #1 h = a;
+    h.v = 1'b0;
+    h.v <= 1'b0;
+    h = b;
+    h.v = 1'b0;
+    h.v <= #1 1'b0;
+    h = c;
+    h.v = 1'b0;
+    p::x = 1'b0;
+    p::x <= 1'b0;
+    #2 $display("%b %b %b %b", a.v, b.v, c.v, p::x);
+    h.v <= 1'b1;
+    #1 $display("%b %b %b %b", a.v, b.v, c.v, p::x);
+    $finish;
+  end
+endmodule
+)") == "1 1 0 1\n1 1 1 1\n");
+}
+
+// As above, where the `ref` port that says a member is forced is under a later top than a
+// write of another instance's member.
+TEST_CASE("force: of a ref port under one top, and a handle write under another") {
+    CHECK(run_capture_finish(R"(
+interface I;
+  logic v;
+endinterface
+
+module forces(ref logic r);
+  initial force r = 1'b1;
+endmodule
+
+module first;
+  I a();
+  initial begin
+    virtual I h;
+    h = a;
+    #1 h.v = 1'b0;
+    $display("first %b", a.v);
+    h.v <= 1'b1;
+    #1 $display("first %b", a.v);
+  end
+endmodule
+
+module second;
+  I b();
+  forces f(b.v);
+  initial begin
+    virtual I h;
+    h = b;
+    #3 h.v = 1'b0;
+    h.v <= 1'b0;
+    #1 $display("second %b", b.v);
+  end
+endmodule
+)") == "first 0\nfirst 1\nsecond 1\n");
+}
+
 // Releasing a variable a continuous assignment drives reestablishes the assignment (LRM
 // 10.6.2), however the assignment names it: as a member of an assignment pattern (10.9),
 // an operand of a stream (11.4.14) or, through an object handle, a static property (8.9).
@@ -383,57 +472,6 @@ TEST_CASE("release: never-forced variable is a no-op") {
 }
 
 // -- Loud guards (the remaining force/assign gaps) --
-
-// A delayed continuous assignment (`assign #5 v = a`) commits its value from the
-// timing wheel straight into the variable, and the commit carries no force gate, so
-// the value landed over an active force: v=1 at 15 where the force taken at 12 holds
-// z until the release at 20 (LRM 10.6.2; iverilog 13 holds z). What the release then
-// does is not settled either: 10.6.2 says it "shall reestablish that assignment and
-// schedule a reevaluation in the continuous assignment's scheduling region", and
-// 10.3.3 delays an assignment's update by its delay. Refused rather than guessed.
-// A net with a delayed driver is unaffected: its driver stores into a slot that the
-// resolver folds under the force.
-TEST_CASE("a delayed continuous assignment to a forced variable is rejected") {
-    constexpr std::string_view src = R"(
-        module m;
-            logic a, v;
-            assign #5 v = a;
-            initial begin force v = 1'bz; release v; end
-        endmodule)";
-    CHECK(lower_error(src).find("continuous assignment delay on a force-target variable") != std::string::npos);
-}
-
-// A gate output on a variable (LRM 10.3: "Variables can only be driven by one continuous
-// assignment or by one primitive output") stored with no force gate, delayed or not, so its
-// value landed over an active force (`and g (y, a, b)`, b=1 at 13, force y=z at 11: y=1 at 13
-// where the force holds z) and a release did not restore it (y stayed z, not the gate's 1).
-// Refused rather than gated: 10.6.2 lists what a force on a variable overrides ("a procedural
-// assignment, continuous assignment or an assign procedural continuous assignment") and which
-// driver a release reestablishes ("a continuous assignment"), and names no primitive output in
-// either, so what a release does with the gate is open. iverilog 13 refuses a primitive driving
-// a variable at all, so there is no oracle. The same gate on a NET is exact: the resolver folds
-// it under the force.
-TEST_CASE("a gate or switch output on a forced variable is rejected") {
-    for (const std::string_view gate : { "and g (y, a, b);",
-                                         "and #3 g (y, a, b);",
-                                         "bufif1 g (y, a, b);",
-                                         "nmos g (y, a, b);",
-                                         "buf g (z, y, a);",
-                                         "not #2 g (y, z, a);" }) {
-        const std::string src = "module m; logic a, b, y, z;\n " + std::string(gate) +
-                                "\n initial begin force y = 1'bz; release y; end endmodule";
-        const std::string err = lower_error(src);
-        CHECK_MESSAGE(
-          err.find("a gate or switch output on a force-target variable") != std::string::npos, err, " for ", gate);
-    }
-    // The input side of a gate is no driver of the variable, and a net output is no variable.
-    const LowerResult input_side = lower_text(R"(
-        module m; logic a, b, y; wire z;
-            and g (z, a, y);
-            initial begin force y = 1'b1; release y; force z = 1'b0; release z; end
-        endmodule)");
-    CHECK_MESSAGE(input_side.ok, input_side.diagnostic_text());
-}
 
 // A port connection is "a continuous assignment from a local output expression to an outside
 // net or variable" (LRM 4.9.6), so a force on the variable it drives overrides it and a release
@@ -794,18 +832,22 @@ TEST_CASE("force of a whole unpacked net array is rejected") {
     CHECK(err.find("force is only supported on a whole variable/net") != std::string::npos);
 }
 
-// The refusals that rest on knowing every force site, reached through a force ahead of the
-// instance: a delayed continuous assignment and a gate output on the forced variable.
-TEST_CASE("force: a hierarchical force ahead of its instance still refuses a delayed assign or a gate") {
-    const std::string delayed = lower_error(R"(
-        module sub(input logic a); logic v; assign #5 v = a; endmodule
-        module tb; initial force s.v = 1'b0; sub s(1'b1); endmodule)");
-    CHECK(delayed.find("continuous assignment delay on a force-target variable") != std::string::npos);
-
-    const std::string gate = lower_error(R"(
-        module sub(input logic a, b); logic y; and g (y, a, b); endmodule
-        module tb; initial force s.y = 1'b0; sub s(1'b1, 1'b1); endmodule)");
-    CHECK(gate.find("a gate or switch output on a force-target variable") != std::string::npos);
+// A force ahead of the instance it names is known when the instance's delayed drivers are
+// lowered, so it holds their updates too.
+TEST_CASE("force: a hierarchical force ahead of its instance holds a delayed assign and gate") {
+    CHECK(run_capture_finish(R"(
+        module sub(input logic a); logic v, y; assign #5 v = a; and #5 g (y, a, a); endmodule
+        module tb;
+            logic a = 1'b1;
+            initial begin
+                #1 force s.v = 1'b0; force s.y = 1'b0;
+                #9 $display("%b%b", s.v, s.y);
+                release s.v; release s.y;
+                #1 $display("%b%b", s.v, s.y);
+                $finish;
+            end
+            sub s(a);
+        endmodule)") == "00\n11\n");
 }
 
 // A force into another top-level module is a cross-top hierarchical reference, which each top
@@ -1102,4 +1144,22 @@ TEST_CASE("force: static subroutine formal on the right-hand side") {
           end
         endmodule
     )") == "3 7\n");
+}
+
+// A `ref` port connected to an input port variable is that variable (LRM 23.3.3.2), so a force
+// through it is one of an input port, which is refused (#1626). It never reaches the variable
+// the input port is connected to, which the port assigns (LRM 4.9.6).
+TEST_CASE("force: of a ref port on an input port variable is rejected") {
+    const std::string err = lower_error(R"(
+        module forces(ref int p);
+            initial force p = 99;
+        endmodule
+        module m(input int i);
+            forces f(i);
+        endmodule
+        module t;
+            int v = 1;
+            m x(v);
+        endmodule)");
+    CHECK(err.find("force on an input or inout port variable is not supported") != std::string::npos);
 }

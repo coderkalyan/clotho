@@ -14,8 +14,12 @@ for concatenations and streaming concatenations of these.
 - `release` of a **net** reverts immediately to the resolved driver value (z if
   undriven). `release` of a **variable** holds the forced value until the next
   procedural write, unless an `assign` is active (then it reverts to that
-  assign's value) or a module-level continuous driver exists (it reverts to
-  that, LRM 10.6.2). `deassign` holds the value.
+  assign's value) or a continuous driver exists: a continuous assignment, a port
+  connection, or a gate or switch output ([note 79](../lrm/79.md)). Then the
+  bits that the driver drives revert to it (LRM 10.6.2), through an update in the
+  Active region, and bits with no driver keep the forced value
+  ([note 1018](../lrm/1018.md)). A delayed driver gives back what it has delivered
+  so far ([note 1017](../lrm/1017.md)). `deassign` holds the value.
 - `assign`/`deassign` do not apply to nets.
 - Bit/part-select force of a **variable** is illegal source (10.6.2 requires
   nets for selects); slang rejects it even though iverilog accepts it. Net
@@ -32,9 +36,9 @@ own site, so it is forced, released and reassigned apart from the others. The
 right-hand side belongs to the statement: it is evaluated once when the statement
 executes, before any operand is written, and once for each later change, by one
 re-eval process that gives every operand still held its part. For an `assign`,
-a change of any operand's `force_site` re-runs that process, so the right-hand
-side of the others is evaluated again too. A streaming target takes its operands'
-bits as an unpacking assignment does (11.4.14.3).
+a `release` that ends a force of any operand re-runs that process, so the
+right-hand side of the others is evaluated again too. A streaming target takes
+its operands' bits as an unpacking assignment does (11.4.14.3).
 
 ## Why not Verilator/Antmicro's `VlForceVec`
 
@@ -55,7 +59,7 @@ scoped to the statically known forceable set.
   (`scan_pca_targets`, before anything lowers; nets in the Classify walk,
   `scan_force_targets`). Both read procedural blocks only.
 - State per forceable variable: hidden 2-state `force_site` and `assign_site`
-  (0 = none; `<var>$force_site`), living with the variable in every instance of
+  (0 = none; `<var>$force_site`) and a count `releases`, living with the variable in every instance of
   its type under every top, forced or not (`join_pca_targets`); a package,
   `$unit` or class-static variable's state is owned by its own unit
   (`alloc_unscoped_pca_states`). Instances share code, so the gate reads each
@@ -65,12 +69,16 @@ scoped to the statically known forceable set.
   sees `force_site != its id` and stops writing (LRM last-wins). No `assign_val`
   is stored: `release` re-wakes an active `assign`'s own re-eval process, which
   recomputes the RHS.
+- `force_site` says who holds the variable, and `releases` is the one event of a
+  release: `release` increments it only when a force held the variable. Every
+  driver that a release reestablishes waits on it. Waiting on `force_site` would
+  evaluate the driver on a `force` too.
 - Override writes are writes that lowering marks with an `ir::OverrideWrite`, which the
   gate passes: each becomes a plain `write` (there is no `OverrideStore` op) and
-  adds no wake on `force_site`. Per site: `force v = rhs` sets `force_site = k` then
+  adds no wake. Per site: `force v = rhs` sets `force_site = k` then
   stores; the re-eval process (sensitive to the RHS reads) stores `if
   (force_site == k)`. `assign` stores `if (force_site == 0)` and its re-eval
-  process is sensitive to RHS reads **and `force_site`**, which is what makes
+  process is sensitive to RHS reads **and `releases`**, which is what makes
   `release` reestablish it. `release` clears `force_site`; `deassign` clears
   `assign_site`.
 - Ordinary writers are gated on `force_site == 0 && assign_site == 0`. Lowering
@@ -79,10 +87,29 @@ scoped to the statically known forceable set.
   selects, packed-struct members, RMW, concat-lvalue operands and call copy-out
   take one path. Release-hold falls out: while forced the write drops, after
   release the next write lands.
-- A module-level continuous `assign` and a child's output-port copy
-  (`wire_ports`, an implicit continuous assignment, LRM 4.9.6) are gated and
-  made `force_site`-sensitive (`add_continuous_process`, for every variable the
-  body assigns, `hir::Builder::force_sites`), so `release` reverts to them.
+- A `ref` port is the variable it is connected to (LRM 23.3.3.2), so a target
+  that is one is a target of that variable. `scan_pca_targets` follows each target
+  through its `ref` ports before anything lowers, so the variable that stores it
+  has the state, and port binding does not let another variable share it.
+- A module-level continuous `assign`, a gate or switch output and a child's
+  output-port copy (`wire_ports`, an implicit continuous assignment, LRM 4.9.6)
+  are gated and made `releases`-sensitive (`add_continuous_process`, for every
+  variable the body assigns, `hir::Builder::release_events`), so `release`
+  reverts to them.
+- A **delayed** `assign` or gate output cannot store into a forceable variable
+  directly: the delayed store commits from the timing wheel, where nothing tests
+  the force state. The value is delayed into a hidden signal, and an ordinary
+  process, gated and woken like any continuous driver, copies what has arrived to
+  the variable (`add_delayed_bits`, `add_delayed_assign`). The hidden signal is
+  what the driver has delivered: pending updates and short-pulse comparisons
+  (LRM 10.3.3) do not see the force, and a `release` writes the delivered value
+  again, or the variable's initial value before the first delivery. Only a
+  variable with state takes this path; a delayed driver of any other whole packed
+  signal stores into it directly (`add_delayed_driver` decides).
+- The process that evaluates for a delayed driver writes only the hidden signal.
+  It takes the `releases` it waits on from the body that stores into the
+  variables (`add_continuous_process`), so a `release` evaluates anew
+  ([note 1017](../lrm/1017.md)).
 - A nonblocking write is gated at commit time, in the NBA region. Its instruction
   names the state signals (`ir::WriteHold`), also when it waits for a delay or an
   event first (LRM 9.4.5): a `force` drops an update staged before it; one staged

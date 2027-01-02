@@ -86,10 +86,11 @@ public:
     // that nothing writes again.
     [[nodiscard]] std::optional<ir::Place> result_of(ir::Index value) const;
 
-    // The `force_site` of each variable the body assigns by name that has force state, once each,
-    // in the order of the first assignments, marked writes aside: what a continuous assignment
-    // also waits on, so that a release reestablishes it (LRM 10.6.2).
-    [[nodiscard]] std::vector<ir::Signal> force_sites() const;
+    // The `releases` of each variable the body assigns by name that has force state, once each,
+    // in the order of the first assignments: what a continuous assignment or a procedural
+    // `assign` also waits on, so that a release reestablishes it (LRM 10.6.2). The writes that
+    // a `force` or a net resolver marks as its own are not among them.
+    [[nodiscard]] std::vector<ir::Signal> release_events() const;
 
     // The nets whose drivers this body writes and that have driver storage of their own
     // (ir::Module::net_driver_storage).
@@ -113,6 +114,9 @@ private:
     // intra-assignment timing, that of the variable its place is rooted at, unless the write is one of theirs.
     // `handle` gets the virtual interface handle the place reaches the variable through, or kNoIndex.
     [[nodiscard]] const ir::ForceState* gate_of(size_t k, ir::Index& handle) const;
+    // The force state of the variable that `place` is rooted at, or null; `handle` as for
+    // gate_of.
+    [[nodiscard]] const ir::ForceState* state_at(ir::Index place, ir::Index& handle) const;
     // The type of `place` if it holds a struct, a fixed-size array or a container, else
     // Ref::Invalid.
     [[nodiscard]] ir::Ref whole_type(ir::Index place) const;

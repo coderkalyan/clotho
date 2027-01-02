@@ -720,13 +720,11 @@ refused "nonblocking_assignments/nba_property_via_automatic_handle" TODO: Class 
 refused "nonblocking_assignments/nba_property_via_queue" TODO: Class property target
 refused "nonblocking_assignments/nba_order_class_property" TODO: Class property target
 refused "procedural_continuous_assignments/force_class_handle" #315 force of a string or class handle
-refused "procedural_continuous_assignments/force_delayed_assignment" #108 a delayed assignment to a force target
 refused "procedural_continuous_assignments/force_in_subroutines" TODO: `force` or procedural `assign` inside a task or function
 refused "procedural_continuous_assignments/force_input_port_and_always_comb" TODO: `force` of an input or inout port target
 refused "procedural_continuous_assignments/force_second_execution" TODO: `force` or procedural `assign` inside a task or function
 refused "procedural_continuous_assignments/force_string" #315 force of a string or class handle
 refused "procedural_continuous_assignments/pca_in_automatic_task" TODO: `force` or procedural `assign` inside a task or function
-refused "procedural_continuous_assignments/release_gate_variable" #107 a gate on a force target
 refused "procedural_continuous_assignments/release_trireg" TODO: `trireg` nets
 refused "nets_and_resolution/ambiguous_gap_filled" TODO: `%v` strength format
 refused "nets_and_resolution/ambiguous_known_values" TODO: Strength through MOS switches
@@ -1838,3 +1836,11 @@ refused "constraint_soft/soft_randc_condition" TODO: Random variables in constra
 refused "constraint_soft/soft_set_array_elements" #1501
 refused "constraint_soft/soft_solve_before" TODO: Constraint blocks
 refused "constraint_soft/soft_solve_before_priority" TODO: Constraint blocks
+bug "force_delayed_drivers/array_element_forced" #494 legal target rejected
+bug "force_delayed_drivers/assign_beside_delayed_member" #494 legal code rejected
+refused "force_delayed_drivers/gate_rise_fall_while_forced" TODO: Rise, fall and turn-off delays gate rise and fall delays
+refused "force_delayed_drivers/string_target" #315 force of a string or class handle
+bug "force_delayed_drivers/struct_target_member_forced" #494 legal code rejected
+refused "force_delayed_drivers/udp_state_while_forced" TODO: User-defined primitives a user-defined primitive
+refused "force_delayed_drivers/unforced_gate_rise_fall" TODO: Rise, fall and turn-off delays gate rise and fall delays
+bug "force_delayed_drivers/virtual_interface_handle_force" #383 legal code rejected

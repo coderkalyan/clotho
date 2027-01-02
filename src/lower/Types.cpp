@@ -926,9 +926,8 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
           cur_range_, coerced && input ? slang::SourceRange{ p.location, p.location } : expr->sourceRange);
         // slang may wrap the connection in an AssignmentExpression; the shared
         // net is the underlying value reference.
-        const Expression& conn =
-          expr->kind == ExpressionKind::Assignment ? expr->as<AssignmentExpression>().left() : *expr;
-        const PortShare share = port_share(p, conn);
+        const Expression& conn  = unwrap_lvalue_elem(*expr);
+        const PortShare   share = port_share(p, conn);
         std::string     why;
         if (coerced) {
             why = std::string(input ? "input" : "output") + " port '" +

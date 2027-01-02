@@ -372,8 +372,15 @@ const ValueSymbol* Lowerer::lvalue_root(const Expression& e) {
             return lvalue_root(e.as<ElementSelectExpression>().value());
         case ExpressionKind::RangeSelect:
             return lvalue_root(e.as<RangeSelectExpression>().value());
-        case ExpressionKind::MemberAccess:
-            return lvalue_root(e.as<MemberAccessExpression>().value());
+        case ExpressionKind::MemberAccess: {
+            const auto& access = e.as<MemberAccessExpression>();
+            // A static property is a variable itself, whichever handle names it (LRM 8.9).
+            if (const auto* prop = access.member.as_if<slang::ast::ClassPropertySymbol>();
+                prop != nullptr && prop->lifetime == slang::ast::VariableLifetime::Static) {
+                return prop;
+            }
+            return lvalue_root(access.value());
+        }
         case ExpressionKind::Conversion:
             return lvalue_root(e.as<ConversionExpression>().operand());
         default:
@@ -1047,7 +1054,7 @@ void Lowerer::reject_concat_resolved_driver(const Expression& lhs) {
 // changes. Delaying the resolved net instead would smear every driver's
 // timing together, so the delay always rides this slot store.
 void Lowerer::store_driver_slot(ir::Signal        net,
-                                const Expression& left,
+                                const Expression* left,
                                 ir::Signal        slot,
                                 ir::Index         val,
                                 const Expression* delay_expr,
@@ -1058,7 +1065,7 @@ void Lowerer::store_driver_slot(ir::Signal        net,
         b.write(lv, val, l);
         return;
     }
-    if (!is_whole_net_lvalue(left)) {
+    if (left != nullptr && !is_whole_net_lvalue(*left)) {
         // A partial driver's slot carries a Z background in the bits it does not
         // drive, but a slot powers up all-x and a delayed driver does not write it
         // until `now + d`, so the undriven bits would fold as x for the whole
@@ -1067,9 +1074,9 @@ void Lowerer::store_driver_slot(ir::Signal        net,
         // initial output, x, in its bits and z elsewhere, stored by the run-once
         // initializers before any process runs. build_driver_slot_value has already
         // refused every region that is not a constant packed one.
-        const ValueSymbol* root = lvalue_root(left);
+        const ValueSymbol* root = lvalue_root(*left);
         assert(root != nullptr && "a partial driver slot is rooted at a net");
-        const NetBits             reg      = net_bits(left, *root);
+        const NetBits             reg      = net_bits(*left, *root);
         const uint32_t            net_w    = module_.pool.layout(module_.signal(net).type).width;
         const auto                lo       = static_cast<uint32_t>(reg.lo);
         const auto                region_w = static_cast<uint32_t>(reg.width); // 0 for a select outside the net
@@ -1106,7 +1113,7 @@ void Lowerer::emit_resolved_driver(ir::Signal                  net,
                                    const Expression*           delay_expr) {
     const ir::Index  val  = build_driver_slot_value(net, left, lower_expr(a.right(), b), b, l);
     const ir::Signal slot = driver_slot(net, left, l, strength);
-    store_driver_slot(net, left, slot, val, delay_expr, b, l);
+    store_driver_slot(net, &left, slot, val, delay_expr, b, l);
     add_continuous_process(continuous_events(a), l, b);
 }
 
@@ -1412,38 +1419,120 @@ ir::FunctionId Lowerer::net_resolver_fn(uint32_t net) {
     return it->second;
 }
 
-bool Lowerer::writes_force_target(const Expression& lhs) {
-    bool forced = false;
+std::vector<const Expression*> Lowerer::force_held_targets(const Expression& lhs) {
+    std::vector<const Expression*> held;
     for_each_target(
       lhs,
       [&](const Expression& place) {
           const ValueSymbol* root = lvalue_root(place);
-          forced                  = forced || (root != nullptr && force_state_of(*root) != nullptr);
+          if (root != nullptr && force_state_of(*root) != nullptr) {
+              held.push_back(&place);
+          }
       },
       [](const Expression&) {});
-    return forced;
+    return held;
 }
 
-// A delayed continuous assignment (LRM 10.3.3) of `rhs`, of type `type`, to a target that the
-// delayed store cannot write, which `bind` binds: a select, a concatenation, a stream, or a
-// value that is not packed bits. The delay is inertial and of the whole right-hand side: only
-// the value that it still has when the delay is up arrives, and the target is not written
-// before the first one does.
+// Give `targets`, singular variables and selects of them, the initial values of their
+// variables, each once a `release` has ended a force of it. Such a variable is driven
+// continuously, so its declaration has no initializer (LRM 10.3.2) and the initial value is the
+// default of its type (Table 6-7). The members of an unpacked structure can have others, and
+// no force holds one.
+void Lowerer::write_defaults(std::span<const Expression* const> targets, hir::Builder& b, ir::SourceLoc l) {
+    const ir::Ref i32 = make_int_type(32, false);
+    for (const Expression* target : targets) {
+        const ValueSymbol& root = *lvalue_root(*target);
+        assert(root.getType().isSingular() && "a held variable is singular");
+        const ir::Index releases = b.load(b.signal(force_state_of(root)->releases, l), l);
+        emit_when(b.binary(hir::Inst::Tag::Ne, releases, iconst(i32, 0, b, l), l), b, l, [&] {
+            emit_default_init(lower_lvalue(*target, b, Access::Write), lower_type(*target->type), b, l);
+        });
+    }
+}
+
+// Write a delayed driver's targets, where `arrived` says whether it has delivered: `copy()`
+// writes what it has, and `held` take their initial values after a `release` that comes first.
+template<typename Copy>
+void Lowerer::copy_delivered(ir::Index                          arrived,
+                             std::span<const Expression* const> held,
+                             hir::Builder&                      b,
+                             ir::SourceLoc                      l,
+                             Copy                               copy) {
+    emit_when(arrived, b, l, copy);
+    if (!held.empty()) {
+        emit_when(b.unary(hir::Inst::Tag::Lnot, arrived, l), b, l, [&] { write_defaults(held, b, l); });
+    }
+}
+
+// Delay packed bits (LRM 10.3.3, 28.16): `value`, which `ib` computes on `events`, goes through
+// the delayed store into a hidden signal, and an ordinary process writes what has arrived there
+// to the target that `bind` binds. The signal holds the value above a bit that is 1 in every
+// value that has arrived. That bit differs from the signal's initial value, so the first
+// evaluation is always scheduled.
+//
+// `held` are the targets that a `force` can hold. The copying process writes like any
+// continuous driver, so its write is dropped while one of them is held, and it runs again on a
+// `release`, which gives the variable the value that has arrived, or its initial value until
+// one has. The release also runs `ib`'s process again, which evaluates anew (LRM 10.6.2, note
+// docs/lrm/1017.md).
 template<typename Bind>
-void Lowerer::add_delayed_assign(const Expression&       rhs,
-                                 const slang::ast::Type& type,
-                                 const Expression&       delay,
-                                 ir::SourceLoc           l,
-                                 Bind                    bind) {
+void Lowerer::add_delayed_bits(const std::string&                 name,
+                               hir::Builder&                      ib,
+                               ir::Index                          value,
+                               std::vector<ir::WaitEvent>         events,
+                               const Expression&                  delay,
+                               ir::SourceLoc                      l,
+                               std::span<const Expression* const> held,
+                               Bind                               bind) {
+    using T                               = hir::Inst::Tag;
+    const ir::ValueType            vt     = ib.type_of(value);
+    const ir::Ref                  bit    = make_int_type(1, vt.four_state);
+    const std::array<ir::Index, 2> parts  = { iconst(bit, 1, ib, l), value };
+    const ir::Index                tagged = ib.concat(parts, l);
+    const ir::Signal delayed = delay_signal(name, "", make_int_type(vt.width + 1, vt.four_state), l);
+    const ir::Index  ticks   = scaled_delay(delay, ib);
+    ib.write(ib.signal(delayed, l), tagged, l, ir::WriteTime::inertial(ticks));
+
+    hir::Builder    ob(module_, this);
+    const ir::Index top     = iconst(make_int_type(32, false), vt.width, ob, l);
+    const ir::Index arrived = ob.load(ob.bit_select(ob.signal(delayed, l), top, l), l);
+    const ir::Index has     = ob.binary(T::CaseEq, arrived, iconst(bit, 1, ob, l), l);
+    copy_delivered(has, held, ob, l, [&] {
+        const AssignTarget target = bind(ob);
+        const ir::Index    bits   = ob.load(ob.part_select(ob.signal(delayed, l), vt.width - 1, 0, l), l);
+        write_target(target, bits, ob, l);
+    });
+    // A target a `force` can hold and `held` does not list would keep the forced value at a
+    // `release` that comes before the first arrival.
+    if (held.empty() && !ob.release_events().empty()) {
+        internal_error("internal: a delayed driver writes a variable that a force can hold");
+    }
+    add_continuous_process(std::move(events), l, ib, /*reactive_home=*/false, &ob);
+    add_continuous_process({ ir::WaitEvent{ .signal = delayed, .edge = ir::Edge::Any } }, l, ob);
+}
+
+ir::Signal Lowerer::delay_signal(const std::string& name, std::string_view suffix, ir::Ref type, ir::SourceLoc l) {
+    ir::SignalInfo info;
+    info.name = name + std::string(suffix);
+    info.type = type;
+    info.dir  = ir::SignalInfo::Direction::Internal;
+    return register_hidden_signal(std::move(info));
+}
+
+// A delayed continuous assignment (LRM 10.3.3) of `rhs`, of type `type`, through hidden
+// signals to the target that `bind` binds. The delay is inertial and of the whole right-hand
+// side: only the value that it still has when the delay is up arrives. `held` is as in
+// add_delayed_bits; a target outside it is not written before the first value arrives.
+template<typename Bind>
+void Lowerer::add_delayed_assign(const Expression&                  rhs,
+                                 const slang::ast::Type&            type,
+                                 const Expression&                  delay,
+                                 ir::SourceLoc                      l,
+                                 std::span<const Expression* const> held,
+                                 Bind                               bind) {
     using T                  = hir::Inst::Tag;
     const std::string name   = prefix_ + "$delay" + std::to_string(next_temp_id());
-    const auto        hidden = [&](const char* suffix, ir::Ref ty) {
-        ir::SignalInfo info;
-        info.name = name + suffix;
-        info.type = ty;
-        info.dir  = ir::SignalInfo::Direction::Internal;
-        return register_hidden_signal(std::move(info));
-    };
+    const auto        hidden = [&](const char* suffix, ir::Ref ty) { return delay_signal(name, suffix, ty, l); };
     const auto on = [](ir::Signal s) { return ir::WaitEvent{ .signal = s, .edge = ir::Edge::Any }; };
 
     // A stream of targets takes a stream as it is, which has no type.
@@ -1454,9 +1543,6 @@ void Lowerer::add_delayed_assign(const Expression&       rhs,
                     "dynamically sized operands to a streaming concatenation");
     }
     if (stream_source || type.isIntegral()) {
-        // Packed bits go through the delay themselves, above a bit that is 1 in every value
-        // that has arrived. It differs from the hidden signal's initial value, so the first
-        // evaluation is always scheduled.
         hir::Builder ib(module_, this);
         ir::Index    value;
         if (stream_source) {
@@ -1466,24 +1552,7 @@ void Lowerer::add_delayed_assign(const Expression&       rhs,
         } else {
             value = lower_expr(rhs, ib);
         }
-        const ir::ValueType            vt      = ib.type_of(value);
-        const ir::Ref                  bit     = make_int_type(1, vt.four_state);
-        const std::array<ir::Index, 2> parts   = { iconst(bit, 1, ib, l), value };
-        const ir::Index                tagged  = ib.concat(parts, l);
-        const ir::Signal               delayed = hidden("", make_int_type(vt.width + 1, vt.four_state));
-        const ir::Index                ticks   = scaled_delay(delay, ib);
-        ib.write(ib.signal(delayed, l), tagged, l, ir::WriteTime::inertial(ticks));
-        add_continuous_process(continuous_events(rhs), l, ib);
-
-        hir::Builder    ob(module_, this);
-        const ir::Index top     = iconst(make_int_type(32, false), vt.width, ob, l);
-        const ir::Index arrived = ob.load(ob.bit_select(ob.signal(delayed, l), top, l), l);
-        emit_when(ob.binary(T::CaseEq, arrived, iconst(bit, 1, ob, l), l), ob, l, [&] {
-            const AssignTarget target = bind(ob);
-            const ir::Index    bits   = ob.load(ob.part_select(ob.signal(delayed, l), vt.width - 1, 0, l), l);
-            write_target(target, bits, ob, l);
-        });
-        add_continuous_process({ on(delayed) }, l, ob);
+        add_delayed_bits(name, ib, value, continuous_events(rhs), delay, l, held, bind);
         return;
     }
 
@@ -1509,18 +1578,21 @@ void Lowerer::add_delayed_assign(const Expression&       rhs,
         const ir::Index more  = sb.binary(T::Add, count, iconst(i32, 1, sb, l), l);
         sb.write(sb.signal(evals, l), more, l);
     });
-    add_continuous_process(continuous_events(rhs), l, sb);
-
     hir::Builder ob(module_, this);
     const auto   load = [&](ir::Signal s) { return ob.load(ob.signal(s, l), l); };
     const auto   same = [&](ir::Signal x, ir::Signal y) {
         return ob.agg_eq(ob.signal(x, l), ob.signal(y, l), ty, ir::AggEqMode::Case, l);
     };
+    const auto write_delivered = [&](hir::Builder& b, ir::Signal from) {
+        const AssignTarget target = bind(b);
+        write_target_from(target, b.signal(from, l), type, b, l);
+    };
     // What has arrived is written before a later value takes its place in `latest`.
     emit_when(ob.binary(T::Ne, load(due), load(done), l), ob, l, [&] {
         ob.write(ob.signal(done, l), load(due), l);
-        const AssignTarget target = bind(ob);
-        write_target_from(target, ob.signal(latest, l), type, ob, l);
+        if (held.empty()) {
+            write_delivered(ob, latest);
+        }
         emit_agg_copy(ob.signal(driven, l), ob.signal(latest, l), ty, ob, l);
     });
     const ir::Index zero      = iconst(i32, 0, ob, l);
@@ -1536,7 +1608,54 @@ void Lowerer::add_delayed_assign(const Expression&       rhs,
         const ir::Index ticks = scaled_delay(delay, ob);
         ob.write(ob.signal(due, l), value, l, ir::WriteTime::inertial(ticks));
     });
+
+    // For a held target, as in add_delayed_bits, a process of its own, which a `release` also
+    // runs, copies what has arrived. `latest` may be pending by then, so it copies `driven`.
+    std::optional<hir::Builder> cb;
+    if (!held.empty()) {
+        cb.emplace(module_, this);
+        const ir::Index arrived = cb->binary(T::Ne, cb->load(cb->signal(done, l), l), iconst(i32, 0, *cb, l), l);
+        copy_delivered(arrived, held, *cb, l, [&] { write_delivered(*cb, driven); });
+    }
+    // A target a `force` can hold and `held` does not list would lose the value at `release`.
+    if (!cb && !ob.release_events().empty()) {
+        internal_error("internal: a delayed driver writes a variable that a force can hold");
+    }
+    add_continuous_process(continuous_events(rhs), l, sb, /*reactive_home=*/false, cb ? &*cb : &ob);
     add_continuous_process({ on(evals), on(due) }, l, ob);
+    if (cb) {
+        add_continuous_process({ on(done) }, l, *cb);
+    }
+}
+
+// A delayed driver (LRM 10.3.3, 28.16) of a target that no net resolver takes. The delayed
+// store writes a whole packed signal that no `force` can hold: it commits from the timing
+// wheel, where nothing tests the force state. Any other target takes the value from a hidden
+// signal that the delayed store can write.
+void Lowerer::add_delayed_driver(const DelayedTarget& target,
+                                 DelayedSource        source,
+                                 const Expression&    delay,
+                                 ir::SourceLoc        l) {
+    const std::vector<const Expression*> held =
+      target.lvalue != nullptr ? force_held_targets(*target.lvalue) : std::vector<const Expression*>{};
+    DrivenValue* const driven = std::get_if<DrivenValue>(&source);
+    if (target.whole && held.empty()) {
+        std::optional<hir::Builder> own;
+        hir::Builder&               b     = driven != nullptr ? driven->builder : own.emplace(module_, this);
+        const AssignTarget          place = target.bind(b);
+        const Expression* const*    rhs   = std::get_if<const Expression*>(&source);
+        const ir::Index             value = rhs != nullptr ? lower_expr(**rhs, b) : driven->value;
+        const ir::Index             ticks = scaled_delay(delay, b);
+        b.write(std::get<ir::Place>(place.storage), value, target.at, ir::WriteTime::inertial(ticks));
+        add_continuous_process(rhs != nullptr ? continuous_events(**rhs) : std::move(driven->events), l, b);
+        return;
+    }
+    if (driven != nullptr) {
+        const std::string name = prefix_ + "$delay" + std::to_string(next_temp_id());
+        add_delayed_bits(name, driven->builder, driven->value, std::move(driven->events), delay, l, held, target.bind);
+        return;
+    }
+    add_delayed_assign(*std::get<const Expression*>(source), *target.type, delay, l, held, target.bind);
 }
 
 void Lowerer::lower_continuous_assign(const ContinuousAssignSymbol& sym) {
@@ -1595,36 +1714,18 @@ void Lowerer::lower_continuous_assign(const ContinuousAssignSymbol& sym) {
     reject_concat_resolved_driver(left);
 
     if (delay != nullptr) {
-        if (writes_force_target(left)) {
-            // TODO: a delayed continuous assignment onto a force-target variable (#108).
-            // The delayed store of a whole signal commits from the timing wheel with no
-            // force gate, so it would land over an active force (LRM 10.6.2: the force
-            // overrides a continuous assignment until released), and what a release does
-            // with the delay is not settled: 10.6.2 has it "reestablish that assignment
-            // and schedule a reevaluation in the continuous assignment's scheduling
-            // region", 10.3.3 delays every update of the assignment, and iverilog 13
-            // takes the driver's value at once. Every other target is refused alike. A
-            // net with a delayed driver is unaffected: its driver stores into a slot the
-            // resolver folds under the force.
-            unsupported(E(199), "continuous assignment delay on a force-target variable is not supported");
-        }
-        // The delayed store writes a whole packed signal. Every other target takes the value
-        // from a hidden signal that the delayed store can write.
-        const bool whole_scalar =
+        const bool whole =
           (left.kind == ExpressionKind::NamedValue || left.kind == ExpressionKind::HierarchicalValue) &&
           left.type->isIntegral() && !left.type->isUnpackedArray() && !is_aggregate(*left.type);
-        if (!whole_scalar) {
-            const bool stream = left.kind == ExpressionKind::Streaming;
-            add_delayed_assign(a.right(), stream ? *a.right().type : *left.type, *delay, l, [&](hir::Builder& tb) {
-                return bind_target(left, tb);
-            });
-            return;
-        }
-        const AssignTarget target = bind_target(left, b);
-        const ir::Index rhs   = lower_expr(a.right(), b);
-        const ir::Index ticks = scaled_delay(*delay, b);
-        b.write(std::get<ir::Place>(target.storage), rhs, l, ir::WriteTime::inertial(ticks));
-        add_continuous_process(continuous_events(e), l, b);
+        const bool stream = left.kind == ExpressionKind::Streaming;
+        add_delayed_driver({ .lvalue = &left,
+                             .type   = stream ? a.right().type.get() : left.type.get(),
+                             .whole  = whole,
+                             .bind   = [&](hir::Builder& tb) { return bind_target(left, tb); },
+                             .at     = l },
+                           &a.right(),
+                           *delay,
+                           l);
         return;
     }
 
@@ -1678,12 +1779,16 @@ std::vector<ir::WaitEvent> Lowerer::continuous_events(const Expression& e) {
 // PARENT instance's members lower, so `in_program_` there is the parent's
 // answer -- false, since a program can only be instantiated in a design scope
 // -- rather than the program's.
+//
+// The process also waits for the releases of the variables that the construct stores into
+// (LRM 10.6.2), which `stores` does when it is not `b` itself, as for a delayed driver.
 void Lowerer::add_continuous_process(std::vector<ir::WaitEvent> wait_events,
                                      ir::SourceLoc              l,
                                      hir::Builder&              b,
-                                     bool                       reactive_home) {
-    for (const ir::Signal site : b.force_sites()) {
-        wait_events.push_back(ir::WaitEvent{ .signal = site, .edge = ir::Edge::Any });
+                                     bool                       reactive_home,
+                                     const hir::Builder*        stores) {
+    for (const ir::Signal releases : (stores != nullptr ? *stores : b).release_events()) {
+        wait_events.push_back(ir::WaitEvent{ .signal = releases, .edge = ir::Edge::Any });
     }
     // A program's driver of a forced unpacked net makes its resolver run in the
     // Reactive region too (LRM 24.3.2), as alloc_slot_in does for a driver slot.
@@ -1765,10 +1870,74 @@ void Lowerer::scan_force_targets(const Statement& body) {
 // inside a task or function"), but a subroutine can also `assign` one of theirs.
 void Lowerer::scan_pca_targets(const RootSymbol& root, PcaTargets& out) {
     struct Scan : ASTVisitor<Scan, VisitFlags::AllGood> {
-        PcaTargets* out         = nullptr;
-        bool        in_block    = false;
-        bool        subroutines = false; // look for the `assign`s of subroutines
+        PcaTargets* out            = nullptr;
+        bool        in_block       = false;
+        bool        subroutines    = false; // look for the `assign`s of subroutines
+        bool        uninstantiated = false;
+        // Every instance body the first walk reaches, by definition: where a `ref` port can be.
+        ankerl::unordered_dense::map<const slang::ast::DefinitionSymbol*,
+                                     std::vector<const slang::ast::InstanceBodySymbol*>>
+          bodies;
 
+        void handle(const InstanceSymbol& inst) {
+            if (!subroutines && !uninstantiated) {
+                bodies[&inst.body.getDefinition()].push_back(&inst.body);
+                note_ref_ports(inst);
+            }
+            visitDefault(inst);
+        }
+        void handle(const slang::ast::GenerateBlockSymbol& block) {
+            const Restore<bool> outer(uninstantiated, uninstantiated || block.isUninstantiated);
+            visitDefault(block);
+        }
+        // The variable each `ref` port of `inst` is (LRM 23.3.3.2). A connection that cannot
+        // be the port's storage is refused where the port is bound (build_inout_aliases).
+        void note_ref_ports(const InstanceSymbol& inst) {
+            for (const PortConnection* pc : inst.getPortConnections()) {
+                if (pc->port.kind != SymbolKind::Port) {
+                    continue;
+                }
+                const auto&       port  = pc->port.as<PortSymbol>();
+                const Expression* expr  = pc->getExpression();
+                const auto*       inner = port.direction == slang::ast::ArgumentDirection::Ref && port.internalSymbol
+                                            ? port.internalSymbol->as_if<ValueSymbol>()
+                                            : nullptr;
+                if (inner == nullptr || expr == nullptr) {
+                    continue;
+                }
+                const Expression& conn = unwrap_lvalue_elem(*expr);
+                if (port_share(port, conn) == PortShare::Ok) {
+                    out->shared_storage.emplace(inner, &canonical_value_symbol(conn.as<ValueExpressionBase>().symbol));
+                }
+            }
+        }
+        // A `ref` port that is a target makes the variable it is connected to one, in every
+        // instance of its type.
+        void follow_ref_ports() {
+            if (out->shared_storage.empty()) {
+                return; // no `ref` ports: every member is its own storage
+            }
+            for (size_t k = 0; k < out->members.size(); ++k) {
+                const PcaTargets::Member m    = out->members[k];
+                const auto               same = bodies.find(&m.body->getDefinition());
+                if (same == bodies.end()) {
+                    continue; // a body the first walk did not reach
+                }
+                for (const slang::ast::InstanceBodySymbol* body : same->second) {
+                    if (!body->hasSameType(*m.body)) {
+                        continue;
+                    }
+                    const auto* twin = symbol_at_path(*body, m.path);
+                    const auto* vs   = twin != nullptr ? twin->as_if<ValueSymbol>() : nullptr;
+                    assert(vs != nullptr && "every instance of a type has its members");
+                    const ValueSymbol& c       = canonical_value_symbol(*vs);
+                    const ValueSymbol& storage = out->storage_of(c);
+                    if (&storage != &c && storage.kind != SymbolKind::Net) {
+                        note_pca_target(*out, storage, m.assign, /*create=*/true);
+                    }
+                }
+            }
+        }
         void handle(const SubroutineSymbol& subroutine) {
             if (subroutines) {
                 visitDefault(subroutine);
@@ -1792,36 +1961,16 @@ void Lowerer::scan_pca_targets(const RootSymbol& root, PcaTargets& out) {
                 return;
             }
             const slang::ast::Type& t = lhs.type->getCanonicalType();
-            const ValueSymbol&      v = lhs.as<ValueExpressionBase>().symbol;
+            const ValueSymbol&      v = canonical_value_symbol(lhs.as<ValueExpressionBase>().symbol);
             if ((!t.isIntegral() && !t.isFloating()) || v.kind == SymbolKind::Net) {
                 return;
             }
-            const Scope* owner = v.getParentScope();
-            while (owner != nullptr && owner->asSymbol().kind != SymbolKind::InstanceBody) {
-                owner = owner->asSymbol().getParentScope();
-            }
-            if (owner == nullptr) {
-                for (auto& [sym, a] : out->unscoped) {
-                    if (sym == &v) {
-                        a = a || assign;
-                        return;
-                    }
-                }
-                if (in_block) {
-                    out->unscoped.emplace_back(&v, assign);
-                }
-                return;
-            }
-            const auto&                 body = owner->asSymbol().as<slang::ast::InstanceBodySymbol>();
-            const std::vector<uint32_t> path = member_ordinal_path(v, body);
-            for (PcaTargets::Member& m : out->members) {
-                if (m.path == path && m.body->hasSameType(body)) {
-                    m.assign = m.assign || assign;
-                    return;
-                }
-            }
-            if (in_block) {
-                out->members.push_back({ .body = &body, .path = path, .assign = assign });
+            // The target, and the variable whose storage it names (LRM 23.3.3.2), which the
+            // state goes with.
+            note_pca_target(*out, v, assign, in_block);
+            const ValueSymbol& storage = out->storage_of(v);
+            if (&storage != &v && storage.kind != SymbolKind::Net) {
+                note_pca_target(*out, storage, assign, in_block);
             }
         }
     };
@@ -1831,6 +1980,9 @@ void Lowerer::scan_pca_targets(const RootSymbol& root, PcaTargets& out) {
     if (out.members.empty() && out.unscoped.empty()) {
         return;
     }
+    // Followed twice: before, so a subroutine's `assign` of the variable behind a `ref` port
+    // finds it listed, and after, so that of a port reaches its variable.
+    v.follow_ref_ports();
     v.subroutines = true;
     root.visit(v);
     std::vector<const ClassType*> classes;
@@ -1847,6 +1999,68 @@ void Lowerer::scan_pca_targets(const RootSymbol& root, PcaTargets& out) {
     for (const ClassType* c : classes) {
         c->visit(v);
     }
+    v.follow_ref_ports();
+}
+
+namespace {
+
+// Give `state`, `fresh` if it has none of its signals yet, those it lacks; `assign` for the
+// target of a procedural `assign`. `signal(suffix)` makes each.
+template<typename NewSignal>
+void fill_force_state(ir::ForceState& state, bool fresh, bool assign, NewSignal signal) {
+    if (fresh) {
+        state.force_site = signal("$force_site");
+        state.releases   = signal("$releases");
+    }
+    if (assign && !state.assign_site) {
+        state.assign_site = signal("$assign_site");
+    }
+}
+
+} // namespace
+
+void Lowerer::note_pca_target(PcaTargets& pca, const ValueSymbol& v, bool assign, bool create) {
+    const Scope* owner = v.getParentScope();
+    while (owner != nullptr && owner->asSymbol().kind != SymbolKind::InstanceBody) {
+        owner = owner->asSymbol().getParentScope();
+    }
+    if (owner == nullptr) {
+        for (auto& [sym, a] : pca.unscoped) {
+            if (sym == &v) {
+                a = a || assign;
+                return;
+            }
+        }
+        if (create) {
+            pca.unscoped.emplace_back(&v, assign);
+        }
+        return;
+    }
+    const auto&                 body = owner->asSymbol().as<slang::ast::InstanceBodySymbol>();
+    const std::vector<uint32_t> path = member_ordinal_path(v, body);
+    for (PcaTargets::Member& m : pca.members) {
+        if (m.path == path && m.body->hasSameType(body)) {
+            m.assign = m.assign || assign;
+            return;
+        }
+    }
+    if (create) {
+        pca.members.push_back({ .body = &body, .path = path, .assign = assign });
+    }
+}
+
+const ValueSymbol& PcaTargets::storage_of(const ValueSymbol& v) const {
+    const ValueSymbol* at = &v;
+    // A chain visits each port once.
+    for (size_t step = 0; step <= shared_storage.size(); ++step) {
+        const auto next = shared_storage.find(at);
+        if (next == shared_storage.end()) {
+            return *at;
+        }
+        at = next->second;
+    }
+    assert(false && "ref ports connected in a cycle");
+    std::abort();
 }
 
 // The state of each package, `$unit` and class-static target (PcaTargets::
@@ -1866,12 +2080,7 @@ void Lowerer::alloc_unscoped_pca_states() {
             own_signal(s, owner_in(sym->getParentScope()));
             return s;
         };
-        if (inserted) {
-            fs.force_site = state("$force_site");
-        }
-        if (assign && !fs.assign_site) {
-            fs.assign_site = state("$assign_site");
-        }
+        fill_force_state(fs, inserted, assign, state);
     }
 }
 
@@ -1981,7 +2190,7 @@ void Lowerer::register_net_force_site(const Expression& lhs, const ValueSymbol& 
 // (LRM 25.9). Every top does the same for its own instances, so the type's
 // instances under every top carry the state.
 //
-// Runs once Collect has registered every instance of the top and before Classify
+// Runs once Collect has registered every instance of every top and before Classify
 // or Emit appends to any. Members are taken in scan order for every instance, so
 // every instance of a type appends its state signals in the same order.
 void Lowerer::join_pca_targets() {
@@ -1999,9 +2208,10 @@ void Lowerer::join_pca_targets() {
                 // The storage the member names, which a port can alias to its
                 // connection (an inout, or an input or output the parent binds,
                 // bind_value_port); the state goes with the storage, into the
-                // instance that owns it.
+                // instance that owns it. That of a `ref` port is a member itself
+                // (scan_pca_targets).
                 const ValueSymbol& c = canonical_value_symbol(*vs);
-                if (c.kind == SymbolKind::Net) {
+                if (c.kind == SymbolKind::Net || pca_->shared_storage.contains(&c)) {
                     continue;
                 }
                 const ir::Signal tsig  = signal_of(c);
@@ -2023,12 +2233,8 @@ void Lowerer::join_pca_targets() {
                 ir::InstanceScope* node = scope_node(scope_id);
                 const auto [it, inserted] = module_.force_states.try_emplace(static_cast<uint32_t>(tsig));
                 ir::ForceState& fs        = it->second;
-                if (inserted) {
-                    fs.force_site = new_pca_state("$force_site", tsig, node);
-                }
-                if (m.assign && !fs.assign_site) {
-                    fs.assign_site = new_pca_state("$assign_site", tsig, node);
-                }
+                fill_force_state(
+                  fs, inserted, m.assign, [&](const char* tag) { return new_pca_state(tag, tsig, node); });
             }
         }
     }
@@ -2486,14 +2692,7 @@ void Lowerer::add_override_reeval(const AssignmentExpression&     a,
         }
     });
 
-    std::vector<ir::WaitEvent> events = continuous_events(a.right());
-    for (const Override& o : overrides) {
-        // A `release` reestablishes an `assign` (LRM 10.6.2).
-        if (const auto* v = std::get_if<Override::Variable>(&o.where); v != nullptr && v->above) {
-            events.push_back(ir::WaitEvent{ .signal = *v->above, .edge = ir::Edge::Any });
-        }
-    }
-    add_continuous_process(std::move(events), l, rb);
+    add_continuous_process(continuous_events(a.right()), l, rb);
 }
 
 // `force_site === id` (CaseEq never yields x; the site is 2-state anyway). `state_lv`, when
@@ -2749,12 +2948,18 @@ void Lowerer::release_variable(const Expression& lv, bool release, hir::Builder&
         return;
     }
     if (release) {
-        // Clear the force. Storing force_site services its wait queue and wakes
-        // everything gated on it: a variable's active assign / continuous driver
-        // reestablishes, otherwise the value holds (LRM 10.6.2).
-        const ir::Place site_lv = b.signal(fs->force_site, l);
-        const ir::Index none    = site_const(0, b, l);
-        b.write(site_lv, none, l, {}, ir::OverrideWrite{ ir::OverrideKind::ForceState });
+        // A release of a variable that no force holds does nothing. Otherwise it clears the
+        // force and counts itself, which wakes the variable's continuous driver or active
+        // `assign` to reestablish it; without one the value holds (LRM 10.6.2).
+        const ir::Ref   i32  = make_int_type(32, false);
+        const ir::Index held = b.load(b.signal(fs->force_site, l), l);
+        const ir::Index none = site_const(0, b, l);
+        emit_when(b.binary(hir::Inst::Tag::Ne, held, none, l), b, l, [&] {
+            b.write(b.signal(fs->force_site, l), none, l, {}, ir::OverrideWrite{ ir::OverrideKind::ForceState });
+            const ir::Index count = b.load(b.signal(fs->releases, l), l);
+            const ir::Index next  = b.binary(hir::Inst::Tag::Add, count, iconst(i32, 1, b, l), l);
+            b.write(b.signal(fs->releases, l), next, l);
+        });
     } else if (fs->assign_site) {
         // deassign (LRM 10.6.1): end the procedural continuous assign; the value
         // holds. A never-assigned variable is a no-op (no assign_site).
@@ -2861,6 +3066,16 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
         }
         delay = *single;
     }
+    const auto net_target = [&] {
+        // No lvalue: a `force` of a net is applied by its resolver, so none holds this driver.
+        return DelayedTarget{
+            .lvalue = nullptr,
+            .type   = &ns.getType(),
+            .whole  = !is_aggregate(ns.getType()) && !is_unpacked_array_type(ns.getType()),
+            .bind   = [&](hir::Builder& tb) { return AssignTarget{ init, value_lvalue(ns, tb, loc(*init)) }; },
+            .at = loc(*init)
+        };
+    };
     // The delayed store writes packed bits, so a delayed unpacked array takes the path of
     // the other unpacked values.
     if (is_aggregate(ns.getType()) || (delay && is_unpacked_array_type(ns.getType()))) {
@@ -2870,9 +3085,7 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
             unsupported(E(186), "multiple drivers on an aggregate net are not supported");
         }
         if (delay) {
-            add_delayed_assign(*init, ns.getType(), delay->get(), to_source_loc(ns.location), [&](hir::Builder& tb) {
-                return AssignTarget{ init, value_lvalue(ns, tb, loc(*init)) };
-            });
+            add_delayed_driver(net_target(), init, delay->get(), to_source_loc(ns.location));
             return;
         }
         // A whole unpacked-struct / aggregate net initializer is a whole-object
@@ -2897,22 +3110,12 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
         // initializer into this driver's slot (emit_wire_resolvers folds it).
         const ir::Signal slot = alloc_driver_slot(signal_of(ns), l, pack_strength(ns.getDriveStrength()));
         const ir::Index  val  = b.convert(lower_expr(*init, b), lower_type(ns.getType()), ns.getType().isSigned(), l);
-        if (delay) {
-            const ir::Place dst   = b.signal(slot, l);
-            const ir::Index ticks = scaled_delay(delay->get(), b);
-            b.write(dst, val, l, ir::WriteTime::inertial(ticks));
-        } else {
-            b.write(b.signal(slot, l), val, l);
-        }
+        store_driver_slot(signal_of(ns), nullptr, slot, val, delay ? &delay->get() : nullptr, b, l);
         add_continuous_process(continuous_events(*init), to_source_loc(ns.location), b);
         return;
     }
     if (delay) {
-        const ir::Place dst   = value_lvalue(ns, b, l);
-        const ir::Index rhs   = lower_expr(*init, b);
-        const ir::Index ticks = scaled_delay(delay->get(), b);
-        b.write(dst, rhs, l, ir::WriteTime::inertial(ticks));
-        add_continuous_process(continuous_events(*init), to_source_loc(ns.location), b);
+        add_delayed_driver(net_target(), init, delay->get(), to_source_loc(ns.location));
         return;
     }
     const ir::Place dst = value_lvalue(ns, b, l);
@@ -3645,21 +3848,6 @@ void Lowerer::lower_gate(const PrimitiveInstanceSymbol& gi) {
             if (!pull) {
                 check_gate_output_width(left);
             }
-            // TODO: a gate or switch output on a force-target variable. LRM 10.3 lets a
-            // variable "be driven by one continuous assignment or by one primitive
-            // output", and a delayed gate's store carries no force gate, so its value
-            // lands over an active force. Gating it is not enough: 10.6.2 says what a
-            // force on a variable overrides ("a procedural assignment, continuous
-            // assignment or an assign procedural continuous assignment") and which
-            // driver a release reestablishes ("a continuous assignment"), and names no
-            // primitive output in either list, so whether a release restores the gate's
-            // value or holds the forced one is open. iverilog 13 refuses a primitive
-            // driving a variable at all. A net output is unaffected: the net's resolver
-            // folds the gate under the force.
-            const ValueSymbol* root = lvalue_root(left);
-            if (root != nullptr && force_state_of(*root) != nullptr) {
-                unsupported(E(218), "a gate or switch output on a force-target variable is not supported");
-            }
         }
     }
     if (pull) {
@@ -3747,13 +3935,7 @@ void Lowerer::lower_gate(const PrimitiveInstanceSymbol& gi) {
             emit_gate_resolved_driver(left, *net, val, std::move(wait_events), b, loc, gate_strength, gate_delay);
         } else {
             const GateTerm output = lower_gate_output(*out);
-            if (gate_delay != nullptr && module_.pool.layout(module_.signal(output.sig).type).width != 1) {
-                // The inertial-delay store targets a whole signal; a gate driving
-                // one bit of a wider vector (`and #d (v[i], ...)`) has no whole-
-                // signal lvalue. TODO: bit-addressed gate output with a delay.
-                unsupported(E(219), "gate delay is only supported for a whole scalar output");
-            }
-            emit_gate_as_process(output, val, std::move(wait_events), b, loc, gate_delay);
+            emit_gate_as_process(left, output, val, std::move(wait_events), b, loc, gate_delay);
         }
     }
 }
@@ -3923,10 +4105,9 @@ ir::Index Lowerer::gate_tristate_value(TriGate                     tg,
 
 // Lower one gate output as a continuous-assign process: store the pre-folded
 // 1-bit value `val` to the output bit, subscribing to `wait_events`. A non-null
-// `delay_expr` (`and #d (...)`, LRM 28.16) makes the store inertial — the same
-// epoch-cancelled deferred record a delayed continuous assign uses (caller has
-// already guarded a whole-scalar output).
-void Lowerer::emit_gate_as_process(GateTerm                   output,
+// `delay_expr` (`and #d (...)`, LRM 28.16) delays it as a delayed continuous assignment is.
+void Lowerer::emit_gate_as_process(const Expression&          left,
+                                   GateTerm                   output,
                                    ir::Index                  val,
                                    std::vector<ir::WaitEvent> wait_events,
                                    hir::Builder&              b,
@@ -3936,12 +4117,20 @@ void Lowerer::emit_gate_as_process(GateTerm                   output,
     // domain of the storage.
     const bool four = module_.pool.layout(module_.signal(output.sig).type).domain == ir::Domain::Four;
     val             = b.convert(val, make_int_type(1, four), false, l);
-    const ir::Place lv = gate_bit_lvalue(output.sig, output.bit, b, l);
     if (delay_expr != nullptr) {
-        b.write(lv, val, l, ir::WriteTime::inertial(scaled_delay(*delay_expr, b)));
-    } else {
-        b.write(lv, val, l);
+        add_delayed_driver(
+          { .lvalue = &left,
+            .type   = left.type.get(),
+            .whole  = module_.pool.layout(module_.signal(output.sig).type).width == 1,
+            .bind =
+              [&](hir::Builder& tb) { return AssignTarget{ &left, gate_bit_lvalue(output.sig, output.bit, tb, l) }; },
+            .at = l },
+          DrivenValue{ b, val, std::move(wait_events) },
+          *delay_expr,
+          l);
+        return;
     }
+    b.write(gate_bit_lvalue(output.sig, output.bit, b, l), val, l);
     add_continuous_process(std::move(wait_events), l, b);
 }
 
@@ -3964,7 +4153,7 @@ void Lowerer::emit_gate_resolved_driver(const Expression&          left,
                                         const Expression*          delay_expr) {
     const ir::Index  slot_val = build_driver_slot_value(net, left, val, b, l);
     const ir::Signal slot     = driver_slot(net, left, l, strength);
-    store_driver_slot(net, left, slot, slot_val, delay_expr, b, l);
+    store_driver_slot(net, &left, slot, slot_val, delay_expr, b, l);
     add_continuous_process(std::move(wait_events), l, b);
 }
 
