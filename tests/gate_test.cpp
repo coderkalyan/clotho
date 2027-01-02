@@ -189,16 +189,25 @@ TEST_CASE("gate delay with an x or z bit is a zero delay") {
     CHECK(out == "t=11 y=1\n");
 }
 
-TEST_CASE("gate delay on a bit-addressed output is reported as unsupported") {
-    const LowerResult r = lower_text(R"(
+TEST_CASE("gate delay on a bit-addressed output delays that bit") {
+    const std::string out = run_capture(R"(
         module m;
             wire [3:0] y;
+            logic [1:0] v;
             reg a, b;
-            and #2 g(y[1], a, b);
+            and #5 g(y[1], a, b);
+            buf #5 h(v[0], a);
+            initial begin
+                a = 1; b = 1;
+                #10 a = 0;
+                #4  $display("y=%b v=%b", y, v);
+                #2  $display("y=%b v=%b", y, v);
+                $finish;
+            end
         endmodule
     )");
-    CHECK_FALSE(r.ok);
-    CHECK(r.diagnostic_text().find("whole scalar output") != std::string::npos);
+    CHECK(out == "y=zz1z v=x1\n"
+                 "y=zz0z v=x0\n");
 }
 
 // Guard: cmos shares the gate rise/fall/turn-off gap (LRM 28.16); its own path

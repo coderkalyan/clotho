@@ -14,8 +14,12 @@ for concatenations and streaming concatenations of these.
 - `release` of a **net** reverts immediately to the resolved driver value (z if
   undriven). `release` of a **variable** holds the forced value until the next
   procedural write, unless an `assign` is active (then it reverts to that
-  assign's value) or a module-level continuous driver exists (it reverts to
-  that, LRM 10.6.2). `deassign` holds the value.
+  assign's value) or a continuous driver exists: a continuous assignment, a port
+  connection, or a gate or switch output ([note 79](../lrm/79.md)). Then the
+  bits that the driver drives revert to it (LRM 10.6.2), through an update in the
+  Active region, and bits with no driver keep the forced value
+  ([note 1018](../lrm/1018.md)). A delayed driver gives back what it has delivered
+  so far ([note 1017](../lrm/1017.md)). `deassign` holds the value.
 - `assign`/`deassign` do not apply to nets.
 - Bit/part-select force of a **variable** is illegal source (10.6.2 requires
   nets for selects); slang rejects it even though iverilog accepts it. Net
@@ -83,10 +87,25 @@ scoped to the statically known forceable set.
   selects, packed-struct members, RMW, concat-lvalue operands and call copy-out
   take one path. Release-hold falls out: while forced the write drops, after
   release the next write lands.
-- A module-level continuous `assign` and a child's output-port copy
-  (`wire_ports`, an implicit continuous assignment, LRM 4.9.6) are gated and
-  made `releases`-sensitive (`add_continuous_process`, for every variable the
-  body assigns, `hir::Builder::release_events`), so `release` reverts to them.
+- A module-level continuous `assign`, a gate or switch output and a child's
+  output-port copy (`wire_ports`, an implicit continuous assignment, LRM 4.9.6)
+  are gated and made `releases`-sensitive (`add_continuous_process`, for every
+  variable the body assigns, `hir::Builder::release_events`), so `release`
+  reverts to them.
+- A **delayed** `assign` or gate output cannot store into a forceable variable
+  directly: the delayed store commits from the timing wheel, where nothing tests
+  the force state. The value is delayed into a hidden signal, and an ordinary
+  process, gated and woken like any continuous driver, copies what has arrived to
+  the variable (`add_delayed_bits`, `add_delayed_assign`). The hidden signal is
+  what the driver has delivered: pending updates and short-pulse comparisons
+  (LRM 10.3.3) do not see the force, and a `release` writes the delivered value
+  again, or the variable's initial value before the first delivery. Only a
+  variable with state takes this path; a delayed driver of any other whole packed
+  signal stores into it directly (`add_delayed_driver` decides).
+- The process that evaluates for a delayed driver writes only the hidden signal.
+  It takes the `releases` it waits on from the body that stores into the
+  variables (`add_continuous_process`), so a `release` evaluates anew
+  ([note 1017](../lrm/1017.md)).
 - A nonblocking write is gated at commit time, in the NBA region. Its instruction
   names the state signals (`ir::WriteHold`), also when it waits for a delay or an
   event first (LRM 9.4.5): a `force` drops an update staged before it; one staged
