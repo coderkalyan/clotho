@@ -150,6 +150,20 @@ Plane BodyEmitter::lower_event_triggered(llvm::Value* obj) {
 // Wake thunk for a `ref` formal: called after each write through the formal (LRM 9.4.2,
 // 13.5.2). Does not set the comb-group change flag: a tracked signal already has waiters.
 llvm::Function* BodyEmitter::emit_ref_wake_thunk(const LValueInfo& lv) {
+    // The writer's own signal is named through its record, any other by its symbol.
+    const bool     own    = lv.watch.chg == nullptr && lv.vif_ctx == nullptr && own_ctx_ != nullptr;
+    const uint32_t anchor = own ? own_anchor_ : SignalSlot::no_anchor;
+    // Calls that wake the same thing share one thunk: a callee that calls back through the same
+    // pointer from every call keeps its indirect call predictable, and the code stays small.
+    llvm::Function*& shared = env_->ref_wakes[{ lv.watch.chg,
+                                                lv.watch.signal ? static_cast<uint32_t>(*lv.watch.signal) : ~0U,
+                                                anchor,
+                                                lv.vif_ctx != nullptr,
+                                                trace_on() ? static_cast<const void*>(ir_) : nullptr,
+                                                trace_on() ? static_cast<uint32_t>(cur_inst_) : 0 }];
+    if (shared != nullptr) {
+        return shared;
+    }
     auto*                          ptr = llvm::PointerType::getUnqual(ctx_);
     auto*                          i1  = b_.getInt1Ty();
     const std::vector<llvm::Type*> pt{ ptr, i1, i1, i1 };
@@ -157,13 +171,12 @@ llvm::Function* BodyEmitter::emit_ref_wake_thunk(const LValueInfo& lv) {
     auto*             th   = llvm::Function::Create(llvm::FunctionType::get(b_.getVoidTy(), pt, false),
                                                     llvm::Function::InternalLinkage, name, env_->llmod);
 
-    // The writer's own signal is named through its record, any other by its symbol.
-    const bool own = lv.watch.chg == nullptr && lv.vif_ctx == nullptr && own_ctx_ != nullptr;
+    shared = th;
     BodyEmitter wake(design_);
     // Its reports name the instruction that passes the reference.
     wake.ir_       = ir_;
     wake.cur_inst_ = cur_inst_;
-    wake.emit_ref_wake_body(th, lv, own ? own_anchor_ : SignalSlot::no_anchor);
+    wake.emit_ref_wake_body(th, lv, anchor);
     return th;
 }
 

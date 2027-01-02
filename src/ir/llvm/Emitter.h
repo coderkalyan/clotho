@@ -94,6 +94,10 @@ struct ModuleEnv {
     ankerl::unordered_dense::map<llvm::Constant*, llvm::Constant*>      key_tables_by_rows;
     // By PrintKind byte string, storage type and the length of an array slice, else 0.
     std::map<std::tuple<std::string, Ref, uint64_t>, llvm::Constant*> print_types;
+    // The wake thunk of a `ref` actual, by all its body depends on: the property's notifier or the
+    // signal, the record it reads its own signals through, whether the context comes from a virtual
+    // interface, and under trace checks the instruction its reports name.
+    std::map<std::tuple<const void*, uint32_t, uint32_t, bool, const void*, uint32_t>, llvm::Function*> ref_wakes;
     llvm::GlobalVariable* str_sink  = nullptr;
     llvm::GlobalVariable* str_empty = nullptr;
     ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> handle_sinks;
