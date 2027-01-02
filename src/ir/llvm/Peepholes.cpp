@@ -181,12 +181,9 @@ bool BodyEmitter::forwarded_string_store(Index j) {
         }
         case Inst::Tag::Local: {
             const uint32_t idx = ir_->payload(p.binary.l).local.index;
-            if (idx >= frame_slots_.size() || !frame_slots_[idx].is_string) {
-                return false;
-            }
-            // A `ref` formal's actual may be one (the call passes the thunk that wakes it
-            // or touches its dump, in a design where some ref actual has waiters or is dumped).
-            return !(frame_slots_[idx].is_ref && design_.design_ref_wake_);
+            // A `ref` formal's actual may be waited on. The call then passes a callback, and
+            // build_str_temps and the store choose on it at run time.
+            return idx < frame_slots_.size() && frame_slots_[idx].is_string;
         }
         default:
             return false;

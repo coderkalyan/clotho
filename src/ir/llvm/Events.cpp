@@ -230,19 +230,32 @@ void BodyEmitter::emit_ref_wake_body(llvm::Function* th, const LValueInfo& lv, u
     }
 }
 
-void BodyEmitter::emit_ref_wake_call(llvm::Value* fn, llvm::Value* ctx, llvm::Value* changed, llvm::Value* pos,
-                                 llvm::Value* neg) {
+void BodyEmitter::if_ref_called(llvm::Value* fn, llvm::function_ref<void()> then,
+                                llvm::function_ref<void()> otherwise) {
     auto* f    = b_.GetInsertBlock()->getParent();
     auto* call = llvm::BasicBlock::Create(ctx_, "refwake.call", f);
+    auto* none = otherwise ? llvm::BasicBlock::Create(ctx_, "refwake.none", f) : nullptr;
     auto* cont = llvm::BasicBlock::Create(ctx_, "refwake.cont", f);
-    b_.CreateCondBr(b_.CreateIsNotNull(fn), call, cont);
+    b_.CreateCondBr(b_.CreateIsNotNull(fn), call, none != nullptr ? none : cont);
     b_.SetInsertPoint(call);
-    auto* i1  = b_.getInt1Ty();
-    auto* ptr = llvm::PointerType::getUnqual(ctx_);
-    b_.CreateCall(llvm::FunctionType::get(b_.getVoidTy(), { ptr, i1, i1, i1 }, false), fn,
-                  { ctx, changed, pos, neg });
+    then();
     b_.CreateBr(cont);
+    if (none != nullptr) {
+        b_.SetInsertPoint(none);
+        otherwise();
+        b_.CreateBr(cont);
+    }
     b_.SetInsertPoint(cont);
+}
+
+void BodyEmitter::emit_ref_wake_call(llvm::Value* fn, llvm::Value* ctx, llvm::Value* changed, llvm::Value* pos,
+                                 llvm::Value* neg) {
+    if_ref_called(fn, [&] {
+        auto* i1  = b_.getInt1Ty();
+        auto* ptr = llvm::PointerType::getUnqual(ctx_);
+        b_.CreateCall(llvm::FunctionType::get(b_.getVoidTy(), { ptr, i1, i1, i1 }, false), fn,
+                      { ctx, changed, pos, neg });
+    });
 }
 
 bool BodyEmitter::pass_wake(CallArgs& call, const Formal& formal, const Guarded& lv) {

@@ -199,6 +199,8 @@ private:
     llvm::Value* str_chg_snapshot(const Guarded& lv);
 
     void str_chg_after(const Guarded& lv, llvm::Value* snap);
+    // Wakes what waits on the string at `lv` if it differs from `snap`.
+    void str_chg_notify(const Guarded& lv, llvm::Value* snap);
 
     // -- Container roots --
 
@@ -692,6 +694,11 @@ private:
 
     llvm::Function* emit_ref_wake_thunk(const LValueInfo& lv);
     void emit_ref_wake_body(llvm::Function* th, const LValueInfo& lv, uint32_t anchor);
+
+    // Emits `then` for a call that passed the ref formal a wake callback `fn`, `otherwise` for one
+    // that passed none.
+    void if_ref_called(llvm::Value* fn, llvm::function_ref<void()> then,
+                       llvm::function_ref<void()> otherwise = nullptr);
 
     void emit_ref_wake_call(llvm::Value* fn, llvm::Value* ctx, llvm::Value* changed, llvm::Value* pos,
                             llvm::Value* neg);
