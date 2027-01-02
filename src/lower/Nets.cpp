@@ -1897,7 +1897,7 @@ void Lowerer::scan_pca_targets(const RootSymbol& root, PcaTargets& out) {
                 return;
             }
             const slang::ast::Type& t = lhs.type->getCanonicalType();
-            const ValueSymbol&      v = lhs.as<ValueExpressionBase>().symbol;
+            const ValueSymbol&      v = canonical_value_symbol(lhs.as<ValueExpressionBase>().symbol);
             if ((!t.isIntegral() && !t.isFloating()) || v.kind == SymbolKind::Net) {
                 return;
             }
