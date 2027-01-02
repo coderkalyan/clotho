@@ -73,6 +73,16 @@ enum class CombFuse : uint8_t {
     Count,
 };
 
+// Where a process can wait (LRM 9.4, 9.7). A wait in a loop is one site.
+enum class WaitSites : uint8_t {
+    Never,
+    // One place of its own: a wait instruction, or the leading event list of an `always`.
+    One,
+    // One place, which is a call of a task that can wait.
+    InCallee,
+    Several,
+};
+
 // Facts about one lowered body (a process, or a function/task).
 struct BodyFacts {
     // Signals this body blocking-writes: `Store` roots plus out/inout task-call
@@ -105,6 +115,11 @@ struct BodyFacts {
     // absorbing a child's reads here would wake the parent on signals its own
     // body never samples.
     std::vector<FunctionId> calls;
+    // The instructions that can park the thread running this body, in order: a wait, a delay,
+    // a `fork` other than `join_none`, `process::suspend`, and a call of a body that has any.
+    // A fork child's waits are its own. A function can park the calling thread exactly when
+    // its list is not empty.
+    std::vector<Index> parks;
     // This body ITSELF holds a unique/priority violation report (`CaseViol`), or an event
     // control or `wait` (`Wait`). Direct facts: the closures over `calls` are
     // DesignFacts::fn_gen and ProcessFacts::gen_counter.
@@ -115,10 +130,18 @@ struct BodyFacts {
 // Facts about one process, beyond its body.
 struct ProcessFacts {
     BodyFacts body;
+    // Where the process waits: its `parks`, and the leading event list of an `always`.
+    WaitSites wait_sites = WaitSites::Never;
+    // With one site: whether the process may need, after that wait, a value or a local of its
+    // own that it had before. True unless shown not, and true with several sites.
+    bool live_across = false;
     // Shape eligible for coroutine elision: an Always with a static sensitivity
     // list, no suspension point, no task call, no deferred store, no $strobe, and
     // no blocking write to a signal in its own sensitivity list.
     bool simple_always = false;
+    // With an `always` that has a leading list and is not simple_always: the first
+    // instruction that keeps it from being one.
+    Index shape_blocker = kNoIndex;
     // May write a signal of its own list, or trigger an event its list can name, while it runs
     // (ir/ListWrites.h), so it must not share a wake flag. Answered for simple_always processes.
     bool writes_own_list = false;

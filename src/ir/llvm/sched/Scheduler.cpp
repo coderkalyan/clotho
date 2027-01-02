@@ -75,8 +75,19 @@ void BodyEmitter::build_enqueue_trampoline() {
     tb.CreateRetVoid();
 }
 
+bool BodyEmitter::parks_as_analyzed(const TracePark& park) const {
+    // The re-park of a suspended thread follows another park. The leading event list of a
+    // process has no instruction, and `where` names it instead.
+    if (park.kind == RT_TRACE_CTL_SUSPENDED || park.where != nullptr) {
+        return true;
+    }
+    // A task call is emitted with a park even where the task can never wait and reach it.
+    return tag_info(ir_->tag(cur_inst_)).calls || std::ranges::binary_search(body_facts_->parks, cur_inst_);
+}
+
 // LRM 24.3.1, 24.5. Shared bodies read the calling thread's home region at each park.
 void BodyEmitter::emit_suspend(const char* label, const TracePark& park) {
+    assert(parks_as_analyzed(park) && "a park the analysis did not count (ir/Waits.h)");
     // LRM 9.7.
     emit_proc_state(RT_PROC_RUNNING, RT_PROC_WAITING);
     llvm::Constant* control = emit_trace_park(park);

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ir/llvm/Emitter.h"
+#include "ir/plan/ProcessPlan.h"
 #include "ir/plan/VcdPlan.h"
 
 namespace clotho::ir::backend {
@@ -397,6 +398,8 @@ private:
 
     void report_comb_fuse_stat() const;
 
+    void report_process_plan_stat() const;
+
     void compute_fusion_groups();
 
     void build_sched_groups(const std::vector<uint32_t>& pos);
@@ -504,10 +507,6 @@ private:
     llvm::Constant* print_node(PrintDescReader& desc, Ref type, uint32_t width, std::optional<uint64_t> count);
 
     // -- System tasks --
-
-    // Whether process `k` is an `always` that may share a thread with others, or run with
-    // none: its body is simple, and nothing it calls acts on the thread running it.
-    bool needs_no_thread(uint32_t k) const;
 
     // The head of the list of threads parked at `expect` monitor `monitor`.
     llvm::GlobalVariable* expect_queue(uint32_t monitor);
@@ -643,6 +642,8 @@ private:
     const NbaPlan      nba_;
     // Known once the schedule groups are.
     std::optional<StateLayout> layout_;
+    // Known once the fusion groups are about to form.
+    std::optional<ProcessPlan> plan_;
     // The per-instruction claims of each body the x/z audit checks, keyed by the
     // body (Process::ir / Function::ir); filled only with SimulationConfig::xz_audit.
     ankerl::unordered_dense::map<const Ir*, const ValueBits*> audit_bits_;

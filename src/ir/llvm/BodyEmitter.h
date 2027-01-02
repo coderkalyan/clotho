@@ -475,6 +475,9 @@ private:
 
     void emit_suspend(const char* label, const TracePark& park);
 
+    // Whether the park being emitted is one the analysis counted (BodyFacts::parks).
+    bool parks_as_analyzed(const TracePark& park) const;
+
     void lower_delay(Index amount);
 
     void emit_delay_timer(llvm::Value* ticks);
@@ -2443,6 +2446,8 @@ private:
     const Ir* ir_ = nullptr;
     // The instruction being lowered, for reports that name it.
     Index cur_inst_ = Index{ 0 };
+    // Of the function or process being lowered, for parks_as_analyzed.
+    const BodyFacts* body_facts_ = nullptr;
     // The function or task (in_subroutine).
     const Function* cur_fn_         = nullptr;
     uint32_t        cur_proc_scope_ = Process::no_scope;

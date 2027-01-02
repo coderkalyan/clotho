@@ -2,6 +2,7 @@
 #include "CallGraph.h"
 #include "FindRoot.h"
 #include "ListWrites.h"
+#include "Waits.h"
 
 #include <algorithm>
 #include <array>
@@ -1798,26 +1799,24 @@ bool body_arms_wake(const Ir& ir) {
     return false;
 }
 
-// Shape eligible for coroutine elision. A BLACKLIST: `tag_info().blocks_thunk`
-// covers the unconditional disqualifiers, and the two payload-dependent ones are
-// spelled out here. Note the polarity -- an unclassified opcode stays eligible,
-// unlike the comb-fusion whitelist. See TagInfo in Analysis.h.
-bool is_simple_always(const Process& p) {
-    if (p.activation != Activation::Always || p.wait_events.empty()) {
-        return false;
-    }
+// The first instruction of an `always` that keeps it from coroutine elision, or
+// kNoIndex. A BLACKLIST: `tag_info().blocks_thunk` covers the unconditional
+// disqualifiers, and the payload-dependent ones are spelled out here. Note the
+// polarity -- an unclassified opcode stays eligible, unlike the comb-fusion
+// whitelist. See TagInfo in Analysis.h.
+Index shape_blocker(const Process& p) {
     for (uint32_t k = 0; k < p.ir.inst_count(); ++k) {
         const Index     idx = static_cast<Index>(k);
         const Inst::Tag t   = p.ir.tag(idx);
         if (tag_info(t).blocks_thunk) {
-            return false;
+            return idx;
         }
         switch (t) {
             case Inst::Tag::Severity:
                 // A deferred immediate assertion needs a record slot anchored on
                 // the coroutine; a plain $error / $info does not.
                 if (p.ir.extra_data<SeverityInfo>(p.ir.payload(idx).extra).defer != 0) {
-                    return false;
+                    return idx;
                 }
                 break;
             case Inst::Tag::NamedBlock:
@@ -1826,14 +1825,14 @@ bool is_simple_always(const Process& p) {
                 // target is a bare region plus a branch and stays eligible, which is
                 // what keeps V1's form free.
                 if (p.ir.extra_data<BlockInfo>(p.ir.payload(idx).extra).remote != 0) {
-                    return false;
+                    return idx;
                 }
                 break;
             case Inst::Tag::DisableRemote:
                 // The disabler side is forced too, for a different reason: the target
                 // id it carries is per-INSTANCE, and only a thunk group is ever
                 // shared across instances, so a shared body would bake the wrong id.
-                return false;
+                return idx;
             case Inst::Tag::Store:
             case Inst::Tag::AggCopy: {
                 // A blocking write to a signal in the process's own sensitivity
@@ -1847,7 +1846,7 @@ bool is_simple_always(const Process& p) {
                 const Signal sig = p.ir.payload(r.root).signal;
                 for (const WaitEvent& w : p.wait_events) {
                     if (w.signal == sig) {
-                        return false;
+                        return idx;
                     }
                 }
                 break;
@@ -1857,7 +1856,7 @@ bool is_simple_always(const Process& p) {
         }
     }
 
-    return true;
+    return kNoIndex;
 }
 
 // Assemble the comb-fusion verdict. The CHECK ORDER IS LOAD BEARING: the
@@ -2414,9 +2413,15 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
     facts.undriven_off[nsig] = static_cast<uint32_t>(facts.undriven_bits.size());
 
     // ---- Per-process shape and fusion verdicts. ----
+    find_waits(m, calls, facts);
     std::vector<bool> shaped(nproc);
     for (size_t k = 0; k < nproc; ++k) {
-        shaped[k] = is_simple_always(m.processes()[k]);
+        const Process& p = m.processes()[k];
+        if (p.activation != Activation::Always || p.wait_events.empty()) {
+            continue;
+        }
+        facts.processes[k].shape_blocker = shape_blocker(p);
+        shaped[k]                        = facts.processes[k].shape_blocker == kNoIndex;
     }
     const std::vector<bool> self_writes = writes_own_list(m, calls, shaped);
     for (size_t k = 0; k < nproc; ++k) {

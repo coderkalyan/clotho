@@ -891,11 +891,13 @@ add_library(clotho_ir_core STATIC
   src/ir/SinkEager.cpp
   src/ir/SelfWaits.cpp
   src/ir/ListWrites.cpp
+  src/ir/Waits.cpp
   src/ir/Uses.cpp
   src/ir/Partition.cpp
   src/ir/plan/FeedbackPlan.cpp
   src/ir/plan/InstanceTree.cpp
   src/ir/plan/NbaPlan.cpp
+  src/ir/plan/ProcessPlan.cpp
   src/ir/plan/RecordLayout.cpp
   src/ir/plan/Signature.cpp
   src/ir/plan/StateLayout.cpp
@@ -969,6 +971,7 @@ add_library(clotho_ir STATIC
   src/ir/llvm/RuntimeBitcode.cpp
   src/ir/llvm/Sanitizers.cpp
   src/ir/llvm/sched/CombFuseStat.cpp
+  src/ir/llvm/sched/ProcessPlanStat.cpp
   src/ir/llvm/sched/EventObjs.cpp
   src/ir/llvm/sched/Groups.cpp
   src/ir/llvm/sched/RunOnce.cpp
