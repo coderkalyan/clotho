@@ -441,24 +441,19 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
         if (key && types::has_ctor_leaf(mod_.pool, elem) && assoc_key_is_class_handle(assoc_type)) {
             barrier();
         }
-        // Before the write, with no suspension in between (LRM 9.4.3).
-        if (access == Access::Reference && !told_now) {
-            // Nothing waits on the array, or an enclosing entry told those that do.
-        } else if (access == Access::Reference && key) {
-            // Passing an entry by `ref` changes the array only if it creates the entry (LRM 7.8.7).
-            llvm::Value* const exists = key_call(
-              k, k.raw ? RUNTIME_FN(rt_assoc_exists_raw) : RUNTIME_FN(rt_assoc_exists), { handle, k.ptr, k.desc });
-            auto* const fn     = b_.GetInsertBlock()->getParent();
-            auto* const absent = llvm::BasicBlock::Create(ctx_, "entry.absent", fn);
-            auto* const cont   = llvm::BasicBlock::Create(ctx_, "entry.absent.cont", fn);
-            b_.CreateCondBr(b_.CreateICmpEQ(exists, b_.getInt32(0)), absent, cont);
-            b_.SetInsertPoint(absent);
-            notify();
-            b_.CreateBr(cont);
-            b_.SetInsertPoint(cont);
-        } else {
+        // Before the write, with no suspension in between (LRM 9.4.3). A `ref` to an entry is
+        // told of below, once it is known whether the entry was there.
+        if (access != Access::Reference || (!key && told_now)) {
             notify();
         }
+    }
+    // Passing an entry by `ref` changes the array only if it creates the entry (LRM 7.8.7), and
+    // creating one advances the array's epoch.
+    llvm::Value* epoch_at = nullptr;
+    llvm::Value* epoch    = nullptr;
+    if (access == Access::Reference && key && told_now) {
+        epoch_at = b_.CreateStructGEP(assoc_slot_ty(), handle, handle_epoch_field(assoc_type));
+        epoch    = b_.CreateLoad(assoc_slot_ty()->getElementType(handle_epoch_field(assoc_type)), epoch_at);
     }
     if (!key) {
         slot = dflt();
@@ -525,6 +520,16 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
 
     if (key && creates) {
         barrier();
+    }
+    if (epoch_at != nullptr) {
+        auto* const fn      = b_.GetInsertBlock()->getParent();
+        auto* const created = llvm::BasicBlock::Create(ctx_, "entry.created", fn);
+        auto* const cont    = llvm::BasicBlock::Create(ctx_, "entry.created.cont", fn);
+        b_.CreateCondBr(b_.CreateICmpNE(b_.CreateLoad(epoch->getType(), epoch_at), epoch), created, cont);
+        b_.SetInsertPoint(created);
+        notify();
+        b_.CreateBr(cont);
+        b_.SetInsertPoint(cont);
     }
 
     LValue el;
