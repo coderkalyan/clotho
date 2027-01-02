@@ -20,6 +20,8 @@ module top;
     #1 $display("input changed while forced: %b", v);
     release v;
     #1 $display("released: %b", v);
+    a = 1'b0;
+    #1 $display("driven after the release: %b", v);
 
     force s = 1'bz;
     #1 b = 1'b1;

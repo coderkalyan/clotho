@@ -720,7 +720,6 @@ refused "nonblocking_assignments/nba_property_via_automatic_handle" TODO: Class 
 refused "nonblocking_assignments/nba_property_via_queue" TODO: Class property target
 refused "nonblocking_assignments/nba_order_class_property" TODO: Class property target
 refused "procedural_continuous_assignments/force_class_handle" #315 force of a string or class handle
-refused "procedural_continuous_assignments/force_delayed_assignment" #108 a delayed assignment to a force target
 refused "procedural_continuous_assignments/force_in_subroutines" TODO: `force` or procedural `assign` inside a task or function
 refused "procedural_continuous_assignments/force_input_port_and_always_comb" TODO: `force` of an input or inout port target
 refused "procedural_continuous_assignments/force_second_execution" TODO: `force` or procedural `assign` inside a task or function
@@ -1841,3 +1840,53 @@ refused "constraint_soft/soft_randc_condition" TODO: Random variables in constra
 refused "constraint_soft/soft_set_array_elements" #1501
 refused "constraint_soft/soft_solve_before" TODO: Constraint blocks
 refused "constraint_soft/soft_solve_before_priority" TODO: Constraint blocks
+bug "force_delayed_drivers/array_element_forced" #494 legal target rejected
+bug "force_delayed_drivers/assign_beside_delayed_member" #494 legal code rejected
+refused "force_delayed_drivers/concat_target_one_forced" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/concat_target_release_in_flight" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/concat_target_single_update" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/constant_source" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/force_expression_has_no_delay" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/force_inside_one_instance" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/force_keeps_update_time" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/force_masks_delayed_updates" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/gate_array_drives_vector" #108 a gate output on a force target
+refused "force_delayed_drivers/gate_force_masks_updates" #108 a gate output on a force target
+refused "force_delayed_drivers/gate_release_after_update" #108 a gate output on a force target
+refused "force_delayed_drivers/gate_release_in_flight" #108 a gate output on a force target
+refused "force_delayed_drivers/gate_rise_fall_while_forced" TODO: Rise, fall and turn-off delays gate rise and fall delays
+refused "force_delayed_drivers/gate_two_outputs_one_forced" #108 a gate output on a force target
+refused "force_delayed_drivers/operand_changes_to_forced_value" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/part_selects_release_between_updates" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/part_selects_two_drivers" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/real_target" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/ref_port_force_and_release" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/ref_port_release_by_variable" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/release_after_change_during_force" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/release_at_arrival_time" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/release_before_first_update" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/release_partly_driven" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/release_restarts_toggle" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/release_then_force_again" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/release_to_x_and_z" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/release_with_update_in_flight" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/release_without_force" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/short_pulse_while_forced" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/source_reads_forced_variable" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/stream_target_one_forced" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/string_target" #315 force of a string or class handle
+bug "force_delayed_drivers/struct_target_member_forced" #494 legal code rejected
+refused "force_delayed_drivers/superseded_update_stays_cancelled" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/switch_output_forced" #108 a gate output on a force target
+refused "force_delayed_drivers/two_instances_release_one" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/udp_state_while_forced" TODO: User-defined primitives a user-defined primitive
+refused "force_delayed_drivers/unforced_gate_rise_fall" TODO: Rise, fall and turn-off delays gate rise and fall delays
+refused "force_delayed_drivers/unforced_instance_same_value" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/unforced_instance_short_pulse" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/unforced_instance_x_replaces_update" #108 a delayed assignment to a force target
+bug "force_delayed_drivers/virtual_interface_handle_force" #383 legal code rejected
+refused "force_delayed_drivers/virtual_interface_instance_forced" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/release_reevaluates_rhs" #108 a delayed assignment to a force target
+refused "force_delayed_drivers/release_wide_target" #108 a delayed assignment to a force target
+refused "procedural_continuous_assignments/deassign_continuously_driven" #108 a delayed assignment to a force target
+refused "vcd_files/forced_delayed_value" #108 a delayed assignment to a force target
