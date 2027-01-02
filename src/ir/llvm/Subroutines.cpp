@@ -131,8 +131,8 @@ void BodyEmitter::pass_actuals(CallArgs& call, const std::string& callee, std::s
             }
         }
     }
-    // Forming a reference to an element can change its container (LRM 7.8.7, 7.10.1), which holds
-    // the event nets. The call follows, and a task can suspend in it, so the hold ends here.
+    // Forming a reference to an associative entry can create it (LRM 7.8.7), which holds the event
+    // nets. The call follows, and a task can suspend in it, so the hold ends here.
     if (std::exchange(holds_event_nets_, false)) {
         emit_event_net_release(NetHold::Change);
     }

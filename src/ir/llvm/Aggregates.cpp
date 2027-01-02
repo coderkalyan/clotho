@@ -304,10 +304,10 @@ Guarded DesignEmitter::agg_member(Guarded lv, uint32_t field_index) {
     // LRM 9.4.2: change notifiers are resolved here, the one member-GEP chokepoint. Only a
     // member of a class body has one. Any other member keeps that of what it is part of, as a
     // store to it is a change of the property (LRM 9.4.2.2).
-    if (const ChangeNotify* chg = mod_.change_notify(struct_type, field_index); chg != nullptr) {
+    // The test of `off_body` only skips the lookup, which searches every waited-on property.
+    if (const ChangeNotify* chg = off_body ? mod_.change_notify(struct_type, field_index) : nullptr; chg != nullptr) {
         // No select has been applied off a body, so the place cannot be invalid and the body
         // pointer is the root itself.
-        assert(off_body && "a class body is no member of anything");
         lv.watch.chg         = chg;
         lv.watch.chg_body    = lv.unguarded().base;
         lv.watch.chg_body_ty = lv.root_ty;

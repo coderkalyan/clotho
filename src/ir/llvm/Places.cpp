@@ -315,7 +315,9 @@ Guarded BodyEmitter::container_elem_place(const Guarded&    box,
     const DynElem e = design_.dynarr_elem(box.type);
     // A write to an element is a change of the container (LRM 9.4.3).
     const bool         queue  = is_queue_type(box.type);
-    const bool         writes = access != Access::Read && access != Access::Probe;
+    // Passing an element by `ref` appends and changes nothing (docs/LRM_NOTES.md, note 226), and
+    // a write through the reference wakes what waits by itself.
+    const bool         writes = access != Access::Read && access != Access::Probe && access != Access::Reference;
     llvm::Value* const handle = lv_handle_ptr(box, writes ? HandleUse::Mutate : HandleUse::Read);
     const std::optional<llvm::Value*> appends =
       queue && access == Access::Create ? std::optional(append_past_end(box, handle, at, es, use)) : std::nullopt;
@@ -439,7 +441,21 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
             barrier();
         }
         // Before the write, with no suspension in between (LRM 9.4.3).
-        notify();
+        if (access == Access::Reference && key && write_wakes(map)) {
+            // Passing an entry by `ref` changes the array only if it creates the entry (LRM 7.8.7).
+            llvm::Value* const exists = key_call(
+              k, k.raw ? RUNTIME_FN(rt_assoc_exists_raw) : RUNTIME_FN(rt_assoc_exists), { handle, k.ptr, k.desc });
+            auto* const fn     = b_.GetInsertBlock()->getParent();
+            auto* const absent = llvm::BasicBlock::Create(ctx_, "entry.absent", fn);
+            auto* const cont   = llvm::BasicBlock::Create(ctx_, "entry.absent.cont", fn);
+            b_.CreateCondBr(b_.CreateICmpEQ(exists, b_.getInt32(0)), absent, cont);
+            b_.SetInsertPoint(absent);
+            notify();
+            b_.CreateBr(cont);
+            b_.SetInsertPoint(cont);
+        } else {
+            notify();
+        }
     }
     if (!key) {
         slot = dflt();
