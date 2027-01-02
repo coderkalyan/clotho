@@ -263,7 +263,8 @@ BodyEmitter::LeafPlanes BodyEmitter::planes_at(const LeafShape& shape, llvm::Val
 BodyEmitter::LeafChange BodyEmitter::commit_leaf(const SignalSlot& s, const BlockLeaf& written) {
     const ShadowLeaf& m    = s.shadow_leaf(written.leaf);
     auto*             zty  = int_ty(m.width);
-    llvm::Value*      live = storage_ptr(s);
+    const Target      at{ design_.signal_of(s) };
+    llvm::Value*      live = storage_ptr(at);
     if (!m.path.empty()) {
         std::vector<llvm::Value*> idx{ b_.getInt32(0) };
         for (const uint32_t element : m.path) {
@@ -271,13 +272,13 @@ BodyEmitter::LeafChange BodyEmitter::commit_leaf(const SignalSlot& s, const Bloc
         }
         live = b_.CreateInBoundsGEP(s.storage_ty, live, idx);
     }
-    const LeafPlanes staged{ .mm = shadow_ptr(s, m.mm_field), .z = m.has_z ? shadow_ptr(s, m.z_field) : nullptr };
+    const LeafPlanes staged{ .mm = shadow_ptr(at, m.mm_field), .z = m.has_z ? shadow_ptr(at, m.z_field) : nullptr };
     // The mask is a compile-time immediate unless some write of the leaf selects bits at run time.
-    llvm::Value*     mask = m.run_time_bits ? static_cast<llvm::Value*>(b_.CreateLoad(zty, shadow_ptr(s, m.mask_field)))
-                                            : static_cast<llvm::Value*>(llvm::ConstantInt::get(zty, written.mask));
+    llvm::Value* mask = m.run_time_bits ? static_cast<llvm::Value*>(b_.CreateLoad(zty, shadow_ptr(at, m.mask_field)))
+                                        : static_cast<llvm::Value*>(llvm::ConstantInt::get(zty, written.mask));
     const LeafChange c    = update_leaf(m, planes_at(m, live), staged, mask);
     if (m.run_time_bits) {
-        b_.CreateStore(zero(m.width), shadow_ptr(s, m.mask_field)); // clear for next instant
+        b_.CreateStore(zero(m.width), shadow_ptr(at, m.mask_field)); // clear for next instant
     }
     return c;
 }
@@ -293,7 +294,7 @@ void BodyEmitter::commit_struct(const BlockSig& bs) {
         }
     }
     if (waited) {
-        service_level_change(bs.sig, changed);
+        service_level_change(Target{ bs.sig }, changed);
     }
 }
 
@@ -314,10 +315,10 @@ void BodyEmitter::emit_block_commit_body(const BlockCommit& block) {
             auto* commit = llvm::BasicBlock::Create(ctx_, "nba.free", fn);
             auto* held   = llvm::BasicBlock::Create(ctx_, "nba.held", fn);
             after_hold   = llvm::BasicBlock::Create(ctx_, "nba.next", fn);
-            b_.CreateCondBr(nba_hold_active(bs.hold), held, commit);
+            b_.CreateCondBr(nba_hold_active(bs.hold, nullptr), held, commit);
             b_.SetInsertPoint(held);
             if (const ShadowLeaf& m = s.shadow_leaf(bs.leaves.front().leaf); m.run_time_bits) {
-                b_.CreateStore(zero(m.width), shadow_ptr(s, m.mask_field));
+                b_.CreateStore(zero(m.width), shadow_ptr(Target{ bs.sig }, m.mask_field));
             }
             b_.CreateBr(after_hold);
             b_.SetInsertPoint(commit);
@@ -331,8 +332,8 @@ void BodyEmitter::emit_block_commit_body(const BlockCommit& block) {
         // Mark a dumped scalar target dirty in the VCD set. Commit is
         // unconditional, so a no-change commit over-touches; the flush diff
         // suppresses it.
-        if (!service_wait_queue(bs.sig, c.old_mm, c.new_mm, c.old_z, c.new_z, RT_TRACE_CHG_COMMIT, fold)) {
-            vcd_touch_signal(bs.sig);
+        if (!service_wait_queue(Target{ bs.sig }, c.old_mm, c.new_mm, c.old_z, c.new_z, RT_TRACE_CHG_COMMIT, fold)) {
+            vcd_touch_signal(Target{ bs.sig });
         }
         if (after_hold != nullptr) {
             b_.CreateBr(after_hold);
@@ -342,32 +343,39 @@ void BodyEmitter::emit_block_commit_body(const BlockCommit& block) {
 }
 
 // Read through the writer's binding when the state lives in another instance.
-llvm::Value* BodyEmitter::nba_hold_active(const NbaHold& hold) {
-    const auto nonzero = [&](Signal sig) {
-        const SignalSlot& g = design_.slot_of(sig);
+llvm::Value* BodyEmitter::nba_hold_active(const NbaHold& hold, llvm::Value* record) {
+    const auto nonzero = [&](Signal sig, uint32_t slot) {
+        assert((slot == kNoVifSlot) == (record == nullptr) && "a member is tested in the instance a handle names");
+        const Target      state = record != nullptr ? handle_target(record, slot, sig) : Target{ sig };
+        const SignalSlot& g     = design_.slot_of(sig);
         if (g.four_state) {
             internal_error("internal: a force or assign state signal is 4-state");
         }
-        llvm::Value* v = b_.CreateLoad(int_ty(g.width), b_.CreateStructGEP(g.slot_ty, storage_ptr(g), 0));
+        llvm::Value* v = b_.CreateLoad(int_ty(g.width), b_.CreateStructGEP(g.slot_ty, storage_ptr(state), 0));
         return b_.CreateICmpNE(v, zero(g.width));
     };
-    llvm::Value* active = nonzero(hold.force);
+    llvm::Value* active = nonzero(hold.force, hold.force_slot);
     if (hold.assign != NbaHold::no_hold) {
-        active = b_.CreateOr(active, nonzero(hold.assign));
+        active = b_.CreateOr(active, nonzero(hold.assign, hold.assign_slot));
     }
     return active;
 }
 
 NbaHold Emitter::nba_hold_of(const Ir& ir, Index store) {
     const StoreNbHold sites = ir.nb_hold(store);
-    const auto        state = [&](Index lv) {
+    const auto state = [&](Index lv) -> std::pair<Signal, uint32_t> {
         if (lv == kNoIndex) {
-            return NbaHold::no_hold;
+            return { NbaHold::no_hold, kNoVifSlot };
         }
-        return ir.tag(lv) == Inst::Tag::IfaceSignal ? ir.extra_data<IfaceMember>(ir.payload(lv).op_extra.extra).signal
-                                                    : ir.payload(lv).signal;
+        if (ir.tag(lv) == Inst::Tag::IfaceSignal) {
+            const auto member = ir.extra_data<IfaceMember>(ir.payload(lv).op_extra.extra);
+            return { member.signal, member.slot };
+        }
+        return { ir.payload(lv).signal, kNoVifSlot };
     };
-    return { .force = state(sites.force_site), .assign = state(sites.assign_site) };
+    const auto [force, force_slot]   = state(sites.force_site);
+    const auto [assign, assign_slot] = state(sites.assign_site);
+    return { .force = force, .assign = assign, .force_slot = force_slot, .assign_slot = assign_slot };
 }
 
 void BodyEmitter::finalize_block_nba() {
@@ -519,21 +527,26 @@ void BodyEmitter::lower_store(const LValue& lv, Plane rhs) {
 
 void BodyEmitter::lower_store_nb(const LValue& lv, Plane rhs, uint32_t leaf, const NbaHold& hold) {
     emit_trace_nba(nullptr, trace_nba_of(lv, rhs, hold.force != NbaHold::no_hold), RT_TRACE_NBA_BLOCK);
-    const SignalSlot& s = design_.slot_of(lv.sig);
+    const SignalSlot& s = design_.slot_of(lv.sig.rep());
     const ShadowLeaf& m = s.shadow_leaf(leaf);
     assert(lv.store_width == m.width && lv.four_state == m.four_state && lv.has_z == m.has_z &&
            "the shadow has the planes of the leaf");
     stage_shadow(lv, s, m, rhs);
-    block_register(lv.sig, { leaf, m.run_time_bits ? llvm::APInt(m.width, 0) : site_const_mask(lv, m.width) }, hold);
+    block_register(
+      lv.sig.rep(), { leaf, m.run_time_bits ? llvm::APInt(m.width, 0) : site_const_mask(lv, m.width) }, hold);
 }
 
 void BodyEmitter::stage_shadow(const LValue& lv, const SignalSlot& s, const ShadowLeaf& m, Plane rhs) {
     // LRM 11.5.1: stage through rt_wide_ins; dirty mask uses same call.
     if (lv.wide_dyn) {
-        wide_dyn_store_planes(
-          lv, shadow_ptr(s, m.mm_field), m.has_z ? shadow_ptr(s, m.z_field) : nullptr, m.width, m.four_state, rhs);
         wide_dyn_store_planes(lv,
-                              shadow_ptr(s, m.mask_field),
+                              shadow_ptr(lv.sig, m.mm_field),
+                              m.has_z ? shadow_ptr(lv.sig, m.z_field) : nullptr,
+                              m.width,
+                              m.four_state,
+                              rhs);
+        wide_dyn_store_planes(lv,
+                              shadow_ptr(lv.sig, m.mask_field),
                               /*zp=*/nullptr,
                               m.width,
                               /*four=*/false,
@@ -541,20 +554,20 @@ void BodyEmitter::stage_shadow(const LValue& lv, const SignalSlot& s, const Shad
         return;
     }
 
-    llvm::Value* mp = shadow_ptr(s, m.mm_field);
+    llvm::Value* mp = shadow_ptr(lv.sig, m.mm_field);
     if (!m.partial) {
         // RHS is already the leaf's width (frontend conversion); no mask needed.
         b_.CreateStore(m.four_state ? rhs.mm : must_of(rhs, false), mp);
         if (m.has_z) {
-            b_.CreateStore(rhs.z, shadow_ptr(s, m.z_field));
+            b_.CreateStore(rhs.z, shadow_ptr(lv.sig, m.z_field));
         }
         return;
     }
     if (!selects_whole(lv)) {
         if (const auto win = static_window(lv)) {
-            store_window(lv, *win, mp, m.has_z ? shadow_ptr(s, m.z_field) : nullptr, rhs);
+            store_window(lv, *win, mp, m.has_z ? shadow_ptr(lv.sig, m.z_field) : nullptr, rhs);
             if (m.run_time_bits) {
-                set_bits(shadow_ptr(s, m.mask_field), m.width, win->at, win->len);
+                set_bits(shadow_ptr(lv.sig, m.mask_field), m.width, win->at, win->len);
             }
             return;
         }
@@ -571,13 +584,13 @@ void BodyEmitter::stage_shadow(const LValue& lv, const SignalSlot& s, const Shad
 
 void BodyEmitter::stage_partial(const LValue& lv, const SignalSlot& s, const ShadowLeaf& m, Plane rhs) {
     const uint32_t W     = m.width;
-    llvm::Value*   mp    = shadow_ptr(s, m.mm_field);
+    llvm::Value*   mp    = shadow_ptr(lv.sig, m.mm_field);
     llvm::Value*   bmask = store_mask(lv, W);
     if (!m.four_state) {
         llvm::Value* old = b_.CreateLoad(int_ty(W), mp);
         b_.CreateStore(merge_sel(old, must_of(rhs, false), lv, W, bmask), mp);
     } else {
-        llvm::Value* zp   = m.has_z ? shadow_ptr(s, m.z_field) : nullptr;
+        llvm::Value* zp   = m.has_z ? shadow_ptr(lv.sig, m.z_field) : nullptr;
         const Plane  old  = { b_.CreateLoad(int_ty(2 * W), mp),
                               m.has_z ? static_cast<llvm::Value*>(b_.CreateLoad(int_ty(W), zp)) : zero(W) };
         llvm::Value* must = merge_sel(must_of(old, true), must_of(rhs, true), lv, W, bmask);
@@ -589,7 +602,7 @@ void BodyEmitter::stage_partial(const LValue& lv, const SignalSlot& s, const Sha
         }
     }
     if (m.run_time_bits) {
-        llvm::Value* maskp = shadow_ptr(s, m.mask_field);
+        llvm::Value* maskp = shadow_ptr(lv.sig, m.mask_field);
         b_.CreateStore(b_.CreateOr(b_.CreateLoad(int_ty(W), maskp), bmask), maskp);
     }
 }
@@ -648,17 +661,23 @@ uint32_t Emitter::log_rec_size(const LogLeaf& leaf) {
 Emitter::LogLeaf BodyEmitter::log_leaf(const LValueInfo& lv, LogLeaf leaf, const NbaHold& hold) {
     std::vector<LogCommit>& logged    = design_.recording().logged;
     const bool              by_handle = written_by_handle(lv);
-    auto                    log       = std::ranges::find_if(
-      logged, [&](const LogCommit& l) { return l.sig == lv.sig && l.by_handle == by_handle && l.hold == hold; });
+    // Two members can have one representative.
+    auto log = std::ranges::find_if(logged, [&](const LogCommit& l) {
+        return l.sig == lv.sig.rep() && l.by_handle == by_handle && l.vif_slot == lv.sig.slot() && l.hold == hold;
+    });
     if (log == logged.end()) {
         auto* ptr = raw_ptr_ty();
         auto* fn  = llvm::Function::Create(
           llvm::FunctionType::get(ptr, { ptr, ptr }, false), llvm::Function::InternalLinkage, "nba.log", env_->llmod);
         design_.uses_nba_log_ = true;
-        log                   = logged.insert(
-          logged.end(),
-          LogCommit{
-            .sig = lv.sig, .by_handle = by_handle, .hold = hold, .anchor = own_anchor_, .fn = fn, .leaves = {} });
+        log                   = logged.insert(logged.end(),
+                                              LogCommit{ .sig       = lv.sig.rep(),
+                                                         .by_handle = by_handle,
+                                                         .vif_slot  = lv.sig.slot(),
+                                                         .hold      = hold,
+                                                         .anchor    = own_anchor_,
+                                                         .fn        = fn,
+                                                         .leaves    = {} });
     }
     if (const auto at = std::ranges::find_if(log->leaves, [&](const LogLeaf& l) { return l.same_records(leaf); });
         at != log->leaves.end()) {
@@ -667,7 +686,7 @@ Emitter::LogLeaf BodyEmitter::log_leaf(const LValueInfo& lv, LogLeaf leaf, const
     using Value      = LogLeaf::Value;
     const bool owns  = leaf.value != Value::Bits;
     const bool roots = leaf.value != Value::String &&
-                       design_.queries_->reaches_class_handle(owns ? leaf.type : design_.slot_of(lv.sig).ir_type);
+                       design_.queries_->reaches_class_handle(owns ? leaf.type : design_.slot_of(lv.sig.rep()).ir_type);
     auto*      ty    = rt_mirror_literal<rt_nba_kind>();
     std::vector<llvm::Constant*> f(ty->getNumElements());
     for (uint32_t k = 0; k < f.size(); ++k) {
@@ -731,7 +750,7 @@ void BodyEmitter::log_target(llvm::Value* rec, const LogLeaf& leaf, const LValue
     // The instance the write reached, or the one whose code this is.
     llvm::Value* owner = llvm::ConstantPointerNull::get(raw_ptr_ty());
     if (written_by_handle(lv)) {
-        owner = record_ptr(design_.slot_of(lv.sig), lv.vif_ctx);
+        owner = record_ptr(lv.sig);
     } else if (own_anchor_ != SignalSlot::no_anchor) {
         assert(own_ctx_ != nullptr && "code of an instance has its record");
         owner = own_ctx_;
@@ -743,14 +762,14 @@ void BodyEmitter::log_target(llvm::Value* rec, const LogLeaf& leaf, const LValue
 }
 
 bool BodyEmitter::written_by_handle(const LValueInfo& lv) {
-    return lv.vif_ctx != nullptr || ctx_override_for(design_.slot_of(lv.sig));
+    return lv.sig.record() != nullptr;
 }
 
 // LRM 7.4.5 / 11.5.1: caller opens the guard; no record for an out-of-bounds index.
 void BodyEmitter::log_bits(const LValue& lv, Plane rhs, const NbaHold& hold) {
     emit_trace_nba(nullptr,
                    trace_nba_of(lv, rhs, hold.force != NbaHold::no_hold),
-                   design_.slot_of(lv.sig).is_agg ? RT_TRACE_NBA_AGG : RT_TRACE_NBA_ARRAY);
+                   design_.slot_of(lv.sig.rep()).is_agg ? RT_TRACE_NBA_AGG : RT_TRACE_NBA_ARRAY);
     fill_bits(lv, rhs, hold, [&](const LogLeaf& leaf) { return log_append(leaf); });
 }
 
@@ -863,20 +882,20 @@ void BodyEmitter::begin_log_fn(llvm::Function* fn) {
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn));
 }
 
-void BodyEmitter::enter_log_owner(const LogCommit& log, llvm::Value* owner) {
+Target BodyEmitter::enter_log_owner(const LogCommit& log, llvm::Value* owner) {
     if (log.by_handle) {
-        ctx_override_        = owner;
-        ctx_override_anchor_ = design_.slot_of(log.sig).anchor;
-    } else if (log.anchor != SignalSlot::no_anchor) {
+        return handle_target(owner, log.vif_slot, log.sig);
+    }
+    if (log.anchor != SignalSlot::no_anchor) {
         own_anchor_ = log.anchor;
         own_ctx_    = owner;
     }
+    return Target{ log.sig };
 }
 
 void BodyEmitter::emit_log_wake_fn(const LogCommit& log) {
     begin_log_fn(log.wake);
-    enter_log_owner(log, log.wake->getArg(0));
-    service_level_change(log.sig, b_.getTrue());
+    service_level_change(enter_log_owner(log, log.wake->getArg(0)), b_.getTrue());
     b_.CreateRetVoid();
 }
 
@@ -903,7 +922,7 @@ void BodyEmitter::emit_log_commit_fn(const LogCommit& log) {
     auto*        peek  = llvm::BasicBlock::Create(ctx_, "log.peek", fn);
     auto*        done  = llvm::BasicBlock::Create(ctx_, "log.done", fn);
     llvm::Value* owner = b_.CreateLoad(ptr, head(first, log_owner), "owner");
-    enter_log_owner(log, owner);
+    const Target at    = enter_log_owner(log, owner);
     b_.CreateBr(body);
 
     b_.SetInsertPoint(body);
@@ -916,7 +935,7 @@ void BodyEmitter::emit_log_commit_fn(const LogCommit& log) {
     if (log.hold.force != NbaHold::no_hold) {
         // LRM 10.6.2: a force or procedural assign active now overrides the update.
         auto*        free = llvm::BasicBlock::Create(ctx_, "log.free", fn);
-        llvm::Value* held = nba_hold_active(log.hold);
+        llvm::Value* held = nba_hold_active(log.hold, at.record());
         changes.emplace_back(any, b_.GetInsertBlock());
         b_.CreateCondBr(held, next, free);
         b_.SetInsertPoint(free);
@@ -938,7 +957,7 @@ void BodyEmitter::emit_log_commit_fn(const LogCommit& log) {
                 if (wake != LogWake::Edges) {
                     changed = update_changes(leaf.shape, live, staged, mask_at);
                     if (s.is_array) {
-                        vcd_touch_element(log.sig, dest);
+                        vcd_touch_element(at, dest);
                     }
                     break;
                 }
@@ -946,8 +965,8 @@ void BodyEmitter::emit_log_commit_fn(const LogCommit& log) {
                                           ? nullptr
                                           : b_.CreateAlignedLoad(int_ty(leaf.shape.width), mask_at, llvm::Align{ 1 });
                 const LeafChange c    = update_leaf(leaf.shape, live, staged, mask);
-                service_wait_queue(log.sig, c.old_mm, c.new_mm, c.old_z, c.new_z, RT_TRACE_CHG_COMMIT);
-                vcd_touch_signal(log.sig);
+                service_wait_queue(at, c.old_mm, c.new_mm, c.old_z, c.new_z, RT_TRACE_CHG_COMMIT);
+                vcd_touch_signal(at);
                 break;
             }
             case LogLeaf::Value::String:
@@ -959,7 +978,7 @@ void BodyEmitter::emit_log_commit_fn(const LogCommit& log) {
                 break;
         }
         if (wake == LogWake::Change) {
-            service_level_change(log.sig, changed);
+            service_level_change(at, changed);
         }
         changes.emplace_back(wake == LogWake::Pass ? b_.CreateOr(any, changed) : any, b_.GetInsertBlock());
         b_.CreateBr(next);
@@ -1101,8 +1120,8 @@ void BodyEmitter::store_nb_on(const LValue&                lv,
 // LRM 10.3.3: deschedule and re-arm on each change; stale records are dropped when they fire. The
 // runtime keeps the pending value and epoch of a net by its number.
 void BodyEmitter::emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ticks) {
-    const SignalSlot& s      = design_.slot_of(lv.sig);
-    llvm::Value*      idxv   = id_value(lv.sig, IdFamily::Inertial, design_.inertial_idx(lv.sig));
+    const SignalSlot& s      = design_.slot_of(lv.sig.rep());
+    llvm::Value*      idxv   = id_value(lv.sig, IdFamily::Inertial, design_.inertial_idx(lv.sig.rep()));
     const uint32_t    W      = s.width;
     auto*             mmty   = int_ty(s.four_state ? 2 * W : W);
     auto*             zty    = int_ty(W);

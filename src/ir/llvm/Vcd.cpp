@@ -61,11 +61,21 @@ llvm::Constant* Emitter::vcd_active_gv() {
 
 // `make_args` runs inside the taken branch to keep index loads off the inactive path.
 void BodyEmitter::emit_guarded_vcd_touch(llvm::FunctionCallee                                     fn,
-                                     llvm::function_ref<llvm::SmallVector<llvm::Value*, 2>()> make_args,
-                                     llvm::Value*                                             extra) {
+                                         llvm::function_ref<llvm::SmallVector<llvm::Value*, 2>()> make_args,
+                                         const Target*                                            at,
+                                         llvm::Value*                                             extra) {
     llvm::Function*   f      = b_.GetInsertBlock()->getParent();
     llvm::Value*      active = b_.CreateLoad(b_.getInt8Ty(), vcd_active_gv());
     llvm::Value*      pred   = b_.CreateICmpNE(active, b_.getInt8(0));
+    // What a bound member is can be a variable the design does not dump.
+    if (at != nullptr && bound_member(*at)) {
+        const PortLayout& pl = *design_.port_of(design_.slot_of(at->rep()));
+        if (pl.vcd != no_port_elem) {
+            llvm::Value* const index = port_cell(pl, bound_port(*at), pl.vcd);
+            extra = extra == nullptr ? b_.CreateICmpNE(index, b_.getInt32(~0u))
+                                     : b_.CreateAnd(extra, b_.CreateICmpNE(index, b_.getInt32(~0u)));
+        }
+    }
     if (extra != nullptr) {
         pred = b_.CreateAnd(pred, extra);
     }
@@ -93,16 +103,21 @@ void DesignEmitter::build_vcd_index() {
     vcd_index_ = std::move(vcd_plan_->index);
 }
 
-llvm::Value* BodyEmitter::vcd_index_value(Signal sig, int32_t base) {
-    const SignalSlot& s = design_.slot_of(sig);
+llvm::Value* BodyEmitter::vcd_index_value(const Target& sig, int32_t base) {
+    const SignalSlot& s = design_.slot_of(sig.rep());
+    if (bound_member(sig)) {
+        const PortLayout& pl = *design_.port_of(s);
+        assert(pl.vcd != no_port_elem && "a bound member of a dumping design has a dump index in its port");
+        return port_cell(pl, bound_port(sig), pl.vcd);
+    }
     if (s.anchor != SignalSlot::no_anchor && design_.first_vcd_[s.anchor] >= 0) {
-        if (def_relative_for(s)) {
-            return b_.CreateAdd(ctx_field(s.anchor, RecordPart::FirstDump),
+        if (def_relative_for(sig)) {
+            return b_.CreateAdd(target_field(sig, RecordPart::FirstDump),
                                 b_.getInt32(static_cast<uint32_t>(base - design_.first_vcd_[s.anchor])));
         }
-        if (llvm::Value* port = bound_port(s); port != nullptr && design_.port_of(s)->vcd != no_port_elem) {
+        if (llvm::Value* port = bound_port(sig); port != nullptr && design_.port_of(s)->vcd != no_port_elem) {
             llvm::Value* index = port_cell(*design_.port_of(s), port, design_.port_of(s)->vcd);
-            assert(base == design_.vcd_index_[static_cast<uint32_t>(sig)]);
+            assert(base == design_.vcd_index_[static_cast<uint32_t>(sig.rep())]);
             return index;
         }
     }
@@ -121,17 +136,19 @@ void BodyEmitter::vcd_touch_lvalue(const LValueInfo& lv, uint32_t leaves) {
     if (vcd_touch_bound(lv.sig)) {
         return;
     }
-    const int32_t base = design_.vcd_index_[static_cast<uint32_t>(lv.sig)];
-    if (base < 0) {
+    if (!may_dump(lv.sig)) {
         return;
     }
-    const SignalSlot& s = design_.slot_of(lv.sig);
+    const int32_t     base = design_.vcd_index_[static_cast<uint32_t>(lv.sig.rep())];
+    const SignalSlot& s    = design_.slot_of(lv.sig.rep());
     if (s.is_array) {
         if (lv.path.empty()) {
-            emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch_range), [&] {
-                return llvm::SmallVector<llvm::Value*, 2>{ vcd_index_value(lv.sig, base),
-                                                           b_.getInt32(s.elem_count) };
-            });
+            emit_guarded_vcd_touch(
+              RUNTIME_FN(rt_vcd_touch_range),
+              [&] {
+                  return llvm::SmallVector<llvm::Value*, 2>{ vcd_index_value(lv.sig, base), b_.getInt32(s.elem_count) };
+              },
+              &lv.sig);
             return;
         }
         const auto index = [&] {
@@ -145,31 +162,35 @@ void BodyEmitter::vcd_touch_lvalue(const LValueInfo& lv, uint32_t leaves) {
             return n;
         };
         if (leaves == 1) {
-            emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch),
-                                   [&] { return llvm::SmallVector<llvm::Value*, 2>{ index() }; });
+            emit_guarded_vcd_touch(
+              RUNTIME_FN(rt_vcd_touch), [&] { return llvm::SmallVector<llvm::Value*, 2>{ index() }; }, &lv.sig);
         } else {
-            emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch_range),
-                                   [&] { return llvm::SmallVector<llvm::Value*, 2>{ index(), b_.getInt32(leaves) }; });
+            emit_guarded_vcd_touch(
+              RUNTIME_FN(rt_vcd_touch_range),
+              [&] { return llvm::SmallVector<llvm::Value*, 2>{ index(), b_.getInt32(leaves) }; },
+              &lv.sig);
         }
         return;
     }
-    emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch), [&] {
-        return llvm::SmallVector<llvm::Value*, 2>{ vcd_index_value(lv.sig, base) };
-    });
+    emit_guarded_vcd_touch(
+      RUNTIME_FN(rt_vcd_touch),
+      [&] { return llvm::SmallVector<llvm::Value*, 2>{ vcd_index_value(lv.sig, base) }; },
+      &lv.sig);
 }
 
-void BodyEmitter::vcd_touch_signal(Signal sig) {
+void BodyEmitter::vcd_touch_signal(const Target& sig) {
     if (!design_.design_uses_vcd_) {
         return;
     }
     if (vcd_touch_bound(sig)) {
         return;
     }
-    const int32_t base = design_.vcd_index_[static_cast<uint32_t>(sig)];
-    if (base >= 0) {
-        emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch), [&] {
-            return llvm::SmallVector<llvm::Value*, 2>{ vcd_index_value(sig, base) };
-        });
+    const int32_t base = design_.vcd_index_[static_cast<uint32_t>(sig.rep())];
+    if (may_dump(sig)) {
+        emit_guarded_vcd_touch(
+          RUNTIME_FN(rt_vcd_touch),
+          [&] { return llvm::SmallVector<llvm::Value*, 2>{ vcd_index_value(sig, base) }; },
+          &sig);
     }
 }
 
@@ -177,9 +198,9 @@ bool DesignEmitter::signal_dumped(Signal sig) const {
     return design_uses_vcd_ && vcd_index_[static_cast<uint32_t>(sig)] >= 0;
 }
 
-bool BodyEmitter::vcd_touch_bound(Signal sig) {
-    const SignalSlot& s = design_.slot_of(sig);
-    if (!design_.uniform(sig) || s.is_array || design_.port_of(s) == nullptr || binding_of(s) == no_bind) {
+bool BodyEmitter::vcd_touch_bound(const Target& sig) {
+    const SignalSlot& s = design_.slot_of(sig.rep());
+    if (!design_.full_port(sig.rep()) || s.is_array || design_.port_of(s) == nullptr || !binding_of(sig)) {
         return false;
     }
     llvm::Function* const f      = b_.GetInsertBlock()->getParent();
@@ -189,7 +210,7 @@ bool BodyEmitter::vcd_touch_bound(Signal sig) {
     auto* const           cont   = llvm::BasicBlock::Create(ctx_, "vcd.cont", f);
     b_.CreateCondBr(b_.CreateICmpNE(active, b_.getInt8(0)), chk, cont);
     b_.SetInsertPoint(chk);
-    llvm::Value* const index = port_cell(*design_.port_of(s), bound_port(s), design_.port_of(s)->vcd);
+    llvm::Value* const index = port_cell(*design_.port_of(s), bound_port(sig), design_.port_of(s)->vcd);
     b_.CreateCondBr(b_.CreateICmpNE(index, b_.getInt32(~0u)), touch, cont);
     b_.SetInsertPoint(touch);
     b_.CreateCall(RUNTIME_FN(rt_vcd_touch), { index });
@@ -198,33 +219,40 @@ bool BodyEmitter::vcd_touch_bound(Signal sig) {
     return true;
 }
 
-void BodyEmitter::vcd_touch_array(Signal sig) {
+void BodyEmitter::vcd_touch_array(const Target& sig) {
     if (!design_.design_uses_vcd_) {
         return;
     }
-    const int32_t base = design_.vcd_index_[static_cast<uint32_t>(sig)];
-    if (base >= 0) {
-        emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch_range), [&] {
-            return llvm::SmallVector<llvm::Value*, 2>{ vcd_index_value(sig, base),
-                                                       b_.getInt32(design_.slot_of(sig).elem_count) };
-        });
+    const int32_t base = design_.vcd_index_[static_cast<uint32_t>(sig.rep())];
+    if (may_dump(sig)) {
+        emit_guarded_vcd_touch(
+          RUNTIME_FN(rt_vcd_touch_range),
+          [&] {
+              return llvm::SmallVector<llvm::Value*, 2>{ vcd_index_value(sig, base),
+                                                         b_.getInt32(design_.slot_of(sig.rep()).elem_count) };
+          },
+          &sig);
     }
 }
 
-void BodyEmitter::vcd_touch_element(Signal sig, llvm::Value* element) {
-    if (!design_.signal_dumped(sig)) {
+void BodyEmitter::vcd_touch_element(const Target& sig, llvm::Value* element) {
+    if (!may_dump(sig)) {
         return;
     }
-    const SignalSlot& s = design_.slot_of(sig);
-    emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch), [&] {
-        // Every element is its own dump var, numbered in storage order.
-        auto*        i64    = b_.getInt64Ty();
-        llvm::Value* offset = b_.CreateSub(b_.CreatePtrToInt(element, i64), b_.CreatePtrToInt(storage_ptr(s), i64));
-        llvm::Value* n      = b_.CreateExactUDiv(
-          offset, b_.getInt64(env_->llmod.getDataLayout().getTypeAllocSize(s.slot_ty).getFixedValue()));
-        return llvm::SmallVector<llvm::Value*, 2>{ b_.CreateAdd(
-          vcd_index_value(sig, design_.vcd_index_[static_cast<uint32_t>(sig)]), b_.CreateTrunc(n, b_.getInt32Ty())) };
-    });
+    const SignalSlot& s = design_.slot_of(sig.rep());
+    emit_guarded_vcd_touch(
+      RUNTIME_FN(rt_vcd_touch),
+      [&] {
+          // Every element is its own dump var, numbered in storage order.
+          auto*        i64    = b_.getInt64Ty();
+          llvm::Value* offset = b_.CreateSub(b_.CreatePtrToInt(element, i64), b_.CreatePtrToInt(storage_ptr(sig), i64));
+          llvm::Value* n      = b_.CreateExactUDiv(
+            offset, b_.getInt64(env_->llmod.getDataLayout().getTypeAllocSize(s.slot_ty).getFixedValue()));
+          return llvm::SmallVector<llvm::Value*, 2>{ b_.CreateAdd(
+            vcd_index_value(sig, design_.vcd_index_[static_cast<uint32_t>(sig.rep())]),
+            b_.CreateTrunc(n, b_.getInt32Ty())) };
+      },
+      &sig);
 }
 
 void BodyEmitter::vcd_touch_event_obj(llvm::Value* obj) {
@@ -232,20 +260,23 @@ void BodyEmitter::vcd_touch_event_obj(llvm::Value* obj) {
         return;
     }
     llvm::Value* idx = b_.CreateLoad(b_.getInt32Ty(), event_field<&rt_event::vcd>(obj));
-    emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch), [&] {
-        return llvm::SmallVector<llvm::Value*, 2>{ idx };
-    }, b_.CreateICmpSGE(idx, b_.getInt32(0)));
+    emit_guarded_vcd_touch(
+      RUNTIME_FN(rt_vcd_touch),
+      [&] { return llvm::SmallVector<llvm::Value*, 2>{ idx }; },
+      nullptr,
+      b_.CreateICmpSGE(idx, b_.getInt32(0)));
 }
 
-void BodyEmitter::vcd_touch_event_unused(Signal sig) {
+void BodyEmitter::vcd_touch_event_unused(const Target& sig) {
     if (!design_.design_uses_vcd_) {
         return;
     }
-    const int32_t base = design_.vcd_index_[static_cast<uint32_t>(sig)];
-    if (base >= 0) {
-        emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch), [&] {
-            return llvm::SmallVector<llvm::Value*, 2>{ vcd_index_value(sig, base) };
-        });
+    const int32_t base = design_.vcd_index_[static_cast<uint32_t>(sig.rep())];
+    if (may_dump(sig)) {
+        emit_guarded_vcd_touch(
+          RUNTIME_FN(rt_vcd_touch),
+          [&] { return llvm::SmallVector<llvm::Value*, 2>{ vcd_index_value(sig, base) }; },
+          &sig);
     }
 }
 

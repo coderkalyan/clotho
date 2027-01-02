@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "Lower.h"
+#include "Vcd.h"
 #include "PosixIo.h"
 #include "Subprocess.h"
 #include "ir/Jit.h"
@@ -161,6 +162,33 @@ std::map<std::string, std::set<std::string>> scope_vars(const std::string& vcd) 
 }
 
 } // namespace
+
+TEST_CASE("vcd: an array element written through a handle to a connected ref port") {
+    // 23.3.3.2, 25.9, 21.7: the write is one of the variable connected to the port, which the
+    // dump records, element by element.
+    const std::string src = R"(
+        interface bus(ref int a [2]);
+        endinterface
+        module top;
+          int x [2];
+          bus i(x);
+          virtual bus v = i;
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars;
+            #1 v.a[1] = 8;
+            #1 v.a[0] = 3;
+            #1 $finish;
+          end
+        endmodule
+    )";
+    const test::vcd::Waveform wave = test::vcd::parse(run_vcd(src));
+    const auto               last = [&](const std::string& name) {
+        return std::stoul(wave.signals.at(name).changes.back().second, nullptr, 2);
+    };
+    CHECK(last("top.x[0]") == 3);
+    CHECK(last("top.x[1]") == 8);
+}
 
 TEST_CASE("vcd: storage the compiler adds is not dumped") {
     // $dumpvars dumps the variables of the model (LRM 21.7.1.2), and automatic

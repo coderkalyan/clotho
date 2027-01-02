@@ -2031,11 +2031,20 @@ std::vector<std::vector<Signal>> alike_sets(const Module& m, std::span<const std
     std::vector<uint32_t> parent(m.signals().size());
     std::iota(parent.begin(), parent.end(), 0u);
     const auto find = [&](uint32_t s) { return find_root(parent, s); };
+    const auto join = [&](Signal s, Signal with) {
+        parent[find(static_cast<uint32_t>(s))] = find(static_cast<uint32_t>(with));
+    };
     for (const std::span<const std::vector<Signal>> sets : { twins, std::span(m.vif_members) }) {
         for (const std::vector<Signal>& set : sets) {
             for (const Signal s : set) {
-                parent[find(static_cast<uint32_t>(s))] = find(static_cast<uint32_t>(set.front()));
+                join(s, set.front());
             }
+        }
+    }
+    // A member can be a signal of the parent, which no set above has.
+    for (const VifSlot& slot : m.vif_slots) {
+        for (const VifSlot::Target& t : slot.targets) {
+            join(t.signal, slot.targets.front().signal);
         }
     }
     std::vector<std::vector<Signal>> alike;
@@ -2260,7 +2269,7 @@ std::vector<bool> collect_vif_nba(const Module& m, std::span<const std::vector<S
 }
 
 // Signals some handle waits on, per edge (DesignFacts::vif_wait).
-std::vector<std::array<bool, 3>> collect_vif_waits(const Module& m) {
+std::vector<std::array<bool, 3>> collect_vif_waits(const Module& m, std::span<const std::vector<Signal>> alike) {
     const auto                       n = m.signals().size();
     std::vector<std::array<bool, 3>> vif_wait(n, { false, false, false });
     const auto                       scan = [&](const Ir& ir) {
@@ -2289,15 +2298,54 @@ std::vector<std::array<bool, 3>> collect_vif_waits(const Module& m) {
         }
     }
     if (any[0] || any[1] || any[2]) {
-        // Over the members alone: a wait on a connected port names the parent's signal, and does
-        // not wake through a handle (#954). Spreading it to the parent's other instances would
-        // let some such designs run where the shared code check now stops them.
-        spread_alike(m.vif_members, vif_wait, [](std::array<bool, 3> a, const std::array<bool, 3>& b) {
+        spread_alike(alike, vif_wait, [](std::array<bool, 3> a, const std::array<bool, 3>& b) {
             return std::array<bool, 3>{ a[0] || b[0], a[1] || b[1], a[2] || b[2] };
         });
     }
     return vif_wait;
 }
+// DesignFacts::bound_slots and handle_bound.
+void find_handle_bound(const Module& m, DesignFacts& facts) {
+    facts.bound_slots.assign(m.vif_slots.size(), 0);
+    if (m.vif_slots.empty()) {
+        return;
+    }
+    // The scope that defines each signal.
+    std::vector<uint32_t>                   owner(m.signals().size(), UINT32_MAX);
+    std::vector<const InstanceScope*>       work;
+    for (const InstanceScope& top : m.tops()) {
+        work.push_back(&top);
+    }
+    while (!work.empty()) {
+        const InstanceScope* s = work.back();
+        work.pop_back();
+        for (const Signal sig : s->unit == InstanceScope::no_unit ? s->signals : s->locals) {
+            owner[static_cast<uint32_t>(sig)] = s->id;
+        }
+        for (const InstanceScope& c : s->children) {
+            work.push_back(&c);
+        }
+    }
+    for (uint32_t k = 0; k < m.vif_slots.size(); ++k) {
+        const VifSlot& slot = m.vif_slots[k];
+        for (const VifSlot::Target& t : slot.targets) {
+            facts.vif_reachable[static_cast<uint32_t>(t.signal)] = true;
+            if (owner[static_cast<uint32_t>(t.signal)] != t.scope) {
+                facts.bound_slots[k] = 1;
+            }
+        }
+    }
+    facts.handle_bound.assign(m.signals().size(), false);
+    for (uint32_t k = 0; k < m.vif_slots.size(); ++k) {
+        if (facts.bound_slots[k] != 0) {
+            for (const VifSlot::Target& t : m.vif_slots[k].targets) {
+                facts.handle_bound[static_cast<uint32_t>(t.signal)] = true;
+            }
+        }
+    }
+    spread_alike(facts.alike(), facts.handle_bound, [](bool x, bool y) { return x || y; });
+}
+
 } // namespace
 
 DesignFacts analyze(const Module& m, AnalyzeOptions options) {
@@ -2362,11 +2410,11 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
     facts.uses = st.uses;
     // ---- Which signals are treated alike. ----
     facts.unit_twins = unit_twins(m);
-    if (!m.vif_members.empty()) {
+    if (!m.vif_members.empty() || !m.vif_slots.empty()) {
         facts.with_handles = alike_sets(m, facts.unit_twins);
     }
     facts.vif_nba  = collect_vif_nba(m, facts.alike());
-    facts.vif_wait = collect_vif_waits(m);
+    facts.vif_wait = collect_vif_waits(m, facts.alike());
 
     // Flatten the per-signal partial masks. A signal gets a mask only when it is a
     // candidate that was touched, has some driven bits, was never written whole,
@@ -2450,6 +2498,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
         }
     }
     const auto either = [](bool x, bool y) { return x || y; };
+    find_handle_bound(m, facts);
     spread_alike(facts.alike(), facts.vif_reachable, either);
 
     // ---- Value lattices, iterated to fixpoint. ----

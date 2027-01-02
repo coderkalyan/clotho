@@ -47,7 +47,7 @@ llvm::Constant* BodyEmitter::bounds_site_global(const SourceText&  idx,
 }
 
 std::string Emitter::bounds_name(const LValueInfo& lv) const {
-    return lv.is_signal ? mod_.signal(lv.sig).name : std::string("<local>");
+    return lv.is_signal ? mod_.signal(lv.sig.rep()).name : std::string("<local>");
 }
 
 std::string Emitter::queue_site_name(const LValueInfo& lv) const {
@@ -55,7 +55,7 @@ std::string Emitter::queue_site_name(const LValueInfo& lv) const {
         return {};
     }
     // Declared name alone so shared code bakes no instance path.
-    const std::string& full = mod_.signal(lv.sig).name;
+    const std::string& full = mod_.signal(lv.sig.rep()).name;
     std::string        name = full.substr(full.rfind('.') == std::string::npos ? 0 : full.rfind('.') + 1);
     return name.starts_with("__") ? std::string() : name; // a temporary
 }
@@ -455,7 +455,7 @@ void BodyEmitter::emit_ref_name_table() {
             continue;
         }
         auto* const epoch = llvm::dyn_cast<llvm::Constant>(b_.CreateStructGEP(
-          handle_slot_ty(info.type), signal_lvalue(sig).base, handle_epoch_field(info.type)));
+          handle_slot_ty(info.type), signal_lvalue(Target{ sig }).base, handle_epoch_field(info.type)));
         if (epoch == nullptr) {
             continue;
         }

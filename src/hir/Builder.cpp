@@ -183,17 +183,19 @@ private:
 
 // The place of the state signal `s`, reached through `handle` when the write is through a virtual
 // interface.
-ir::Place state_place(ir::Builder& mir, ir::Signal s, ir::Index handle, ir::SourceLoc l) {
-    return handle == ir::kNoIndex ? mir.signal(s, l) : mir.iface_signal(handle, s, ir::kNoVifSlot, l);
+ir::Place state_place(ir::Builder& mir, ir::Signal s, ir::Index handle, uint32_t slot, ir::SourceLoc l) {
+    return handle == ir::kNoIndex ? mir.signal(s, l) : mir.iface_signal(handle, s, slot, l);
 }
 
 // What a nonblocking store of a variable with `state` is handed: its update happens in the NBA
 // region, so it is tested there (LRM 10.6.2).
-ir::StoreNbHold hold_of(ir::Builder& mir, const ir::ForceState& state, ir::Index handle, ir::SourceLoc l) {
-    const auto      place = [&](ir::Signal s) { return ir::place_as_value(state_place(mir, s, handle, l)); };
-    ir::StoreNbHold hold{ .force_site = place(state.force_site) };
+ir::StoreNbHold hold_of(ir::Builder& mir, const Gate& state, ir::Index handle, ir::SourceLoc l) {
+    const auto place = [&](ir::Signal s, uint32_t slot) {
+        return ir::place_as_value(state_place(mir, s, handle, slot, l));
+    };
+    ir::StoreNbHold hold{ .force_site = place(state.force_site, state.force_slot) };
     if (state.assign_site) {
-        hold.assign_site = place(*state.assign_site);
+        hold.assign_site = place(*state.assign_site, state.assign_slot);
     }
     return hold;
 }
@@ -206,7 +208,7 @@ ir::Index emit_assign(ir::Builder&          mir,
                       ir::Place             place,
                       ir::Index             value,
                       When                  when,
-                      const ir::ForceState* state,
+                      const Gate* state,
                       ir::Index             handle,
                       ir::SourceLoc         l) {
     const bool nonblocking = when == When::Nonblocking;
@@ -216,14 +218,14 @@ ir::Index emit_assign(ir::Builder&          mir,
     if (nonblocking) {
         return mir.store_nb_gated(place, value, hold_of(mir, *state, handle, l), l);
     }
-    const auto is_free = [&](ir::Signal s) {
-        const ir::Index cur  = mir.load(state_place(mir, s, handle, l), l);
+    const auto is_free = [&](ir::Signal s, uint32_t slot) {
+        const ir::Index cur  = mir.load(state_place(mir, s, handle, slot, l), l);
         const ir::Index none = mir.constant(pool.put_int(pool.int_type(32, false), 0), l);
         return mir.binary(ir::Inst::Tag::CaseEq, cur, none, l);
     };
-    ir::Index pred = is_free(state->force_site);
+    ir::Index pred = is_free(state->force_site, state->force_slot);
     if (state->assign_site) {
-        pred = mir.binary(ir::Inst::Tag::Land, pred, is_free(*state->assign_site), l);
+        pred = mir.binary(ir::Inst::Tag::Land, pred, is_free(*state->assign_site, state->assign_slot), l);
     }
     mir.open_region();
     const ir::Index      store  = mir.store(place, value, l);
@@ -351,7 +353,7 @@ public:
     }
 
     // The writes of the `assign` or `assign_nb` of a whole value at `k`.
-    void assign(uint32_t k, const ir::ForceState* state, ir::Index handle) {
+    void assign(uint32_t k, const Gate* state, ir::Index handle) {
         const ir::InstPayload& p   = hir_.payloads_[k];
         const ir::Place        dst = place_of(convert_(p.binary.l));
         begin(hir_.locs_[k], hir_.tags_[k] == Tag::Assign ? When::Now : When::Nonblocking, state, handle);
@@ -442,7 +444,7 @@ private:
     // The write being expanded.
     void begin(ir::SourceLoc         loc,
                When                  when   = When::Now,
-               const ir::ForceState* state  = nullptr,
+               const Gate* state  = nullptr,
                ir::Index             handle = ir::kNoIndex) {
         loc_    = loc;
         when_   = when;
@@ -675,7 +677,7 @@ private:
     const Conversion& convert_;
     // The write being expanded.
     When                  when_   = When::Now;
-    const ir::ForceState* state_  = nullptr;
+    const Gate* state_  = nullptr;
     ir::Index             handle_ = ir::kNoIndex;
     ir::SourceLoc         loc_{};
     // The values that are copied, and the MIR place of each whole load.
@@ -700,10 +702,10 @@ ir::Index Builder::assign(ir::Place place, ir::Index value, ir::SourceLoc loc, W
     return emit({ tag, ir::InstPayload{ .binary = { ir::place_as_value(place), value } } }, loc);
 }
 
-const ir::ForceState* Builder::gate_of(size_t k, ir::Index& handle) const {
+std::optional<Gate> Builder::gate_of(size_t k, ir::Index& handle) const {
     handle = ir::kNoIndex;
     if (mod_.force_states.empty()) {
-        return nullptr;
+        return std::nullopt;
     }
     ir::Index place;
     switch (tags_[k]) {
@@ -716,22 +718,40 @@ const ir::ForceState* Builder::gate_of(size_t k, ir::Index& handle) const {
             place = payloads_[k].op_extra.op;
             break;
         default:
-            return nullptr;
+            return std::nullopt;
     }
     // A write a `force`, a procedural `assign` or a net resolver marks as its own passes.
     if (override_marks_.contains(static_cast<uint32_t>(k))) {
-        return nullptr;
+        return std::nullopt;
     }
-    const auto at = static_cast<uint32_t>(root(place_at(place)));
+    const auto at    = static_cast<uint32_t>(root(place_at(place)));
+    const auto gated = [&](ir::Signal s) -> std::optional<Gate> {
+        const ir::ForceState* state = mod_.force_state(s);
+        return state != nullptr ? std::optional<Gate>(Gate{ *state }) : std::nullopt;
+    };
     if (tags_[at] == Tag::Signal) {
-        return mod_.force_state(payloads_[at].signal);
+        return gated(payloads_[at].signal);
     }
     if (tags_[at] == Tag::IfaceSignal) {
-        const auto [op, member] = payloads_[at].op_extra;
-        handle                  = op;
-        return mod_.force_state(ir::decode_extra<ir::IfaceMember>(extra_, member).signal);
+        const auto [op, extra]     = payloads_[at].op_extra;
+        const ir::IfaceMember used = ir::decode_extra<ir::IfaceMember>(extra_, extra);
+        handle                     = op;
+        if (used.slot == ir::kNoVifSlot) {
+            return gated(used.signal);
+        }
+        const ir::VifSlot& slot = mod_.vif_slots[used.slot];
+        if (slot.force_slot == ir::kNoVifSlot) {
+            return std::nullopt;
+        }
+        const auto rep = [&](uint32_t k) { return mod_.vif_slots[k].targets.front().signal; };
+        Gate       gate{ { .force_site = rep(slot.force_slot), .assign_site = std::nullopt }, slot.force_slot };
+        if (slot.assign_slot != ir::kNoVifSlot) {
+            gate.assign_site = rep(slot.assign_slot);
+            gate.assign_slot = slot.assign_slot;
+        }
+        return gate;
     }
-    return nullptr;
+    return std::nullopt;
 }
 
 std::vector<ir::Signal> Builder::force_sites() const {
@@ -745,8 +765,8 @@ std::vector<ir::Signal> Builder::force_sites() const {
         }
         ir::Index handle;
         // Through a handle the state is that of whichever instance it names: no one signal.
-        if (const ir::ForceState* state = gate_of(k, handle);
-            state != nullptr && handle == ir::kNoIndex && !std::ranges::contains(sites, state->force_site)) {
+        if (const std::optional<Gate> state = gate_of(k, handle);
+            state && handle == ir::kNoIndex && !std::ranges::contains(sites, state->force_site)) {
             sites.push_back(state->force_site);
         }
     }
@@ -835,8 +855,9 @@ ir::Ir Builder::finish() {
                 continue;
             }
         }
-        ir::Index             handle;
-        const ir::ForceState* state = gate_of(k, handle);
+        ir::Index                 handle;
+        const std::optional<Gate> gate  = gate_of(k, handle);
+        const Gate* const         state = gate ? &*gate : nullptr;
         // An instruction that stands for several is listed as all of them.
         const auto added = [&](ir::Index store) {
             if (state == nullptr) {

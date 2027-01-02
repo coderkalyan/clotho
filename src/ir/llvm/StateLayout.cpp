@@ -241,7 +241,7 @@ void DesignEmitter::build_slots() {
         if (!slot.init_z && slot.four_state && !pmask.empty()) {
             slot.undriven_mask.assign(pmask.begin(), pmask.end());
         }
-        uniform_[i]  = port_shared(mod_, i) && !facts_.vif_reachable[i];
+        uniform_[i]  = port_shared(mod_, i) && (!facts_.vif_reachable[i] || handle_bound(static_cast<Signal>(i)));
         slot.has_z   = lay.may_z;
         slot.slot_ty = agg_leaf_slot_ty(leaf_type(sigs[i].type));
         assert((slot.has_z || (!slot.init_z && slot.undriven_mask.empty())) && "a net at rest holds z (LRM 6.6)");
@@ -371,23 +371,65 @@ const SignalSlot& DesignEmitter::slot_of(Signal s) const {
     return slots_[static_cast<uint32_t>(s)];
 }
 
-uint32_t BodyEmitter::binding_of(const SignalSlot& s) {
-    if (own_anchor_ == SignalSlot::no_anchor || s.anchor == own_anchor_ || ctx_override_for(s)) {
-        return no_bind;
+bool BodyEmitter::bound_member(const Target& at) const {
+    return at.record() != nullptr && at.slot() != kNoVifSlot &&
+           design_.member_field_[at.slot()] != DesignEmitter::no_member;
+}
+
+llvm::Value* BodyEmitter::handle_record(const Target& at) const {
+    const bool own_structures =
+      at.record() != nullptr && !bound_member(at) && design_.slot_of(at.rep()).anchor != SignalSlot::no_anchor;
+    return own_structures ? at.record() : nullptr;
+}
+
+std::optional<BodyEmitter::Binding> BodyEmitter::binding_of(const Target& at) {
+    const SignalSlot& s = design_.slot_of(at.rep());
+    if (bound_member(at)) {
+        const uint32_t anchor = design_.tree_.of_scope(mod_.vif_slots[at.slot()].targets.front().scope);
+        return Binding{ .part   = RecordPart::MemberBind,
+                        .k      = design_.member_field_[at.slot()],
+                        .anchor = anchor,
+                        .record = at.record() };
+    }
+    if (own_anchor_ == SignalSlot::no_anchor || s.anchor == own_anchor_ || handle_record(at) != nullptr) {
+        return std::nullopt;
     }
     if (&s < design_.slots_.data() || &s >= design_.slots_.data() + design_.slots_.size()) {
-        return no_bind;
+        return std::nullopt;
     }
     const Instance& inst = design_.tree_[own_anchor_];
     const auto      it   = inst.extern_at.find(static_cast<uint32_t>(&s - design_.slots_.data()));
     if (it == inst.extern_at.end()) {
-        return no_bind;
+        return std::nullopt;
     }
     LoweredBody& body = design_.recording();
     assert(body.anchor == own_anchor_ && "the imports are the instance's of the body");
     body.binds.resize(inst.externs.size(), 0);
     body.binds[it->second] = 1;
-    return it->second;
+    return Binding{ .part = RecordPart::Bind, .k = it->second, .anchor = own_anchor_ };
+}
+
+llvm::Value* BodyEmitter::binding_field(const Binding& binding, BindField field) {
+    if (binding.record == nullptr) {
+        return own_field(binding.part, bind_field(binding.k, field));
+    }
+    llvm::StructType* const record = design_.record_ty(binding.anchor);
+    const uint32_t at = design_.record_layout(binding.anchor).field(binding.part, bind_field(binding.k, field));
+    return b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(record, binding.record, at));
+}
+
+Target BodyEmitter::handle_target(llvm::Value* record, uint32_t slot, Signal rep) {
+    assert(record != nullptr && "a handle names an instance record");
+    // Without its member, a signal that some instance binds would be addressed as the
+    // representative's, whatever the handle names.
+    if (slot == kNoVifSlot && design_.handle_bound(rep)) {
+        internal_error("internal: an access through a handle lost the member it means");
+    }
+    return { record, slot, rep };
+}
+
+bool BodyEmitter::may_dump(const Target& sig) {
+    return design_.signal_dumped(sig.rep()) || (design_.design_uses_vcd_ && bound_member(sig));
 }
 
 llvm::Value* BodyEmitter::own_field(RecordPart part, uint32_t k) {
@@ -411,30 +453,41 @@ llvm::Constant* DesignEmitter::storage_address(const SignalSlot& s) {
 }
 
 llvm::Constant* DesignEmitter::port_address(const SignalSlot& s) {
-    assert(s.anchor != SignalSlot::no_anchor && port_of(s) != nullptr);
-    const auto     sig   = static_cast<Signal>(&s - slots_.data());
+    assert(port_of(s) != nullptr);
+    const auto sig = static_cast<Signal>(&s - slots_.data());
+    if (s.anchor == SignalSlot::no_anchor) {
+        llvm::GlobalVariable*& port = root_ports_[static_cast<uint32_t>(sig)];
+        if (port == nullptr) {
+            llvm::StructType* const ty = port_ty(*port_of(s));
+            port = new llvm::GlobalVariable(root_env_.llmod, ty, false, llvm::GlobalValue::InternalLinkage,
+                                            llvm::ConstantAggregateZero::get(ty),
+                                            "clotho.port." + mod_.signal(sig).name);
+        }
+        return sym(port);
+    }
     const uint32_t field = record_layout(s.anchor).field(RecordPart::Port, ports_->position(sig));
     return llvm::ConstantExpr::getInBoundsGetElementPtr(
       record_ty(s.anchor), ensure_ctx(s.anchor), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(field) });
 }
 
-llvm::Value* BodyEmitter::bound_record(const SignalSlot& s) {
-    const uint32_t k = binding_of(s);
-    if (k == no_bind || s.anchor == SignalSlot::no_anchor) {
+llvm::Value* BodyEmitter::bound_record(const Target& at) {
+    const SignalSlot&            s       = design_.slot_of(at.rep());
+    const std::optional<Binding> binding = binding_of(at);
+    if (!binding || s.anchor == SignalSlot::no_anchor) {
         return nullptr;
     }
-    return own_field(RecordPart::Bind, bind_field(k, BindField::Record));
+    return binding_field(*binding, BindField::Record);
 }
 
-llvm::Value* BodyEmitter::bound_port(const SignalSlot& s) {
-    if (s.anchor == SignalSlot::no_anchor || design_.port_of(s) == nullptr) {
+llvm::Value* BodyEmitter::bound_port(const Target& at) {
+    if (design_.port_of(design_.slot_of(at.rep())) == nullptr) {
         return nullptr;
     }
-    const uint32_t k = binding_of(s);
-    if (k == no_bind) {
+    const std::optional<Binding> binding = binding_of(at);
+    if (!binding) {
         return nullptr;
     }
-    return own_field(RecordPart::Bind, bind_field(k, BindField::Port));
+    return binding_field(*binding, BindField::Port);
 }
 
 const PortLayout* DesignEmitter::port_of(const SignalSlot& s) const {
@@ -447,18 +500,38 @@ bool DesignEmitter::uniform(Signal sig) const {
     return si < uniform_.size() && uniform_[si] != 0 && slots_[si].anchor != SignalSlot::no_anchor;
 }
 
-bool BodyEmitter::port_reachable(const SignalSlot& s) {
-    return s.anchor != SignalSlot::no_anchor && design_.port_of(s) != nullptr &&
-           (def_relative_for(s) || binding_of(s) != no_bind);
+bool DesignEmitter::handle_bound(Signal sig) const {
+    return !facts_.handle_bound.empty() && facts_.handle_bound[static_cast<uint32_t>(sig)];
 }
 
-llvm::Value* BodyEmitter::port_elem_ptr(const SignalSlot& s, uint32_t elem) {
-    const PortLayout* pl = design_.port_of(s);
+bool DesignEmitter::full_port(Signal sig) const {
+    return uniform(sig) || handle_bound(sig);
+}
+
+void DesignEmitter::check_member_ports(const VifSlot& slot) const {
+    const PortLayout* const first = port_of(slot_of(slot.targets.front().signal));
+    for (const VifSlot::Target& t : slot.targets) {
+        const PortLayout* const port = port_of(slot_of(t.signal));
+        if (port == nullptr || first == nullptr || port->cells != first->cells || port->vif != first->vif ||
+            port->vcd != first->vcd || port->card != first->card || port->flag != first->flag ||
+            port->n_shadow != first->n_shadow) {
+            internal_error("internal: the signals of one interface member have ports of different layouts");
+        }
+    }
+}
+
+bool BodyEmitter::port_reachable(const Target& at) {
+    const SignalSlot& s = design_.slot_of(at.rep());
+    return design_.port_of(s) != nullptr &&
+           ((s.anchor != SignalSlot::no_anchor && def_relative_for(at)) || binding_of(at).has_value());
+}
+
+llvm::Value* BodyEmitter::port_elem_ptr(const Target& at, uint32_t elem) {
+    const PortLayout* pl = design_.port_of(design_.slot_of(at.rep()));
     assert(pl != nullptr && elem != no_port_elem);
-    llvm::Value* port = bound_port(s);
+    llvm::Value* port = bound_port(at);
     if (port == nullptr) {
-        const auto sig = static_cast<Signal>(&s - design_.slots_.data());
-        port           = ctx_field_ptr(s.anchor, RecordPart::Port, design_.ports_->position(sig));
+        port = target_field_ptr(at, RecordPart::Port, design_.ports_->position(at.rep()));
     }
     return b_.CreateStructGEP(design_.port_ty(*pl), port, elem);
 }
@@ -474,7 +547,8 @@ llvm::Value* BodyEmitter::load_static_ptr(llvm::GlobalVariable* ptr) {
     return li;
 }
 
-llvm::Value* BodyEmitter::storage_ptr(const SignalSlot& s) {
+llvm::Value* BodyEmitter::storage_ptr(const Target& at) {
+    const SignalSlot& s = design_.slot_of(at.rep());
     // A local net of the group being lowered lives in the group's alloca.
     if (!local_alloca_.empty()) {
         if (const auto it = local_alloca_.find(static_cast<uint32_t>(&s - design_.slots_.data())); it != local_alloca_.end()) {
@@ -497,8 +571,8 @@ llvm::Value* BodyEmitter::storage_ptr(const SignalSlot& s) {
                         llvm::MDNode::get(ctx_, llvm::MDString::get(ctx_, own ? "own" : "foreign")));
         return v;
     };
-    if (const uint32_t k = binding_of(s); k != no_bind) {
-        return mark(own_field(RecordPart::Bind, bind_field(k, BindField::Storage)), false);
+    if (const std::optional<Binding> binding = binding_of(at)) {
+        return mark(binding_field(*binding, BindField::Storage), false);
     }
     const std::array<llvm::Value*, 2> idx{ b_.getInt32(0), b_.getInt32(s.element) };
     if (s.anchor == SignalSlot::no_anchor) {
@@ -507,38 +581,39 @@ llvm::Value* BodyEmitter::storage_ptr(const SignalSlot& s) {
         }
         return b_.CreateInBoundsGEP(design_.state_tys_.root, design_.sym(design_.state_global_), idx);
     }
-    const bool   own  = s.anchor == own_anchor_ && ctx_override_ == nullptr;
-    llvm::Value* base = def_relative_for(s) ? mark(ctx_field(s.anchor, RecordPart::State), own)
-                                            : static_cast<llvm::Value*>(design_.sym(design_.state_gv(s.anchor)));
+    const bool   own  = s.anchor == own_anchor_ && handle_record(at) == nullptr;
+    llvm::Value* base = def_relative_for(at) ? mark(target_field(at, RecordPart::State), own)
+                                             : static_cast<llvm::Value*>(design_.sym(design_.state_gv(s.anchor)));
     return b_.CreateInBoundsGEP(design_.state_ty(s.anchor), base, idx);
 }
 
-llvm::Value* BodyEmitter::vif_head_ptr(Signal sig, uint32_t edge) {
-    const SignalSlot& s    = design_.slot_of(sig);
-    const uint32_t    head = design_.layout_->head(sig, edge);
+llvm::Value* BodyEmitter::vif_head_ptr(const Target& sig, uint32_t edge) {
+    const SignalSlot& s    = design_.slot_of(sig.rep());
+    const uint32_t    head = design_.layout_->head(sig.rep(), edge);
     if (head == StateLayout::none) {
         internal_error("internal: no virtual-interface waiter head for this member");
     }
-    if (llvm::Value* port = bound_port(s); port != nullptr && design_.port_of(s)->vif[edge] != no_port_elem) {
+    if (llvm::Value* port = bound_port(sig); port != nullptr && design_.port_of(s)->vif[edge] != no_port_elem) {
         const PortLayout& pl = *design_.port_of(s);
         return port_cell(pl, port, pl.vif[edge]);
     }
     llvm::StructType* const ty = design_.state_ty(s.anchor);
-    llvm::Value* const base = def_relative_for(s) ? ctx_field(s.anchor, RecordPart::State)
-                                                  : static_cast<llvm::Value*>(design_.sym(design_.state_gv(s.anchor)));
+    llvm::Value* const      base = def_relative_for(sig)
+                                     ? target_field(sig, RecordPart::State)
+                                     : static_cast<llvm::Value*>(design_.sym(design_.state_gv(s.anchor)));
     return b_.CreateInBoundsGEP(ty, base, { b_.getInt32(0), b_.getInt32(element_of(ty, head)) });
 }
 
 // The shadow base is loaded from a global (not state+offset) to prevent Zen 4
 // memory-renaming mis-speculation: the shadow mirrors live state at constant distance,
 // so state-relative addressing would produce a colliding (base, displacement) form.
-// Whether the code being emitted addresses `owner`'s structures def-relatively,
+// Whether the code being emitted addresses `at`'s structures def-relatively,
 // through the instance record (own-instance groups and virtual-interface accesses).
-bool BodyEmitter::def_relative_for(const SignalSlot& owner) const {
+bool BodyEmitter::def_relative_for(const Target& at) const {
     // A virtual interface access is def-relative by construction: the instance
     // is not known until run time, so there is no absolute form to fold to.
-    return ctx_override_for(owner) ||
-           (own_anchor_ != SignalSlot::no_anchor && owner.anchor == own_anchor_);
+    return handle_record(at) != nullptr ||
+           (own_anchor_ != SignalSlot::no_anchor && design_.slot_of(at.rep()).anchor == own_anchor_);
 }
 
 // `owner` is the signal whose (def-local, for an anchored signal) shadow
@@ -547,18 +622,19 @@ bool BodyEmitter::def_relative_for(const SignalSlot& owner) const {
 // folds the sub-struct index through the root base; unscoped signals keep
 // the flat root field. Every path loads a base pointer, preserving the
 // opacity requirement above.
-llvm::Value* BodyEmitter::shadow_ptr(const SignalSlot& owner, uint32_t field) {
-    auto* ptr = llvm::PointerType::getUnqual(ctx_);
+llvm::Value* BodyEmitter::shadow_ptr(const Target& at, uint32_t field) {
+    const SignalSlot& owner = design_.slot_of(at.rep());
+    auto*             ptr   = llvm::PointerType::getUnqual(ctx_);
+    if (llvm::Value* port = bound_port(at); port != nullptr) {
+        const PortLayout& pl = *design_.port_of(owner);
+        assert(field >= owner.sh_first && field - owner.sh_first < pl.n_shadow);
+        return port_cell(pl, port, pl.shadow + (field - owner.sh_first));
+    }
     if (owner.anchor != SignalSlot::no_anchor) {
-        if (llvm::Value* port = bound_port(owner); port != nullptr) {
-            const PortLayout& pl = *design_.port_of(owner);
-            assert(field >= owner.sh_first && field - owner.sh_first < pl.n_shadow);
-            return port_cell(pl, port, pl.shadow + (field - owner.sh_first));
-        }
         // An NBA target's anchor always carries a shadow struct (the
         // fields were assigned per anchor in build_shadow_types).
-        llvm::Value* base = def_relative_for(owner) ? ctx_field(owner.anchor, RecordPart::Shadow)
-                                                    : b_.CreateLoad(ptr, design_.anchor_shadow_base(owner.anchor));
+        llvm::Value* base = def_relative_for(at) ? target_field(at, RecordPart::Shadow)
+                                                 : b_.CreateLoad(ptr, design_.anchor_shadow_base(owner.anchor));
         return b_.CreateInBoundsGEP(design_.shadows_[owner.anchor].ty, base, { b_.getInt32(0), b_.getInt32(field) });
     }
     llvm::Value* base = b_.CreateLoad(ptr, design_.shadow_base_gv());
@@ -657,50 +733,48 @@ llvm::GlobalVariable* DesignEmitter::ensure_ctx(uint32_t anchor) {
     return sym(record);
 }
 
-// Address of one instance-record field. `ctx_override_` redirects to an instance
-// chosen at run time — a virtual interface access (LRM 25.9).
+// Address of one instance-record field.
 llvm::Value* BodyEmitter::ctx_field_ptr(uint32_t anchor, RecordPart part, uint32_t k) {
     llvm::StructType* const ty    = design_.record_ty(anchor);
     const uint32_t          field = design_.record_layout(anchor).field(part, k);
-    llvm::Value*            rec   = nullptr;
-    if (ctx_override_ != nullptr && anchor == ctx_override_anchor_) {
-        rec = ctx_override_;
-    } else if (own_ctx_ != nullptr && anchor == own_anchor_) {
-        rec = own_ctx_;
-    }
-    if (rec != nullptr) {
-        return b_.CreateInBoundsGEP(ty, rec, { b_.getInt32(0), b_.getInt32(field) });
+    if (own_ctx_ != nullptr && anchor == own_anchor_) {
+        return b_.CreateInBoundsGEP(ty, own_ctx_, { b_.getInt32(0), b_.getInt32(field) });
     }
     return llvm::ConstantExpr::getInBoundsGetElementPtr(
       ty, design_.ensure_ctx(anchor), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(field) });
+}
+
+// The handle's record for a virtual interface access (LRM 25.9).
+llvm::Value* BodyEmitter::target_field_ptr(const Target& at, RecordPart part, uint32_t k) {
+    const uint32_t     anchor = design_.slot_of(at.rep()).anchor;
+    llvm::Value* const record = handle_record(at);
+    if (record == nullptr) {
+        return ctx_field_ptr(anchor, part, k);
+    }
+    const uint32_t field = design_.record_layout(anchor).field(part, k);
+    return b_.CreateInBoundsGEP(design_.record_ty(anchor), record, { b_.getInt32(0), b_.getInt32(field) });
+}
+
+llvm::Value* BodyEmitter::target_field(const Target& at, RecordPart part, uint32_t k) {
+    return b_.CreateLoad(cell_ty(*cell_of(part)), target_field_ptr(at, part, k));
 }
 
 llvm::Value* BodyEmitter::ctx_field(uint32_t anchor, RecordPart part, uint32_t k) {
     return b_.CreateLoad(cell_ty(*cell_of(part)), ctx_field_ptr(anchor, part, k));
 }
 
-llvm::Value* BodyEmitter::record_ptr(const SignalSlot& s, llvm::Value* vif_ctx) {
-    if (vif_ctx != nullptr) {
-        return vif_ctx;
+llvm::Value* BodyEmitter::record_ptr(const Target& at) {
+    if (at.record() != nullptr) {
+        return at.record();
     }
-    if (ctx_override_for(s)) {
-        return ctx_override_;
-    }
+    const SignalSlot& s = design_.slot_of(at.rep());
     if (own_ctx_ != nullptr && s.anchor == own_anchor_) {
         return own_ctx_;
     }
-    if (llvm::Value* rec = bound_record(s); rec != nullptr) {
+    if (llvm::Value* rec = bound_record(at); rec != nullptr) {
         return rec;
     }
     return design_.ensure_ctx(s.anchor);
-}
-
-uint32_t DesignEmitter::lvalue_ctx_anchor(const LValueInfo& lv) const {
-    return lv.vif_ctx != nullptr && lv.is_signal ? slot_of(lv.sig).anchor : SignalSlot::no_anchor;
-}
-
-bool BodyEmitter::ctx_override_for(const SignalSlot& owner) const {
-    return ctx_override_ != nullptr && owner.anchor == ctx_override_anchor_;
 }
 
 void BodyEmitter::materialize_group_ctx() {
@@ -862,11 +936,7 @@ void BodyEmitter::lower_find_place(Index i) {
     for (const Guarded* g : { &part, &array }) {
         valid = g->valid() != nullptr ? b_.CreateAnd(valid, g->valid()) : valid;
     }
-    llvm::Value* const address = [&] {
-        const CtxOverride ov(*this, part.vif_ctx, design_.lvalue_ctx_anchor(part));
-        return ref_actual_ptr(part, part.type);
-    }();
-    const CtxOverride ov(*this, array.vif_ctx, design_.lvalue_ctx_anchor(array));
+    llvm::Value* const address = ref_actual_ptr(part, part.type);
     auto* const       i64  = b_.getInt64Ty();
     const auto        from = [&](llvm::Value* at, llvm::Value* base) {
         return b_.CreateSub(b_.CreatePtrToInt(at, i64), b_.CreatePtrToInt(base, i64));
@@ -950,8 +1020,9 @@ std::vector<PortFacts> DesignEmitter::port_facts() {
         }
         f.sta     = sched_state_.sta_has[si];
         f.dumped  = signal_dumped(Signal{ si });
-        f.uniform = uniform(Signal{ si });
+        f.uniform = full_port(Signal{ si });
         f.card    = f.uniform && queries_->reaches_class_handle(slots_[si].ir_type);
+        f.flag    = handle_bound(Signal{ si }) && slots_[si].cflag_base != StateLayout::none;
         f.shadow  = slots_[si].sh_count;
         f.wake    = wake_mask(si);
     }
@@ -965,8 +1036,9 @@ uint32_t DesignEmitter::wake_mask(uint32_t si) const {
         mask |= (sched_state_.sta_list[si][e] != 0 ? 1u : 0u) << (PortLayout::mask_sta + e);
         mask |= (sched_state_.wait_dyn_gv[si][e] != nullptr ? 1u : 0u) << (PortLayout::mask_dyn + e);
         mask |= (id_val_[si][trig] != no_id ? 1u : 0u) << (PortLayout::mask_trig + e);
+        mask |= (facts_.vif_wait[si][e] ? 1u : 0u) << (PortLayout::mask_vif + e);
     }
-    mask |= (signal_dumped(Signal{ si }) ? 1u : 0u) << PortLayout::mask_vcd;
+    mask |= (signal_dumped(static_cast<Signal>(si)) ? 1u : 0u) << PortLayout::mask_vcd;
     return mask;
 }
 
@@ -1054,7 +1126,7 @@ void BodyEmitter::init_state() {
         }
         if (s.is_agg) {
             std::vector<llvm::Value*> path;
-            emit_agg_init(s.ir_type, storage_ptr(s), path, s.storage_ty);
+            emit_agg_init(s.ir_type, storage_ptr(Target{ design_.signal_of(s) }), path, s.storage_ty);
             continue;
         }
         if (!s.is_array || s.is_string) {
@@ -1076,7 +1148,8 @@ void BodyEmitter::init_state() {
             continue;
         }
         assert(info.is_event && "a design-wide change notifier is an event");
-        llvm::Value* handle = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(s.slot_ty, storage_ptr(s), 0));
+        llvm::Value* handle =
+          b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(s.slot_ty, storage_ptr(Target{ design_.signal_of(s) }), 0));
         b_.CreateStore(handle, design_.chg_shared_slot(info.shared_notify));
     }
 }

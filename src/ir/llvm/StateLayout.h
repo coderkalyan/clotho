@@ -95,6 +95,10 @@ struct NbaHold {
     static constexpr Signal no_hold = static_cast<Signal>(UINT32_MAX);
     Signal                  force   = no_hold;
     Signal                  assign  = no_hold;
+    // Of a write through a handle, the state is a member as the variable is
+    // (ir::VifSlot::force_slot), and the signals above only represent it.
+    uint32_t force_slot  = kNoVifSlot;
+    uint32_t assign_slot = kNoVifSlot;
 
     bool operator==(const NbaHold&) const = default;
 };

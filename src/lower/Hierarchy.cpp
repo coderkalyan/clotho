@@ -735,7 +735,41 @@ std::optional<VifRef> Lowerer::vif_slot(const slang::ast::Symbol&             m,
     }
     module_.vif_slots.push_back(std::move(slot));
     vif_defs_->members.push_back({ .body = &placeholder, .path = path, .part = part });
-    return ref_to(static_cast<uint32_t>(module_.vif_slots.size() - 1));
+    const auto made = static_cast<uint32_t>(module_.vif_slots.size() - 1);
+    if (part == VifPart::Signal) {
+        add_vif_state_slots(made);
+    }
+    return ref_to(made);
+}
+
+// Every state the design has is declared before any body lowers (join_pca_targets,
+// alloc_unscoped_pca_states), and a port's is the connected variable's. The targets here
+// only type the accesses: flatten gives every instance its own.
+void Lowerer::add_vif_state_slots(uint32_t slot) {
+    const auto add = [&](VifPart part, bool assign, const char* tag) -> uint32_t {
+        ir::VifSlot states{ .member = module_.vif_slots[slot].member + tag, .targets = {} };
+        states.state_of     = slot;
+        states.assign_state = assign;
+        for (const ir::VifSlot::Target& t : module_.vif_slots[slot].targets) {
+            const ir::ForceState* fs = module_.force_state(t.signal);
+            if (fs == nullptr || (assign && !fs->assign_site)) {
+                continue;
+            }
+            states.targets.push_back({ .scope = t.scope, .signal = assign ? *fs->assign_site : fs->force_site });
+        }
+        if (states.targets.empty()) {
+            return ir::kNoVifSlot;
+        }
+        VifDefs::Member member = vif_defs_->members[slot];
+        member.part            = part;
+        module_.vif_slots.push_back(std::move(states));
+        vif_defs_->members.push_back(std::move(member));
+        return static_cast<uint32_t>(module_.vif_slots.size() - 1);
+    };
+    const uint32_t force  = add(VifPart::ForceState, false, "$force_site");
+    const uint32_t assign = add(VifPart::AssignState, true, "$assign_site");
+    module_.vif_slots[slot].force_slot  = force;
+    module_.vif_slots[slot].assign_slot = assign;
 }
 
 // The representative of `member` without the diagnostics vif_member_signal gives, for a

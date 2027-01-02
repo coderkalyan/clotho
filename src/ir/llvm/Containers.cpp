@@ -290,10 +290,8 @@ void BodyEmitter::notify_container_mutation(const LValueInfo& lv) {
     if (lv.chg == nullptr) {
         // LRM 9.4.3.
         if (lv.is_signal) {
-            CtxOverride ov(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
             service_level_change(lv.sig, b_.getTrue());
         } else if (lv.mut_sig_valid) {
-            CtxOverride ov(*this, lv.vif_ctx, design_.slot_of(lv.mut_sig).anchor);
             service_level_change(lv.mut_sig, b_.getTrue());
         }
         return;
@@ -328,7 +326,7 @@ llvm::Constant* DesignEmitter::chg_shared_slot(uint32_t k) {
 }
 
 bool BodyEmitter::str_signal_waited(const LValueInfo& lv) const {
-    return !silent_stores_ && lv.is_signal && design_.signal_has_waiters(lv.sig);
+    return !silent_stores_ && lv.is_signal && design_.signal_has_waiters(lv.sig.rep());
 }
 
 // LRM 9.4.2, 6.16. Copy content before the write so rt_string_cmp compares characters,
@@ -368,10 +366,7 @@ void BodyEmitter::str_chg_after(const Guarded& lv, llvm::Value* snap) {
         fire_prop_notifier(lv, Edge::Any);
     } else {
         // Table 9-2.
-        lv.when_valid(b_, [&](const LValue& v) {
-            CtxOverride ov(*this, v.vif_ctx, design_.lvalue_ctx_anchor(v));
-            service_level_change(v.sig, b_.getTrue());
-        });
+        lv.when_valid(b_, [&](const LValue& v) { service_level_change(v.sig, b_.getTrue()); });
     }
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);

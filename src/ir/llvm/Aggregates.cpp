@@ -572,7 +572,7 @@ void BodyEmitter::emit_array_init(const SignalSlot& s) {
     const bool     evt = std::get<Type>(mod_.pool.get(s.ir_type)).kind == Type::Kind::Event ||
                      types::has_ctor_leaf(mod_.pool, s.ir_type);
     llvm::Value* mm     = s.four_state ? x_mm(w) : zero(w);
-    llvm::Value* base   = storage_ptr(s);
+    llvm::Value* base   = storage_ptr(Target{ design_.signal_of(s) });
 
     emit_counted_loop(s.elem_count, "ainit", [&](llvm::Value* idx) {
         b_.CreateStore(evt ? b_.CreateCall(RUNTIME_FN(rt_event_new)) : mm,
@@ -680,11 +680,11 @@ Ref BodyEmitter::copied_type(const AggCopyInfo& info, const LValueInfo& lv) cons
 bool BodyEmitter::write_wakes(const LValueInfo& lv) const {
     // The array that holds an entry told its waiters when the entry was found.
     return !silent_stores_ && !lv.in_entry &&
-           (lv.ref_wake_fn != nullptr || lv.chg != nullptr || (lv.is_signal && design_.signal_has_waiters(lv.sig)));
+           (lv.ref_wake_fn != nullptr || lv.chg != nullptr ||
+            (lv.is_signal && design_.signal_has_waiters(lv.sig.rep())));
 }
 
 void BodyEmitter::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv, const SourceText& at) {
-    const CtxOverride  ov(*this, dlv.vif_ctx, design_.lvalue_ctx_anchor(dlv));
     llvm::Value* const dst = slot_ptr(dlv);
     llvm::Value* const src = agg_read_ptr(slv, dlv.type);
     const bool   waited  = write_wakes(dlv);

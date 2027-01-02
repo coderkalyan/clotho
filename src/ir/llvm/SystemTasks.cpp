@@ -1256,7 +1256,7 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index                    
     if (flat) {
         // Flat storage is a signal's: a local array, an element of a container and a member are
         // all in aggregate storage.
-        if (!g.is_signal || !design_.slot_of(g.sig).is_array) {
+        if (!g.is_signal || !design_.slot_of(g.sig.rep()).is_array) {
             internal_error("internal: a memory in flat storage is not a module signal");
         }
         slot_ty    = g.slot_ty;
@@ -1399,8 +1399,7 @@ void BodyEmitter::finish_mem_load(const MemTarget& t, llvm::Value* changed, cons
         return;
     }
     const LValueInfo& p = t.place;
-    CtxOverride ov(*this, p.vif_ctx, design_.lvalue_ctx_anchor(p));
-    const bool waited_signal = p.is_signal && design_.signal_has_waiters(p.sig);
+    const bool        waited_signal = p.is_signal && design_.signal_has_waiters(p.sig.rep());
     const bool wakes = p.ref_wake_fn != nullptr ||
                        ((t.container && p.chg != nullptr) ? p.chg->container : waited_signal);
     if (wakes) {

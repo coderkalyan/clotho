@@ -377,7 +377,7 @@ void BodyEmitter::emit_main(const std::vector<llvm::Function*>& procs) {
     runs_once_ = true;
     for (const SignalSlot& s : design_.slots_) {
         if (has_heap_leaf(s.ir_type)) {
-            destroy_value(s.ir_type, storage_ptr(s));
+            destroy_value(s.ir_type, storage_ptr(Target{ design_.signal_of(s) }));
         }
     }
     // Runs after signal teardown so finalizers and signal deinits do not double-free.

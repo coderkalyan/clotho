@@ -536,7 +536,6 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
     el.chg_body_ty   = map.chg_body_ty;
     el.mut_sig_valid = map.is_signal || map.mut_sig_valid;
     el.mut_sig       = map.is_signal ? map.sig : map.mut_sig;
-    el.vif_ctx       = map.vif_ctx;
     el.ref_wake_fn   = map.ref_wake_fn;
     el.ref_wake_ctx  = map.ref_wake_ctx;
     if (e.is_agg) {

@@ -61,6 +61,9 @@ PortLayout lay_out(const Needs& needs) {
     if (f.card) {
         port.card = add(Cell::Pointer);
     }
+    if (f.flag) {
+        port.flag = add(Cell::Pointer);
+    }
     if (f.shadow != 0) {
         port.shadow   = static_cast<uint32_t>(port.cells.size());
         port.n_shadow = f.shadow;
@@ -79,6 +82,34 @@ PortPlan::PortPlan(const Module&              mod,
                    bool                       join_wake)
   : places_(facts.size())
   , of_region_(state.regions().size()) {
+    const auto need = [&](Needs& n, Signal sig) {
+        const PortFacts& f = facts[static_cast<uint32_t>(sig)];
+        for (uint32_t e = 0; e < 3; ++e) {
+            n.facts.sta[e] = n.facts.sta[e] || f.sta[e];
+            n.facts.dyn[e] = n.facts.dyn[e] || f.dyn[e];
+            n.vif[e]       = n.vif[e] || state.head(sig, e) != StateLayout::none;
+        }
+        for (uint32_t k = 0; k < kIdFamilies; ++k) {
+            n.facts.id[k] = n.facts.id[k] || f.id[k];
+        }
+        n.facts.dumped = n.facts.dumped || f.dumped;
+        n.facts.card   = n.facts.card || f.card;
+        n.facts.flag   = n.facts.flag || f.flag;
+        n.facts.shadow = std::max(n.facts.shadow, f.shadow);
+        if (f.uniform) {
+            // A wake mask, every list and bucket, every id, the dump index if the design
+            // dumps, and an address for each field that can be staged (must and may, z,
+            // dirty mask). For what the signal lacks, the record has a null, no_id, or the
+            // empty list.
+            n.facts.uniform = true;
+            n.facts.sta.fill(true);
+            n.facts.dyn.fill(true);
+            n.facts.id.fill(true);
+            n.facts.dumped  = n.facts.dumped || dumps;
+            const bool four = mod.pool.layout(mod.signal(sig).type).domain == Domain::Four;
+            n.facts.shadow  = std::max(n.facts.shadow, four ? 3u : 2u);
+        }
+    };
     // By StateLayout::field: code lowered for one instance of a region runs on the record of
     // another, so what any of them needs, all have.
     std::vector<std::vector<Needs>> needs(state.regions().size());
@@ -88,32 +119,7 @@ PortPlan::PortPlan(const Module&              mod,
             if (state.field(sig) >= of_region.size()) {
                 of_region.resize(state.field(sig) + 1);
             }
-            Needs&           n = of_region[state.field(sig)];
-            const PortFacts& f = facts[static_cast<uint32_t>(sig)];
-            for (uint32_t e = 0; e < 3; ++e) {
-                n.facts.sta[e] = n.facts.sta[e] || f.sta[e];
-                n.facts.dyn[e] = n.facts.dyn[e] || f.dyn[e];
-                n.vif[e]       = n.vif[e] || state.head(sig, e) != StateLayout::none;
-            }
-            for (uint32_t k = 0; k < kIdFamilies; ++k) {
-                n.facts.id[k] = n.facts.id[k] || f.id[k];
-            }
-            n.facts.dumped = n.facts.dumped || f.dumped;
-            n.facts.card   = n.facts.card || f.card;
-            n.facts.shadow = std::max(n.facts.shadow, f.shadow);
-            if (f.uniform) {
-                // A wake mask, every list and bucket, every id, the dump index if the design
-                // dumps, and an address for each field that can be staged (must and may, z,
-                // dirty mask). For what the signal lacks, the record has a null, no_id, or the
-                // empty list.
-                n.facts.uniform = true;
-                n.facts.sta.fill(true);
-                n.facts.dyn.fill(true);
-                n.facts.id.fill(true);
-                n.facts.dumped  = n.facts.dumped || dumps;
-                const bool four = mod.pool.layout(mod.signal(sig).type).domain == Domain::Four;
-                n.facts.shadow  = std::max(n.facts.shadow, four ? 3u : 2u);
-            }
+            need(of_region[state.field(sig)], sig);
         }
     }
 
@@ -136,6 +142,21 @@ PortPlan::PortPlan(const Module&              mod,
         for (const Signal sig : tree[a].signals) {
             places_[static_cast<uint32_t>(sig)] = places[state.region_of(a)][state.field(sig)];
         }
+    }
+    // A signal of no instance has no record to hold a port: only one that a handle reaches
+    // needs one.
+    for (uint32_t k = 0; k < facts.size(); ++k) {
+        const Signal sig{ k };
+        if (!facts[k].uniform || tree.owner(sig) != InstanceTree::none) {
+            continue;
+        }
+        Needs n;
+        need(n, sig);
+        PortLayout port = lay_out(n);
+        port.index      = static_cast<uint32_t>(layouts_.size());
+        port.extent     = port.fields().extent();
+        places_[k]      = { port.index, none };
+        layouts_.push_back(std::move(port));
     }
     if (join_wake) {
         join_wake_bits(mod, tree, facts);
@@ -190,6 +211,22 @@ void PortPlan::join_wake_bits(const Module& mod, const InstanceTree& tree, std::
             }
         }
     }
+    // The code of an access through a handle is shared by whatever the member is in each
+    // instance.
+    for (const VifSlot& slot : mod.vif_slots) {
+        uint32_t with = none;
+        for (const VifSlot::Target& t : slot.targets) {
+            const uint32_t p = places_[static_cast<uint32_t>(t.signal)].layout;
+            if (p == none || layouts_[p].mask == no_port_elem) {
+                continue;
+            }
+            if (with == none) {
+                with = p;
+            } else {
+                root[find(p)] = find(with);
+            }
+        }
+    }
     std::vector<uint32_t> need(layouts_.size(), 0);
     std::vector<uint32_t> all(layouts_.size(), ~0u);
     for (const PortLayout& port : layouts_) {
@@ -224,6 +261,7 @@ RecordPlan::RecordPlan(const InstanceTree&       tree,
                        const PortPlan&           ports,
                        std::span<const uint32_t> owned,
                        std::span<const uint32_t> methods,
+                       std::span<const uint32_t> members,
                        const Uses&               uses) {
     // Instances of a region have as many processes unless one of them degenerated. Code is
     // shared between them either way.
@@ -251,6 +289,7 @@ RecordPlan::RecordPlan(const InstanceTree&       tree,
         // The instances a handle can name share a region, so what leads up to here is at
         // one place in each of their records, whatever their units import.
         set(RecordPart::IfaceMethod, methods[a]);
+        set(RecordPart::MemberBind, kBindFields * members[a]);
         set(RecordPart::Bind, kBindFields * inst.externs.size());
         set(RecordPart::FunctionRecord, inst.decl.fn_externs.size());
         set(RecordPart::Name, 1);

@@ -1856,34 +1856,22 @@ void Lowerer::scan_pca_targets(const RootSymbol& root, PcaTargets& out) {
 // package variables are registered and before any of their writers lowers.
 void Lowerer::alloc_unscoped_pca_states() {
     for (const auto& [sym, assign] : pca_->unscoped) {
-        const ir::Signal v          = signal_of(*sym);
-        const auto [it, inserted]   = module_.force_states.try_emplace(static_cast<uint32_t>(v));
-        ir::ForceState&  fs         = it->second;
-        const auto       state      = [&](const char* tag) {
-            ir::SignalInfo info;
-            info.name = module_.signal(v).name + tag;
-            info.type = make_int_type(32, false);
-            const ir::Signal s = module_.add_signal(std::move(info));
-            own_signal(s, owner_in(sym->getParentScope()));
-            return s;
-        };
+        const ir::Signal v        = signal_of(*sym);
+        const auto [it, inserted] = module_.force_states.try_emplace(static_cast<uint32_t>(v));
+        ir::ForceState& fs        = it->second;
         if (inserted) {
-            fs.force_site = state("$force_site");
+            fs.force_site = new_pca_state("$force_site", v);
         }
         if (assign && !fs.assign_site) {
-            fs.assign_site = state("$assign_site");
+            fs.assign_site = new_pca_state("$assign_site", v);
         }
     }
 }
 
-// A hidden 2-state i32 state signal (`force_site` / `assign_site`) of a member
-// of an instance, in that instance (`node`) and named after the member, so every
-// instance of a type names and places its state alike.
-ir::Signal Lowerer::new_pca_state(const char* tag, ir::Signal target, ir::InstanceScope* node) {
-    ir::SignalInfo info;
-    info.name = module_.signal(target).name + tag;
-    info.type = make_int_type(32, false);
-    return register_hidden_signal_in(*node, std::move(info));
+// A hidden 2-state i32 state signal (`force_site` / `assign_site`) of `target`,
+// beside it: in its instance, or in its package's unit.
+ir::Signal Lowerer::new_pca_state(const char* tag, ir::Signal target) {
+    return companion_signal(target, tag, make_int_type(32, false));
 }
 
 // Route each net target of one force statement to the net registration path. A variable target
@@ -1999,36 +1987,19 @@ void Lowerer::join_pca_targets() {
                 }
                 // The storage the member names, which a port can alias to its
                 // connection (an inout, or an input or output the parent binds,
-                // bind_value_port); the state goes with the storage, into the
-                // instance that owns it.
+                // bind_value_port); the state goes with the storage.
                 const ValueSymbol& c = canonical_value_symbol(*vs);
                 if (c.kind == SymbolKind::Net) {
                     continue;
                 }
-                const ir::Signal tsig  = signal_of(c);
-                const auto       owner = signal_scope_.find(static_cast<uint32_t>(tsig));
-                uint32_t         scope_id = 0;
-                if (owner != signal_scope_.end()) {
-                    scope_id = owner->second;
-                } else {
-                    const Scope* home = c.getParentScope();
-                    while (home != nullptr && home->asSymbol().kind != SymbolKind::InstanceBody) {
-                        home = home->asSymbol().getParentScope();
-                    }
-                    const auto scope = home != nullptr ? owners_->scopes.find(home) : owners_->scopes.end();
-                    if (scope == owners_->scopes.end()) {
-                        internal_error("internal: a forced member's instance was not collected");
-                    }
-                    scope_id = scope->second.index;
-                }
-                ir::InstanceScope* node = scope_node(scope_id);
+                const ir::Signal tsig     = signal_of(c);
                 const auto [it, inserted] = module_.force_states.try_emplace(static_cast<uint32_t>(tsig));
                 ir::ForceState& fs        = it->second;
                 if (inserted) {
-                    fs.force_site = new_pca_state("$force_site", tsig, node);
+                    fs.force_site = new_pca_state("$force_site", tsig);
                 }
                 if (m.assign && !fs.assign_site) {
-                    fs.assign_site = new_pca_state("$assign_site", tsig, node);
+                    fs.assign_site = new_pca_state("$assign_site", tsig);
                 }
             }
         }

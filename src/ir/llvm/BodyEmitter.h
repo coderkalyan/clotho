@@ -63,7 +63,8 @@ public:
     void         emit_log_wake_fn(const LogCommit& log);
     void         begin_log_fn(llvm::Function* fn);
     // Makes the code that follows work in the instance `owner` of the records.
-    void enter_log_owner(const LogCommit& log, llvm::Value* owner);
+    // The variable `log`'s writes are to, in the code of a function emitted for it.
+    Target enter_log_owner(const LogCommit& log, llvm::Value* owner);
 
     template<auto M>
     llvm::Value* nba_log_field() {
@@ -109,9 +110,9 @@ private:
 
     // The id as an IR value: from the record of the owning instance, or an immediate when
     // no record describes the signal (code outside a group, signal of no instance).
-    llvm::Value* id_value(Signal sig, IdFamily family, uint32_t id);
+    llvm::Value* id_value(const Target& sig, IdFamily family, uint32_t id);
 
-    llvm::Value* trigger_id_value(Signal sig, uint32_t edge);
+    llvm::Value* trigger_id_value(const Target& sig, uint32_t edge);
 
     // -- LLVM type helpers --
 
@@ -190,7 +191,7 @@ private:
 
     // Wakes what waits for any change of `sig` if `changed`, an i1, holds. True is for a caller
     // that has tested it, and for a container, whose contents are not compared.
-    void service_level_change(Signal sig, llvm::Value* changed);
+    void service_level_change(const Target& sig, llvm::Value* changed);
 
     void fire_prop_notifier(const LValueInfo& lv, Edge edge);
 
@@ -225,68 +226,68 @@ private:
 
     Guarded agg_elem(Guarded lv, llvm::Value* pos);
 
-    llvm::Value* storage_ptr(const SignalSlot& s);
+    llvm::Value* storage_ptr(const Target& at);
 
     // The address that `ptr`, one of DesignEmitter::static_ptrs_, holds.
     llvm::Value* load_static_ptr(llvm::GlobalVariable* ptr);
 
     // `no_bind` when the signal is addressed directly.
     static constexpr uint32_t no_bind = ~0u;
-    uint32_t                  binding_of(const SignalSlot& s);
+
+    // Where the record that holds a signal's binding is, and which binding of it.
+    struct Binding {
+        RecordPart part;
+        uint32_t   k      = 0;
+        uint32_t   anchor = SignalSlot::no_anchor; // of `record`
+        llvm::Value* record = nullptr;             // null: the code's own record
+    };
+    // Nullopt when the signal is addressed directly.
+    std::optional<Binding> binding_of(const Target& at);
+    llvm::Value*           binding_field(const Binding& binding, BindField field);
+    // Whether a write through `sig`'s storage here can be to a dumped variable.
+    bool may_dump(const Target& sig);
 
     // Loads a field of the record of the body's own instance.
     llvm::Value* own_field(RecordPart part, uint32_t k = 0);
 
-    llvm::Value* bound_record(const SignalSlot& s);
+    llvm::Value* bound_record(const Target& at);
 
-    llvm::Value* bound_port(const SignalSlot& s);
+    llvm::Value* bound_port(const Target& at);
 
-    bool port_reachable(const SignalSlot& s);
+    bool port_reachable(const Target& at);
 
-    llvm::Value* port_elem_ptr(const SignalSlot& s, uint32_t elem);
+    llvm::Value* port_elem_ptr(const Target& at, uint32_t elem);
 
     // Loads a cell of the port at `port`.
     llvm::Value* port_cell(const PortLayout& pl, llvm::Value* port, uint32_t cell);
 
-    llvm::Value* vif_head_ptr(Signal sig, uint32_t edge);
+    llvm::Value* vif_head_ptr(const Target& sig, uint32_t edge);
 
-    bool def_relative_for(const SignalSlot& owner) const;
+    bool def_relative_for(const Target& at) const;
 
-    llvm::Value* shadow_ptr(const SignalSlot& owner, uint32_t field);
+    llvm::Value* shadow_ptr(const Target& owner, uint32_t field);
 
     llvm::Value* ctx_field(uint32_t anchor, RecordPart part, uint32_t k = 0);
 
     llvm::Value* ctx_field_ptr(uint32_t anchor, RecordPart part, uint32_t k = 0);
 
-    llvm::Value* record_ptr(const SignalSlot& s, llvm::Value* vif_ctx);
+    // The field of the record of `at`'s instance.
+    llvm::Value* target_field(const Target& at, RecordPart part, uint32_t k = 0);
+    llvm::Value* target_field_ptr(const Target& at, RecordPart part, uint32_t k = 0);
 
-    // The record may serve only signals of that anchor: a different anchor's record_ty is a
-    // different layout, and GEP off the wrong record gives a plausible but wrong offset.
-    class CtxOverride {
-    public:
-        CtxOverride(BodyEmitter& be, llvm::Value* ctx, uint32_t anchor)
-          : be_(be)
-          , saved_(be.ctx_override_)
-          , saved_anchor_(be.ctx_override_anchor_) {
-            if (ctx != nullptr && anchor != SignalSlot::no_anchor) {
-                be_.ctx_override_        = ctx;
-                be_.ctx_override_anchor_ = anchor;
-            }
-        }
-        ~CtxOverride() {
-            be_.ctx_override_        = saved_;
-            be_.ctx_override_anchor_ = saved_anchor_;
-        }
-        CtxOverride(const CtxOverride&)            = delete;
-        CtxOverride& operator=(const CtxOverride&) = delete;
+    llvm::Value* record_ptr(const Target& at);
 
-    private:
-        BodyEmitter& be_;
-        llvm::Value* saved_;
-        uint32_t     saved_anchor_;
-    };
+    // The member `slot` (Module::vif_slots), represented by `rep`, of the instance whose record
+    // is `record` (LRM 25.9). kNoVifSlot is for a signal every instance defines itself.
+    Target handle_target(llvm::Value* record, uint32_t slot, Signal rep);
 
-    bool ctx_override_for(const SignalSlot& owner) const;
+    // Whether `at` is a member that is another signal in each instance, which the record
+    // finds (RecordPart::MemberBind).
+    bool bound_member(const Target& at) const;
+
+    // The handle's record where `at`'s own structures are in it, else null. Of a member every
+    // instance defines itself, the record serves the signals of the representative's anchor.
+    llvm::Value* handle_record(const Target& at) const;
 
     void materialize_group_ctx();
     llvm::Value* lv_field_ptr(const LValue& lv, uint32_t field);
@@ -359,7 +360,7 @@ private:
 
     struct TraceCause {
         uint32_t              kind = 0;
-        std::optional<Signal> sig  = std::nullopt;
+        std::optional<Target> sig  = std::nullopt;
         uint32_t              fact = 0;
         llvm::Value*          obj  = nullptr;
         llvm::Value*          ring = nullptr;
@@ -369,7 +370,7 @@ private:
 
     std::string trace_where(const TracePark& park);
 
-    llvm::Constant* trace_signal_name(Signal sig);
+    llvm::Constant* trace_signal_name(const Target& sig);
 
     struct TraceEntry {
         llvm::Value* x;
@@ -397,7 +398,7 @@ private:
     TraceSeen trace_seen_words(llvm::Value* old_mm, llvm::Value* new_mm, llvm::Value* old_z, llvm::Value* new_z,
                                uint32_t width, bool four, bool has_z);
 
-    void emit_trace_change(uint32_t path, std::optional<Signal> sig, llvm::Value* x, const TraceSeen& seen);
+    void emit_trace_change(uint32_t path, std::optional<Target> sig, llvm::Value* x, const TraceSeen& seen);
 
     void emit_trace_spawn(LlvmBuilder&       b,
                           llvm::Value*       a,
@@ -534,7 +535,7 @@ private:
 
     llvm::Value* event_obj_live(llvm::Value* handle);
 
-    llvm::Value* load_event_handle(Signal sig);
+    llvm::Value* load_event_handle(const Target& sig);
 
     // The address of member `M` of the rt_event at `obj`.
     template<auto M>
@@ -542,7 +543,7 @@ private:
         return b_.CreateStructGEP(event_obj_ty(), obj, rt_types::field_index<M>);
     }
 
-    llvm::Value* event_obj_for(Signal sig);
+    llvm::Value* event_obj_for(const Target& sig);
 
     // -- Branch feedback --
 
@@ -586,7 +587,7 @@ private:
 
     void emit_block_commit_body(const BlockCommit& block);
 
-    llvm::Value* nba_hold_active(const NbaHold& hold);
+    llvm::Value* nba_hold_active(const NbaHold& hold, llvm::Value* record);
 
     // Where the planes of a leaf are. `z` is null if its shape has none.
     struct LeafPlanes {
@@ -616,8 +617,6 @@ private:
     LeafChange commit_leaf(const SignalSlot& s, const BlockLeaf& written);
 
     void commit_struct(const BlockSig& bs);
-
-    llvm::Value* load_mm(Signal sig);
 
     llvm::Value* load_lv_mm(const LValue& lv);
 
@@ -724,11 +723,16 @@ private:
                              llvm::Value* new_may, bool need_pos, bool need_neg);
 
     // Returns true when the Any scan took the dump-var touch so the caller must not touch again.
-    bool service_wait_queue(Signal sig, llvm::Value* old_mm, llvm::Value* new_mm, llvm::Value* old_z,
-                            llvm::Value* new_z, uint32_t path = RT_TRACE_CHG_STORE, int32_t fold_vcd = -1);
+    bool service_wait_queue(const Target& sig,
+                            llvm::Value*  old_mm,
+                            llvm::Value*  new_mm,
+                            llvm::Value*  old_z,
+                            llvm::Value*  new_z,
+                            uint32_t      path     = RT_TRACE_CHG_STORE,
+                            int32_t       fold_vcd = -1);
 
     // Fire the buckets a transition's facts select.
-    void service_wake_buckets(Signal sig, const EdgeFacts& f);
+    void service_wake_buckets(const Target& sig, const EdgeFacts& f);
 
     void service_change_notify(const LValue& lv,
                                llvm::Value*  old_mm,
@@ -736,13 +740,13 @@ private:
                                llvm::Value*  old_z,
                                llvm::Value*  new_z);
 
-    void fire_event_trigger(Signal sig, uint32_t edge);
-    void fire_port_trigger(Signal sig, uint32_t edge);
-    llvm::Value* port_trigger_id(Signal sig, uint32_t edge);
+    void         fire_event_trigger(const Target& sig, uint32_t edge);
+    void         fire_port_trigger(const Target& sig, uint32_t edge);
+    llvm::Value* port_trigger_id(const Target& sig, uint32_t edge);
     void emit_trigger_fire(llvm::Value* trig_id);
 
-    void emit_release_moment(Signal sig, const EdgeFacts& f, bool canon);
-    void emit_bound_notify(Signal sig, const EdgeFacts& f, llvm::Value* mask);
+    void emit_release_moment(const Target& sig, const EdgeFacts& f, bool canon);
+    void emit_bound_notify(const Target& sig, const EdgeFacts& f, llvm::Value* mask);
 
     // The pieces of a (signal, edge) dynamic wake bucket a writer addresses: the
     // waiters' base and their length cell.
@@ -750,13 +754,13 @@ private:
 
     // Where a bucket piece is for the body being lowered: read from the signal's
     // port where the body reaches it, the bucket's own global otherwise.
-    llvm::Value* wait_base(WaitPart part, Signal sig, uint32_t edge);
+    llvm::Value* wait_base(WaitPart part, const Target& sig, uint32_t edge);
 
-    llvm::Value* static_list_ptr(Signal sig, uint32_t edge);
+    llvm::Value* static_list_ptr(const Target& sig, uint32_t edge);
 
-    void service_static_queue(Signal sig, uint32_t edge);
+    void service_static_queue(const Target& sig, uint32_t edge);
 
-    void service_dynamic_queue(Signal sig, uint32_t edge);
+    void service_dynamic_queue(const Target& sig, uint32_t edge);
 
     // `trigger` is RT_TRACE_TRIGGER_NOW for `-> e` and RT_TRACE_TRIGGER_NB for every form of `->>`.
     void emit_event_fire(llvm::Value* obj, llvm::Value* wheel, uint32_t trigger);
@@ -874,6 +878,10 @@ private:
 
     // A port's storage woken through one shared function per LLVM module and port
     // layout (the decls_.bound_notify_fns / decls_.bound_store_fns caches).
+    // The edge bits of PortLayout::mask's first group, and the same edges in the groups of the
+    // other waiters a port of layout `pl` can have.
+    llvm::Value* spread_wake_edges(const PortLayout& pl, llvm::Value* edges);
+
     llvm::Function* bound_notify_fn(const PortLayout& pl);
     llvm::Function* bound_store_fn(const PortLayout& pl, bool four);
     void            emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm::Value* want, llvm::Value* x);
@@ -1082,7 +1090,7 @@ private:
 
     // -- State access --
 
-    LValue signal_lvalue(Signal sig);
+    LValue signal_lvalue(const Target& sig);
 
     LValue local_lvalue(uint32_t index);
 
@@ -1688,9 +1696,11 @@ private:
 
     // -- Value-change dump (VCD, LRM §21.7) --
 
-    void emit_guarded_vcd_touch(llvm::FunctionCallee                                  fn,
+    void emit_guarded_vcd_touch(llvm::FunctionCallee                                     fn,
                                 llvm::function_ref<llvm::SmallVector<llvm::Value*, 2>()> make_args,
-                                llvm::Value* extra = nullptr);
+                                // What is touched, null for an event object.
+                                const Target* at,
+                                llvm::Value*  extra = nullptr);
 
     llvm::Value* defer_gen_ptr();
 
@@ -1710,21 +1720,21 @@ private:
     // The generation this body republishes after a resume, or null when it has none.
     llvm::Value* body_gen();
 
-    llvm::Value* vcd_index_value(Signal sig, int32_t base);
+    llvm::Value* vcd_index_value(const Target& sig, int32_t base);
 
     void vcd_touch_lvalue(const LValueInfo& lv, uint32_t leaves);
 
-    void vcd_touch_signal(Signal sig);
-    bool vcd_touch_bound(Signal sig);
+    void vcd_touch_signal(const Target& sig);
+    bool vcd_touch_bound(const Target& sig);
 
-    void vcd_touch_array(Signal sig);
+    void vcd_touch_array(const Target& sig);
 
     // `element` is the address of the element of the array `sig` that was written.
-    void vcd_touch_element(Signal sig, llvm::Value* element);
+    void vcd_touch_element(const Target& sig, llvm::Value* element);
 
     void vcd_touch_event_obj(llvm::Value* obj);
 
-    void vcd_touch_event_unused(Signal sig);
+    void vcd_touch_event_unused(const Target& sig);
 
     void lower_dump_file(Index i);
 
@@ -2516,9 +2526,6 @@ private:
     // loop of the source in between, so every exit taken while one is open leaves it,
     // before any block.
     std::vector<OpenSession> open_sessions_;
-    // Another instance's record that place accesses go through (CtxOverride).
-    llvm::Value*           ctx_override_        = nullptr;
-    uint32_t               ctx_override_anchor_ = SignalSlot::no_anchor;
     std::optional<VcdFold> vcd_fold_;
     // The snapshots str_chg_snapshot took that str_chg_after has yet to release. Missing that
     // bracket around a waited-on string write fails the build instead of hanging waiters.

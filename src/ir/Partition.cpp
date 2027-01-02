@@ -863,9 +863,33 @@ private:
         for (const VifSlot& slot : m_.vif_slots) {
             Design::VifSlot& s = d_.vif_slots.emplace_back();
             s.member           = slot.member;
+            s.force_slot       = slot.force_slot;
+            s.assign_slot      = slot.assign_slot;
+            s.state_of         = slot.state_of;
+            s.assign_state     = slot.assign_state;
+            if (slot.state_of != kNoVifSlot) {
+                continue;
+            }
             s.targets.reserve(slot.targets.size());
             for (const VifSlot::Target& t : slot.targets) {
                 s.targets.push_back(vif_target(t, slot.member));
+            }
+        }
+        if (std::ranges::any_of(m_.vif_slots, [](const VifSlot& s) { return s.state_of != kNoVifSlot; })) {
+            const auto add = [&](uint32_t signal, Signal state, bool assign) {
+                const Slot& of = sig_[signal];
+                const Slot& is = sig_[static_cast<uint32_t>(state)];
+                if (of.unit != is.unit) {
+                    broken("the force state of a variable is not beside it", m_.signals()[signal].name);
+                }
+                d_.vif_states.push_back(
+                  { .unit = UnitId{ of.unit }, .signal = of.local, .state = is.local, .assign = assign });
+            };
+            for (const auto& [signal, state] : m_.force_states) {
+                add(signal, state.force_site, false);
+                if (state.assign_site) {
+                    add(signal, *state.assign_site, true);
+                }
             }
         }
         for (const std::vector<FunctionId>& targets : m_.vif_methods) {
@@ -1025,6 +1049,9 @@ private:
                 }
             }
             slot.targets = std::move(merged);
+        }
+        for (Design::VifState& state : d_.vif_states) {
+            state.unit = to(state.unit);
         }
         d_.units     = std::move(kept);
     }

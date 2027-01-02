@@ -319,8 +319,21 @@ public:
         };
         std::string         member;
         std::vector<Target> targets;
+        uint32_t            force_slot  = kNoVifSlot; // VifSlot::force_slot
+        uint32_t            assign_slot = kNoVifSlot;
+        uint32_t            state_of    = kNoVifSlot; // VifSlot::state_of; no targets then
+        bool                assign_state = false;
     };
     std::vector<VifSlot> vif_slots;
+    // The state signals of the variables that state slots are of, each beside its variable
+    // in one unit (Module::force_states).
+    struct VifState {
+        UnitId   unit{};
+        uint32_t signal = 0;
+        uint32_t state  = 0;
+        bool     assign = false;
+    };
+    std::vector<VifState> vif_states;
 
     Unit& unit(UnitId id) {
         return units[static_cast<uint32_t>(id)];

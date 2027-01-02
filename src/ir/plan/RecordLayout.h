@@ -39,7 +39,10 @@ struct PortFacts {
     // A store to it dirties a collector card, which code that reaches it through a binding
     // finds here: the card depends on where the bound signal lies.
     bool card = false;
-    // Bound to ports of other instances, which must find one layout whichever signal it is.
+    // It holds containers of handles, whose flag bytes such code finds here too.
+    bool flag = false;
+    // Bound to ports of other instances, or a member a handle reaches in another instance: code
+    // that reaches it must find one layout whichever signal it is.
     bool                          uniform = false;
     uint32_t                      shadow  = 0; // how many staging fields
     uint32_t                      wake    = 0; // its own wake mask (PortLayout::mask_sta...)
@@ -60,6 +63,7 @@ struct PortLayout {
     }();
     uint32_t                vcd      = no_port_elem;
     uint32_t                card     = no_port_elem; // the address of the card byte
+    uint32_t                flag     = no_port_elem; // the address of the first container flag byte
     uint32_t                shadow   = no_port_elem; // the first
     uint32_t                n_shadow = 0;
     std::array<uint32_t, 3> sta{ no_port_elem, no_port_elem, no_port_elem };
@@ -70,18 +74,23 @@ struct PortLayout {
     };
     std::array<Dynamic, 3>  dyn;
     std::array<uint32_t, 3> vif{ no_port_elem, no_port_elem, no_port_elem };
-    // Bits: e=static, 3+e=dynamic, 6+e=`<= @` trigger, 9=dumped.
+    // Bits: e=static, 3+e=dynamic, 6+e=`<= @` trigger, 9=dumped, 10+e=handle waiters.
     uint32_t                  mask      = no_port_elem;
     static constexpr uint32_t mask_sta  = 0;
     static constexpr uint32_t mask_dyn  = 3;
     static constexpr uint32_t mask_trig = 6;
     static constexpr uint32_t mask_vcd  = 9;
+    static constexpr uint32_t mask_vif  = 10; // handle waiters, by edge
     // The wake bits some signal has, and those every signal has, over all signals that code
     // using this layout can reach.
     uint32_t need = ~0u;
     uint32_t all  = 0;
 
     FieldLayout fields() const;
+    // Whether it has the waiter list of a handle for any edge.
+    bool handle_waits() const {
+        return std::ranges::any_of(vif, [](uint32_t elem) { return elem != no_port_elem; });
+    }
 };
 
 class PortPlan {
@@ -136,6 +145,7 @@ enum class RecordPart : uint8_t {
     WakeBase,        // its first wake slot
     Port,            // for each signal with one
     IfaceMethod,     // for each of its Module::vif_methods, its own body of the subroutine
+    MemberBind,      // for each member of its type that some instance binds, kBindFields of them
     Bind,            // for each signal it imports, kBindFields of them
     FunctionRecord,  // for each function it imports, the record of the instance that has it
     Name,            // its path, a string handle
@@ -168,6 +178,7 @@ constexpr std::optional<Cell> cell_of(RecordPart part) {
         case RecordPart::Shadow:
         case RecordPart::State:
         case RecordPart::IfaceMethod:
+        case RecordPart::MemberBind:
         case RecordPart::Bind:
         case RecordPart::FunctionRecord:
         case RecordPart::Name:
@@ -241,6 +252,7 @@ public:
                const PortPlan&           ports,
                std::span<const uint32_t> owned,
                std::span<const uint32_t> methods,
+               std::span<const uint32_t> members,
                const Uses&               uses);
 
     std::span<const RecordLayout> layouts() const {

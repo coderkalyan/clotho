@@ -1085,6 +1085,14 @@ struct VifSlot {
     };
     // One for each instance of the type.
     std::vector<Target> targets;
+    // For a member a variable, when some instance's is the target of a `force` or a
+    // procedural `assign` (LRM 10.6): the slots whose members are the state of each
+    // instance's, which a write through a handle tests. kNoVifSlot otherwise.
+    uint32_t force_slot  = kNoVifSlot;
+    uint32_t assign_slot = kNoVifSlot;
+    // Of such a state slot, the slot of the variable it is the state of, and which state.
+    uint32_t state_of     = kNoVifSlot;
+    bool     assign_state = false;
 };
 
 // The state of a variable that a `force` or procedural `assign` statement targets (LRM 10.6):
