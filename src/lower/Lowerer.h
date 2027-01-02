@@ -3566,8 +3566,6 @@ private:
                       ir::SourceLoc             l,
                       std::optional<ir::Place>* state_lv = nullptr);
 
-    bool is_externally_driven_port(const ValueSymbol& sym);
-
     const ValueSymbol* pca_target_var(const Expression& lhs, const char* verb);
 
     void check_force_target_singular(const Expression& lhs, const char* verb);

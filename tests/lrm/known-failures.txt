@@ -721,7 +721,6 @@ refused "nonblocking_assignments/nba_property_via_queue" TODO: Class property ta
 refused "nonblocking_assignments/nba_order_class_property" TODO: Class property target
 refused "procedural_continuous_assignments/force_class_handle" #315 force of a string or class handle
 refused "procedural_continuous_assignments/force_in_subroutines" TODO: `force` or procedural `assign` inside a task or function
-refused "procedural_continuous_assignments/force_input_port_and_always_comb" TODO: `force` of an input or inout port target
 refused "procedural_continuous_assignments/force_second_execution" TODO: `force` or procedural `assign` inside a task or function
 refused "procedural_continuous_assignments/force_string" #315 force of a string or class handle
 refused "procedural_continuous_assignments/pca_in_automatic_task" TODO: `force` or procedural `assign` inside a task or function

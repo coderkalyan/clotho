@@ -2500,9 +2500,6 @@ std::optional<Lowerer::Override> Lowerer::bind_force(const OverrideTarget& targe
         // top's procedural blocks. What is left is a target that scan never met.
         unsupported(E(205), kUnregisteredForce);
     }
-    if (is_externally_driven_port(*sym)) {
-        unsupported(E(202), "force on an input or inout port variable is not supported");
-    }
     const ir::Signal v = signal_of(*sym);
     return Override{ .target = target,
                      .id     = ++pca_->ids[static_cast<uint32_t>(v)].force,
@@ -2742,19 +2739,10 @@ const MemberAccessExpression* Lowerer::vif_member_access(const Expression& lhs) 
     }
 }
 
-// Common target resolution for force / assign / release / deassign: the whole
-// integral variable, with the shape and port guards. Fails loud on any shape
-// Phase 1 does not handle. `verb` names the statement in the diagnostic.
-// An input/inout-port variable is driven from outside via a port-copy
-// continuous process that is not force_site-aware, so release/deassign could
-// not reestablish the external driver (LRM 10.6). Internal vars and output
-// ports (driven inside, by a gated assign / procedural write) are handled.
-// TODO: force-wake port-copy drivers to lift this.
-bool Lowerer::is_externally_driven_port(const ValueSymbol& sym) {
-    const ir::SignalInfo::Direction dir = module_.signals()[static_cast<uint32_t>(signal_of(sym))].dir;
-    return dir == ir::SignalInfo::Direction::Input || dir == ir::SignalInfo::Direction::Inout;
-}
-
+// The variable a procedural continuous `assign` targets, with the shape and port guards. Fails
+// loud on any shape Phase 1 does not handle. `verb` names the statement in the diagnostic.
+// An input port variable takes no assignment (LRM 6.5), which slang reports where the
+// statement names the port itself, not where it names a `ref` port connected to it.
 const ValueSymbol* Lowerer::pca_target_var(const Expression& lhs, const char* verb) {
     const ValueSymbol* sym = force_target_var(lhs);
     if (sym == nullptr) {
@@ -2768,8 +2756,8 @@ const ValueSymbol* Lowerer::pca_target_var(const Expression& lhs, const char* ve
                     std::string(verb) + " is only supported on a whole integral or real variable or a "
                                         "concatenation of them (LRM 10.6.1); other types are not yet supported");
     }
-    if (is_externally_driven_port(*sym)) {
-        unsupported(E(202), std::string(verb) + " on an input or inout port variable is not supported");
+    if (module_.signals()[static_cast<uint32_t>(signal_of(*sym))].dir == ir::SignalInfo::Direction::Input) {
+        illegal(E(202), std::string(verb) + " of an input port variable is illegal (LRM 6.5)");
     }
     return sym;
 }

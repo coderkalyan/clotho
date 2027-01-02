@@ -1304,21 +1304,3 @@ TEST_CASE("force: static subroutine formal on the right-hand side") {
         endmodule
     )") == "3 7\n");
 }
-
-// A `ref` port connected to an input port variable is that variable (LRM 23.3.3.2), so a force
-// through it is one of an input port, which is refused (#1626). It never reaches the variable
-// the input port is connected to, which the port assigns (LRM 4.9.6).
-TEST_CASE("force: of a ref port on an input port variable is rejected") {
-    const std::string err = lower_error(R"(
-        module forces(ref int p);
-            initial force p = 99;
-        endmodule
-        module m(input int i);
-            forces f(i);
-        endmodule
-        module t;
-            int v = 1;
-            m x(v);
-        endmodule)");
-    CHECK(err.find("force on an input or inout port variable is not supported") != std::string::npos);
-}
