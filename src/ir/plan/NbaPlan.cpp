@@ -67,7 +67,7 @@ NbaPlan::NbaPlan(const Module& m, const DesignFacts& facts)
 
 void NbaPlan::scan(const Module& m, const DesignFacts& facts, const Ir& body) {
     for (size_t k = 0; k < body.inst_count(); ++k) {
-        const std::optional<Write> w = write_of(body, static_cast<Index>(k));
+        const std::optional<Write> w = write_form_of(body, static_cast<Index>(k));
         if (!w) {
             continue;
         }

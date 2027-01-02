@@ -806,13 +806,8 @@ private:
                 ref(info.timing);
                 break;
         }
-        if (info.force_site != kNoIndex) {
-            os_ << ", unless ";
-            ref(info.force_site);
-            if (info.assign_site != kNoIndex) {
-                os_ << ", ";
-                ref(info.assign_site);
-            }
+        if (info.by == WriteBy::Override) {
+            os_ << ", by override";
         }
         os_ << ")\n";
     }
@@ -1129,6 +1124,18 @@ void render_signal(const InternPool& pool,
     os << "  s" << index << ": ";
     render_type(pool, s.type, os);
     os << " " << s.name << " (" << direction_name(s.dir) << ")";
+    if (s.force.holdable()) {
+        os << " held by s" << static_cast<uint32_t>(s.force.force_site);
+        if (s.force.assign_site != kNoSignal) {
+            os << ", s" << static_cast<uint32_t>(s.force.assign_site);
+        }
+        if (s.force.releases != kNoSignal) {
+            os << " released by s" << static_cast<uint32_t>(s.force.releases);
+        }
+        if (s.force.by_name_only) {
+            os << " by name";
+        }
+    }
     if (s.const_data != Ref::Invalid && tables != nullptr) {
         const auto [first, added] = tables->try_emplace(static_cast<uint32_t>(s.const_data), index);
         if (added) {

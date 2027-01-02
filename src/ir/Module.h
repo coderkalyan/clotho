@@ -107,6 +107,14 @@ struct SignalInfo {
     std::vector<DumpScope> dump_scope;
     // What the declaration tells a dump beyond `type`.
     types::VcdDecl vcd;
+    // Holdable if a `force` or a procedural `assign` can hold the variable (LRM 10.6). Code
+    // generation emits the test in every write of it and nothing for any other signal, so
+    // whatever forces signals sets this before the design is partitioned. Every instance a virtual
+    // interface handle can name has states of its own for the same members; states that are
+    // `by_name_only` are not the member's own.
+    //
+    // In a unit of a Design, an extern declaration has it only if the unit writes the signal.
+    ForceState force;
 
     // Whether this is a variable the source declares for a lifetime a dump can
     // show: not an automatic one (LRM 21.7.5), and not one the compiler made,
@@ -1087,21 +1095,7 @@ struct VifSlot {
     std::vector<Target> targets;
 };
 
-// The state of a variable that a `force` or procedural `assign` statement targets (LRM 10.6),
-// in hidden 2-state i32 signals. `force_site` and `assign_site` are each 0 while the variable
-// is free of that kind of statement and otherwise the id of the one that holds it. A blocking
-// or nonblocking assignment updates the variable only while both are 0, a procedural `assign`
-// only while `force_site` is.
-struct ForceState {
-    Signal force_site{ 0 };
-    // Counts the `release`s that ended a force: what a continuous or procedural `assign` of the
-    // variable waits on, to reestablish it.
-    Signal releases{ 0 };
-    // Only for a target of a procedural `assign` (LRM 10.6.1).
-    std::optional<Signal> assign_site;
-};
-
-class Module {
+class Module : public SignalQueries<Module> {
     // Owner of `pool`. Declared first so it is constructed before the reference.
     std::unique_ptr<InternPool> pool_owner_;
 
@@ -1195,21 +1189,11 @@ public:
     // per-target occupant tables. Zero for a design with no `disable`.
     uint32_t disable_targets = 0;
 
-    // Keyed by flat signal. Lowering fills it before it finishes any body that assigns one of
-    // these variables (hir::Builder::finish reads it). Empty in a design that forces nothing.
-    ankerl::unordered_dense::map<uint32_t, ForceState> force_states;
-
     // An unpacked net that a `force` targets -> the signal its drivers write in place of
     // it (LRM 10.6.2); the net's resolver stores the net from that signal and the forces.
     // Keyed by flat signal. Lowering fills it before it finishes any body that drives one
     // (hir::Builder::finish redirects the writes). Empty in a design that forces none.
     ankerl::unordered_dense::map<uint32_t, Signal> net_driver_storage;
-
-    // The state of `s`, or null when no `force` or procedural `assign` targets it.
-    [[nodiscard]] const ForceState* force_state(Signal s) const {
-        const auto it = force_states.find(static_cast<uint32_t>(s));
-        return it == force_states.end() ? nullptr : &it->second;
-    }
 
     // Append a signal; the returned Signal handle is its index in `signals`.
     Signal add_signal(SignalInfo info) {
@@ -1266,6 +1250,14 @@ public:
 
     void set_signal_type(Signal s, Ref type) {
         signals_[static_cast<uint32_t>(s)].type = type;
+    }
+
+    void set_force_state(Signal s, ForceState state) {
+        signals_[static_cast<uint32_t>(s)].force = state;
+    }
+
+    [[nodiscard]] ForceState force_of(Signal s) const {
+        return signal(s).force;
     }
 
     void set_process_names_caller(size_t process) {

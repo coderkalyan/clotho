@@ -424,7 +424,8 @@ protected:
     // Fixed link ABI: { commit_fn, instance_record, next_pending }.
     llvm::StructType* nba_desc_ty();
 
-    static NbaHold nba_hold_of(const Ir& ir, Index store);
+    // The states that the commit of the deferred write `i` tests, none if nothing can drop it.
+    ForceState held_states(const Ir& ir, Index i) const;
 
     uint32_t slot_mm_bits(const LValueInfo& lv) const;
 
@@ -682,7 +683,7 @@ protected:
     struct BlockSig {
         Signal                          sig;
         llvm::SmallVector<BlockLeaf, 1> leaves; // ascending; one for a packed variable
-        NbaHold                         hold;
+        ForceState                      hold;
     };
     struct BlockCommit {
         std::vector<BlockSig> sigs;                           // targets, in first-store order
@@ -714,7 +715,7 @@ protected:
         Signal sig{ 0 };
         // The records' owner is the instance a virtual interface handle named, not the writer's.
         bool                 by_handle = false;
-        NbaHold              hold;
+        ForceState           hold;
         uint32_t             anchor = SignalSlot::no_anchor; // the writer's instance
         llvm::Function*      fn     = nullptr;               // rt_nba_kind::commit
         // void(owner): wakes the readers after the pass; null if each update does, or none reads.

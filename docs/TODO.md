@@ -216,8 +216,6 @@ milestones its shapes fall in:
 - [~] **Force and procedural continuous assignment beyond a whole variable or net** (10.6.1,
   10.6.2; M2) — a force site is one unit found by a scan of procedural blocks, and only some
   store paths carry its gate.
-  - [ ] **`force` of an input or inout port target** (10.6.2) — the port-copy driver does not
-    honour the force.
   - [ ] **`force` of a whole unpacked array, struct or union net, or of a member of an unpacked
     union net** (10.6.2) — refused.
   - [ ] **`force` or procedural `assign` inside a task or function** (10.6.1, 10.6.2) — a net

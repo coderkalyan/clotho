@@ -175,6 +175,9 @@ public:
     [[nodiscard]] Target target() const {
         return target_;
     }
+    [[nodiscard]] const ir::Module& module() const {
+        return module_;
+    }
     [[nodiscard]] const ir::InternPool& pool() const {
         return module_.pool;
     }
@@ -870,16 +873,18 @@ struct Copy {
     bool       rhs_is_signal = false;
 };
 
-Copy as_copy(const ir::Ir& ir) {
+Copy as_copy(const ir::Module& module, const ir::Ir& ir) {
     Copy                      c;
     std::optional<Assignment> store;
     size_t                    stores = 0;
     for (uint32_t i = 0; i < ir.inst_count(); ++i) {
         const auto ix = static_cast<ir::Index>(i);
         const auto t  = ir.tag(ix);
-        if (const std::optional<Assignment> as = as_assignment(ir, ix)) {
+        if (const std::optional<Assignment> as = as_assignment(module, ir, ix)) {
             ++stores;
             store = as;
+        } else if (ir::write_form_of(ir, ix)) {
+            return c; // a write hardware has no form for: not a plain connection
         } else if (t == ir::Inst::Tag::Cond || t == ir::Inst::Tag::Switch || t == ir::Inst::Tag::Loop ||
                    t == ir::Inst::Tag::Attempt) {
             return c; // guarded: not a plain connection
@@ -909,10 +914,10 @@ Copy as_copy(const ir::Ir& ir) {
     return c;
 }
 
-// Whether the language has the assignment `i`: IEEE 1364-2005 assigns an array one element at a
-// time.
+// Whether the language has the assignment `i`: IEEE 1364-2005 assigns an array one element at
+// a time.
 bool can_write(Target target, const ir::Ir& ir, ir::Index i) {
-    const std::optional<ir::Write> w = ir::write_of(ir, i);
+    const std::optional<ir::Write> w = ir::write_form_of(ir, i);
     return target != Target::V2005 || !w || w->source != ir::WriteSource::CopyAggregate;
 }
 
@@ -928,7 +933,7 @@ bool can_write(Target target, const ir::Ir& ir, ir::Index i) {
 bool emit_stmts(std::string& os, Renderer& render, const ir::Ir& ir, std::span<const ir::Index> body, int ind) {
     for (const ir::Index i : body) {
         const ir::Inst::Payload& p = ir.payload(i);
-        if (const std::optional<Assignment> as = as_assignment(ir, i)) {
+        if (const std::optional<Assignment> as = as_assignment(render.module(), ir, i)) {
             if (!can_write(render.target(), ir, i)) {
                 render.decline(ir, i);
                 return false;
@@ -1055,7 +1060,7 @@ bool emit_stmts(std::string& os, Renderer& render, const ir::Ir& ir, std::span<c
                 // a `while`; a cond region that ASSIGNS cannot be spelled that way,
                 // and is declined rather than approximated.
                 for (const ir::Index c : ir.region(info.cond)) {
-                    if (as_assignment(ir, c)) {
+                    if (as_assignment(render.module(), ir, c)) {
                         render.decline(ir, i);
                         return false;
                     }
@@ -1111,7 +1116,7 @@ bool emit_stmts(std::string& os, Renderer& render, const ir::Ir& ir, std::span<c
             }
             default:
                 // Pure value instructions are rendered inline by their users.
-                if (!ir::effects_of(ir, i).synthesizable) {
+                if (!render.module().effects_of(ir, i).synthesizable) {
                     render.decline(ir, i);
                     return false;
                 }
@@ -1390,7 +1395,7 @@ void emit_module_body(std::string&                    os,
     for (const size_t k : processes) {
         const ir::Process& proc = m.processes()[k];
         // A copy the analysis rejected does more than connect.
-        const Copy c = as_copy(proc.ir);
+        const Copy c = as_copy(m, proc.ir);
         if (c.valid && (result == nullptr || !result->processes[k].rejection)) {
             const auto lhs_child = child_of_signal.find(static_cast<uint32_t>(c.lhs_sig));
             if (lhs_child != child_of_signal.end()) {
@@ -1648,8 +1653,10 @@ void emit_process(std::string&                    os,
         for (const GuardedStore& st : e.stores) {
             const auto off = static_cast<uint32_t>(pool.size());
             guard_atoms(result->guards, st.guard, pool);
-            items.push_back(
-              { off, static_cast<uint32_t>(pool.size() - off), st.value, as_assignment(proc.ir, st.store)->place });
+            items.push_back({ off,
+                              static_cast<uint32_t>(pool.size() - off),
+                              st.value,
+                              as_assignment(render.module(), proc.ir, st.store)->place });
         }
         const auto left_out = [&] {
             os += "    // " + std::string(sig) + ": unrenderable operand\n";
@@ -1741,7 +1748,7 @@ std::string materialize(const ir::Module&      module,
     for (const ir::Process& proc : module.processes()) {
         for (uint32_t i = 0; i < proc.ir.inst_count(); ++i) {
             const auto ix = static_cast<ir::Index>(i);
-            const std::optional<Assignment> as = as_assignment(proc.ir, ix);
+            const std::optional<Assignment> as = as_assignment(module, proc.ir, ix);
             if (!as) {
                 continue;
             }
@@ -1783,7 +1790,7 @@ std::string materialize(const ir::Module&      module,
             Omission           what{ .kind = Omission::Kind::OutsideInstance };
             ir::SourceSpan     at = proc.span;
             for (uint32_t i = 0; i < proc.ir.inst_count(); ++i) {
-                const std::optional<Assignment> as = as_assignment(proc.ir, static_cast<ir::Index>(i));
+                const std::optional<Assignment> as = as_assignment(module, proc.ir, static_cast<ir::Index>(i));
                 if (!as) {
                     continue;
                 }

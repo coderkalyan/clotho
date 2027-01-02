@@ -502,7 +502,7 @@ struct Structural {
             const Inst::Payload& p = ir.payload(i);
             const Inst::Tag      t = ir.tag(i);
 
-            const std::optional<Write> w = write_of(ir, i);
+            const std::optional<ResolvedWrite> w = m.write_of(ir, i);
 
             // Comb-fusion purity: a whitelist, so anything unclassified objects.
             // Tags with their own handling below (loads, writes, calls) are
@@ -531,6 +531,10 @@ struct Structural {
 
             if (w) {
                 record_write(ir, *w, facts, for_process);
+                // A write that can be dropped reads what says so (LRM 10.6.2).
+                if (w->hold) {
+                    w->hold->for_each_state([&](Signal s) { facts.reads.push_back(s); });
+                }
                 continue;
             }
 
@@ -1129,7 +1133,7 @@ struct ValueSweep {
 
             switch (ir.tag(i)) {
                 case Inst::Tag::Write:
-                    sweep_write(ir, fn, write_of(ir, i).value());
+                    sweep_write(ir, fn, write_form_of(ir, i).value());
                     break;
                 case Inst::Tag::Constant:
                     val_z[raw] = constant_has(p.ref, /*want_z=*/true);
@@ -1813,21 +1817,21 @@ bool body_arms_wake(const Ir& ir) {
 // covers the unconditional disqualifiers, and the payload-dependent ones are
 // spelled out here. Note the polarity -- an unclassified opcode stays eligible,
 // unlike the comb-fusion whitelist. See TagInfo in Analysis.h.
-bool is_simple_always(const Process& p) {
+bool is_simple_always(const Module& m, const Process& p) {
     if (p.activation != Activation::Always || p.wait_events.empty()) {
         return false;
     }
     for (uint32_t k = 0; k < p.ir.inst_count(); ++k) {
         const Index     idx = static_cast<Index>(k);
         const Inst::Tag t   = p.ir.tag(idx);
-        if (effects_of(p.ir, idx).blocks_thunk) {
+        if (m.effects_of(p.ir, idx).blocks_thunk) {
             return false;
         }
         // A blocking write to a signal in the process's own sensitivity
         // list would self-retrigger, which an elided coroutine cannot
         // service. Membership in the raw wait list is identical to
         // membership in the deduped canonical set, so scan it directly.
-        if (const std::optional<Write> w = write_of(p.ir, idx); w && w->blocking_store()) {
+        if (const std::optional<Write> w = write_form_of(p.ir, idx); w && w->blocking_store()) {
             const LvalueRoot r = lvalue_root(p.ir, w->place);
             if (p.ir.tag(r.root) == Inst::Tag::Signal) {
                 const Signal sig = p.ir.payload(r.root).signal;
@@ -1951,11 +1955,11 @@ void scan_image(const Module& m, Ref type, std::span<const uint8_t>& cursor, Ima
 }
 
 // The storage a statement writes whole, for the writes that write their destination outright: a
-// blocking write of a value or of a whole struct or array. nullopt for any other statement, and
-// for a select chain (which writes part of its root).
-std::optional<Index> whole_store_target(const Ir& ir, Index s) {
-    const std::optional<Write> w = write_of(ir, s);
-    if (!w || !w->blocking_store()) {
+// blocking write of a value or of a whole struct or array. nullopt for any other statement, for
+// a write that can be dropped (LRM 10.6.2), and for a select chain (which writes part of its root).
+std::optional<Index> whole_store_target(const Module& m, const Ir& ir, Index s) {
+    const std::optional<ResolvedWrite> w = m.write_of(ir, s);
+    if (!w || !w->blocking_store() || w->hold) {
         return std::nullopt;
     }
     const LvalueRoot r = lvalue_root(ir, w->place);
@@ -1973,7 +1977,7 @@ std::optional<Index> whole_store_target(const Ir& ir, Index s) {
 // nested region's instructions precede the statement that holds them), so no
 // read can come first. Uses are operands, so a Local instruction shared by
 // several users is counted at its first user.
-std::vector<bool> locals_written_first(const Ir& ir, size_t nlocals) {
+std::vector<bool> locals_written_first(const Module& m, const Ir& ir, size_t nlocals) {
     constexpr uint32_t    unused = UINT32_MAX;
     std::vector<uint32_t> first_use(nlocals, unused);
     for (uint32_t k = 0; k < ir.inst_count(); ++k) {
@@ -1986,7 +1990,7 @@ std::vector<bool> locals_written_first(const Ir& ir, size_t nlocals) {
     }
     std::vector<bool> written(nlocals, false);
     for (const Index s : ir.root()) {
-        const std::optional<Index> lhs = whole_store_target(ir, s);
+        const std::optional<Index> lhs = whole_store_target(m, ir, s);
         if (!lhs || ir.tag(*lhs) != Inst::Tag::Local) {
             continue;
         }
@@ -1994,7 +1998,7 @@ std::vector<bool> locals_written_first(const Ir& ir, size_t nlocals) {
         // A whole copy that reads the local it writes (`s_t s = s;`) copies the
         // power-on value: the read is an operand of the same statement.
         bool        self = false;
-        const Write w    = *write_of(ir, s);
+        const Write w    = *write_form_of(ir, s);
         if (w.source != WriteSource::Value) {
             const Index src = lvalue_root(ir, w.value).root;
             self            = ir.tag(src) == Inst::Tag::Local && ir.payload(src).local.index == l;
@@ -2092,7 +2096,7 @@ void collect_releasing_edges(const Module& m, DesignFacts& facts) {
     const auto scan = [&](const Ir& ir) {
         for (size_t k = 0; k < ir.inst_count(); ++k) {
             const auto i = static_cast<Index>(k);
-            if (const std::optional<Write> w = write_of(ir, i); w && w->when == WriteWhen::NbaOn) {
+            if (const std::optional<Write> w = write_form_of(ir, i); w && w->when == WriteWhen::NbaOn) {
                 for (const IntraTrigger& t : ir.intra_trigs(w->triggers)) {
                     add(t.signal, t.edge);
                 }
@@ -2253,7 +2257,7 @@ std::vector<bool> collect_vif_nba(const Module& m, std::span<const std::vector<S
     bool              any  = false;
     const auto        scan = [&](const Ir& ir) {
         for (size_t k = 0; k < ir.inst_count(); ++k) {
-            const std::optional<Write> w = write_of(ir, static_cast<Index>(k));
+            const std::optional<Write> w = write_form_of(ir, static_cast<Index>(k));
             if (!w || !w->nonblocking()) {
                 continue;
             }
@@ -2414,7 +2418,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
     // ---- Per-process shape and fusion verdicts. ----
     std::vector<bool> shaped(nproc);
     for (size_t k = 0; k < nproc; ++k) {
-        shaped[k] = is_simple_always(m.processes()[k]);
+        shaped[k] = is_simple_always(m, m.processes()[k]);
     }
     const std::vector<bool> self_writes = writes_own_list(m, calls, shaped);
     for (size_t k = 0; k < nproc; ++k) {
@@ -2500,7 +2504,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
         // is observable unless every path writes it, which this does not try to
         // prove. Any other local (the return variable, a declaration, a temp) is
         // clean only when written_first shows its first use is a whole store.
-        const std::vector<bool> written = locals_written_first(fn.ir, fn.local_types.size());
+        const std::vector<bool> written = locals_written_first(m, fn.ir, fn.local_types.size());
         for (size_t k = 0; k < fn.local_types.size(); ++k) {
             const bool formal    = k < fn.param_types.size();
             const bool copied_in = formal && (fn.arg_dirs.empty() || fn.arg_dirs[k] == ArgDir::In ||
@@ -2639,7 +2643,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
             continue;
         }
         for (const Index s : proc.ir.root()) {
-            if (const std::optional<Index> lhs = whole_store_target(proc.ir, s);
+            if (const std::optional<Index> lhs = whole_store_target(m, proc.ir, s);
                 lhs && proc.ir.tag(*lhs) == Inst::Tag::Signal) {
                 preinit_written[static_cast<uint32_t>(proc.ir.payload(*lhs).signal)] = true;
             }

@@ -36,15 +36,15 @@ public:
 
     void emit_block_commit_fn(BlockCommit& block, const std::string& name);
 
-    LogLeaf      log_leaf(const LValueInfo& lv, LogLeaf leaf, const NbaHold& hold);
+    LogLeaf      log_leaf(const LValueInfo& lv, LogLeaf leaf, const ForceState& hold);
     llvm::Value* log_append(const LogLeaf& leaf);
     void         log_target(llvm::Value* rec, const LogLeaf& leaf, const LValueInfo& lv, llvm::Value* dest);
     bool         written_by_handle(const LValueInfo& lv);
-    void         log_bits(const LValue& lv, Plane rhs, const NbaHold& hold);
-    llvm::Value* wait_bits(const LValue& lv, Plane rhs, uint32_t events, const NbaHold& hold);
+    void         log_bits(const LValue& lv, Plane rhs, const ForceState& hold);
+    llvm::Value* wait_bits(const LValue& lv, Plane rhs, uint32_t events, const ForceState& hold);
     llvm::Value* fill_bits(const LValue&                                    lv,
                            Plane                                            rhs,
-                           const NbaHold&                                   hold,
+                           const ForceState&                                hold,
                            llvm::function_ref<llvm::Value*(const LogLeaf&)> make);
     llvm::Value* fill_owned(const LValue&                                    lv,
                             Index                                            value,
@@ -582,13 +582,14 @@ private:
 
     llvm::Value* member_runs(uint32_t m);
 
-    void block_register(Signal sig, const BlockLeaf& leaf, const NbaHold& hold);
+    void block_register(Signal sig, const BlockLeaf& leaf, const ForceState& hold);
 
     void emit_block_commit_tail(llvm::Value* desc);
 
     void emit_block_commit_body(const BlockCommit& block);
 
-    llvm::Value* nba_hold_active(const NbaHold& hold);
+    llvm::Value* hold_active(const ForceState& hold);
+    void         unless_held(Index i, llvm::function_ref<void()> update);
 
     // Where the planes of a leaf are. `z` is null if its shape has none.
     struct LeafPlanes {
@@ -1227,7 +1228,7 @@ private:
     void lower_store(const LValue& lv, Plane rhs);
 
     // Stages a write to a leaf that waits in the shadow.
-    void lower_store_nb(const LValue& lv, Plane rhs, uint32_t leaf, const NbaHold& hold);
+    void lower_store_nb(const LValue& lv, Plane rhs, uint32_t leaf, const ForceState& hold);
 
     void stage_shadow(const LValue& lv, const SignalSlot& s, const ShadowLeaf& m, Plane rhs);
 
@@ -1248,16 +1249,16 @@ private:
 
     // The target of the deferred store `i`, and the value it samples.
     std::pair<Guarded, DeferredValue> deferred_store(Index i, Index target, Index value, bool last_use);
-    llvm::Value* wait_record(const LValue& lv, const DeferredValue& value, uint32_t events, const NbaHold& hold);
+    llvm::Value* wait_record(const LValue& lv, const DeferredValue& value, uint32_t events, const ForceState& hold);
 
-    void store_nb_after(const LValue& lv, const DeferredValue& value, llvm::Value* ticks, const NbaHold& hold);
+    void store_nb_after(const LValue& lv, const DeferredValue& value, llvm::Value* ticks, const ForceState& hold);
 
     void store_nb_on(const LValue&                lv,
                      const DeferredValue&         value,
                      llvm::Value*                 count,
                      llvm::ArrayRef<llvm::Value*> trig_ids,
                      llvm::ArrayRef<TraceTrigger> traced,
-                     const NbaHold&               hold);
+                     const ForceState&            hold);
 
     void emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ticks);
 

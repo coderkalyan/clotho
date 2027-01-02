@@ -81,7 +81,7 @@ void DesignEmitter::report_dedup_stat() {
                 put(&pl, sizeof(pl));
             }
             calls     = calls || tag_info(tag).calls;
-            const std::optional<Write> w = write_of(ir, static_cast<Index>(k));
+            const std::optional<Write> w = write_form_of(ir, static_cast<Index>(k));
             extra_sig                    = extra_sig || tag == Inst::Tag::Wait || (w && w->when == WriteWhen::NbaOn) ||
                                            tag == Inst::Tag::EventTriggerNbDelayed;
         }

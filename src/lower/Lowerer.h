@@ -1758,7 +1758,7 @@ struct PcaSiteIds {
 
 // Design-wide force / assign targets, shared by every Lowerer. The targets are found
 // before anything lowers (scan_pca_targets), so every instance has its state
-// (ir::Module::force_states) before any body that writes it is finished, whichever top
+// (ir::SignalInfo::force) before any body that writes it is lowered, whichever top
 // or Lowerer that body belongs to: a write through a handle may lower on the globals
 // Lowerer.
 //
@@ -3376,7 +3376,7 @@ private:
     // -- Procedural continuous assignment: force / release (LRM 10.6.2) --
     //
     // Whole-scalar variables (integral or real) and nets. Variables carry their
-    // state in the module (ir::Module::force_states); nets carry theirs below.
+    // state on their signals (ir::SignalInfo::force); nets carry theirs below.
     // Nets, bit/part/element-selects and aggregates are guarded loud below.
     PcaTargets  own_pca_;
     PcaTargets* pca_ = &own_pca_;
@@ -3538,9 +3538,9 @@ private:
 
     const ValueSymbol* force_target_var(const Expression& lhs);
 
-    // The force / procedural `assign` state of `sym`'s signal, or null when no statement
-    // targets it.
-    const ir::ForceState* force_state_of(const ValueSymbol& sym);
+    // The force / procedural `assign` state of `sym`'s signal, or nullopt when nothing can
+    // hold it.
+    std::optional<ir::ForceState> force_state_of(const ValueSymbol& sym);
 
     void scan_force_targets(const Statement& body);
 
@@ -3565,8 +3565,6 @@ private:
                       hir::Builder&             b,
                       ir::SourceLoc             l,
                       std::optional<ir::Place>* state_lv = nullptr);
-
-    bool is_externally_driven_port(const ValueSymbol& sym);
 
     const ValueSymbol* pca_target_var(const Expression& lhs, const char* verb);
 

@@ -1413,3 +1413,27 @@ TEST_CASE("feedback: comb blocks fused into one group count their own branches")
     CHECK(site(report, line_of(src, "// [c1]"), "cond") == Counts{ { "then", 3 }, { "else", 5 } });
     CHECK(site(report, line_of(src, "// [c2]"), "cond") == Counts{ { "then", 4 }, { "else", 4 } });
 }
+
+// A blocking write of a variable that a `force` holds is not performed (LRM 10.6.2): it is a
+// branch of its own, and what the performing of it decides counts only the writes performed.
+TEST_CASE("feedback: a write that a force drops counts as dropped") {
+    constexpr std::string_view src    = R"(
+module t;
+  logic [7:0] s = 0, u;
+  logic clk = 0;
+  always @(posedge clk) s = s + 1; // [write]
+  always @(s) u = s;
+  initial begin
+    force s = 5;
+    repeat (6) begin #1 clk = 1; #1 clk = 0; end
+    release s;
+    repeat (4) begin #1 clk = 1; #1 clk = 0; end
+    $display("%0d %0d", s, u);
+    $finish(0);
+  end
+endmodule
+)";
+    const std::string          report = report_of(src);
+    CHECK(site(report, line_of(src, "// [write]"), "cond") == Counts{ { "then", 4 }, { "else", 6 } });
+    CHECK(site(report, line_of(src, "// [write]"), "change") == Counts{ { "taken", 4 }, { "not", 0 } });
+}

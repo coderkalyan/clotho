@@ -287,6 +287,31 @@ private:
             }
             place_signal(g, u, std::move(info), false);
         }
+        for (uint32_t g = 0; g < sig_.size(); ++g) {
+            localize_force(g);
+        }
+    }
+
+    // The states of a holdable signal belong to its unit, whose table names them.
+    void localize_force(uint32_t g) {
+        const Slot& s     = sig_[g];
+        ForceState& force = d_.units[s.unit].signals[s.local].info.force;
+        if (!force.holdable()) {
+            return;
+        }
+        const auto local = [&](Signal state) {
+            if (state == kNoSignal) {
+                return kNoSignal;
+            }
+            const Slot& at = sig_[static_cast<uint32_t>(state)];
+            if (at.unit != s.unit) {
+                broken("a force state is not in its variable's unit", m_.signal(static_cast<Signal>(g)).name);
+            }
+            return static_cast<Signal>(at.local);
+        };
+        force = ForceState{ .force_site  = local(force.force_site),
+                            .releases    = local(force.releases),
+                            .assign_site = local(force.assign_site) };
     }
 
     void place_signal(uint32_t g, uint32_t u, SignalInfo info, bool scoped) {
@@ -526,6 +551,42 @@ private:
         }
     }
 
+    // `body`, still flat, on the tables of unit `u`.
+    Ir localize_body(HandleMapper& loc, uint32_t u, const Ir& body) {
+        // The body's own references are declared first, in its order.
+        Ir local = body.rebased(loc);
+        import_states(loc, u, body);
+        return local;
+    }
+
+    // Declare in unit `u` the states of every signal of another unit that `body`, still flat,
+    // can be held writing, and record them on the unit's declaration of that signal, so that
+    // the unit says of its own writes what the module says of them (ir::hold_of).
+    void import_states(HandleMapper& loc, uint32_t u, const Ir& body) {
+        for (uint32_t k = 0; k < body.inst_count(); ++k) {
+            const std::optional<Hold> hold = m_.hold_of(body, static_cast<Index>(k));
+            if (!hold) {
+                continue;
+            }
+            // Through a handle the signal only stands for a layout.
+            const bool         handle = body.tag(hold->root) == Inst::Tag::IfaceSignal;
+            const HandleFamily family = handle ? HandleFamily::Layout : HandleFamily::Signal;
+            const auto g = handle ? static_cast<uint32_t>(
+                                      body.extra_data<IfaceMember>(body.payload(hold->root).op_extra.extra).signal.rep)
+                                  : static_cast<uint32_t>(body.payload(hold->root).signal);
+            if (sig_[g].unit == u) {
+                continue;
+            }
+            const auto local = [&](Signal state) {
+                return state == kNoSignal ? kNoSignal
+                                          : static_cast<Signal>(loc.map(family, static_cast<uint32_t>(state)));
+            };
+            const ForceState states{ .force_site  = local(hold->state.force_site),
+                                     .assign_site = local(hold->state.assign_site) };
+            d_.units[u].signals[loc.map(family, g)].info.force = states;
+        }
+    }
+
     // Rebase every body onto its unit's tables, creating extern declarations
     // for whatever it reaches in another unit.
     class Localizer final : public HandleMapper {
@@ -574,6 +635,8 @@ private:
         SignalInfo shape = target;
         shape.dir        = SignalInfo::Direction::Internal;
         shape.vcd        = {};
+        // The states are declared only in a unit that writes the signal (import_states).
+        shape.force = {};
         return shape;
     }
 
@@ -741,7 +804,7 @@ private:
                     .caller_kind             = src.caller_kind,
                     .event_net               = src.event_net,
                     .span                    = src.span,
-                    .ir                      = src.ir.rebased(loc),
+                    .ir                      = localize_body(loc, u, src.ir),
                 };
                 for (WaitEvent& e : copy.wait_events) {
                     if (e.handle == kNoWaitHandle) {
@@ -756,7 +819,7 @@ private:
             const uint32_t  u   = fn_[f].unit;
             Localizer       loc(*this, u);
             Function        copy = signature_of(src);
-            copy.ir              = src.ir.rebased(loc);
+            copy.ir              = localize_body(loc, u, src.ir);
             if (src.disable_target != kNoDisableTarget) {
                 copy.disable_target = loc.map(HandleFamily::DisableTarget, src.disable_target);
             }

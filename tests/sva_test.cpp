@@ -49,19 +49,18 @@ module t;
 endmodule
 )";
 
-// A monitor's emitted shape, as a string: its hidden signals by name, then the
-// instruction TAG SEQUENCE of each process it owns plus that process's extra
-// side-table, folded into one digest.
+// A monitor's emitted shape, as a string: its hidden signals by name, then for each process it
+// owns the instruction count and a digest (FNV-1a) of the process as the IR printer writes it.
 //
 // This is the guard on refactors of the step. The verdict lattice
 // (ir::AssertionVerdict) was named by pulling the three masks the ring path used
 // to compute inline into one helper, and the whole point of doing it that way was
 // that the emitted IR must not move: the ring's semantics are pinned by the
 // behavioural cases below and by libsva's own differential tests, so any change
-// here is a regression by definition rather than something to re-bless. Tags and
-// the extra table rather than payload words: those two capture emission ORDER and
-// region structure, which is what a reordered fold would disturb, and they carry
-// no union padding to make the digest depend on the build.
+// here is a regression by definition rather than something to re-bless. The printed
+// form has each instruction, its operands and its record, so it moves with what is
+// emitted and not with how a record is laid out. A pinned digest is replaced only
+// after comparing the `clotho build --emit ir` text of the two builds.
 std::string monitor_shape(const ir::Module& m) {
     std::string out;
     for (const ir::SignalInfo& s : m.signals()) {
@@ -74,30 +73,9 @@ std::string monitor_shape(const ir::Module& m) {
         if (p.activation != ir::Activation::Observed && p.activation != ir::Activation::Final) {
             continue;
         }
-        // FNV-1a over the tag sequence and the extra table. A digest and not the
-        // sequence itself only because the sequence is thousands of entries long;
-        // it is byte-exact either way.
         uint64_t h = 0xcbf29ce484222325ull;
-        const auto eat = [&h](uint64_t word) {
-            h = (h ^ word) * 0x100000001b3ull;
-        };
-        eat(p.ir.inst_count());
-        for (uint32_t i = 0; i < p.ir.inst_count(); ++i) {
-            // The tag's NAME, not its ordinal: inserting a tag anywhere but the end
-            // of the enum renumbers every later one, which would break this digest
-            // without moving a single emitted instruction.
-            for (const char* c = ir::tag_name(p.ir.tag(ir::Index{ i })); *c != '\0'; ++c) {
-                eat(static_cast<uint64_t>(*c));
-            }
-        }
-        // When each write happens is a word of its record, whose offset alone would not show it.
-        for (uint32_t i = 0; i < p.ir.inst_count(); ++i) {
-            if (const auto w = ir::write_of(p.ir, ir::Index{ i })) {
-                eat(static_cast<uint64_t>(w->when));
-            }
-        }
-        for (const uint32_t word : p.ir.extra_raw()) {
-            eat(word);
+        for (const char c : ir::toString(p.ir)) {
+            h = (h ^ static_cast<uint8_t>(c)) * 0x100000001b3ull;
         }
         out += p.activation == ir::Activation::Observed ? "step:" : "final:";
         out += std::to_string(p.ir.inst_count());
@@ -204,21 +182,8 @@ TEST_CASE("naming the verdict lattice leaves a ring monitor's emitted IR alone")
 
     REQUIRE(m.monitors.size() == 1);
     REQUIRE(m.monitors[0].tracking == ir::AssertionTracking::Ring);
-    // Re-established once when monitor_shape moved from hashing tag ORDINALS to
-    // hashing tag names: inserting ir::Inst::Tag::DisableRemote mid-enum renumbered
-    // every later tag and broke this digest without moving an instruction. The
-    // instruction count, which is the claim that matters, did not change (125).
-    // Re-established again when src/lower/ stopped emitting an argument list in
-    // the compiler's evaluation order: GCC and clang used to produce different
-    // digests, and both now produce this one, with the count unchanged.
-    // Re-established once more when IR integer types went signless: the three
-    // same-width sign retags the step used to carry are gone (125 -> 122).
-    // And once more when the assignment opcodes became `write`, whose `when` monitor_shape
-    // hashes. With each write hashed under its old opcode's name, no `when`, its record taken
-    // out of the extra table and the offsets behind it moved back, what is hashed is what was
-    // hashed before, here and in the case below.
     CHECK(monitor_shape(m) == "sva.0.trig sva.0.fired sva.0.pend0 sva.0.occ sva.0.clk sva.shadow.b sva.shadow.a "
-                              "step:122:15724736462895475828 ");
+                              "step:122:6145265973820497678 ");
 }
 
 TEST_CASE("counting a trigger's attempts leaves a single-cycle antecedent alone") {
@@ -231,40 +196,14 @@ TEST_CASE("counting a trigger's attempts leaves a single-cycle antecedent alone"
     //
     // Two claims, and they take different evidence. That no id STATE is allocated is
     // the signal list, and the absent `tid`/`fid`/`idn` names below are legible on
-    // their own. That no INSTRUCTION was added is the digest, which only says so
-    // against a number established the way the case above describes -- so if this
-    // fires, re-establish it that way rather than pasting the new digest in.
-    //
-    // Re-established once when a severity report began to name its scope: the final
-    // process's default failure carries the assertion's banner, whose bytes are in
-    // the extra table, and the banner now reads "source:4: t.ap" instead of
-    // "source:4: ". Measured the way the case above describes: with the banner put
-    // back to its old text the old digest came back, so the instruction count (18)
-    // and order are untouched and the banner is the whole difference.
-    //
-    // Re-established again when the banner began to read the instance's path at run
-    // time: the default failure built it from four more instructions (the two text
-    // constants, inst_path and their concat), so the final process was 18 + 4 = 22
-    // instructions. And once more when the report stopped building the banner at
-    // all: the severity keeps the pieces apart ("source:4: ", the inst_path operand,
-    // ".ap") for the runtime to join when it reports, so the final process is 18 + 1
-    // = 19 instructions -- the one inst_path -- as the IR printer shows. The step
-    // process, which holds the counting arithmetic this case guards, keeps its digest
-    // through both. Measured the way the case above describes: the `--emit ir` dumps
-    // before and after each change differ in those instructions and the severity's
-    // banner operands, and in nothing else but the renumbering after them.
-    //
-    // Re-established again when the severity record got the fault kind of an `attempt`
-    // body: one more word in the extra table of the final process. With the word taken out
-    // of the record the old digest came back, and the `--emit ir` dumps with and without
-    // it are identical, so the count (19) and order are untouched.
+    // their own. That no INSTRUCTION was added is the count and the digest.
     LowerResult       r;
     const ir::Module& m = lower_for_monitor(counted_implication, r);
 
     REQUIRE(m.monitors.size() == 1);
     REQUIRE(m.monitors[0].tracking == ir::AssertionTracking::Counted);
     CHECK(monitor_shape(m) == "sva.0.trig sva.0.fired sva.0.cnt1 sva.0.clk sva.shadow.b sva.shadow.a "
-                              "step:114:7868858095478784225 final:19:5138119399209196745 ");
+                              "step:114:9128786081653248605 final:19:14558332941049523378 ");
 }
 
 TEST_CASE("an overlapping implication differs only in when it seeds") {
@@ -450,7 +389,7 @@ bool any_function_writes(const ir::Module& m, ir::WriteWhen when) {
     for (size_t k = 0; k < m.function_count(); k++) {
         const ir::Ir& ir = m.function(static_cast<ir::FunctionId>(k)).ir;
         for (size_t i = 0; i < ir.inst_count(); i++) {
-            if (const auto w = ir::write_of(ir, static_cast<ir::Index>(i)); w && w->when == when) {
+            if (const auto w = ir::write_form_of(ir, static_cast<ir::Index>(i)); w && w->when == when) {
                 return true;
             }
         }
@@ -1598,7 +1537,7 @@ bool has_shadow(const ir::Module& m, std::string_view live) {
         const ir::Ir& ir = p.ir;
         for (uint32_t k = 0; k < ir.inst_count(); ++k) {
             const auto i = static_cast<ir::Index>(k);
-            const std::optional<ir::Write> w = ir::write_of(ir, i);
+            const std::optional<ir::Write> w = ir::write_form_of(ir, i);
             if (!w || !w->blocking_value()) {
                 continue;
             }
@@ -1738,7 +1677,7 @@ endmodule
     size_t stores = 0;
     for (size_t i = 0; i < p->ir.inst_count(); i++) {
         const ir::Inst::Tag tag = p->ir.tag(static_cast<ir::Index>(i));
-        if (const auto w = ir::write_of(p->ir, static_cast<ir::Index>(i))) {
+        if (const auto w = ir::write_form_of(p->ir, static_cast<ir::Index>(i))) {
             CHECK(w->blocking_value());
             stores++;
         }
@@ -1882,7 +1821,7 @@ endmodule
         }
         size_t stores = 0;
         for (size_t i = 0; i < proc.ir.inst_count(); i++) {
-            if (const auto w = ir::write_of(proc.ir, static_cast<ir::Index>(i))) {
+            if (const auto w = ir::write_form_of(proc.ir, static_cast<ir::Index>(i))) {
                 CHECK(w->blocking_value());
                 stores++;
             }

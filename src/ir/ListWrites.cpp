@@ -39,7 +39,7 @@ private:
 // nonblocking or delayed assignment. That of a nonblocking copy of a whole container with no
 // delay or event control is counted as written now, which only keeps processes apart.
 Index deferred_target(const Ir& ir, Index i) {
-    const std::optional<Write> w = write_of(ir, i);
+    const std::optional<Write> w = write_form_of(ir, i);
     if (!w || w->when == WriteWhen::Now || (w->when == WriteWhen::Nba && w->source != WriteSource::Value)) {
         return kNoIndex;
     }
@@ -67,7 +67,7 @@ bool only_reads(Inst::Tag t) {
 
 // The place that a copy only reads. A move changes its source, so it is not one.
 Index copy_source(const Ir& ir, Index i) {
-    if (const std::optional<Write> w = write_of(ir, i)) {
+    if (const std::optional<Write> w = write_form_of(ir, i)) {
         const bool copies = w->source == WriteSource::CopyAggregate || w->source == WriteSource::CopyContainer;
         return w->when == WriteWhen::Now && copies ? w->value : kNoIndex;
     }

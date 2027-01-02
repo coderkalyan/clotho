@@ -87,7 +87,7 @@ struct Assignment {
 };
 
 // Null for an instruction that is no assignment with a hardware form.
-std::optional<Assignment> as_assignment(const ir::Ir& ir, ir::Index i);
+std::optional<Assignment> as_assignment(const ir::Module& module, const ir::Ir& ir, ir::Index i);
 
 struct GuardedStore {
     GuardId   guard       = GuardId::None;

@@ -55,7 +55,7 @@ bool has_tag(const ir::Ir& ir, ir::Inst::Tag tag) {
 // True if some instruction writes a value at `when`.
 bool has_write(const ir::Ir& ir, ir::WriteWhen when) {
     for (size_t i = 0; i < ir.inst_count(); ++i) {
-        if (const auto w = ir::write_of(ir, static_cast<ir::Index>(i)); w && w->when == when) {
+        if (const auto w = ir::write_form_of(ir, static_cast<ir::Index>(i)); w && w->when == when) {
             return true;
         }
     }

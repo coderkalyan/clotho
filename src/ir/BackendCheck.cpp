@@ -14,7 +14,7 @@ namespace {
 // Mirrors ReactiveSafetyChecker (lower/Scans.cpp) on the IR.
 std::optional<Refusal> reactive_body_refusal(const std::string& where, const Ir& ir) {
     for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-        const std::optional<Write> w = write_of(ir, static_cast<Index>(k));
+        const std::optional<Write> w = write_form_of(ir, static_cast<Index>(k));
         if (w && w->timed()) {
             // TODO: delayed/event NBA in Reactive (LRM 4.4.2.8 does not settle which slot's region commits it).
             return Refusal{ E(2),
@@ -48,7 +48,7 @@ std::optional<Refusal> resume_once_refusal(const Ir& ir, std::string_view region
     };
     for (uint32_t k = 0; k < ir.inst_count(); ++k) {
         // Every write but a blocking one updates later.
-        const std::optional<Write> w = write_of(ir, static_cast<Index>(k));
+        const std::optional<Write> w = write_form_of(ir, static_cast<Index>(k));
         if (w && w->when != WriteWhen::Now) {
             return refused_nba();
         }

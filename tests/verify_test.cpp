@@ -515,13 +515,13 @@ TEST_CASE("verify: an override mark names a write and lvalues of signals before 
     const Ref   u32   = t.bits(32);
     const Place state = t.signal(u32);
     const Index k     = t.konst(u32);
-    const Index st    = t.b.write(state, k, kLoc);
+    const Index st    = t.b.write(state, k, kLoc, {}, WriteBy::Override);
     t.b.mark_override(st, OverrideKind::ForceState);
     const Place dst = t.signal(u32);
-    const Index ap  = t.b.write(dst, k, kLoc);
+    const Index ap  = t.b.write(dst, k, kLoc, {}, WriteBy::Override);
     t.b.mark_override(ap, OverrideKind::ForceApply, state);
     const Place val = t.signal(u32);
-    const Index rs  = t.b.write(dst, k, kLoc);
+    const Index rs  = t.b.write(dst, k, kLoc, {}, WriteBy::Override);
     t.b.mark_override(rs, OverrideKind::Resolve, state, val);
     CHECK(t.verified().empty());
 }
@@ -533,12 +533,15 @@ TEST_CASE("verify: an override mark of a non-write, or naming a later or missing
     const Index k   = t.konst(u32);
     const Index ld  = t.b.load(s, kLoc);
     t.b.mark_override(ld, OverrideKind::ForceState);
-    const Index st = t.b.write(s, k, kLoc);
+    const Index st = t.b.write(s, k, kLoc, {}, WriteBy::Override);
     t.b.mark_override(st, OverrideKind::ForceApply);
-    const Index st2 = t.b.write(s, k, kLoc);
+    const Index st2 = t.b.write(s, k, kLoc, {}, WriteBy::Override);
     t.b.mark_override(st2, OverrideKind::ForceApply, t.signal(u32));
+    // A marked write that a force could hold.
+    const Index held = t.b.write(s, k, kLoc);
+    t.b.mark_override(held, OverrideKind::ForceState);
     const auto v = t.verified();
-    CHECK(count(v, Rule::OverrideMark) == 3);
+    CHECK(count(v, Rule::OverrideMark) == 4);
 }
 
 TEST_CASE("verify: a value of an attempt body used outside it") {

@@ -121,12 +121,15 @@ struct BodyLayout {
 // Lay out `ir`'s probes. `may_end_run(i)` says whether the call `i` can end the run
 // (a callee that reaches `$finish`), after which its caller does not go on.
 // `hosts_gen(i)` says whether the code generator can add a branch at `i` (a GenSite),
-// whose count of executions reaching `i` the layout then states. With
+// whose count of executions reaching `i` the layout then states. `may_drop(i)` says whether
+// `i` is a write that the code generator runs only where nothing holds its variable (LRM
+// 10.6): it is a branch whose first edge performs it. With
 // `entry_counted`, the body's executions are counted outside it, as an `Entry`
 // probe, so its start is a point whose count is known.
 BodyLayout layout_body(const Ir&                         ir,
                        const std::function<bool(Index)>& may_end_run,
                        const std::function<bool(Index)>& hosts_gen,
+                       const std::function<bool(Index)>& may_drop,
                        bool                              entry_counted = false);
 
 // The executions reaching `inst` in `layout`, or null when it records none.

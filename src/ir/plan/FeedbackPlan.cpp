@@ -134,7 +134,12 @@ FeedbackPlan::FeedbackPlan(const Module&                                 mod,
         // Any instruction with an effect can lower to a branch on whether a store
         // changed what it wrote (service_after_write).
         const auto           hosts_gen = [&](Index i) { return !tag_info(ir.tag(i)).pure; };
-        feedback::BodyLayout layout    = feedback::layout_body(ir, ends, hosts_gen, code.list != none);
+        // A blocking write is tested where it runs; the instances of a unit are held alike.
+        const auto may_drop = [&](Index i) {
+            const std::optional<ResolvedWrite> w = mod.write_of(ir, i);
+            return w && w->when == WriteWhen::Now && w->hold;
+        };
+        feedback::BodyLayout layout = feedback::layout_body(ir, ends, hosts_gen, may_drop, code.list != none);
         if (layout.sites.empty() && layout.reach.empty()) {
             continue;
         }

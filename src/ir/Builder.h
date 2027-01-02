@@ -280,15 +280,14 @@ public:
     Index str_write(Tag tag, Place dst, Index value, SourceLoc loc);
 
     // Write `from` to `dst` (WriteInfo): `=`, `<=`, with intra-assignment timing or as the update
-    // of a delayed continuous assignment. In MIR nothing tests the variable's `force` or
-    // `assign` state but what `hold` names; lowering writes with hir::Builder::write.
-    Index write(Place dst, WriteFrom from, SourceLoc loc, WriteTime time = {}, WriteHold hold = {});
+    // of a delayed continuous assignment. Lowering writes with hir::Builder::write.
+    Index write(Place dst, WriteFrom from, SourceLoc loc, WriteTime time = {}, WriteBy by = WriteBy::Statement);
 
     // Record that the write `store` (as write() returns it) is one
     // of the writes of a force, of a procedural `assign` or of a net's resolver, with the
     // places the mark names (OverrideMark). It adds no instruction, and the places it names
-    // are ones the statement emitted anyway. A write so marked is not tested against
-    // the variable's `force` or `assign` state; the mark also reaches the scheduler trace.
+    // are ones the statement emitted anyway. The mark reaches the scheduler trace;
+    // what keeps such a write from being held is its WriteBy.
     void mark_override(Index                store,
                        OverrideKind         kind,
                        std::optional<Place> state  = std::nullopt,

@@ -1425,7 +1425,7 @@ std::vector<const Expression*> Lowerer::force_held_targets(const Expression& lhs
       lhs,
       [&](const Expression& place) {
           const ValueSymbol* root = lvalue_root(place);
-          if (root != nullptr && force_state_of(*root) != nullptr) {
+          if (root != nullptr && force_state_of(*root).has_value()) {
               held.push_back(&place);
           }
       },
@@ -1836,9 +1836,12 @@ const ValueSymbol* Lowerer::force_target_var(const Expression& lhs) {
     return (sym != nullptr && !is_net) ? sym : nullptr;
 }
 
-const ir::ForceState* Lowerer::force_state_of(const ValueSymbol& sym) {
+std::optional<ir::ForceState> Lowerer::force_state_of(const ValueSymbol& sym) {
     const auto sit = sigmap_.find(&canonical_value_symbol(sym));
-    return sit == sigmap_.end() ? nullptr : module_.force_state(sit->second);
+    if (sit == sigmap_.end() || !module_.signal(sit->second).force.holdable()) {
+        return std::nullopt;
+    }
+    return module_.signal(sit->second).force;
 }
 
 // Classify-pass scan: register a net `force` site for every `force` of a net in a
@@ -2004,15 +2007,15 @@ void Lowerer::scan_pca_targets(const RootSymbol& root, PcaTargets& out) {
 
 namespace {
 
-// Give `state`, `fresh` if it has none of its signals yet, those it lacks; `assign` for the
-// target of a procedural `assign`. `signal(suffix)` makes each.
+// Give `state` the signals it lacks, all of them if it has none; `assign` for the target of a
+// procedural `assign`. `signal(suffix)` makes each.
 template<typename NewSignal>
-void fill_force_state(ir::ForceState& state, bool fresh, bool assign, NewSignal signal) {
-    if (fresh) {
+void fill_force_state(ir::ForceState& state, bool assign, NewSignal signal) {
+    if (!state.holdable()) {
         state.force_site = signal("$force_site");
         state.releases   = signal("$releases");
     }
-    if (assign && !state.assign_site) {
+    if (assign && state.assign_site == ir::kNoSignal) {
         state.assign_site = signal("$assign_site");
     }
 }
@@ -2069,10 +2072,9 @@ const ValueSymbol& PcaTargets::storage_of(const ValueSymbol& v) const {
 // package variables are registered and before any of their writers lowers.
 void Lowerer::alloc_unscoped_pca_states() {
     for (const auto& [sym, assign] : pca_->unscoped) {
-        const ir::Signal v          = signal_of(*sym);
-        const auto [it, inserted]   = module_.force_states.try_emplace(static_cast<uint32_t>(v));
-        ir::ForceState&  fs         = it->second;
-        const auto       state      = [&](const char* tag) {
+        const ir::Signal v     = signal_of(*sym);
+        ir::ForceState   fs    = module_.signal(v).force;
+        const auto       state = [&](const char* tag) {
             ir::SignalInfo info;
             info.name = module_.signal(v).name + tag;
             info.type = make_int_type(32, false);
@@ -2080,7 +2082,8 @@ void Lowerer::alloc_unscoped_pca_states() {
             own_signal(s, owner_in(sym->getParentScope()));
             return s;
         };
-        fill_force_state(fs, inserted, assign, state);
+        fill_force_state(fs, assign, state);
+        module_.set_force_state(v, fs);
     }
 }
 
@@ -2231,10 +2234,9 @@ void Lowerer::join_pca_targets() {
                     scope_id = scope->second.index;
                 }
                 ir::InstanceScope* node = scope_node(scope_id);
-                const auto [it, inserted] = module_.force_states.try_emplace(static_cast<uint32_t>(tsig));
-                ir::ForceState& fs        = it->second;
-                fill_force_state(
-                  fs, inserted, m.assign, [&](const char* tag) { return new_pca_state(tag, tsig, node); });
+                ir::ForceState     fs   = module_.signal(tsig).force;
+                fill_force_state(fs, m.assign, [&](const char* tag) { return new_pca_state(tag, tsig, node); });
+                module_.set_force_state(tsig, fs);
             }
         }
     }
@@ -2492,14 +2494,11 @@ std::optional<Lowerer::Override> Lowerer::bind_force(const OverrideTarget& targe
         const auto [net, index] = *site->second;
         return Override{ .target = target, .id = index + 1, .where = Override::Net{ .net = net, .site = index } };
     }
-    const ir::ForceState* fs = force_state_of(*sym);
-    if (fs == nullptr) {
+    const std::optional<ir::ForceState> fs = force_state_of(*sym);
+    if (!fs) {
         // The Classify scan registers every target of a force statement in this
         // top's procedural blocks. What is left is a target that scan never met.
         unsupported(E(205), kUnregisteredForce);
-    }
-    if (is_externally_driven_port(*sym)) {
-        unsupported(E(202), "force on an input or inout port variable is not supported");
     }
     const ir::Signal v = signal_of(*sym);
     return Override{ .target = target,
@@ -2510,19 +2509,19 @@ std::optional<Lowerer::Override> Lowerer::bind_force(const OverrideTarget& targe
 // One target of a procedural continuous `assign` (LRM 10.6.1) -- variables only.
 Lowerer::Override Lowerer::bind_procedural_assign(const OverrideTarget& target) {
     const ValueSymbol*    sym = pca_target_var(*target.expr, "procedural continuous assign");
-    const ir::ForceState* fs  = force_state_of(*sym);
-    if (fs == nullptr) {
+    const std::optional<ir::ForceState> fs  = force_state_of(*sym);
+    if (!fs) {
         unsupported(E(206),
                     "procedural continuous assign on a hierarchical or cross-scope target "
                     "is not supported");
     }
-    if (!fs->assign_site) {
+    if (fs->assign_site == ir::kNoSignal) {
         internal_error("internal: scan_pca_targets missed a procedural assign");
     }
     const ir::Signal v = signal_of(*sym);
     return Override{ .target = target,
                      .id     = ++pca_->ids[static_cast<uint32_t>(v)].assign,
-                     .where  = Override::Variable{ .signal = v, .state = *fs->assign_site, .above = fs->force_site } };
+                     .where  = Override::Variable{ .signal = v, .state = fs->assign_site, .above = fs->force_site } };
 }
 
 // The value a force or procedural `assign` gives its targets: the right-hand side, or, for a
@@ -2740,19 +2739,10 @@ const MemberAccessExpression* Lowerer::vif_member_access(const Expression& lhs) 
     }
 }
 
-// Common target resolution for force / assign / release / deassign: the whole
-// integral variable, with the shape and port guards. Fails loud on any shape
-// Phase 1 does not handle. `verb` names the statement in the diagnostic.
-// An input/inout-port variable is driven from outside via a port-copy
-// continuous process that is not force_site-aware, so release/deassign could
-// not reestablish the external driver (LRM 10.6). Internal vars and output
-// ports (driven inside, by a gated assign / procedural write) are handled.
-// TODO: force-wake port-copy drivers to lift this.
-bool Lowerer::is_externally_driven_port(const ValueSymbol& sym) {
-    const ir::SignalInfo::Direction dir = module_.signals()[static_cast<uint32_t>(signal_of(sym))].dir;
-    return dir == ir::SignalInfo::Direction::Input || dir == ir::SignalInfo::Direction::Inout;
-}
-
+// The variable a procedural continuous `assign` targets, with the shape and port guards. Fails
+// loud on any shape Phase 1 does not handle. `verb` names the statement in the diagnostic.
+// An input port variable takes no assignment (LRM 6.5), which slang reports where the
+// statement names the port itself, not where it names a `ref` port connected to it.
 const ValueSymbol* Lowerer::pca_target_var(const Expression& lhs, const char* verb) {
     const ValueSymbol* sym = force_target_var(lhs);
     if (sym == nullptr) {
@@ -2766,8 +2756,8 @@ const ValueSymbol* Lowerer::pca_target_var(const Expression& lhs, const char* ve
                     std::string(verb) + " is only supported on a whole integral or real variable or a "
                                         "concatenation of them (LRM 10.6.1); other types are not yet supported");
     }
-    if (is_externally_driven_port(*sym)) {
-        unsupported(E(202), std::string(verb) + " on an input or inout port variable is not supported");
+    if (module_.signals()[static_cast<uint32_t>(signal_of(*sym))].dir == ir::SignalInfo::Direction::Input) {
+        illegal(E(202), std::string(verb) + " of an input port variable is illegal (LRM 6.5)");
     }
     return sym;
 }
@@ -2941,8 +2931,8 @@ void Lowerer::release_variable(const Expression& lv, bool release, hir::Builder&
                       " is only supported on a whole variable/net, a constant bit/part-select of a net, or a "
                       "concatenation of these (LRM 10.6)");
     }
-    const ir::ForceState* fs = force_state_of(*sym);
-    if (fs == nullptr) {
+    const std::optional<ir::ForceState> fs = force_state_of(*sym);
+    if (!fs) {
         // release/deassign of a variable never forced/assigned is a legal no-op
         // (LRM 10.6): no site state to clear, and the value already holds.
         return;
@@ -2960,10 +2950,10 @@ void Lowerer::release_variable(const Expression& lv, bool release, hir::Builder&
             const ir::Index next  = b.binary(hir::Inst::Tag::Add, count, iconst(i32, 1, b, l), l);
             b.write(b.signal(fs->releases, l), next, l);
         });
-    } else if (fs->assign_site) {
+    } else if (fs->assign_site != ir::kNoSignal) {
         // deassign (LRM 10.6.1): end the procedural continuous assign; the value
         // holds. A never-assigned variable is a no-op (no assign_site).
-        const ir::Place site_lv = b.signal(*fs->assign_site, l);
+        const ir::Place site_lv = b.signal(fs->assign_site, l);
         const ir::Index none    = site_const(0, b, l);
         b.write(site_lv, none, l, {}, ir::OverrideWrite{ ir::OverrideKind::AssignState });
     }

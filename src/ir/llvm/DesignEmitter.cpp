@@ -387,12 +387,12 @@ Emitter::LoweredBody DesignEmitter::for_instance(const SharedBody& rep, uint32_t
         bc.fn     = block_commits_[b].fn;
         bc.anchor = anchor;
         for (const BlockSig& bs : block_commits_[b].sigs) {
-            NbaHold hold;
-            if (bs.hold.force != NbaHold::no_hold) {
-                hold.force = map(bs.hold.force);
+            ForceState hold = bs.hold;
+            if (bs.hold.holdable()) {
+                hold.force_site = map(bs.hold.force_site);
             }
-            if (bs.hold.assign != NbaHold::no_hold) {
-                hold.assign = map(bs.hold.assign);
+            if (bs.hold.assign_site != kNoSignal) {
+                hold.assign_site = map(bs.hold.assign_site);
             }
             bc.sigs.push_back({ map(bs.sig), bs.leaves, hold });
         }

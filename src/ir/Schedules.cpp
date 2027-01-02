@@ -131,7 +131,7 @@ private:
 } // namespace
 
 bool schedules_event(const Module& m, const Ir& ir, Index i) {
-    if (const std::optional<Write> w = write_of(ir, i)) {
+    if (const std::optional<Write> w = write_form_of(ir, i)) {
         switch (w->when) {
             case WriteWhen::Nba:
             case WriteWhen::NbaAfter:

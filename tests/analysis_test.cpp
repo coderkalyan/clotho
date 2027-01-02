@@ -99,14 +99,29 @@ TEST_CASE("effects_of blocks thunk elision for the writes that wait before they 
     const ir::Ir    ir     = b.finish();
 
     for (const ir::Index i : { now, nba }) {
-        CHECK_FALSE(ir::effects_of(ir, i).pure);
-        CHECK_FALSE(ir::effects_of(ir, i).blocks_thunk);
-        CHECK(ir::effects_of(ir, i).synthesizable);
+        CHECK_FALSE(m.effects_of(ir, i).pure);
+        CHECK_FALSE(m.effects_of(ir, i).blocks_thunk);
+        CHECK(m.effects_of(ir, i).synthesizable);
     }
     for (const ir::Index i : { after, on, driven }) {
-        CHECK_FALSE(ir::effects_of(ir, i).pure);
-        CHECK(ir::effects_of(ir, i).blocks_thunk);
-        CHECK_FALSE(ir::effects_of(ir, i).synthesizable);
+        CHECK_FALSE(m.effects_of(ir, i).pure);
+        CHECK(m.effects_of(ir, i).blocks_thunk);
+        CHECK_FALSE(m.effects_of(ir, i).synthesizable);
+    }
+
+    // The same writes of a variable that a force can hold (LRM 10.6.2): each still has an
+    // effect and waits as before, and one that may be dropped has no hardware form.
+    const ir::Signal state = m.add_signal({ .name = "q$force_site", .type = m.pool.int_type(32, false) });
+    m.set_force_state(ir::Signal{ 0 }, { .force_site = state });
+    for (const ir::Index i : { now, nba, after, on, driven }) {
+        CHECK_FALSE(m.effects_of(ir, i).pure);
+    }
+    CHECK_FALSE(m.effects_of(ir, now).blocks_thunk);
+    CHECK_FALSE(m.effects_of(ir, nba).blocks_thunk);
+    CHECK_FALSE(m.effects_of(ir, now).synthesizable);
+    CHECK_FALSE(m.effects_of(ir, nba).synthesizable);
+    for (const ir::Index i : { after, on, driven }) {
+        CHECK(m.effects_of(ir, i).blocks_thunk);
     }
 }
 

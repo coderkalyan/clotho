@@ -112,6 +112,24 @@ TEST_CASE("an unconditional assignment produces one store and no hold") {
     CHECK(t.all_synthesizable());
 }
 
+// A force can drop the update (LRM 10.6.2), which hardware has no form for.
+TEST_CASE("a nonblocking assignment that a force can drop is not hardware") {
+    const Run t = run(wrap("always @(posedge clk) q <= a;\n  initial begin force q = 1; release q; end"));
+    CHECK(t.has(legalize::Finding::UnsynthesizableOp));
+    // The `force` is a store of `q`; the `<=` is none.
+    const legalize::SignalStores* e = t.find("q");
+    REQUIRE(e != nullptr);
+    for (const legalize::GuardedStore& st : e->stores) {
+        CHECK_FALSE(st.nonblocking);
+    }
+}
+
+// A held write takes its whole process with it, whatever else the process assigns.
+TEST_CASE("a blocking assignment that a force can drop is not hardware") {
+    const Run t = run(wrap("always @* begin q = a; r = a; end\n  initial begin force q = 1; release q; end"));
+    CHECK(t.has(legalize::Finding::UnsynthesizableOp));
+}
+
 // Latch inference is structural: the missing `else` is an empty region in the IR,
 // so `has_hold` falls out of the walk rather than needing a second analysis.
 TEST_CASE("a missing else is a hold") {
