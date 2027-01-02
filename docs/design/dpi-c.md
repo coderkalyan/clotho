@@ -177,6 +177,7 @@ changes first.
 - A library may not define one of these names (`docs/lrm/1016.md`), and the
   loader would silently pick one definition. With `--dpi-lib`, `main` calls
   `rt_svdpi_check_libraries`, which warns for each loaded library that does.
+  Objects and archives are not loaded; clotho reads their symbols and warns.
 - Open arrays: a formal takes its actual's type and range (35.6.1.1) and is
   passed as an ordinary argument, through a temporary and an assignment on
   return. The backend only describes storage and marshals elements.

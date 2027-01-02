@@ -1,11 +1,20 @@
 #include "link/Link.h"
 #include "runtime/CApi.h"
 
+#include <cstdio>
+#include <set>
 #include <string>
 #include <vector>
 
 #include <lld/Common/Driver.h>
 #include <llvm/ADT/SmallString.h>
+#include <llvm/IR/LLVMContext.h>
+#include <llvm/Object/Archive.h>
+#include <llvm/Object/COFF.h>
+#include <llvm/Object/COFFImportFile.h>
+#include <llvm/Object/MachOUniversal.h>
+#include <llvm/Object/ObjectFile.h>
+#include <llvm/Object/SymbolicFile.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/Path.h>
 #include <llvm/Support/raw_ostream.h>
@@ -18,10 +27,6 @@ LLD_HAS_DRIVER(elf)
 #include <dlfcn.h>
 
 #include <algorithm>
-#include <set>
-
-#include <llvm/Object/Archive.h>
-#include <llvm/Object/ObjectFile.h>
 LLD_HAS_DRIVER(macho)
 #elif defined(_WIN32)
 LLD_HAS_DRIVER(coff)
@@ -97,6 +102,102 @@ bool run_lld(const std::vector<std::string>& args, const lld::DriverDef& driver)
     }
     const lld::Result result = lld::lldMain(argv, llvm::outs(), llvm::errs(), { driver });
     return result.retCode == 0;
+}
+
+// Add the global symbols that `binary` defines and leaves undefined: an object file or LLVM
+// bitcode, or an archive or universal file of them. A shared library or a DLL's import
+// record adds none: it is not linked in. False if part of it cannot be read.
+bool collect_symbols(const llvm::object::Binary& binary,
+                     llvm::LLVMContext&          context,
+                     std::set<std::string>&      defined,
+                     std::set<std::string>&      undefined) {
+    bool       complete = true;
+    const auto read     = [&](auto part) {
+        if (!part) {
+            llvm::consumeError(part.takeError());
+            complete = false;
+        } else if (!collect_symbols(**part, context, defined, undefined)) {
+            complete = false;
+        }
+    };
+    if (const auto* archive = llvm::dyn_cast<llvm::object::Archive>(&binary)) {
+        llvm::Error err = llvm::Error::success();
+        for (const auto& child : archive->children(err)) {
+            read(child.getAsBinary(&context));
+        }
+        if (err) {
+            llvm::consumeError(std::move(err));
+            complete = false;
+        }
+    } else if (const auto* universal = llvm::dyn_cast<llvm::object::MachOUniversalBinary>(&binary)) {
+        for (const auto& slice : universal->objects()) {
+            // A slice is a Mach-O object or an archive.
+            auto object = slice.getAsObjectFile();
+            if (object) {
+                read(std::move(object));
+            } else {
+                llvm::consumeError(object.takeError());
+                read(slice.getAsArchive());
+            }
+        }
+    } else if (const auto* file = llvm::dyn_cast<llvm::object::SymbolicFile>(&binary)) {
+        const auto* object = llvm::dyn_cast<llvm::object::ObjectFile>(file);
+        if (llvm::isa<llvm::object::COFFImportFile>(file) || (object != nullptr && !object->isRelocatableObject())) {
+            return true;
+        }
+        for (const llvm::object::BasicSymbolRef& sym : file->symbols()) {
+            auto                     flags = sym.getFlags();
+            std::string              name;
+            llvm::raw_string_ostream os(name);
+            if (!flags) {
+                llvm::consumeError(flags.takeError());
+                complete = false;
+            } else if ((*flags & llvm::object::BasicSymbolRef::SF_Global) != 0) {
+                if (llvm::Error err = sym.printName(os)) {
+                    llvm::consumeError(std::move(err));
+                    complete = false;
+                } else {
+                    // A slim GCC -flto object has this symbol and does not list its functions.
+                    complete = complete && !name.ends_with("__gnu_lto_slim");
+                    // An ELF name with a version, `f@V` or `f@@V`, is a definition of f.
+                    bool defines = (*flags & llvm::object::BasicSymbolRef::SF_Undefined) == 0;
+                    // A COFF weak definition and a weak reference are both weak externals,
+                    // and only the definition's fallback is in a section.
+                    if (const auto* coff = llvm::dyn_cast<llvm::object::COFFObjectFile>(file)) {
+                        const llvm::object::COFFSymbolRef symbol = coff->getCOFFSymbol(sym);
+                        if (symbol.isWeakExternal()) {
+                            auto fallback =
+                              coff->getSymbol(symbol.getAux<llvm::object::coff_aux_weak_external>()->TagIndex);
+                            defines = fallback && fallback->getSectionNumber() > 0;
+                            if (!fallback) {
+                                llvm::consumeError(fallback.takeError());
+                                complete = false;
+                            }
+                        }
+                    }
+                    (defines ? defined : undefined).insert(defines ? name.substr(0, name.find('@')) : name);
+                }
+            }
+        }
+    } else {
+        complete = false;
+    }
+    return complete;
+}
+
+// The same for the file `path`. One that cannot be opened is left for the link to report.
+bool collect_symbols(const std::string& path, std::set<std::string>& defined, std::set<std::string>& undefined) {
+    auto buffer = llvm::MemoryBuffer::getFile(path);
+    if (!buffer) {
+        return true;
+    }
+    llvm::LLVMContext context;
+    auto              binary = llvm::object::createBinary((*buffer)->getMemBufferRef(), &context);
+    if (!binary) {
+        llvm::consumeError(binary.takeError());
+        return false;
+    }
+    return collect_symbols(**binary, context, defined, undefined);
 }
 
 #if defined(__linux__)
@@ -257,47 +358,6 @@ bool link_host(std::span<const std::string> objects,
 }
 
 #elif defined(__APPLE__)
-
-// Add the symbols `path` defines and leaves undefined.
-void collect_symbols(const std::string& path, std::set<std::string>& defined, std::set<std::string>& undefined) {
-    auto buffer = llvm::MemoryBuffer::getFile(path);
-    if (!buffer) {
-        return;
-    }
-    const auto add = [&](const llvm::object::ObjectFile& object) {
-        for (const llvm::object::SymbolRef& sym : object.symbols()) {
-            auto flags = sym.getFlags();
-            auto name  = sym.getName();
-            if (!flags || !name || (*flags & llvm::object::SymbolRef::SF_Global) == 0) {
-                llvm::consumeError(flags.takeError());
-                llvm::consumeError(name.takeError());
-                continue;
-            }
-            ((*flags & llvm::object::SymbolRef::SF_Undefined) != 0 ? undefined : defined).insert(name->str());
-        }
-    };
-    auto binary = llvm::object::createBinary((*buffer)->getMemBufferRef());
-    if (!binary) {
-        llvm::consumeError(binary.takeError());
-        return;
-    }
-    if (auto* archive = llvm::dyn_cast<llvm::object::Archive>(binary->get())) {
-        llvm::Error err = llvm::Error::success();
-        for (const auto& child : archive->children(err)) {
-            auto member = child.getAsBinary();
-            if (!member) {
-                llvm::consumeError(member.takeError());
-                continue;
-            }
-            if (auto* object = llvm::dyn_cast<llvm::object::ObjectFile>(member->get())) {
-                add(*object);
-            }
-        }
-        llvm::consumeError(std::move(err));
-    } else if (auto* object = llvm::dyn_cast<llvm::object::ObjectFile>(binary->get())) {
-        add(*object);
-    }
-}
 
 // Whether libSystem, as this machine has it, defines the C symbol `name`.
 bool in_libsystem(const std::string& name) {
@@ -468,6 +528,30 @@ bool link_host(std::span<const std::string> objects,
 #endif
 
 } // namespace
+
+void warn_c_api_definitions(std::span<const std::string> dpi_libs) {
+    for (const std::string& lib : dpi_libs) {
+        std::set<std::string> defined;
+        std::set<std::string> undefined;
+        // A shared library is checked when it is loaded (runtime/DpiCheck.cpp).
+        if (!collect_symbols(lib, defined, undefined)) {
+            std::fprintf(stderr,
+                         "clotho: warning: cannot read all of DPI library '%s' to check it for definitions of "
+                         "the simulator's functions\n",
+                         lib.c_str());
+        }
+        for (const std::string_view name : kCApiProvided) {
+#if defined(__APPLE__)
+            const std::string symbol = "_" + std::string(name);
+#else
+            const std::string symbol(name);
+#endif
+            if (defined.contains(symbol)) {
+                std::fprintf(stderr, kCApiRedefinedWarning, lib.c_str(), std::string(name).c_str());
+            }
+        }
+    }
+}
 
 bool link_executable(std::span<const std::string> objects,
                      std::span<const std::string> dpi_libs,
