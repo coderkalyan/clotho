@@ -433,8 +433,7 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
     auto* const  null  = llvm::ConstantPointerNull::get(raw_ptr_ty());
     llvm::Value* slot  = nullptr;
     llvm::Value* found = nullptr;
-    const bool told_now = !map.announced && (map.watch.ref_wake_fn != nullptr || map.watch.chg != nullptr ||
-                                             (map.watch.signal && design_.signal_has_waiters(*map.watch.signal)));
+    const bool told_now = write_wakes(map);
     if (creates) {
         // A new entry holds its key while its element is built, and that collects where
         // the element holds events: the array is recorded before the call too, so that the
