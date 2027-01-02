@@ -359,6 +359,44 @@ std::vector<bool> CallGraph::reach(std::vector<FunctionId> seeds, EdgeKind mask)
     return seen;
 }
 
+BodyWalk::BodyWalk(const CallGraph& calls, EdgeKind mask)
+  : calls_(calls)
+  , mask_(mask)
+  , expanded_(calls.set_count(), 0) {}
+
+void BodyWalk::follow(std::span<const CallSite> sites) {
+    for (const CallSite& site : sites) {
+        if (!intersects(site.kind, mask_) || expanded_[site.set] == walk_) {
+            continue;
+        }
+        expanded_[site.set] = walk_;
+        for (const FunctionId f : calls_.targets(site)) {
+            const auto i = static_cast<size_t>(f);
+            if (i >= seen_.size()) {
+                seen_.resize(i + 1, 0);
+            }
+            if (seen_[i] != walk_) {
+                seen_[i] = walk_;
+                pending_.push_back(f);
+            }
+        }
+    }
+}
+
+void BodyWalk::from(std::span<const CallSite> root, const std::function<bool(FunctionId)>& visit) {
+    ++walk_;
+    pending_.clear();
+    follow(root);
+    while (!pending_.empty()) {
+        const FunctionId f = pending_.back();
+        pending_.pop_back();
+        if (!visit(f)) {
+            return;
+        }
+        follow(calls_.sites(f));
+    }
+}
+
 std::vector<bool> CallGraph::reached_by(std::span<const FunctionId> seeds, EdgeKind mask) const {
     const std::vector<FunctionId> found = reaching(seeds, mask);
     std::vector<bool>             seen(found.size());

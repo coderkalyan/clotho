@@ -27,12 +27,10 @@ void DesignEmitter::compute_subscription_order() {
         }
     }
 
-    // An edge to each reader of a signal that the process or a function it can reach writes. A
-    // function is visited once per process, however many paths lead to it.
+    // An edge to each reader of a signal that the process or a function it can reach writes.
     std::vector<std::vector<uint32_t>>& adj = sched_state_.wake_adj;
     std::vector<uint32_t>               woken_by(nprocs, UINT32_MAX);
-    std::vector<uint32_t>               visited_by(mod_.function_count(), UINT32_MAX);
-    std::vector<FunctionId>             pending;
+    BodyWalk                            walk(queries_->call_graph(), EdgeKind::Calls);
     for (uint32_t k = 0; k < nprocs; ++k) {
         const auto visit = [&](const BodyFacts& body) {
             for (const Signal s : body.writes) {
@@ -43,19 +41,12 @@ void DesignEmitter::compute_subscription_order() {
                     }
                 }
             }
-            for (const FunctionId c : body.calls) {
-                if (visited_by[static_cast<uint32_t>(c)] != k) {
-                    visited_by[static_cast<uint32_t>(c)] = k;
-                    pending.push_back(c);
-                }
-            }
         };
         visit(facts_.processes[k].body);
-        while (!pending.empty()) {
-            const FunctionId f = pending.back();
-            pending.pop_back();
+        walk.from(queries_->call_graph().sites(all[k]), [&](FunctionId f) {
             visit(facts_.functions[static_cast<uint32_t>(f)]);
-        }
+            return true;
+        });
     }
 
     // Iterative Tarjan.

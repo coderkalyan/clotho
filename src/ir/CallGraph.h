@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <vector>
@@ -146,6 +147,28 @@ private:
     // The graph read backwards. Nothing calls a process.
     Grouped<Caller>   callers_;   // per set
     Grouped<uint32_t> member_of_; // per function, the sets
+};
+
+// Walks the functions one body after another can run over the edges in `mask`, each function
+// once per body however many paths lead to it, and a virtual call's targets expanded once. The
+// marks are kept from one body to the next, so a walk costs what it visits.
+class BodyWalk {
+public:
+    BodyWalk(const CallGraph& calls, EdgeKind mask);
+
+    // Calls `visit` on each function a body with the sites `root` can run, until it returns
+    // false.
+    void from(std::span<const CallSite> root, const std::function<bool(FunctionId)>& visit);
+
+private:
+    void follow(std::span<const CallSite> sites);
+
+    const CallGraph&        calls_;
+    EdgeKind                mask_;
+    uint32_t                walk_ = 0;
+    std::vector<uint32_t>   seen_;     // per function, the last walk to reach it
+    std::vector<uint32_t>   expanded_; // per target set, the last walk to expand it
+    std::vector<FunctionId> pending_;
 };
 
 } // namespace clotho::ir

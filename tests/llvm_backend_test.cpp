@@ -5401,22 +5401,36 @@ TEST_CASE("thunk lowering: eligibility matrix and coroutine equivalence") {
 TEST_CASE("suspension points and self-sensitivity writes block fusion") {
     // p1/p2 share @(posedge clk) but p2 contains a #delay: a suspended fused
     // body would stall its sibling, so it must stay a separate coroutine.
-    // p3/p4 share @(a or b) but p4 blocking-writes b, a signal in its own
-    // sensitivity set: fused, the self-wake the unfused schedule performs
-    // would be lost under the held sched flag.
-    constexpr std::string_view src = R"(
+    constexpr std::string_view delayed = R"(
         module top;
             reg clk = 0;
-            reg [7:0] a = 0, b = 0, x = 0, y = 0;
+            reg [7:0] x = 0, y = 0;
             always @(posedge clk) x <= x + 8'd1;
             always @(posedge clk) begin #1 y <= y + 8'd1; end
-            always @(a or b) x = a;
-            always @(a or b) b = a;
         endmodule
     )";
-    const std::string ir = emit(src);
-    CHECK(count_substr(ir, ".f2(") == 0);
-    CHECK(count_substr(ir, ".f3(") == 0);
+    CHECK(count_substr(emit(delayed), ".f2") == 0);
+    // Two processes share @(a or b). The second blocking-writes b, which is on
+    // that list: fused, the first would not be woken by it.
+    const auto shared = [](std::string_view body) {
+        return std::string(R"(
+            module top;
+                reg [7:0] a = 0, b = 0, x = 0, y = 0;
+                function void f(); b = a; endfunction
+                function void g(); y = a; endfunction
+                always @(a or b) x = a;
+                always @(a or b) )") +
+               std::string(body) + R"(
+                initial begin #1 a = 1; b = 2; #1 $display(x, y, b); end
+            endmodule
+        )";
+    };
+    for (const bool thunk : { true, false }) {
+        CHECK(count_substr(emit(shared("y = a;"), { .thunk = thunk }), ".f2") > 0);
+        CHECK(count_substr(emit(shared("g();"), { .thunk = thunk }), ".f2") > 0);
+        CHECK(count_substr(emit(shared("b = a;"), { .thunk = thunk }), ".f2") == 0);
+        CHECK(count_substr(emit(shared("f();"), { .thunk = thunk }), ".f2") == 0);
+    }
 }
 
 TEST_CASE("time-zero stores do not overflow the active queue via self-start re-wakes") {
