@@ -13,7 +13,12 @@ These principles guide design decisions in Clotho.
 - A crash is a bug even when the input is invalid, but a crash is still
   better than a wrong result.
 - Everything Clotho does not support is listed as a GitHub issue.
-- A feature costs nothing for a design that does not use it.
+- Code pays for a feature only where it needs it. A design that does not use the
+  feature pays nothing, and in a design that does, the cost stays with the signals,
+  arguments, processes and accesses that need it, so that one use does not switch on an
+  overhead for the whole design. Some costs cannot be narrowed that far. A design-wide
+  switch is right for those, with the reason stated where it is decided. Where the
+  analysis cannot tell whether something needs the feature, it takes the general path.
 - Priorities, in order: correctness, safety, performance, ease of change.
 - Invariants are checked with assertions. A violated invariant stops the
   program and reports where.
