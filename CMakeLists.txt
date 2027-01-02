@@ -637,6 +637,13 @@ FetchContent_Declare(
   # `int` from the type or `default` keys of an assignment pattern overflowed slang's
   # 32-bit loop variable, in the array itself and in one nested in it. Not upstream.
   #
+  # slang-variable-force-mixed: LRM 10.6.2 forbids a force or release of a variable that a
+  # mix of continuous and procedural assignments assigns, in different bits too, which 6.5
+  # allows. slang did not check it. The targets follow the ports, calls and instances that
+  # drivers follow. The rule is about the elaborated design, so code that never executes
+  # counts, for both the targets and the assignments. Also stops `ValuePath::visitPaths` from asserting on a static property
+  # reached through a handle. Not upstream.
+  #
   PATCH_COMMAND  ${CMAKE_COMMAND} "-DPATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/patches"
                  "-DPATCH_SET_HASH=${clotho_slang_patch_hash}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplySlangPatch.cmake"

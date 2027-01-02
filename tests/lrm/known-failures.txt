@@ -122,28 +122,8 @@ bug "procedural_continuous_assignments/force_index_unmixed_elements" #494 legal 
 bug "procedural_continuous_assignments/force_mixed_array_elements" #494 legal code rejected
 bug "procedural_continuous_assignments/force_mixed_members" #494 legal code rejected
 bug "procedural_continuous_assignments/force_nettype_net" #494 legal code rejected, and TODO: User-defined nettypes
-bug "procedural_continuous_assignments/force_static_property_paths" #504 crash on a static property
 bug "procedural_continuous_assignments/force_variable_index" #494 legal code rejected
 bug "procedural_continuous_assignments/illegal_force_clocking_output_variable" #504 illegal code accepted
-bug "procedural_continuous_assignments/illegal_force_in_action_block" #504 illegal code accepted
-bug "procedural_continuous_assignments/illegal_force_mixed_action_block" #504 illegal code accepted
-bug "procedural_continuous_assignments/illegal_force_mixed_after_finish" #504 illegal code accepted
-bug "procedural_continuous_assignments/illegal_force_mixed_concat_operand" #504 illegal code accepted
-bug "procedural_continuous_assignments/illegal_force_mixed_output_port" #504 illegal code accepted
-bug "procedural_continuous_assignments/illegal_force_mixed_package_variable" #504 illegal code accepted
-bug "procedural_continuous_assignments/illegal_force_mixed_packed_struct" #504 illegal code accepted
-bug "procedural_continuous_assignments/illegal_force_mixed_ref_port" #504 illegal code accepted
-bug "procedural_continuous_assignments/illegal_force_mixed_second_instance" #504 illegal code accepted
-bug "procedural_continuous_assignments/illegal_force_mixed_static_property" #504 illegal code accepted
-bug "procedural_continuous_assignments/illegal_force_mixed_unexecuted_write" #504 illegal code accepted
-bug "procedural_continuous_assignments/illegal_force_mixed_variable" #504 illegal code accepted
-bug "procedural_continuous_assignments/illegal_release_mixed_concat" #504 illegal code accepted
-bug "procedural_continuous_assignments/illegal_release_mixed_modport" #504 illegal code accepted
-bug "procedural_continuous_assignments/illegal_release_mixed_unexecuted" #504 illegal code accepted
-bug "procedural_continuous_assignments/illegal_release_mixed_variable" #504 illegal code accepted
-bug "procedural_continuous_assignments/illegal_force_mixed_output_argument" #504 illegal code accepted
-bug "procedural_continuous_assignments/illegal_force_mixed_ref_instance" #504 illegal code accepted
-bug "procedural_continuous_assignments/illegal_force_mixed_ref_write" #504 illegal code accepted
 bug "procedural_continuous_assignments/override_ref_argument" #493 the forced variable changes
 bug "nets_and_resolution/interconnect_joins" #383 legal code rejected
 bug "nets_and_resolution/port_reg" #504 illegal code accepted
@@ -745,9 +725,6 @@ refused "procedural_continuous_assignments/force_in_subroutines" TODO: `force` o
 refused "procedural_continuous_assignments/force_input_port_and_always_comb" TODO: `force` of an input or inout port target
 refused "procedural_continuous_assignments/force_second_execution" TODO: `force` or procedural `assign` inside a task or function
 refused "procedural_continuous_assignments/force_string" #315 force of a string or class handle
-refused "procedural_continuous_assignments/illegal_force_mixed_delayed_assign" #504 mixed force and release not diagnosed
-refused "procedural_continuous_assignments/illegal_force_mixed_subroutines" #504 mixed force and release not diagnosed
-refused "procedural_continuous_assignments/illegal_release_mixed_gate" #504 mixed force and release not diagnosed
 refused "procedural_continuous_assignments/pca_in_automatic_task" TODO: `force` or procedural `assign` inside a task or function
 refused "procedural_continuous_assignments/release_gate_variable" #107 a gate on a force target
 refused "procedural_continuous_assignments/release_trireg" TODO: `trireg` nets

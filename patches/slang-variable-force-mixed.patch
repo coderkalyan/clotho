@@ -1,0 +1,456 @@
+diff --git a/include/slang/analysis/AnalyzedProcedure.h b/include/slang/analysis/AnalyzedProcedure.h
+index bb5808aa7..e413e5983 100644
+--- a/include/slang/analysis/AnalyzedProcedure.h
++++ b/include/slang/analysis/AnalyzedProcedure.h
+@@ -103,6 +103,9 @@ public:
+     const ast::TimingControl* getInferredClock() const { return inferredClock; }
+ 
+     /// Gets all of the drivers in the procedure.
++    ///
++    /// An entry for which ValueDriver::isDriver is false is the target of a `force` or
++    /// `release`, or an assignment that never executes.
+     std::span<const ValueDriver* const> getDrivers() const { return drivers; }
+ 
+     /// Gets all of the subroutine calls in the procedure.
+diff --git a/include/slang/analysis/DFAResults.h b/include/slang/analysis/DFAResults.h
+index 4b4de0d72..f6d255498 100644
+--- a/include/slang/analysis/DFAResults.h
++++ b/include/slang/analysis/DFAResults.h
+@@ -94,6 +94,12 @@ public:
+     /// the current point in the procedure.
+     void visitDefinitelyAssigned(bool skipAutomatic, AssignedSymbolCB cb) const;
+ 
++    /// Gets the longest static prefix of each `force` and `release` target in the procedure.
++    std::span<const ast::Expression* const> getForceTargets() const { return forceTargets; }
++
++    /// Gets the longest static prefix of each assignment in code that never executes.
++    std::span<const ast::Expression* const> getUnexecutedWrites() const { return unexecutedWrites; }
++
+     /// Tracks assigned ranges of symbols used as lvalues in the procedure.
+     struct LValueSymbol {
+         /// The symbol used as an lvalue.
+@@ -165,6 +171,12 @@ protected:
+     /// All call expressions in the procedure.
+     SmallVector<const ast::CallExpression*> callExpressions;
+ 
++    /// The longest static prefixes of `force` and `release` targets.
++    SmallVector<const ast::Expression*> forceTargets;
++
++    /// The longest static prefixes assigned in code that never executes.
++    SmallVector<const ast::Expression*> unexecutedWrites;
++
+     /// The currently assigned state of symbols.
+     not_null<const SmallVectorBase<SymbolBitMap>*> stateRef;
+ };
+diff --git a/include/slang/analysis/DataFlowAnalysis.h b/include/slang/analysis/DataFlowAnalysis.h
+index 3f54ffed3..7e543faf2 100644
+--- a/include/slang/analysis/DataFlowAnalysis.h
++++ b/include/slang/analysis/DataFlowAnalysis.h
+@@ -180,8 +180,10 @@ protected:
+             // that may be buffering lvalue writes. Restore it on guard exit.
+             auto guard = ScopeGuard(
+                 [this, savedLVal = isLValue,
++                 savedForce = std::exchange(isForceTarget, false),
+                  savedFrame = std::exchange(sequenceChecker.currFrame, nullptr)] {
+                     isLValue = savedLVal;
++                    isForceTarget = savedForce;
+                     sequenceChecker.currFrame = savedFrame;
+                 });
+             isLValue = false;
+@@ -271,7 +273,7 @@ protected:
+         // of their lvalue target.
+         if (stmt.isForce && stmt.assignment.kind == ExpressionKind::Assignment) {
+             auto& assign = stmt.assignment.as<AssignmentExpression>();
+-            this->visit(assign.left());
++            visitForceTarget(assign.left());
+             this->visit(assign.right());
+         }
+         else {
+@@ -279,6 +281,13 @@ protected:
+         }
+     }
+ 
++    void handle(const ProceduralDeassignStatement& stmt) {
++        if (stmt.isRelease)
++            visitForceTarget(stmt.lvalue);
++        else
++            this->visitStmt(stmt);
++    }
++
+     void handle(const StreamingConcatenationExpression& expr) {
+         auto visitStreams = [&] {
+             for (auto& stream : expr.streams()) {
+@@ -454,6 +463,21 @@ protected:
+     void handle(const ConcurrentAssertionStatement& stmt) {
+         concurrentAssertions.push_back(&stmt);
+         this->visitStmt(stmt);
++
++        // The action blocks are no part of this procedure's flow, but what they assign and
++        // force counts toward the check of `force` and `release` targets (LRM 10.6.2). They
++        // are walked as unreachable code, and add no timing controls or calls.
++        auto state = this->copyState(this->getState());
++        auto timed = timedStatements.size();
++        auto calls = callExpressions.size();
++        this->setUnreachable();
++        for (auto action : {stmt.ifTrue, stmt.ifFalse}) {
++            if (action)
++                this->visit(*action);
++        }
++        this->setState(std::move(state));
++        timedStatements.resize(timed);
++        callExpressions.resize(calls);
+     }
+ 
+     void handle(const ProceduralCheckerStatement& stmt) {
+@@ -569,6 +593,15 @@ private:
+     // Set to true while visiting an lvalue expression.
+     bool isLValue = false;
+ 
++    // Set to true while visiting the target of a `force` or `release`.
++    bool isForceTarget = false;
++
++    // The force and release targets already noted, as expression and bit range.
++    SmallSet<std::tuple<const Expression*, uint64_t, uint64_t>, 2> seenForceTargets;
++
++    // The same for the assignments in code that never executes.
++    SmallSet<std::tuple<const Expression*, uint64_t, uint64_t>, 2> seenUnexecutedWrites;
++
+     // Set to true while visiting immediate assertion action blocks.
+     bool inAssertionActionBlock = false;
+ 
+@@ -579,6 +612,13 @@ private:
+     // Stack of @* timed statements currently being analyzed.
+     SmallVector<const Statement*, 2> activeImplicitRegions;
+ 
++    // The target is read, and noted for the check of what assigns it.
++    void visitForceTarget(const Expression& expr) {
++        isForceTarget = true;
++        this->visit(expr);
++        isForceTarget = false;
++    }
++
+     void visitLValue(const Expression& expr) {
+         SLANG_ASSERT(!isLValue);
+         isLValue = true;
+@@ -621,15 +661,6 @@ private:
+ 
+ template<typename TDerived, typename TState>
+ void DataFlowAnalysis<TDerived, TState>::noteReference(const ValuePath& initialPath) {
+-    // This feels icky but we don't count a symbol as being referenced in the procedure
+-    // if it's only used inside an unreachable flow path. The alternative would just
+-    // frustrate users, but the reason it's icky is because whether a path is reachable
+-    // is based on whatever level of heuristics we're willing to implement rather than
+-    // some well defined set of rules in the LRM.
+-    auto& currState = this->getState();
+-    if (!currState.reachable)
+-        return;
+-
+     auto path = initialPath;
+     if (this->inUnrolledForLoop) {
+         // During unrolled for loop evaluation the LSPs we evaluate can depend
+@@ -641,6 +672,28 @@ void DataFlowAnalysis<TDerived, TState>::noteReference(const ValuePath& initialP
+     if (!path.lsp)
+         return;
+ 
++    // The check of `force` and `release` targets is on the elaborated design, so it takes
++    // what unreachable code forces and assigns too (LRM 10.6.2). An unrolled loop visits
++    // one of them many times; each range it selects is noted once.
++    auto& currState = this->getState();
++    std::tuple key{initialPath.fullExpr, path.lspBounds.first, path.lspBounds.second};
++    if (isForceTarget) {
++        if (seenForceTargets.insert(key).second)
++            forceTargets.push_back(path.lsp);
++    }
++    else if (isLValue && !currState.reachable) {
++        if (seenUnexecutedWrites.insert(key).second)
++            unexecutedWrites.push_back(path.lsp);
++    }
++
++    // This feels icky but we don't count a symbol as being referenced in the procedure
++    // if it's only used inside an unreachable flow path. The alternative would just
++    // frustrate users, but the reason it's icky is because whether a path is reachable
++    // is based on whatever level of heuristics we're willing to implement rather than
++    // some well defined set of rules in the LRM.
++    if (!currState.reachable)
++        return;
++
+     sequenceChecker.noteUse(path, isLValue);
+ 
+     auto& symbol = *path.rootSymbol();
+diff --git a/include/slang/analysis/DriverTracker.h b/include/slang/analysis/DriverTracker.h
+index c020ce9f6..0c1770c5a 100644
+--- a/include/slang/analysis/DriverTracker.h
++++ b/include/slang/analysis/DriverTracker.h
+@@ -31,7 +31,7 @@ class AnalysisContext;
+ class AnalyzedProcedure;
+ class ValueDriver;
+ 
+-enum class DriverFlags : uint8_t;
++enum class DriverFlags : uint16_t;
+ enum class DriverKind : uint8_t;
+ enum class DriverSource : uint8_t;
+ 
+@@ -92,6 +92,11 @@ public:
+     /// actual port connections.
+     void propagateIndirectDrivers(AnalysisContext& context, DriverAlloc& driverAlloc);
+ 
++    /// Reports each `force` or `release` of a variable whose target bits are assigned by a
++    /// mix of continuous and procedural assignments (LRM 10.6.2). Call it once every driver
++    /// has been added and propagated.
++    void checkForceTargets(AnalysisContext& context) const;
++
+     /// Returns all of the tracked drivers for the given symbol.
+     std::vector<const ValueDriver*> getDrivers(const ast::ValueSymbol& symbol) const;
+ 
+@@ -118,6 +123,9 @@ private:
+     concurrent_map<const ast::ValueSymbol*, SymbolDriverMap> symbolDrivers;
+     concurrent_map<const ast::InstanceBodySymbol*, InstanceDriverState> instanceMap;
+     concurrent_map<const ast::ValueSymbol*, std::vector<const ValueDriver*>> indirectDrivers;
++    // The entries that are not drivers: `force` and `release` targets, and assignments that
++    // never execute.
++    concurrent_map<const ast::ValueSymbol*, std::vector<const ValueDriver*>> forceChecks;
+ };
+ 
+ } // namespace slang::analysis
+diff --git a/include/slang/analysis/ValueDriver.h b/include/slang/analysis/ValueDriver.h
+index f6a9b290d..961569667 100644
+--- a/include/slang/analysis/ValueDriver.h
++++ b/include/slang/analysis/ValueDriver.h
+@@ -47,7 +47,7 @@ SLANG_ENUM_SIZED(DriverKind, uint8_t, DRIVER)
+ #undef DRIVER
+ 
+ /// A set of flags that control how assignments are checked.
+-enum class SLANG_EXPORT DriverFlags : uint8_t {
++enum class SLANG_EXPORT DriverFlags : uint16_t {
+     /// No special assignment behavior specified.
+     None = 0,
+ 
+@@ -72,9 +72,17 @@ enum class SLANG_EXPORT DriverFlags : uint8_t {
+     HasOverrideRange = 1 << 5,
+ 
+     /// The driver connects through an indirect port, such as a modport or ref port.
+-    ViaIndirectPort = 1 << 6
++    ViaIndirectPort = 1 << 6,
++
++    /// Not an assignment: the target of a `force` or `release`. It follows ports, calls and
++    /// instances as a driver does, and is kept apart from the drivers.
++    ForceTarget = 1 << 7,
++
++    /// An assignment in code that never executes. It counts only toward the mixture that
++    /// forbids a `force` or `release`, and is kept apart from the drivers.
++    Unexecuted = 1 << 8
+ };
+-SLANG_BITMASK(DriverFlags, ViaIndirectPort)
++SLANG_BITMASK(DriverFlags, Unexecuted)
+ 
+ /// Represents an expression that drives a value by assigning
+ /// to some range of its type.
+@@ -112,6 +120,12 @@ public:
+     /// Gets the bit range assigned to by this driver.
+     std::pair<uint64_t, uint64_t> getBounds() const { return path.lspBounds; }
+ 
++    /// Indicates whether this is an assignment that the design can make. The other entries
++    /// serve only the check of `force` and `release` targets.
++    bool isDriver() const {
++        return !flags.has(DriverFlags::ForceTarget | DriverFlags::Unexecuted);
++    }
++
+     /// Indicates whether the driver is for an input port.
+     bool isInputPort() const { return flags.has(DriverFlags::InputPort); }
+ 
+diff --git a/scripts/diagnostics.txt b/scripts/diagnostics.txt
+index e66f5d616..3aab948cc 100644
+--- a/scripts/diagnostics.txt
++++ b/scripts/diagnostics.txt
+@@ -1289,6 +1289,7 @@ warning net-inconsistent NetInconsistent "net type '{}' of connection is inconsi
+ warning net-inconsistent NetRangeInconsistent "net type '{}' of connection bits [{}:{}] is inconsistent with net type '{}' of corresponding port range"
+ warning multi-write MultiWriteExpr "'{}' is modified more than once in the same expression; the order of evaluation is undefined"
+ warning read-write ReadWriteExpr "'{}' is both read and modified in the same expression; the order of evaluation is undefined"
++error ForceMixedVar "cannot force or release variable '{}', which is assigned by a mix of continuous and procedural assignments"
+ warning mixed-var-assigns MixedVarAssigns "cannot mix continuous and procedural assignments to variable '{}'"
+ warning multiple-cont-assigns MultipleContAssigns "cannot have multiple continuous assignments to variable '{}'"
+ warning multiple-always-assigns MultipleAlwaysAssigns "variable '{}' driven by {} procedure cannot be written to by any other process"
+diff --git a/source/analysis/AnalysisManager.cpp b/source/analysis/AnalysisManager.cpp
+index 4a2da41b5..c0beed904 100644
+--- a/source/analysis/AnalysisManager.cpp
++++ b/source/analysis/AnalysisManager.cpp
+@@ -82,6 +82,7 @@ void AnalysisManager::analyze(const Compilation& compilation) {
+     // Finalize all drivers that are applied through indirect drivers.
+     auto& state = getState();
+     driverTracker.propagateIndirectDrivers(state.context, state.driverAlloc);
++    driverTracker.checkForceTargets(state.context);
+ 
+     // Report on unused definitions.
+     if (hasFlag(AnalysisFlags::CheckUnused)) {
+@@ -203,6 +204,11 @@ void AnalysisManager::getFunctionValUses(const CallExpression& expr, const Symbo
+         if (hasFlag(AnalysisFlags::AllowMultiDrivenLocals) && isLocal(driver->getSymbol()))
+             continue;
+ 
++        // What only the check of force and release targets takes stays with the
++        // subroutine's own analysis.
++        if (!driver->isDriver())
++            continue;
++
+         auto newDriver = ValueDriver::create(context.alloc, driver->kind, driver->path,
+                                              containingSymbol, DriverFlags::None,
+                                              &expr.sourceRange);
+diff --git a/source/analysis/AnalyzedProcedure.cpp b/source/analysis/AnalyzedProcedure.cpp
+index c78c776da..3e954a87d 100644
+--- a/source/analysis/AnalyzedProcedure.cpp
++++ b/source/analysis/AnalyzedProcedure.cpp
+@@ -178,13 +178,16 @@ AnalyzedProcedure::AnalyzedProcedure(AnalysisContext& context, const Symbol& ana
+     // Build a list of drivers for all lvalues.
+     auto lvalues = dfa.getLValues();
+     drivers.reserve(lvalues.size());
++    auto isAutomatic = [](const Symbol& symbol) {
++        return VariableSymbol::isKind(symbol.kind) &&
++               symbol.as<VariableSymbol>().lifetime == VariableLifetime::Automatic;
++    };
++
+     for (auto& lvalue : lvalues) {
+         // Skip over automatic variables.
+         auto& symbol = *lvalue.symbol;
+-        if (VariableSymbol::isKind(symbol.kind)) {
+-            if (symbol.as<VariableSymbol>().lifetime == VariableLifetime::Automatic)
+-                continue;
+-        }
++        if (isAutomatic(symbol))
++            continue;
+ 
+         for (auto it = lvalue.assigned.begin(); it != lvalue.assigned.end(); ++it) {
+             ValuePath path(**it, evalContext);
+@@ -194,6 +197,19 @@ AnalyzedProcedure::AnalyzedProcedure(AnalysisContext& context, const Symbol& ana
+         }
+     }
+ 
++    auto addChecked = [&](std::span<const Expression* const> lsps, DriverFlags flags) {
++        for (auto lsp : lsps) {
++            ValuePath path(*lsp, evalContext);
++            if (isAutomatic(*path.rootSymbol()))
++                continue;
++
++            drivers.push_back(ValueDriver::create(context.alloc, DriverKind::Procedural, path,
++                                                  analyzedSymbol, flags));
++        }
++    };
++    addChecked(dfa.getForceTargets(), DriverFlags::ForceTarget);
++    addChecked(dfa.getUnexecutedWrites(), DriverFlags::Unexecuted);
++
+     // Drivers from invoked functions also get added to the procedure,
+     // unless we're analyzing a subroutine. For procedures with implicit
+     // sensitivity (always_comb, always_latch, and optionally continuous assign),
+diff --git a/source/analysis/DriverTracker.cpp b/source/analysis/DriverTracker.cpp
+index 7f109183a..2cb75c2ce 100644
+--- a/source/analysis/DriverTracker.cpp
++++ b/source/analysis/DriverTracker.cpp
+@@ -7,6 +7,8 @@
+ //------------------------------------------------------------------------------
+ #include "slang/analysis/DriverTracker.h"
+ 
++#include <map>
++
+ #include "slang/analysis/AnalysisManager.h"
+ #include "slang/analysis/AnalyzedProcedure.h"
+ #include "slang/analysis/ValueDriver.h"
+@@ -203,6 +205,61 @@ void DriverTracker::addDrivers(AnalysisContext& context, DriverAlloc& driverAllo
+         noteHierPortDriver(context, driverAlloc, hpd);
+ }
+ 
++void DriverTracker::checkForceTargets(AnalysisContext& context) const {
++    forceChecks.cvisit_all([&](auto& item) {
++        auto& symbol = *item.first;
++        if (!VariableSymbol::isKind(symbol.kind))
++            return;
++
++        SmallVector<const ValueDriver*> unexecuted;
++        for (auto entry : item.second) {
++            if (entry->flags.has(DriverFlags::Unexecuted))
++                unexecuted.push_back(entry);
++        }
++
++        symbolDrivers.cvisit(&symbol, [&](auto& drivers) {
++            // An assignment of each kind among those that overlap a target's bits. Targets
++            // mostly repeat a few ranges, so each range is examined once.
++            std::map<std::pair<uint64_t, uint64_t>,
++                     std::pair<const ValueDriver*, const ValueDriver*>>
++                found;
++
++            for (auto target : item.second) {
++                if (!target->flags.has(DriverFlags::ForceTarget))
++                    continue;
++
++                auto bounds = target->getBounds();
++                auto [entry, isNew] = found.try_emplace(bounds);
++                auto& [continuous, procedural] = entry->second;
++                if (isNew) {
++                    for (auto it = drivers.second.find(bounds); it.valid(); ++it) {
++                        // A clocking block drive is not a continuous assignment (LRM 14.16).
++                        auto driver = *it;
++                        if (driver->kind == DriverKind::Procedural)
++                            procedural = driver;
++                        else if (!driver->isClockVar())
++                            continuous = driver;
++                    }
++
++                    for (auto write : unexecuted) {
++                        auto [low, high] = write->getBounds();
++                        if (low <= bounds.second && high >= bounds.first)
++                            procedural = write;
++                    }
++                }
++
++                if (continuous && procedural) {
++                    auto& diag = context.addDiag(symbol, diag::ForceMixedVar,
++                                                 target->getSourceRange());
++                    diag << symbol.name;
++                    diag.addNote(diag::NoteDrivenHere, continuous->getSourceRange());
++                    diag.addNote(diag::NoteAssignedHere, procedural->getSourceRange());
++                }
++            }
++        });
++    });
++}
++
+ std::vector<const ValueDriver*> DriverTracker::getDrivers(const ValueSymbol& symbol) const {
+     std::vector<const ValueDriver*> drivers;
+     symbolDrivers.cvisit(&symbol, [&drivers](auto& item) {
+@@ -370,7 +427,8 @@ void DriverTracker::addDriver(AnalysisContext& context, DriverAlloc& driverAlloc
+ 
+         // We don't do overlap detection for modports but we will still track them for downstream
+         // users to query later.
+-        driverMap.insert(bounds, &driver, driverAlloc);
++        if (driver.isDriver())
++            driverMap.insert(bounds, &driver, driverAlloc);
+         return;
+     }
+ 
+@@ -388,6 +446,12 @@ void DriverTracker::addDriver(AnalysisContext& context, DriverAlloc& driverAlloc
+         // connection expression that points somewhere else.
+     }
+ 
++    if (!driver.isDriver()) {
++        auto updater = [&](auto& item) { item.second.push_back(&driver); };
++        forceChecks.try_emplace_and_visit(&symbol, updater, updater);
++        return;
++    }
++
+     if (driverMap.empty()) {
+         // The first time we add a driver, check whether there is also an
+         // initializer expression that should count as a driver as well.
+diff --git a/source/ast/ValuePath.cpp b/source/ast/ValuePath.cpp
+index 0972e3a7d..140e970cf 100644
+--- a/source/ast/ValuePath.cpp
++++ b/source/ast/ValuePath.cpp
+@@ -112,9 +112,9 @@ struct PathVisitor {
+         cb(path);
+ 
+         if (skipSelectors) {
+-            SLANG_ASSERT(path.rootExpr);
+-            SLANG_ASSERT(!isSelectExpr(path.rootExpr->kind));
+-            if (!ValueExpressionBase::isKind(path.rootExpr->kind)) {
++            // A static property is the root of its path, whatever expression reaches it.
++            if (!path.rootSymbol()) {
++                SLANG_ASSERT(path.rootExpr && !isSelectExpr(path.rootExpr->kind));
+                 visit(*path.rootExpr);
+             }
+             return;
