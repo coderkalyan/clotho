@@ -766,10 +766,10 @@ const ir::ForceState* Builder::gate_of(size_t k, ir::Index& handle) const {
     return state;
 }
 
-std::vector<ir::Signal> Builder::force_sites() const {
-    std::vector<ir::Signal> sites;
+std::vector<ir::Signal> Builder::release_events() const {
+    std::vector<ir::Signal> events;
     if (mod_.force_states.empty()) {
-        return sites;
+        return events;
     }
     for (size_t k = 0; k < tags_.size(); ++k) {
         const std::optional<ir::Write> w = ir::write_of(*this, static_cast<ir::Index>(k));
@@ -779,11 +779,11 @@ std::vector<ir::Signal> Builder::force_sites() const {
         ir::Index handle;
         // Through a handle the state is that of whichever instance it names: no one signal.
         if (const ir::ForceState* state = gate_of(k, handle);
-            state != nullptr && handle == ir::kNoIndex && !std::ranges::contains(sites, state->force_site)) {
-            sites.push_back(state->force_site);
+            state != nullptr && handle == ir::kNoIndex && !std::ranges::contains(events, state->releases)) {
+            events.push_back(state->releases);
         }
     }
-    return sites;
+    return events;
 }
 
 ir::Index Builder::redirected_write(size_t k) const {

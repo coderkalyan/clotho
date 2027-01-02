@@ -55,7 +55,7 @@ scoped to the statically known forceable set.
   (`scan_pca_targets`, before anything lowers; nets in the Classify walk,
   `scan_force_targets`). Both read procedural blocks only.
 - State per forceable variable: hidden 2-state `force_site` and `assign_site`
-  (0 = none; `<var>$force_site`), living with the variable in every instance of
+  (0 = none; `<var>$force_site`) and a count `releases`, living with the variable in every instance of
   its type under every top, forced or not (`join_pca_targets`); a package,
   `$unit` or class-static variable's state is owned by its own unit
   (`alloc_unscoped_pca_states`). Instances share code, so the gate reads each
@@ -65,12 +65,16 @@ scoped to the statically known forceable set.
   sees `force_site != its id` and stops writing (LRM last-wins). No `assign_val`
   is stored: `release` re-wakes an active `assign`'s own re-eval process, which
   recomputes the RHS.
+- `force_site` says who holds the variable, and `releases` is the one event of a
+  release: `release` increments it only when a force held the variable. Every
+  driver that a release reestablishes waits on it. Waiting on `force_site` would
+  evaluate the driver on a `force` too.
 - Override writes are writes that lowering marks with an `ir::OverrideWrite`, which the
   gate passes: each becomes a plain `write` (there is no `OverrideStore` op) and
-  adds no wake on `force_site`. Per site: `force v = rhs` sets `force_site = k` then
+  adds no wake. Per site: `force v = rhs` sets `force_site = k` then
   stores; the re-eval process (sensitive to the RHS reads) stores `if
   (force_site == k)`. `assign` stores `if (force_site == 0)` and its re-eval
-  process is sensitive to RHS reads **and `force_site`**, which is what makes
+  process is sensitive to RHS reads **and `releases`**, which is what makes
   `release` reestablish it. `release` clears `force_site`; `deassign` clears
   `assign_site`.
 - Ordinary writers are gated on `force_site == 0 && assign_site == 0`. Lowering
@@ -81,8 +85,8 @@ scoped to the statically known forceable set.
   release the next write lands.
 - A module-level continuous `assign` and a child's output-port copy
   (`wire_ports`, an implicit continuous assignment, LRM 4.9.6) are gated and
-  made `force_site`-sensitive (`add_continuous_process`, for every variable the
-  body assigns, `hir::Builder::force_sites`), so `release` reverts to them.
+  made `releases`-sensitive (`add_continuous_process`, for every variable the
+  body assigns, `hir::Builder::release_events`), so `release` reverts to them.
 - A nonblocking write is gated at commit time, in the NBA region. Its instruction
   names the state signals (`ir::WriteHold`), also when it waits for a delay or an
   event first (LRM 9.4.5): a `force` drops an update staged before it; one staged

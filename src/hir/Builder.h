@@ -86,10 +86,10 @@ public:
     // that nothing writes again.
     [[nodiscard]] std::optional<ir::Place> result_of(ir::Index value) const;
 
-    // The `force_site` of each variable the body assigns by name that has force state, once each,
+    // The `releases` of each variable the body assigns by name that has force state, once each,
     // in the order of the first assignments, marked writes aside: what a continuous assignment
     // also waits on, so that a release reestablishes it (LRM 10.6.2).
-    [[nodiscard]] std::vector<ir::Signal> force_sites() const;
+    [[nodiscard]] std::vector<ir::Signal> release_events() const;
 
     // The nets whose drivers this body writes and that have driver storage of their own
     // (ir::Module::net_driver_storage).
