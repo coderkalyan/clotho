@@ -365,6 +365,10 @@ void BodyEmitter::emit_main(const std::vector<llvm::Function*>& procs) {
         }
     }
 
+    if (!config_.dpi_libs.empty()) {
+        b_.CreateCall(RUNTIME_FN(rt_svdpi_check_libraries), {});
+    }
+
     // Global so plain functions (which have no wheel parameter) can read the clock.
     llvm::Value* wheel = design_.sym(design_.sched_state_.wheel_gv);
     b_.CreateCall(RUNTIME_FN(rt_wheel_init), { wheel });
