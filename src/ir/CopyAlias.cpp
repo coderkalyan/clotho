@@ -13,6 +13,7 @@
 #include "Design.h"
 #include "FindRoot.h"
 #include "Ir.h"
+#include "Uses.h"
 
 namespace clotho::ir {
 namespace {
@@ -45,15 +46,7 @@ void count_writes(const Ir& ir, std::vector<uint32_t>& writes) {
         if (t == Inst::Tag::Load) {
             continue;
         }
-        ir.for_each_operand(i, [&](Index op) {
-            if (op == select_base(ir, i)) {
-                return;
-            }
-            const Index root = lvalue_root(ir, op).root;
-            if (ir.tag(root) == Inst::Tag::Signal) {
-                bump(writes, static_cast<uint32_t>(ir.payload(root).signal));
-            }
-        });
+        for_each_signal_use(ir, i, [&](Index, uint32_t signal) { bump(writes, signal); });
     }
 }
 

@@ -5,6 +5,7 @@
 #include <optional>
 
 #include "ir/Ir.h"
+#include "ir/Uses.h"
 
 namespace clotho::ir {
 namespace {
@@ -14,25 +15,6 @@ struct Writes {
     std::vector<uint32_t> signals;
     // Holds a blocking `->`.
     bool triggers = false;
-};
-
-// Counts the signals a body names, its side tables included.
-class Mentions final : public HandleMapper {
-public:
-    explicit Mentions(std::vector<uint32_t>& count)
-      : count_(count) {}
-
-    uint32_t map(HandleFamily family, uint32_t handle) override {
-        if (family == HandleFamily::Signal && count_[handle]++ == 0) {
-            touched.push_back(handle);
-        }
-        return handle;
-    }
-
-    std::vector<uint32_t> touched;
-
-private:
-    std::vector<uint32_t>& count_;
 };
 
 // The place `i` writes only after the process has stopped running: the target of a
@@ -88,8 +70,7 @@ class Scanner {
 public:
     explicit Scanner(const Module& m)
       : slots_(m.vif_slots)
-      , total_(m.signals().size(), 0)
-      , direct_(m.signals().size(), 0) {}
+      , side_(m.signals().size(), LayoutNames::Skip) {}
 
     Writes scan(const Ir& ir) {
         Writes out;
@@ -98,9 +79,6 @@ public:
         for (uint32_t k = 0; k < ir.inst_count(); ++k) {
             const auto      i = static_cast<Index>(k);
             const Inst::Tag t = ir.tag(i);
-            if (t == Inst::Tag::Signal) {
-                ++direct_[static_cast<uint32_t>(ir.payload(i).signal)];
-            }
             out.triggers = out.triggers || t == Inst::Tag::EventTrigger;
             if (only_reads(t)) {
                 continue;
@@ -130,22 +108,9 @@ public:
                 }
             });
         }
-        // A signal named more often than by its Signal instructions is in a side table too.
         if (side_tables) {
-            Mentions mentions(total_);
-            (void)ir.rebased(mentions);
-            for (const uint32_t h : mentions.touched) {
-                if (total_[h] > direct_[h]) {
-                    out.signals.push_back(h);
-                }
-                total_[h] = 0;
-            }
-        }
-        for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-            const auto i = static_cast<Index>(k);
-            if (ir.tag(i) == Inst::Tag::Signal) {
-                direct_[static_cast<uint32_t>(ir.payload(i).signal)] = 0;
-            }
+            const std::vector<uint32_t>& named = side_.of(ir);
+            out.signals.insert(out.signals.end(), named.begin(), named.end());
         }
         sort_unique(out.signals);
         return out;
@@ -159,8 +124,7 @@ private:
     }
 
     const std::vector<VifSlot>& slots_;
-    std::vector<uint32_t>       total_;
-    std::vector<uint32_t>       direct_;
+    SideTableSignals            side_;
 };
 
 } // namespace

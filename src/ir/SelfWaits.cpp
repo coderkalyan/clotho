@@ -9,6 +9,7 @@
 
 #include "Design.h"
 #include "Ir.h"
+#include "Uses.h"
 
 namespace clotho::ir {
 namespace {
@@ -31,39 +32,6 @@ struct Writers {
     }
 };
 
-// Counts every Signal and Layout handle a body names, through Ir::rebased, whose
-// switch lists every tag, so a handle a side table carries (a wait edge, a
-// $readmem target, a virtual interface member) is seen however a new tag
-// carries it.
-class Mentions final : public HandleMapper {
-public:
-    explicit Mentions(std::vector<uint32_t>& total)
-      : total_(total) {}
-
-    uint32_t map(HandleFamily family, uint32_t handle) override {
-        if ((family == HandleFamily::Signal || family == HandleFamily::Layout) && total_[handle]++ == 0) {
-            touched.push_back(handle);
-        }
-        return handle;
-    }
-
-    std::vector<uint32_t> touched;
-
-private:
-    std::vector<uint32_t>& total_;
-};
-
-// Scratch of a unit's signal count, all zero between bodies.
-struct Scratch {
-    std::vector<uint32_t> direct;
-    std::vector<uint32_t> total;
-
-    void reset(size_t n) {
-        direct.assign(n, 0);
-        total.assign(n, 0);
-    }
-};
-
 // Record into `w` how body `ir` writes the unit's storage. A use of a signal is a
 // read only as a Load's place or as the base of a select that is itself so used;
 // a blocking Store's target is a write by `proc` (kForeign for a function body,
@@ -71,25 +39,15 @@ struct Scratch {
 // table names, is kForeign. A whitelist: an unclassified use loses a pruning,
 // never a wake. `canon` maps a handle to its storage's.
 template<typename Canon>
-void scan_writes(const Ir& ir, uint32_t proc, const Canon& canon, Scratch& s, Writers& w) {
+void scan_writes(const Ir& ir, uint32_t proc, const Canon& canon, SideTableSignals& side, Writers& w) {
     for (uint32_t k = 0; k < ir.inst_count(); ++k) {
         const auto      i = static_cast<Index>(k);
         const Inst::Tag t = ir.tag(i);
-        if (t == Inst::Tag::Signal) {
-            ++s.direct[static_cast<uint32_t>(ir.payload(i).signal)];
-        }
         if (t == Inst::Tag::Load) {
             continue;
         }
-        ir.for_each_operand(i, [&](Index op) {
-            if (op == select_base(ir, i)) {
-                return;
-            }
-            const Index root = lvalue_root(ir, op).root;
-            if (ir.tag(root) != Inst::Tag::Signal) {
-                return;
-            }
-            const uint32_t h = canon(static_cast<uint32_t>(ir.payload(root).signal));
+        for_each_signal_use(ir, i, [&](Index op, uint32_t signal) {
+            const uint32_t h = canon(signal);
             if (t == Inst::Tag::Store && op == ir.payload(i).binary.l && proc != kForeign) {
                 w.store(h, proc);
             } else {
@@ -97,16 +55,8 @@ void scan_writes(const Ir& ir, uint32_t proc, const Canon& canon, Scratch& s, Wr
             }
         });
     }
-    // A handle named more often than by its Signal instructions is in a side
-    // table too.
-    Mentions mentions(s.total);
-    (void)ir.rebased(mentions);
-    for (const uint32_t h : mentions.touched) {
-        if (s.total[h] > s.direct[h]) {
-            w.other(canon(h));
-        }
-        s.total[h]  = 0;
-        s.direct[h] = 0;
+    for (const uint32_t h : side.of(ir)) {
+        w.other(canon(h));
     }
 }
 
@@ -193,7 +143,7 @@ void prune_self_waits(Design& design) {
     // member) may be written through any handle at run time, so it counts as
     // written.
     ankerl::unordered_dense::set<std::string> written_outside;
-    Scratch                                   scratch;
+    SideTableSignals                          side(0, LayoutNames::Count);
     Writers                                   w;
     const auto                                same = [](uint32_t h) { return h; };
     for (const Unit& u : design.units) {
@@ -211,14 +161,14 @@ void prune_self_waits(Design& design) {
         if (!any) {
             continue;
         }
-        scratch.reset(u.signals.size());
+        side.reset(u.signals.size());
         w.by.assign(u.signals.size(), kUnwritten);
         for (const Process& p : u.processes) {
-            scan_writes(p.ir, kForeign, same, scratch, w);
+            scan_writes(p.ir, kForeign, same, side, w);
         }
         for (const UnitFunction& f : u.functions) {
             if (f.import == kLocal) {
-                scan_writes(f.fn.ir, kForeign, same, scratch, w);
+                scan_writes(f.fn.ir, kForeign, same, side, w);
             }
         }
         for (uint32_t h = 0; h < u.signals.size(); ++h) {
@@ -237,18 +187,18 @@ void prune_self_waits(Design& design) {
         const auto n     = static_cast<uint32_t>(u.signals.size());
         const auto canon = [&](uint32_t h) { return storage_of(u, h); };
 
-        scratch.reset(n);
+        side.reset(n);
         w.by.assign(n, kUnwritten);
         // PreInit applies declaration initializers before any process starts, and
         // its stores make no events (LRM 6.8, 10.5): no waiter can see them.
         for (uint32_t k = 0; k < u.processes.size(); ++k) {
             if (u.processes[k].activation != Activation::PreInit) {
-                scan_writes(u.processes[k].ir, k, canon, scratch, w);
+                scan_writes(u.processes[k].ir, k, canon, side, w);
             }
         }
         for (const UnitFunction& f : u.functions) {
             if (f.import == kLocal) {
-                scan_writes(f.fn.ir, kForeign, canon, scratch, w);
+                scan_writes(f.fn.ir, kForeign, canon, side, w);
             }
         }
         // A child port bound to a signal can write it (an inout, ref or output

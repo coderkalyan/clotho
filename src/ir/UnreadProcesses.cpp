@@ -14,30 +14,10 @@
 #include "Analysis.h"
 #include "Design.h"
 #include "Ir.h"
+#include "Uses.h"
 
 namespace clotho::ir {
 namespace {
-
-// Counts every signal handle a body names, through Ir::rebased, whose switch
-// lists every tag: a handle in a side table (a wait edge, a $readmem target, a
-// virtual interface member) is seen however a new tag carries it.
-class Mentions final : public HandleMapper {
-public:
-    Mentions(std::vector<uint32_t>& count, std::vector<uint32_t>& touched)
-      : count_(count)
-      , touched_(touched) {}
-
-    uint32_t map(HandleFamily family, uint32_t handle) override {
-        if ((family == HandleFamily::Signal || family == HandleFamily::Layout) && count_[handle]++ == 0) {
-            touched_.push_back(handle);
-        }
-        return handle;
-    }
-
-private:
-    std::vector<uint32_t>& count_;
-    std::vector<uint32_t>& touched_;
-};
 
 // One body's signal uses, in the unit's handles.
 struct BodyUses {
@@ -60,8 +40,7 @@ class Scanner {
 public:
     explicit Scanner(const Unit& u)
       : u_(u)
-      , total_(u.signals.size(), 0)
-      , direct_(u.signals.size(), 0) {}
+      , side_(u.signals.size(), LayoutNames::Count) {}
 
     void scan(const Ir& ir, BodyUses& out) {
         out.reads.clear();
@@ -71,10 +50,7 @@ public:
         out.store_only = true;
         for (uint32_t k = 0; k < ir.inst_count(); ++k) {
             const auto      i = static_cast<Index>(k);
-            const Inst::Tag t = ir.tag(i);
-            if (t == Inst::Tag::Signal) {
-                ++direct_[static_cast<uint32_t>(ir.payload(i).signal)];
-            }
+            const Inst::Tag t      = ir.tag(i);
             const Index target = written_place(ir, i);
             if (t == Inst::Tag::Load) {
                 read_root(ir, ir.payload(i).unary, out);
@@ -93,15 +69,10 @@ public:
                 // A member select only names a place, like the other selects.
                 out.store_only = false;
             }
-            ir.for_each_operand(i, [&](Index op) {
-                const Inst::Tag ot = ir.tag(op);
-                if (ot != Inst::Tag::Signal && select_base(ir, op) == kNoIndex) {
-                    return;
-                }
-                const bool place =
-                  (t == Inst::Tag::Load && op == ir.payload(i).unary) || op == target || op == select_base(ir, i);
+            for_each_signal_use(ir, i, [&](Index op, uint32_t signal) {
+                const bool place = (t == Inst::Tag::Load && op == ir.payload(i).unary) || op == target;
                 if (!place) {
-                    read_root(ir, op, out);
+                    out.reads.push_back(signal);
                 }
             });
         }
@@ -109,21 +80,8 @@ public:
         // Only a body with an impure op can have one: no pure op, Load or assignment
         // carries a handle of its own.
         if (!out.store_only) {
-            Mentions mentions(total_, touched_);
-            (void)ir.rebased(mentions);
-            for (const uint32_t h : touched_) {
-                if (total_[h] > direct_[h]) {
-                    out.reads.push_back(h);
-                }
-                total_[h] = 0;
-            }
-            touched_.clear();
-        }
-        for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-            const auto i = static_cast<Index>(k);
-            if (ir.tag(i) == Inst::Tag::Signal) {
-                direct_[static_cast<uint32_t>(ir.payload(i).signal)] = 0;
-            }
+            const std::vector<uint32_t>& named = side_.of(ir);
+            out.reads.insert(out.reads.end(), named.begin(), named.end());
         }
     }
 
@@ -135,10 +93,8 @@ private:
         }
     }
 
-    const Unit&           u_;
-    std::vector<uint32_t> total_;
-    std::vector<uint32_t> direct_;
-    std::vector<uint32_t> touched_;
+    const Unit&      u_;
+    SideTableSignals side_;
 };
 
 bool body_dumps(const Ir& ir) {
@@ -428,7 +384,7 @@ void remove_unread_processes(Design& design) {
         // outside the unit reaches them, and no alias takes its storage from
         // them. They lose their storage (UnitSignal::dead).
         std::vector<uint32_t> named(n, 0), touched;
-        Mentions              mentions(named, touched);
+        SignalNames           mentions(LayoutNames::Count, named, touched);
         for (const Process& p : u.processes) {
             (void)p.ir.rebased(mentions);
             for (const WaitEvent& w : p.wait_events) {
