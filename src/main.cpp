@@ -1443,6 +1443,9 @@ int main(int argc, char** argv) {
     config.lower_coro   = emit != Emit::LlvmRaw;
     config.perf_jitdump = options.perf_jitdump == true;
     config.dpi_libs     = options.dpi_libs;
+    if (command == Command::Run || (command == Command::Build && emit == Emit::Exe)) {
+        clotho::link::warn_c_api_definitions(config.dpi_libs);
+    }
     if (options.no_cache != true && (command == Command::Run || (command == Command::Build && emit == Emit::Exe))) {
         config.object_cache = open_object_cache();
     }

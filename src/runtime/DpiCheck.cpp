@@ -8,7 +8,8 @@
 // (CApi.def), which the LRM leaves to the simulator (docs/lrm/1016.md): the platform's
 // loader decides which of the two a call reaches. The loaded libraries are asked, so that
 // one another depends on or loaded at startup is seen like one given as --dpi-lib. One
-// that C code opens later is not. In its own file, so that only an executable with DPI
+// that C code opens later is not. Objects and archives are not loaded, and clotho reads
+// them itself (link/Link.cpp). In its own file, so that only an executable with DPI
 // libraries links it.
 
 #include "CApi.h"
@@ -38,11 +39,7 @@
 namespace {
 
 void warn(const char* library, const char* name) {
-    std::fprintf(stderr,
-                 "clotho: warning: DPI library '%s' defines '%s', a function the simulator provides (svdpi.h); "
-                 "a call to it may reach either one, with a wrong result or a crash\n",
-                 library,
-                 name);
+    std::fprintf(stderr, clotho::kCApiRedefinedWarning, library, name);
 }
 
 #if !defined(_WIN32)
@@ -102,11 +99,11 @@ extern "C" void rt_svdpi_check_libraries() {
 #elif defined(__APPLE__)
 
 extern "C" void rt_svdpi_check_libraries() {
-    // Image 0 is the program, and the system's libraries are not DPI libraries.
+    // Image 0 is the program. The libraries of the system's shared cache, hundreds of
+    // them, are not DPI libraries.
     for (uint32_t i = 1; i < _dyld_image_count(); ++i) {
-        const char* const      name = _dyld_get_image_name(i);
-        const std::string_view path = name;
-        if (!path.starts_with("/usr/lib/") && !path.starts_with("/System/")) {
+        const char* const name = _dyld_get_image_name(i);
+        if (!_dyld_shared_cache_contains_path(name)) {
             check_library(name);
         }
     }

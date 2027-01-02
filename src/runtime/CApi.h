@@ -21,4 +21,10 @@ inline constexpr std::string_view kCApiNames[] = {
 #undef CLOTHO_C_API
 };
 
+// The warning for a DPI library that defines one of the provided names (docs/lrm/1016.md):
+// a format that takes the library and the name.
+inline constexpr const char* kCApiRedefinedWarning =
+  "clotho: warning: DPI library '%s' defines '%s', a function the simulator provides (svdpi.h); a call to "
+  "it may reach either one, with a wrong result or a crash\n";
+
 } // namespace clotho

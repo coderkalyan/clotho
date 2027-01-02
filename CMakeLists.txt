@@ -2039,6 +2039,12 @@ clotho_exe_test(exe_dpi_unused_member tests/dpi_shared/archive.sv DPI $<TARGET_F
 add_test(NAME exe_dpi_unused_member
          COMMAND "${CMAKE_CURRENT_BINARY_DIR}/exe_dpi_unused_member${CMAKE_EXECUTABLE_SUFFIX}")
 set_tests_properties(exe_dpi_unused_member PROPERTIES PASS_REGULAR_EXPRESSION "used: 5")
+# clotho warns for the archive, though nothing takes the member that defines the name.
+add_test(NAME dpi_unused_member_run
+         COMMAND clotho_cli run --no-cache --dpi-lib $<TARGET_FILE:clotho_dpi_unused_member>
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/dpi_shared/archive.sv")
+set_tests_properties(dpi_unused_member_run
+                     PROPERTIES PASS_REGULAR_EXPRESSION "warning: DPI library '[^\n]*unused[^\n]*' defines 'svSize'.*used: 5")
 
 # A class handle held by an SV frame across a DPI import that calls an exported subroutine
 # which allocates: collections run from inside the allocation, under the JIT (an export

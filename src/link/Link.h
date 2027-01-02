@@ -23,6 +23,10 @@ struct KitFile {
 extern const KitFile kKitFiles[];
 extern const size_t  kKitFileCount;
 
+// Warn for each object file and static library of `dpi_libs` that defines a function of the
+// runtime's C API, whether or not anything takes it (docs/lrm/1016.md).
+void warn_c_api_definitions(std::span<const std::string> dpi_libs);
+
 // Link the design's relocatable objects `objects` (one per module, in the order
 // given) and the DPI-C libraries `dpi_libs` (objects and archives linked in;
 // shared libraries linked dynamically, found at run time beside where they are
