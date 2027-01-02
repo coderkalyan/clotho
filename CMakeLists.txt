@@ -887,6 +887,7 @@ add_library(clotho_ir_core STATIC
   src/ir/BodyEditor.cpp
   src/ir/SinkEager.cpp
   src/ir/SelfWaits.cpp
+  src/ir/ListWrites.cpp
   src/ir/Partition.cpp
   src/ir/plan/FeedbackPlan.cpp
   src/ir/plan/InstanceTree.cpp

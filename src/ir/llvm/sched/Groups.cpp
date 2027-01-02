@@ -426,7 +426,10 @@ void DesignEmitter::compute_fusion_groups() {
             bool           simple = config_.fuse && !sched_state_.event_net[u.procs.front()[o]];
             bool           thunk  = true;
             for (const auto& pj : u.procs) {
-                simple = simple && needs_no_thread(pj[o]) && !facts_.processes[pj[o]].gen_counter;
+                // writes_own_list is set here only on an event net (ir/Analysis.cpp): one not
+                // evaluated in place, which `event_net` above does not cover.
+                simple = simple && needs_no_thread(pj[o]) && !facts_.processes[pj[o]].gen_counter &&
+                         !facts_.processes[pj[o]].writes_own_list;
                 thunk  = thunk && thunkable(pj[o]);
             }
             u.thunk[o] = thunk ? 1 : 0;
@@ -693,7 +696,9 @@ void DesignEmitter::build_sched_groups(const std::vector<uint32_t>& pos) {
     std::map<std::tuple<EventSet, bool, bool, bool, bool>, uint32_t> shared;
     for (uint32_t g = 0; g < sched_state_.groups.size(); ++g) {
         const Process& front = all[sched_state_.groups[g].front()];
-        if (sched_state_.thunk_group[g] && !sched_state_.group_comb[g] && !sched_state_.group_events[g].empty()) {
+        // Only an event net is both a thunk and a writer of its own list (ir/Analysis.cpp).
+        if (sched_state_.thunk_group[g] && !sched_state_.group_comb[g] && !sched_state_.group_events[g].empty() &&
+            !facts_.processes[sched_state_.groups[g].front()].writes_own_list) {
             auto key =
               std::make_tuple(canonical_events(sched_state_.group_events[g]),
                               front.self_start,

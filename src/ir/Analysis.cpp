@@ -1,6 +1,7 @@
 #include "Analysis.h"
 #include "CallGraph.h"
 #include "FindRoot.h"
+#include "ListWrites.h"
 
 #include <algorithm>
 #include <array>
@@ -1816,24 +1817,6 @@ bool is_simple_always(const Process& p) {
                 // id it carries is per-INSTANCE, and only a thunk group is ever
                 // shared across instances, so a shared body would bake the wrong id.
                 return false;
-            case Inst::Tag::Store:
-            case Inst::Tag::AggCopy: {
-                // A blocking write to a signal in the process's own sensitivity
-                // list would self-retrigger, which an elided coroutine cannot
-                // service. Membership in the raw wait list is identical to
-                // membership in the deduped canonical set, so scan it directly.
-                const LvalueRoot r = lvalue_root(p.ir, written_place(p.ir, idx));
-                if (p.ir.tag(r.root) != Inst::Tag::Signal) {
-                    break;
-                }
-                const Signal sig = p.ir.payload(r.root).signal;
-                for (const WaitEvent& w : p.wait_events) {
-                    if (w.signal == sig) {
-                        return false;
-                    }
-                }
-                break;
-            }
             default:
                 break;
         }
@@ -2394,9 +2377,19 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
     facts.undriven_off[nsig] = static_cast<uint32_t>(facts.undriven_bits.size());
 
     // ---- Per-process shape and fusion verdicts. ----
+    std::vector<bool> shaped(nproc);
     for (size_t k = 0; k < nproc; ++k) {
-        const Process& p                 = m.processes()[k];
-        facts.processes[k].simple_always = is_simple_always(p);
+        shaped[k] = is_simple_always(m.processes()[k]);
+    }
+    const std::vector<bool> self_writes = writes_own_list(m, calls, shaped);
+    for (size_t k = 0; k < nproc; ++k) {
+        const Process& p                   = m.processes()[k];
+        facts.processes[k].writes_own_list = self_writes[k];
+        // A lone process that writes its own list would be a correct plain function, but is kept a
+        // coroutine until #1021 no longer stops --tier-up on the ones with containers. An event
+        // net stays simple, since off this path it would wake itself; the backend keeps one that
+        // writes its own list out of fused and schedule groups.
+        facts.processes[k].simple_always = shaped[k] && (p.event_net || !self_writes[k]);
         facts.processes[k].arms_wake     = body_arms_wake(p.ir);
         facts.processes[k].comb_fuse     = comb_fuse_verdict(p, facts.processes[k], body_verdict[k]);
     }
