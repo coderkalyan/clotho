@@ -815,6 +815,7 @@ add_library(clotho_runtime STATIC
   src/runtime/Vcd.cpp
   src/runtime/Gc.cpp
   src/runtime/Svdpi.cpp
+  src/runtime/DpiCheck.cpp
   src/runtime/Coverage.cpp
   src/runtime/Wheel.cpp
   src/runtime/TraceCheck.cpp
@@ -830,6 +831,8 @@ target_link_libraries(clotho_runtime PRIVATE clotho_warnings unordered_dense::un
 # The solver that constraints are solved with, in clotho and, through the kit below, in
 # executables.
 target_link_libraries(clotho_runtime PUBLIC clotho_crv)
+# DpiCheck.cpp's dlopen and dladdr, in libdl before glibc 2.34.
+target_link_libraries(clotho_runtime PRIVATE ${CMAKE_DL_LIBS})
 if(WIN32)
   # $finish(2)'s resource line has no getrusage here; it reads peak working set
   # through GetProcessMemoryInfo (psapi).
@@ -1301,6 +1304,7 @@ add_library(clotho_runtime_exe STATIC
   src/runtime/Vcd.cpp
   src/runtime/Gc.cpp
   src/runtime/Svdpi.cpp
+  src/runtime/DpiCheck.cpp
   src/runtime/Coverage.cpp
   src/runtime/Wheel.cpp
   src/runtime/TraceCheck.cpp
@@ -2010,6 +2014,21 @@ endforeach()
 set_tests_properties(dpi_shared_run dpi_shared_loaded_run exe_dpi_svdpi exe_dpi_svdpi_loaded
                      PROPERTIES PASS_REGULAR_EXPRESSION "dpi shared: 4 3 t")
 
+# A library that defines a function of the C API itself is warned about, and the design runs.
+# A library that only calls them, as those of dpi_shared_* do, is not.
+add_library(clotho_dpi_own SHARED tests/dpi_shared/own.c)
+add_dependencies(clotho_test clotho_dpi_own)
+add_test(NAME dpi_own_name_run
+         COMMAND clotho_cli run --no-cache --dpi-lib $<TARGET_FILE:clotho_dpi_own>
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/dpi_shared/own.sv")
+clotho_exe_test(exe_dpi_own_name tests/dpi_shared/own.sv DPI $<TARGET_LINKER_FILE:clotho_dpi_own>
+                DEPENDS clotho_dpi_own)
+add_test(NAME exe_dpi_own_name COMMAND "${CMAKE_CURRENT_BINARY_DIR}/exe_dpi_own_name${CMAKE_EXECUTABLE_SUFFIX}")
+set_tests_properties(dpi_own_name_run exe_dpi_own_name
+                     PROPERTIES PASS_REGULAR_EXPRESSION "warning: DPI library '[^\n]*own[^\n]*' defines 'svLow'.*own: 6")
+set_tests_properties(dpi_shared_run dpi_shared_loaded_run exe_dpi_svdpi exe_dpi_svdpi_loaded
+                     PROPERTIES FAIL_REGULAR_EXPRESSION "defines 'sv")
+
 # An executable links a DPI archive as `run` does, taking the members the design needs: one
 # that nothing calls may define a name of the C API, as a copy of another simulator's
 # svdpi functions does.
@@ -2090,7 +2109,8 @@ if(CLOTHO_SANITIZE)
   foreach(target clotho_runtime_exe clotho_exe_crv_object clotho_exe_cxx_object clotho_exe_dpi_object clotho_exe_dpi_shared clotho_dpi_shadow
                  clotho_gc_dpi_object clotho_dpi_scope_object clotho_dpi_scope_task_object
                  clotho_dpi_scope_archive clotho_dpi_shadow_archive clotho_dpi_svdpi clotho_dpi_svdpi_dep
-                 clotho_dpi_svdpi_host clotho_dpi_unused_member)
+                 clotho_dpi_svdpi_host clotho_dpi_unused_member
+                 clotho_dpi_own)
     if(TARGET ${target})
       target_compile_options(${target} PRIVATE -fno-sanitize=all)
       target_link_options(${target} PRIVATE -fno-sanitize=all)

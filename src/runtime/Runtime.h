@@ -2899,6 +2899,8 @@ void rt_svdpi_scope_register(const char* name, uint32_t name_len, uint32_t index
 // rt_svdpi_scope_name is its name for a diagnostic, null when none is current.
 void*       rt_svdpi_scope_enter(uint32_t index);
 void        rt_svdpi_scope_leave(void* previous);
+// Warns for each loaded DPI library that defines a function of the C API (DpiCheck.cpp).
+void        rt_svdpi_check_libraries(void);
 uint32_t    rt_svdpi_scope_index(void);
 const char* rt_svdpi_scope_name(void);
 
