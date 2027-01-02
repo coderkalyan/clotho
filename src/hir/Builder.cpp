@@ -730,6 +730,20 @@ ir::Index Builder::in_storage_domain(ir::Place dst, ir::Index value, ir::SourceL
     return to.four_state ? to_four(value, t, loc) : to_two(value, t, loc);
 }
 
+const ir::ForceState* Builder::state_at(ir::Index place, ir::Index& handle) const {
+    handle        = ir::kNoIndex;
+    const auto at = static_cast<uint32_t>(root(place_at(place)));
+    if (tags_[at] == Tag::Signal) {
+        return mod_.force_state(payloads_[at].signal);
+    }
+    if (tags_[at] == Tag::IfaceSignal) {
+        const auto [op, member] = payloads_[at].op_extra;
+        handle                  = op;
+        return mod_.force_state(ir::decode_extra<ir::IfaceMember>(extra_, member).signal);
+    }
+    return nullptr;
+}
+
 const ir::ForceState* Builder::gate_of(size_t k, ir::Index& handle) const {
     handle = ir::kNoIndex;
     if (mod_.force_states.empty()) {
@@ -749,15 +763,7 @@ const ir::ForceState* Builder::gate_of(size_t k, ir::Index& handle) const {
     if (override_marks_.contains(static_cast<uint32_t>(k))) {
         return nullptr;
     }
-    const auto at = static_cast<uint32_t>(root(place_at(w->place)));
-    const ir::ForceState* state = nullptr;
-    if (tags_[at] == Tag::Signal) {
-        state = mod_.force_state(payloads_[at].signal);
-    } else if (tags_[at] == Tag::IfaceSignal) {
-        const auto [op, member] = payloads_[at].op_extra;
-        handle                  = op;
-        state                   = mod_.force_state(ir::decode_extra<ir::IfaceMember>(extra_, member).signal);
-    }
+    const ir::ForceState* state = state_at(w->place, handle);
     // The delayed store commits from the timing wheel, where nothing tests the state.
     if (delayed && state != nullptr) {
         assert(false && "internal: a delayed store to a variable that a force can hold");
@@ -766,24 +772,28 @@ const ir::ForceState* Builder::gate_of(size_t k, ir::Index& handle) const {
     return state;
 }
 
-std::vector<ir::Signal> Builder::force_sites() const {
-    std::vector<ir::Signal> sites;
+std::vector<ir::Signal> Builder::release_events() const {
+    std::vector<ir::Signal> events;
     if (mod_.force_states.empty()) {
-        return sites;
+        return events;
     }
     for (size_t k = 0; k < tags_.size(); ++k) {
         const std::optional<ir::Write> w = ir::write_of(*this, static_cast<ir::Index>(k));
         if (!w || !assigns_value(*w)) {
             continue;
         }
-        ir::Index handle;
+        // A procedural `assign` is reestablished like a continuous driver, though its writes are
+        // marked and so pass the gate.
+        const auto mark   = override_marks_.find(static_cast<uint32_t>(k));
+        const bool assign = mark != override_marks_.end() && mark->second.kind == ir::OverrideKind::AssignApply;
+        ir::Index  handle;
         // Through a handle the state is that of whichever instance it names: no one signal.
-        if (const ir::ForceState* state = gate_of(k, handle);
-            state != nullptr && handle == ir::kNoIndex && !std::ranges::contains(sites, state->force_site)) {
-            sites.push_back(state->force_site);
+        if (const ir::ForceState* state = assign ? state_at(w->place, handle) : gate_of(k, handle);
+            state != nullptr && handle == ir::kNoIndex && !std::ranges::contains(events, state->releases)) {
+            events.push_back(state->releases);
         }
     }
-    return sites;
+    return events;
 }
 
 ir::Index Builder::redirected_write(size_t k) const {

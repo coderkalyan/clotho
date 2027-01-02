@@ -1087,12 +1087,16 @@ struct VifSlot {
     std::vector<Target> targets;
 };
 
-// The state of a variable that a `force` or procedural `assign` statement targets (LRM 10.6):
-// hidden 2-state i32 signals, each 0 while the variable is free of that kind of statement and
-// otherwise the id of the one that holds it. A blocking or nonblocking assignment updates the
-// variable only while both are 0, a procedural `assign` only while `force_site` is.
+// The state of a variable that a `force` or procedural `assign` statement targets (LRM 10.6),
+// in hidden 2-state i32 signals. `force_site` and `assign_site` are each 0 while the variable
+// is free of that kind of statement and otherwise the id of the one that holds it. A blocking
+// or nonblocking assignment updates the variable only while both are 0, a procedural `assign`
+// only while `force_site` is.
 struct ForceState {
     Signal force_site{ 0 };
+    // Counts the `release`s that ended a force: what a continuous or procedural `assign` of the
+    // variable waits on, to reestablish it.
+    Signal releases{ 0 };
     // Only for a target of a procedural `assign` (LRM 10.6.1).
     std::optional<Signal> assign_site;
 };

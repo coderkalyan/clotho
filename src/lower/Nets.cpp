@@ -1719,8 +1719,8 @@ void Lowerer::add_continuous_process(std::vector<ir::WaitEvent> wait_events,
                                      ir::SourceLoc              l,
                                      hir::Builder&              b,
                                      bool                       reactive_home) {
-    for (const ir::Signal site : b.force_sites()) {
-        wait_events.push_back(ir::WaitEvent{ .signal = site, .edge = ir::Edge::Any });
+    for (const ir::Signal releases : b.release_events()) {
+        wait_events.push_back(ir::WaitEvent{ .signal = releases, .edge = ir::Edge::Any });
     }
     // A program's driver of a forced unpacked net makes its resolver run in the
     // Reactive region too (LRM 24.3.2), as alloc_slot_in does for a driver slot.
@@ -1886,6 +1886,23 @@ void Lowerer::scan_pca_targets(const RootSymbol& root, PcaTargets& out) {
     }
 }
 
+namespace {
+
+// Give `state`, `fresh` if it has none of its signals yet, those it lacks; `assign` for the
+// target of a procedural `assign`. `signal(suffix)` makes each.
+template<typename NewSignal>
+void fill_force_state(ir::ForceState& state, bool fresh, bool assign, NewSignal signal) {
+    if (fresh) {
+        state.force_site = signal("$force_site");
+        state.releases   = signal("$releases");
+    }
+    if (assign && !state.assign_site) {
+        state.assign_site = signal("$assign_site");
+    }
+}
+
+} // namespace
+
 // The state of each package, `$unit` and class-static target (PcaTargets::
 // unscoped), owned by the variable's own unit as the variable is, so every top
 // reaches it the way it reaches the variable. Run by the globals Lowerer once the
@@ -1903,12 +1920,7 @@ void Lowerer::alloc_unscoped_pca_states() {
             own_signal(s, owner_in(sym->getParentScope()));
             return s;
         };
-        if (inserted) {
-            fs.force_site = state("$force_site");
-        }
-        if (assign && !fs.assign_site) {
-            fs.assign_site = state("$assign_site");
-        }
+        fill_force_state(fs, inserted, assign, state);
     }
 }
 
@@ -2060,12 +2072,8 @@ void Lowerer::join_pca_targets() {
                 ir::InstanceScope* node = scope_node(scope_id);
                 const auto [it, inserted] = module_.force_states.try_emplace(static_cast<uint32_t>(tsig));
                 ir::ForceState& fs        = it->second;
-                if (inserted) {
-                    fs.force_site = new_pca_state("$force_site", tsig, node);
-                }
-                if (m.assign && !fs.assign_site) {
-                    fs.assign_site = new_pca_state("$assign_site", tsig, node);
-                }
+                fill_force_state(
+                  fs, inserted, m.assign, [&](const char* tag) { return new_pca_state(tag, tsig, node); });
             }
         }
     }
@@ -2523,14 +2531,7 @@ void Lowerer::add_override_reeval(const AssignmentExpression&     a,
         }
     });
 
-    std::vector<ir::WaitEvent> events = continuous_events(a.right());
-    for (const Override& o : overrides) {
-        // A `release` reestablishes an `assign` (LRM 10.6.2).
-        if (const auto* v = std::get_if<Override::Variable>(&o.where); v != nullptr && v->above) {
-            events.push_back(ir::WaitEvent{ .signal = *v->above, .edge = ir::Edge::Any });
-        }
-    }
-    add_continuous_process(std::move(events), l, rb);
+    add_continuous_process(continuous_events(a.right()), l, rb);
 }
 
 // `force_site === id` (CaseEq never yields x; the site is 2-state anyway). `state_lv`, when
@@ -2786,12 +2787,18 @@ void Lowerer::release_variable(const Expression& lv, bool release, hir::Builder&
         return;
     }
     if (release) {
-        // Clear the force. Storing force_site services its wait queue and wakes
-        // everything gated on it: a variable's active assign / continuous driver
-        // reestablishes, otherwise the value holds (LRM 10.6.2).
-        const ir::Place site_lv = b.signal(fs->force_site, l);
-        const ir::Index none    = site_const(0, b, l);
-        b.write(site_lv, none, l, {}, ir::OverrideWrite{ ir::OverrideKind::ForceState });
+        // A release of a variable that no force holds does nothing. Otherwise it clears the
+        // force and counts itself, which wakes the variable's continuous driver or active
+        // `assign` to reestablish it; without one the value holds (LRM 10.6.2).
+        const ir::Ref   i32  = make_int_type(32, false);
+        const ir::Index held = b.load(b.signal(fs->force_site, l), l);
+        const ir::Index none = site_const(0, b, l);
+        emit_when(b.binary(hir::Inst::Tag::Ne, held, none, l), b, l, [&] {
+            b.write(b.signal(fs->force_site, l), none, l, {}, ir::OverrideWrite{ ir::OverrideKind::ForceState });
+            const ir::Index count = b.load(b.signal(fs->releases, l), l);
+            const ir::Index next  = b.binary(hir::Inst::Tag::Add, count, iconst(i32, 1, b, l), l);
+            b.write(b.signal(fs->releases, l), next, l);
+        });
     } else if (fs->assign_site) {
         // deassign (LRM 10.6.1): end the procedural continuous assign; the value
         // holds. A never-assigned variable is a no-op (no assign_site).
